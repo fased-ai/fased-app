@@ -1,8 +1,12 @@
 package agents
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"math"
 	"strings"
 )
@@ -22,6 +26,9 @@ func ParseMemoryDraft(raw json.RawMessage, decode func(json.RawMessage, any) err
 	a.Title = strings.TrimSpace(a.Title)
 	a.Content = strings.TrimSpace(a.Content)
 	a.Tags = strings.TrimSpace(a.Tags)
+	if ContainsCredential(a.Title, a.Content, a.Tags) {
+		return a, errors.New("credentials cannot be saved as memory")
+	}
 	if a.Title == "" || a.Content == "" {
 		return a, errors.New("save_memory requires non-empty title and content")
 	}
@@ -147,4 +154,239 @@ func ParseStrategyDraft(raw json.RawMessage, decode func(json.RawMessage, any) e
 		return a, errors.New("maxPositionUsd must be non-negative")
 	}
 	return a, nil
+}
+
+func DecodeToolArgs(raw json.RawMessage, dst any) error {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		trimmed = []byte("{}")
+	}
+	if len(trimmed) > 32*1024 {
+		return errors.New("tool arguments exceed size limit")
+	}
+	dec := json.NewDecoder(bytes.NewReader(trimmed))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(dst); err != nil {
+		return fmt.Errorf("invalid tool arguments: %w", err)
+	}
+	if err := dec.Decode(&struct{}{}); err != io.EOF {
+		return errors.New("expected single JSON object for tool arguments")
+	}
+	return nil
+}
+
+func (a SwapDraft) record() map[string]any {
+	return map[string]any{
+		"fromToken":      a.FromToken,
+		"toToken":        a.ToToken,
+		"amount":         a.Amount,
+		"network":        a.Network,
+		"maxSlippageBps": a.MaxSlippageBps,
+		"venue":          a.Venue,
+		"rationale":      a.Rationale,
+		"liveExecution":  false,
+		"signed":         false,
+	}
+}
+
+func (s *Memory) SearchTool(ctx context.Context, profileID string, rawArgs json.RawMessage) (any, error) {
+	var args struct {
+		Query string `json:"query"`
+		Limit int    `json:"limit"`
+	}
+	if err := DecodeToolArgs(rawArgs, &args); err != nil {
+		return nil, err
+	}
+	limit := args.Limit
+	if limit <= 0 {
+		limit = 10
+	}
+	if limit > 20 {
+		limit = 20
+	}
+	rows, err := s.SharedSearch(ctx, profileID, args.Query, limit)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{
+		"memories": rows,
+		"count":    len(rows),
+	}, nil
+}
+
+func PreviewSaveMemory(rawArgs json.RawMessage) (Draft, error) {
+	a, err := ParseMemoryDraft(rawArgs, DecodeToolArgs)
+	if err != nil {
+		return Draft{}, err
+	}
+	payload, _ := json.Marshal(a)
+	preview := MemorySnippet(a.Content, 240)
+	pinLabel := "unpinned"
+	if a.Pinned {
+		pinLabel = "PINNED (injected into future prompts)"
+	}
+	return Draft{
+		Title:       "Save memory: " + SanitizeTitle(a.Title, "Memory"),
+		Summary:     fmt.Sprintf("[%s] %s", pinLabel, preview),
+		PayloadJSON: string(payload),
+	}, nil
+}
+
+func (s *Memory) SaveMemory(ctx context.Context, profileID string, rawArgs json.RawMessage) (any, error) {
+	a, err := ParseMemoryDraft(rawArgs, DecodeToolArgs)
+	if err != nil {
+		return nil, err
+	}
+	source := "agent"
+	if IsContextTainted(ctx) {
+		source = "agent_untrusted"
+	}
+	mem, err := s.CreateMemory(ctx, MemoryInput{
+		ProfileID: profileID,
+		Scope:     "workspace",
+		Title:     a.Title,
+		Content:   a.Content,
+		Tags:      a.Tags,
+		Pinned:    a.Pinned,
+		Source:    source,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{
+		"status": "saved",
+		"memory": mem,
+	}, nil
+}
+
+func PreviewDraftTask(rawArgs json.RawMessage) (Draft, error) {
+	a, err := ParseTaskDraft(rawArgs, DecodeToolArgs)
+	if err != nil {
+		return Draft{}, err
+	}
+	payload, _ := json.Marshal(a)
+	return Draft{
+		Title:       "Draft task: " + SanitizeTitle(a.Name, "Task draft"),
+		Summary:     fmt.Sprintf("%s (every %ds, non-custodial draft)", SanitizeTitle(a.Description, a.Name), a.IntervalSeconds),
+		PayloadJSON: string(payload),
+	}, nil
+}
+
+func (s *Memory) DraftTask(ctx context.Context, profileID string, rawArgs json.RawMessage) (any, error) {
+	a, err := ParseTaskDraft(rawArgs, DecodeToolArgs)
+	if err != nil {
+		return nil, err
+	}
+	targetProfile := profileID
+	if a.ProfileID != "" && ValidID(a.ProfileID) {
+		targetProfile = a.ProfileID
+	}
+	payload, _ := json.Marshal(map[string]any{
+		"name":            a.Name,
+		"description":     a.Description,
+		"intervalSeconds": a.IntervalSeconds,
+		"profileId":       targetProfile,
+		"liveExecution":   false,
+	})
+	mem, err := s.CreateMemory(ctx, MemoryInput{
+		ProfileID: targetProfile,
+		Scope:     "task_draft",
+		Title:     "Task draft: " + a.Name,
+		Content:   string(payload),
+		Tags:      "task,draft",
+		Source:    "agent",
+	})
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{
+		"status":          "draft_saved",
+		"id":              mem.ID,
+		"name":            a.Name,
+		"description":     a.Description,
+		"intervalSeconds": a.IntervalSeconds,
+		"liveExecution":   false,
+	}, nil
+}
+
+func PreviewDraftSwap(rawArgs json.RawMessage) (Draft, error) {
+	a, err := ParseSwapDraft(rawArgs, DecodeToolArgs)
+	if err != nil {
+		return Draft{}, err
+	}
+	payloadMap := a.record()
+	payload, _ := json.Marshal(payloadMap)
+	return Draft{
+		Title:       fmt.Sprintf("Swap draft: %s %s -> %s", a.Amount, a.FromToken, a.ToToken),
+		Summary:     fmt.Sprintf("%s | max slippage %d bps | review-only (no signing)", a.Network, a.MaxSlippageBps),
+		PayloadJSON: string(payload),
+	}, nil
+}
+
+func (s *Memory) DraftSwap(ctx context.Context, profileID string, rawArgs json.RawMessage) (any, error) {
+	a, err := ParseSwapDraft(rawArgs, DecodeToolArgs)
+	if err != nil {
+		return nil, err
+	}
+	record := a.record()
+	record["status"] = "draft_recorded"
+	payload, _ := json.Marshal(record)
+	mem, err := s.CreateMemory(ctx, MemoryInput{
+		ProfileID: profileID,
+		Scope:     "swap_draft",
+		Title:     fmt.Sprintf("Swap draft: %s %s -> %s", a.Amount, a.FromToken, a.ToToken),
+		Content:   string(payload),
+		Tags:      strings.ToLower(a.FromToken + "," + a.ToToken + "," + a.Network),
+		Source:    "agent",
+	})
+	if err != nil {
+		return nil, err
+	}
+	record["id"] = mem.ID
+	return record, nil
+}
+
+func PreviewDraftStrategy(rawArgs json.RawMessage) (Draft, error) {
+	a, err := ParseStrategyDraft(rawArgs, DecodeToolArgs)
+	if err != nil {
+		return Draft{}, err
+	}
+	payload, _ := json.Marshal(a)
+	return Draft{
+		Title:       fmt.Sprintf("Strategy draft: %s (%s)", SanitizeTitle(a.Name, "Strategy"), a.AssetPair),
+		Summary:     SanitizeTitle(a.Thesis, a.EntryRule),
+		PayloadJSON: string(payload),
+	}, nil
+}
+
+func (s *Memory) DraftStrategy(ctx context.Context, profileID string, rawArgs json.RawMessage) (any, error) {
+	a, err := ParseStrategyDraft(rawArgs, DecodeToolArgs)
+	if err != nil {
+		return nil, err
+	}
+	record := map[string]any{
+		"status":         "draft_recorded",
+		"name":           a.Name,
+		"assetPair":      a.AssetPair,
+		"side":           a.Side,
+		"thesis":         a.Thesis,
+		"entryRule":      a.EntryRule,
+		"exitRule":       a.ExitRule,
+		"maxPositionUsd": a.MaxPositionUsd,
+		"liveExecution":  false,
+	}
+	payload, _ := json.Marshal(record)
+	mem, err := s.CreateMemory(ctx, MemoryInput{
+		ProfileID: profileID,
+		Scope:     "strategy_draft",
+		Title:     fmt.Sprintf("Strategy draft: %s (%s)", a.Name, a.AssetPair),
+		Content:   string(payload),
+		Tags:      strings.ToLower(a.AssetPair + ",strategy"),
+		Source:    "agent",
+	})
+	if err != nil {
+		return nil, err
+	}
+	record["id"] = mem.ID
+	return record, nil
 }

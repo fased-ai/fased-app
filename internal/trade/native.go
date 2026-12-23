@@ -49,7 +49,7 @@ func (s *Service) reserveNative(ctx context.Context, scope AccountScope, orders 
 		q.Source = "native"
 		q.StoryID, q.ClusterKey = "", ""
 		pre := submitOrderPreflight{req: q, scope: scope, markPrice: q.EntryPrice, refPrice: q.EntryPrice, riskPrice: n.RiskPrice, notional: amount, batchSlots: len(batch), batchUSD: total}
-		p, _, _, _, live, err := s.prepareSubmitOrderLocked(ctx, pre)
+		p, _, _, live, err := s.prepareSubmitOrderLocked(ctx, pre)
 		if err != nil {
 			return nil, err
 		}
@@ -91,43 +91,24 @@ func (s *Service) ExecuteNativeOrders(ctx context.Context, scope AccountScope, o
 	receipts, err := send(ctx)
 	commit, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer cancel()
+	seen, err := batchResults(len(batch), receipts, err)
 	if err != nil {
 		if !errors.Is(err, ErrExecutionUncertain) {
-			for _, r := range batch {
-				err = errors.Join(err, s.store.release(commit, r.plan.ID))
+			for _, h := range batch {
+				err = errors.Join(err, s.store.release(commit, h.plan.ID))
 			}
 		}
 		return err
 	}
-	if len(receipts) != len(batch) {
-		return ErrExecutionUncertain
-	}
-	seen := map[string]int{}
-	for _, r := range receipts {
-		seen[strings.TrimSpace(r.VenueOrderID)]++
-	}
 	var result error
 	for i, r := range receipts {
 		p := batch[i].plan
-		// Even a refusal must refer to this reservation. Conflicting evidence
-		// leaves the attempt held for reconciliation.
-		if (r.ExecutionNetwork != "" && r.ExecutionNetwork != p.ExecutionNetwork) ||
-			r.VenueAccountIndex != 0 && r.VenueAccountIndex != p.VenueAccountIndex || r.VaultAddress != "" && !strings.EqualFold(r.VaultAddress, p.VaultAddress) ||
-			r.Rejected && (r.VenueOrderID != "" || r.TxSignature != "" || r.PartialQty != 0 || r.Immediate || r.FilledPrice != 0 || r.StopOrderID != "" || len(r.TPOrderIDs)+len(r.ExtraOrderIDs) > 0 || r.Swap != nil || r.ExchangeManaged) {
-			result = errors.Join(result, ErrExecutionUncertain)
+		if e := r.checkLeg(p.VenueOrderRef(""), p.Quantity, seen); e != nil {
+			result = errors.Join(result, e)
 			continue
 		}
 		if r.Rejected {
 			result = errors.Join(result, s.store.release(commit, p.ID))
-			continue
-		}
-		if r.ExecutionNetwork == "" {
-			r.ExecutionNetwork = p.ExecutionNetwork
-			r.VaultAddress = p.VaultAddress
-			r.VenueAccountIndex = p.VenueAccountIndex
-		}
-		if strings.TrimSpace(r.VenueOrderID) == "" || seen[strings.TrimSpace(r.VenueOrderID)] != 1 || r.VenueAccountIndex != p.VenueAccountIndex || validateReceipt(p, r) != nil {
-			result = errors.Join(result, ErrExecutionUncertain)
 			continue
 		}
 		p.UpdatedAt = s.now().Unix()

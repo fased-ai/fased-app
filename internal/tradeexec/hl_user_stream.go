@@ -282,10 +282,6 @@ func HLStreamOrderBinding(rec tradeaccounts.Record, target string, evt hyperliqu
 	return trade.VenueOrderRef{AccountID: "venue:" + rec.ID, Venue: marketdata.VenueHyperliquid, Network: rec.Network, VaultAddress: vault}
 }
 
-func (s *HyperliquidAdapter) HandleHyperliquidUserStreamNotifications(evt hyperliquid.UserStreamEvent) {
-	s.HandleBoundHLNotifications(evt, trade.VenueOrderRef{})
-}
-
 func (s *HyperliquidAdapter) recordHLLoss(ctx context.Context, binding trade.VenueOrderRef, evt hyperliquid.UserStreamEvent, market string, tid, at int64, closed string) error {
 	user := strings.ToLower(strings.TrimSpace(evt.User))
 	account, bound := strings.CutPrefix(binding.AccountID, "venue:")

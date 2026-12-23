@@ -550,7 +550,8 @@ func (s *HyperliquidAdapter) CloseHyperliquidPosition(ctx context.Context, id st
 	if pErr := s.CheckVenueRisk(ctx, rec.VenueAccountPublic, ordReq, leg.Quantity*leg.Price); pErr != nil {
 		return trade.LiveExecReceipt{}, fmt.Errorf("%w: %v", trade.ErrRiskRejected, pErr)
 	}
-	return s.executeLiveHyperliquidOrder(ctx, ordReq, leg.Price)
+	ordReq.ExpectedNetwork = rec.Network
+	return s.executeLiveHyperliquidOrder(ctx, ordReq, leg.Price, func() error { return s.Accounts.RecheckIdentity(rec) })
 }
 
 // ApproveVenueBuilderFee handles the real Hyperliquid L1 EIP-712 approveBuilderFee lifecycle:

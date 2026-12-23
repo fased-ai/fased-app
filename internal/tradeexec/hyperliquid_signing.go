@@ -384,6 +384,37 @@ func (s *HyperliquidAdapter) ExecutePreparedHLLeverage(ctx context.Context, prep
 	return res, subErr
 }
 
+// Reviewed and autonomous orders use the same fee and execution profile.
+// Only isolated fixtures can preview a locked profile with test data.
+func (s *HyperliquidAdapter) previewHLOrder(ctx context.Context, snap hyperliquid.MarketSnapshot, policy venuecrypto.HyperliquidPolicy, draft hyperliquid.OrderDraft, nonce uint64, now int64, fixture bool) (hyperliquid.OrderPreview, error) {
+	network := policy.Network
+	if snap.Network != network || nonce == 0 {
+		return hyperliquid.OrderPreview{}, errors.New("invalid Hyperliquid market scope or nonce")
+	}
+	if !draft.SkipBuilderFee {
+		if fee := onchain.EffectiveHyperliquidBuilderFee(network, s.ActiveFeeTier(ctx)); fee.Enabled {
+			draft.BuilderAddress, draft.BuilderFeeTenthsBps = fee.BuilderAddress, fee.FeeTenthsBps
+		}
+	}
+	capped, limit := s.Stage4MainnetCapped()
+	capped = capped && network == "mainnet"
+	if !capped {
+		limit = 0
+	}
+	var preview hyperliquid.OrderPreview
+	var err error
+	if network == "mainnet" && !capped && !fixture && s.LiveCustodyEnabled() {
+		preview, _, err = hyperliquid.PreviewOrderForCustodyV2(snap, policy, draft, nonce-1, nonce, now)
+	} else {
+		if fixture && s.ProviderFixture() && network == "mainnet" && !capped && !venuecrypto.HyperliquidActivationEnabled {
+			snap.Network, policy.Network = "testnet", "testnet"
+		}
+		preview, _, err = hyperliquid.PreviewOrderForProfile(snap, policy, draft, nonce-1, nonce, now, capped, limit)
+	}
+	preview.Intent.Network = network
+	return preview, err
+}
+
 func (s *HyperliquidAdapter) PrepareHLOrderAction(ctx context.Context, sessionHash, accountID string, req OrderTerms, kind string, oid uint64, hasOwnerAuth bool, closeRec *trade.LiveExecReceipt) (*HyperliquidAction, string, error) {
 	rec, err := s.CheckHyperliquidAccountTradingGuard(ctx, accountID)
 	if err != nil {
@@ -451,39 +482,10 @@ func (s *HyperliquidAdapter) PrepareHLOrderAction(ctx context.Context, sessionHa
 		cloidStr = "0x" + hex.EncodeToString(cl[:])
 	}
 	draft.ClientOrderID = cloidStr
-	if kind != HLPrepKindModify {
-		sched := onchain.EffectiveHyperliquidBuilderFee(rec.Network, s.ActiveFeeTier(ctx))
-		if sched.Enabled {
-			draft.BuilderAddress = sched.BuilderAddress
-			draft.BuilderFeeTenthsBps = sched.FeeTenthsBps
-		}
+	preview, err := s.previewHLOrder(ctx, snap, policy, draft, nonce, nowSec, isFixture || fixtureFallback)
+	if err != nil {
+		return nil, "", err
 	}
-	cappedProfile, previewMaxOrder := s.Stage4MainnetCapped()
-	previewMainnetCapped := cappedProfile && policy.Network == "mainnet"
-	if !previewMainnetCapped {
-		previewMaxOrder = 0
-	}
-	previewSnap := snap
-	previewPolicy := policy
-	useCustodyV2Mainnet := policy.Network == "mainnet" && !previewMainnetCapped && s.LiveCustodyEnabled() && !(s.ProviderFixture() && (isFixture || fixtureFallback))
-	if s.ProviderFixture() && (isFixture || fixtureFallback) && policy.Network == "mainnet" && !venuecrypto.HyperliquidActivationEnabled && !previewMainnetCapped {
-		previewSnap.Network = "testnet"
-		previewPolicy.Network = "testnet"
-	}
-	lastNonce := nonce - 1
-	var (
-		preview hyperliquid.OrderPreview
-		pErr    error
-	)
-	if useCustodyV2Mainnet {
-		preview, _, pErr = hyperliquid.PreviewOrderForCustodyV2(previewSnap, previewPolicy, draft, lastNonce, nonce, nowSec)
-	} else {
-		preview, _, pErr = hyperliquid.PreviewOrderForProfile(previewSnap, previewPolicy, draft, lastNonce, nonce, nowSec, previewMainnetCapped, previewMaxOrder)
-	}
-	if pErr != nil {
-		return nil, "", pErr
-	}
-	preview.Intent.Network = policy.Network
 
 	needStepUp := s.requiresHyperliquidOrderStepUp(ctx, cs, rec, preview.Intent, hasOwnerAuth)
 	fp := HLOrderRequestFingerprint(accountID, kind, oid, req)
@@ -652,15 +654,20 @@ func assetSliceContainsFold(items []string, sym string) bool {
 	return false
 }
 
-func (s *HyperliquidAdapter) ModifyDraft(ctx context.Context, id string, oid uint64, terms ModifyTerms) (hyperliquid.ExchangeSubmissionResult, error) {
-	prep, _, err := s.PrepareHLOrderAction(ctx, "", id, terms.HyperliquidTerms(), HLPrepKindModify, oid, true, nil)
+func (s *HyperliquidAdapter) CloseDraft(ctx context.Context, a PositionCloseDraft) (trade.LiveExecReceipt, error) {
+	return s.CloseHyperliquidPosition(ctx, a.AccountID, HyperliquidPositionActionRequest{Symbol: a.Symbol, Quantity: a.Quantity, SlippageBps: a.SlippageBps})
+}
+
+func (s *HyperliquidAdapter) ModifyDraft(ctx context.Context, a TradeModifyDraft, oid uint64) (hyperliquid.ExchangeSubmissionResult, error) {
+	terms := ModifyTerms{Symbol: a.Symbol, Side: a.Side, Size: a.Size, Price: a.Price, ReduceOnly: a.ReduceOnly, TimeInForce: a.TimeInForce, Leverage: a.Leverage, TriggerPrice: a.TriggerPrice, TriggerIsMarket: a.TriggerIsMarket, TPSL: a.TPSL}
+	prep, _, err := s.PrepareHLOrderAction(ctx, "", a.AccountID, terms.HyperliquidTerms(), HLPrepKindModify, oid, true, nil)
 	if err != nil {
 		return hyperliquid.ExchangeSubmissionResult{}, err
 	}
 	return s.ExecutePreparedHLModify(ctx, prep)
 }
-func (s *HyperliquidAdapter) LeverageDraft(ctx context.Context, id string, req HyperliquidLeverageRequest) (hyperliquid.ExchangeSubmissionResult, error) {
-	prep, _, err := s.PrepareHLLeverageAction(ctx, "", id, req, true)
+func (s *HyperliquidAdapter) LeverageDraft(ctx context.Context, a HLLeverageDraft) (hyperliquid.ExchangeSubmissionResult, error) {
+	prep, _, err := s.PrepareHLLeverageAction(ctx, "", a.AccountID, HyperliquidLeverageRequest{Symbol: a.Symbol, Leverage: a.Leverage, MarginMode: a.MarginMode}, true)
 	if err != nil {
 		return hyperliquid.ExchangeSubmissionResult{}, err
 	}

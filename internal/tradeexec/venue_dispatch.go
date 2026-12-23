@@ -12,7 +12,6 @@ import (
 
 	"github.com/fased-ai/fased-app/internal/custody"
 	"github.com/fased-ai/fased-app/internal/hyperliquid"
-	"github.com/fased-ai/fased-app/internal/onchain"
 	"github.com/fased-ai/fased-app/internal/trade"
 	"github.com/fased-ai/fased-app/internal/tradeaccounts"
 	"github.com/fased-ai/fased-app/internal/venuecrypto"
@@ -28,30 +27,11 @@ func (s *HyperliquidAdapter) Dispatch(ctx context.Context, order Order) (trade.L
 	if err != nil {
 		return trade.LiveExecReceipt{}, err
 	}
-	if prep, ok := preparedHLOrderFromCtx(ctx); ok && (prep.AccountID != v.ID || prep.Policy.Network != v.Network || !strings.EqualFold(prep.Policy.VaultAddress, vault)) {
-		return trade.LiveExecReceipt{}, errors.New("prepared Hyperliquid order account mismatch")
-	}
 	req.VaultAddress = vault
-	if err := s.TradeAccounts().Recheck(ctx, req, order.Binding); err != nil {
-		return trade.LiveExecReceipt{}, err
-	}
-	rec, err := s.executeLiveHyperliquidOrder(ctx, req, order.Price)
+	recheck := func() error { return s.TradeAccounts().Recheck(ctx, req, order.Binding) }
+	rec, err := s.executeLiveHyperliquidOrder(ctx, req, order.Price, recheck)
 	rec.ExecutionNetwork = v.Network
 	rec.VaultAddress = vault
-	return rec, err
-}
-
-func (s *LighterAdapter) Dispatch(ctx context.Context, order Order) (trade.LiveExecReceipt, error) {
-	if order.Request.VaultAddress != "" {
-		return trade.LiveExecReceipt{}, errLighterVault
-	}
-	v := order.Binding.Account
-	if prep := preparedLighterOrderFromCtx(ctx); prep != nil && (prep.AccountID != v.ID || prep.Network != v.Network) {
-		return trade.LiveExecReceipt{}, errors.New("prepared Lighter order account mismatch")
-	}
-	rec, err := s.executeLiveLighterOrder(ctx, order.Request, order.Price)
-	rec.ExecutionNetwork = v.Network
-	rec.VenueAccountIndex = v.LighterAccountIndex
 	return rec, err
 }
 
@@ -59,8 +39,44 @@ func (s *HyperliquidAdapter) HyperliquidFastLaneTelemetry() *trade.FastLaneTelem
 	return s.VenueClients.HyperliquidTelemetry(s.Stage4HyperliquidClient("mainnet"), s.Stage4HyperliquidClient("testnet"))
 }
 
+func (t Target) hyperliquidTarget(plan trade.OrderPlan) (Target, error) {
+	if t.AccountIndex != 0 {
+		return Target{}, errors.New("unexpected Hyperliquid account index")
+	}
+	id := strings.TrimSpace(plan.VenueOrderID)
+	if plan.Source == "native" && strings.HasPrefix(id, "twap:") {
+		t.NativeTWAP = true
+		id = strings.TrimPrefix(id, "twap:")
+	}
+	oid, err := strconv.ParseUint(id, 10, 64)
+	if err != nil || oid == 0 {
+		return Target{}, errors.New("positive numeric venue order ID required")
+	}
+	t.OrderID = oid
+	return t, nil
+}
+
+func (m Modification) hyperliquidTerms() OrderTerms {
+	q := m.Terms.HyperliquidTerms()
+	q.TimeInForce = nonEmpty(q.TimeInForce, "Alo")
+	if q.TriggerPrice > 0 && q.TPSL != "" {
+		q.TimeInForce = "Gtc"
+		if q.TriggerIsMarket {
+			q.Price = 0
+		}
+	}
+	return q
+}
+
+func (m Modification) VerifyHyperliquid(ctx context.Context, id string, p venuecrypto.HyperliquidPolicy, i venuecrypto.HyperliquidModifyIntent) error {
+	if m.Venue != "hyperliquid" || id != m.AccountID || p.Network != m.Network || i.Order.Network != m.Network || !strings.EqualFold(m.Vault, p.VaultAddress) || i.OrderID != m.OrderID {
+		return errors.New("Hyperliquid modify binding changed")
+	}
+	return m.recheck(ctx)
+}
+
 func (s *HyperliquidAdapter) Modify(ctx context.Context, m Modification) (trade.LiveExecReceipt, error) {
-	prep, _, err := s.PrepareHLOrderAction(ctx, "", m.AccountID, m.Terms, HLPrepKindModify, m.OrderID, false, nil)
+	prep, _, err := s.PrepareHLOrderAction(ctx, "", m.AccountID, m.hyperliquidTerms(), HLPrepKindModify, m.OrderID, false, nil)
 	if err != nil {
 		return trade.LiveExecReceipt{}, err
 	}
@@ -72,7 +88,7 @@ func (s *HyperliquidAdapter) Modify(ctx context.Context, m Modification) (trade.
 		return trade.LiveExecReceipt{}, err
 	}
 	cli, _ := s.ResolveHyperliquidExecClient(m.Network)
-	return HyperliquidReceipt(res, prep.ModifyIntent.Order.Size, m.Price, cli)
+	return HyperliquidReceipt(res, prep.ModifyIntent.Order.Size, m.Terms.Price, cli)
 }
 
 func (s *HyperliquidAdapter) ResolveHyperliquidExecClient(network string) (*hyperliquid.Client, error) {
@@ -131,6 +147,9 @@ func (s *HyperliquidAdapter) Cancel(ctx context.Context, t Target) error {
 
 	// Prefer unified Custody V2 secp256k1 signing inside fased-signer for venue:<id> accounts.
 	if vRec, cs, ok := s.ResolveHyperliquidCustodyV2Account(ctx, "venue:"+t.AccountID); ok {
+		if err := t.VerifyAccount(vRec.VenueAccountPublic, t.Vault); err != nil {
+			return err
+		}
 		client, cErr := s.ResolveHyperliquidExecClient(vRec.Network)
 		if cErr != nil {
 			return cErr
@@ -148,6 +167,9 @@ func (s *HyperliquidAdapter) Cancel(ctx context.Context, t Target) error {
 			return vErr
 		}
 		if err := t.VerifyAccount(vRec.VenueAccountPublic, vaultAddr); err != nil {
+			return err
+		}
+		if err := s.Accounts.RecheckIdentity(*vRec); err != nil {
 			return err
 		}
 		if t.NativeTWAP {
@@ -171,8 +193,34 @@ func (s *HyperliquidAdapter) Cancel(ctx context.Context, t Target) error {
 	return errors.New("live Hyperliquid cancel requires a Custody V2 venue:<id> account")
 }
 
-func (s *HyperliquidAdapter) executeLiveHyperliquidOrder(ctx context.Context, req trade.OrderRequest, effPrice float64) (trade.LiveExecReceipt, error) {
+func (a *HyperliquidAction) matchesOrder(req trade.OrderRequest) bool {
+	net := req.ExpectedNetwork
+	if net == "" || "venue:"+a.AccountID != req.AccountID || a.Policy.Network != net || !strings.EqualFold(a.Policy.VaultAddress, req.VaultAddress) {
+		return false
+	}
+	if a.Kind == HLPrepKindOrder {
+		return a.OrderIntent.Network == net
+	}
+	b := &a.BatchOrderIntent
+	if a.Kind != HLPrepKindBatchOrder || b.Network != net || len(b.Orders) == 0 {
+		return false
+	}
+	for _, order := range b.Orders {
+		if order.Network != net {
+			return false
+		}
+	}
+	return true
+}
+
+func (s *HyperliquidAdapter) executeLiveHyperliquidOrder(ctx context.Context, req trade.OrderRequest, effPrice float64, recheck func() error) (trade.LiveExecReceipt, error) {
 	if prep, ok := preparedHLOrderFromCtx(ctx); ok {
+		if !prep.matchesOrder(req) {
+			return trade.LiveExecReceipt{}, errors.New("prepared Hyperliquid order binding mismatch")
+		}
+		if err := recheck(); err != nil {
+			return trade.LiveExecReceipt{}, err
+		}
 		if prep.Kind == HLPrepKindBatchOrder {
 			res, bErr := s.ExecutePreparedHLBatchOrder(ctx, prep)
 			if bErr != nil {
@@ -182,7 +230,7 @@ func (s *HyperliquidAdapter) executeLiveHyperliquidOrder(ctx context.Context, re
 			return HyperliquidBatchReceipt(prep.BatchOrderIntent, res, effPrice, cli)
 		}
 		prepSz, pErr := strconv.ParseFloat(strings.TrimSpace(prep.OrderIntent.Size), 64)
-		if pErr != nil || prepSz <= 0 || math.Abs(prepSz-req.Quantity) > math.Max(1e-4, math.Max(prepSz, req.Quantity)*0.05) {
+		if pErr != nil || !isFinitePos(prepSz) || !isFinitePos(req.Quantity) || math.Abs(prepSz-req.Quantity) > math.Max(1e-4, math.Max(prepSz, req.Quantity)*0.05) {
 			return trade.LiveExecReceipt{}, fmt.Errorf("prepared Hyperliquid order size (%s) does not match execution leg quantity (%.8g)", prep.OrderIntent.Size, req.Quantity)
 		}
 		return s.ExecutePreparedHLOrder(ctx, prep)
@@ -195,113 +243,87 @@ func (s *HyperliquidAdapter) executeLiveHyperliquidOrder(ctx context.Context, re
 	baseSym := strings.TrimSuffix(strings.TrimSuffix(strings.TrimSpace(req.Symbol), "-PERP"), "-perp")
 
 	// Route Hyperliquid venue:<id> accounts directly through fased-signer Custody V2 secp256k1/EIP-712.
-	if vRec, cs, ok := s.ResolveHyperliquidCustodyV2Account(ctx, req.AccountID); ok {
-		client, cErr := s.ResolveHyperliquidExecClient(vRec.Network)
-		if cErr != nil {
-			return trade.LiveExecReceipt{}, cErr
-		}
-		markets, mErr := client.FetchAllMarkets(ctx)
-		if mErr != nil {
-			return trade.LiveExecReceipt{}, mErr
-		}
-		mktMeta, found := lookupHyperliquidMarketMeta(ctx, client, markets, baseSym)
-		if !found {
-			return trade.LiveExecReceipt{}, fmt.Errorf("unknown Hyperliquid market %q", baseSym)
-		}
-		vaultAddr, vErr := s.ResolveHyperliquidExecVault(ctx, cs, *vRec, req.VaultAddress)
-		if vErr != nil {
-			return trade.LiveExecReceipt{}, vErr
-		}
-		req.VaultAddress = vaultAddr
-		prepared, batch, err := HyperliquidLeg(mktMeta, req, effPrice, "0x"+hex.EncodeToString(cloid[:]))
-		if err != nil {
-			return trade.LiveExecReceipt{}, err
-		}
-		if batch != nil {
-			batchReq := *batch
-			prep, _, bErr := s.PrepareHLBatchOrderAction(ctx, "", vRec.ID, batchReq, false)
-			if bErr != nil {
-				return trade.LiveExecReceipt{}, bErr
-			}
-			bRes, exErr := s.ExecutePreparedHLBatchOrder(ctx, prep)
-			if exErr != nil {
-				return trade.LiveExecReceipt{}, exErr
-			}
-			return HyperliquidBatchReceipt(prep.BatchOrderIntent, bRes, effPrice, client)
-		}
-		draft, isSpot := prepared.Draft, prepared.Spot
-		canonAsset, lev := draft.Asset, draft.Leverage
-		if sched := onchain.EffectiveHyperliquidBuilderFee(vRec.Network, s.ActiveFeeTier(ctx)); sched.Enabled {
-			draft.BuilderAddress = sched.BuilderAddress
-			draft.BuilderFeeTenthsBps = sched.FeeTenthsBps
-		}
-		maxLev := vRec.Policy.MaxLeverage
-		if maxLev == 0 {
-			maxLev = venuecrypto.HyperliquidMaxHardLeverage
-		}
-		if !isSpot && mktMeta.MaxLeverage > 0 && mktMeta.MaxLeverage < maxLev {
-			maxLev = mktMeta.MaxLeverage
-		}
-		if maxLev > venuecrypto.HyperliquidMaxHardLeverage {
-			maxLev = venuecrypto.HyperliquidMaxHardLeverage
-		}
-		maxNotional := uint64(venuecrypto.HyperliquidMaxHardNotionalMicroUSD)
-		if vRec.Policy.MaxOrderUSD > 0 {
-			maxNotional = uint64(vRec.Policy.MaxOrderUSD * 1_000_000)
-		}
-		previewNonce := uint64(s.Now().UnixMilli())
-		if previewNonce == 0 {
-			previewNonce = 1
-		}
-		lastNonce := previewNonce - 1
-		collarBps := uint32(500)
-		policy := venuecrypto.HyperliquidPolicy{
-			Version:                   1,
-			Network:                   vRec.Network,
-			VaultAddress:              vaultAddr,
-			AllowedAssets:             []string{canonAsset},
-			MaxLeverage:               maxLev,
-			MaxNotionalMicroUSD:       maxNotional,
-			MaxOrderPriceBpsDeviation: collarBps,
-			ExpiresAt:                 now + 300,
-		}
-		cappedProfile, previewMaxOrder := s.Stage4MainnetCapped()
-		previewMainnetCapped := cappedProfile && policy.Network == "mainnet"
-		if !previewMainnetCapped {
-			previewMaxOrder = 0
-		}
-		var (
-			preview hyperliquid.OrderPreview
-			pErr    error
-		)
-		if policy.Network == "mainnet" && !previewMainnetCapped && s.LiveCustodyEnabled() {
-			preview, _, pErr = hyperliquid.PreviewOrderForCustodyV2(markets, policy, draft, lastNonce, previewNonce, now)
-		} else {
-			preview, _, pErr = hyperliquid.PreviewOrderForProfile(markets, policy, draft, lastNonce, previewNonce, now, previewMainnetCapped, previewMaxOrder)
-		}
-		if pErr != nil {
-			return trade.LiveExecReceipt{}, pErr
-		}
-		// Let the custody signer mint max(nowMs, lastNonce+1) atomically in a single IPC hop,
-		// bundling leverage/margin-mode sync when needed so leverage never silently fails.
-		preview.Intent.Nonce = 0
-		var levSync *custody.HyperliquidLeverageSync
-		if !isSpot && mktMeta.Symbol != "" && s.NeedsHyperliquidLeverageSync(vRec.ID, vaultAddr, mktMeta.Symbol, lev, req.MarginMode) {
-			mode := req.MarginMode
-			if mktMeta.OnlyIsolated {
-				mode = "isolated"
-			}
-			levSync = SyncLeverage(policy.Network, mktMeta.Symbol, mktMeta.AssetIndex, lev, mode, 0, now)
-		}
-		if err := trade.BindSubmission(ctx, NativeHyperliquid(vRec.ID, policy.VaultAddress, preview.Intent)); err != nil {
-			return trade.LiveExecReceipt{}, err
-		}
-		res, subErr := DispatchHyperliquid(ctx, vRec.ID, preview.Intent, policy, cs.SignHyperliquidOrder, client.SubmitSignedOrder, &LeverageSync{Request: levSync, Client: client, Synced: s.RecordHyperliquidLeverageSynced})
-		if subErr != nil {
-			return trade.LiveExecReceipt{}, subErr
-		}
-		return HyperliquidReceipt(res, preview.Intent.Size, effPrice, client)
+	vRec, cs, ok := s.ResolveHyperliquidCustodyV2Account(ctx, req.AccountID)
+	if !ok || vRec.Network != req.ExpectedNetwork {
+		return trade.LiveExecReceipt{}, errors.New("live Hyperliquid execution requires a bound Custody V2 account")
 	}
-
-	return trade.LiveExecReceipt{}, errors.New("live Hyperliquid execution requires a Custody V2 venue:<id> account")
+	client, cErr := s.ResolveHyperliquidExecClient(vRec.Network)
+	if cErr != nil {
+		return trade.LiveExecReceipt{}, cErr
+	}
+	markets, mErr := client.FetchAllMarkets(ctx)
+	if mErr != nil {
+		return trade.LiveExecReceipt{}, mErr
+	}
+	mktMeta, found := lookupHyperliquidMarketMeta(ctx, client, markets, baseSym)
+	if !found {
+		return trade.LiveExecReceipt{}, fmt.Errorf("unknown Hyperliquid market %q", baseSym)
+	}
+	vaultAddr, vErr := s.ResolveHyperliquidExecVault(ctx, cs, *vRec, req.VaultAddress)
+	if vErr != nil {
+		return trade.LiveExecReceipt{}, vErr
+	}
+	req.VaultAddress = vaultAddr
+	prepared, batch, err := HyperliquidLeg(mktMeta, req, effPrice, "0x"+hex.EncodeToString(cloid[:]))
+	if err != nil {
+		return trade.LiveExecReceipt{}, err
+	}
+	if batch != nil {
+		prep, _, bErr := s.PrepareHLBatchOrderAction(ctx, "", vRec.ID, *batch, false)
+		if bErr != nil {
+			return trade.LiveExecReceipt{}, bErr
+		}
+		if prep.Policy.Network != vRec.Network || !strings.EqualFold(prep.Policy.VaultAddress, vaultAddr) {
+			return trade.LiveExecReceipt{}, errors.New("Hyperliquid batch scope changed")
+		}
+		if err := recheck(); err != nil {
+			return trade.LiveExecReceipt{}, err
+		}
+		bRes, exErr := s.ExecutePreparedHLBatchOrder(ctx, prep)
+		if exErr != nil {
+			return trade.LiveExecReceipt{}, exErr
+		}
+		return HyperliquidBatchReceipt(prep.BatchOrderIntent, bRes, effPrice, client)
+	}
+	draft, isSpot := prepared.Draft, prepared.Spot
+	lev := draft.Leverage
+	// Custody allocates the actual nonce atomically for this path.
+	policy, previewNonce, err := s.hlPolicyForVenueRecord(ctx, nil, *vRec, draft.Asset, now)
+	if err != nil {
+		return trade.LiveExecReceipt{}, err
+	}
+	policy.VaultAddress = vaultAddr
+	if vRec.Policy.MaxLeverage == 0 {
+		policy.MaxLeverage = venuecrypto.HyperliquidMaxHardLeverage
+	}
+	policy.MaxLeverage = min(policy.MaxLeverage, venuecrypto.HyperliquidMaxHardLeverage)
+	if !isSpot && mktMeta.MaxLeverage > 0 {
+		policy.MaxLeverage = min(policy.MaxLeverage, mktMeta.MaxLeverage)
+	}
+	preview, err := s.previewHLOrder(ctx, markets, policy, draft, previewNonce, now, false)
+	if err != nil {
+		return trade.LiveExecReceipt{}, err
+	}
+	if err := recheck(); err != nil {
+		return trade.LiveExecReceipt{}, err
+	}
+	// Let the custody signer mint max(nowMs, lastNonce+1) atomically in a single IPC hop,
+	// bundling leverage/margin-mode sync when needed so leverage never silently fails.
+	preview.Intent.Nonce = 0
+	var levSync *custody.HyperliquidLeverageSync
+	if !isSpot && mktMeta.Symbol != "" && s.NeedsHyperliquidLeverageSync(vRec.ID, vaultAddr, mktMeta.Symbol, lev, req.MarginMode) {
+		mode := req.MarginMode
+		if mktMeta.OnlyIsolated {
+			mode = "isolated"
+		}
+		levSync = SyncLeverage(policy.Network, mktMeta.Symbol, mktMeta.AssetIndex, lev, mode, 0, now)
+	}
+	if err := trade.BindSubmission(ctx, NativeHyperliquid(vRec.ID, policy.VaultAddress, preview.Intent)); err != nil {
+		return trade.LiveExecReceipt{}, err
+	}
+	res, subErr := DispatchHyperliquid(ctx, vRec.ID, preview.Intent, policy, cs.SignHyperliquidOrder, client.SubmitSignedOrder, &LeverageSync{Request: levSync, Client: client, Synced: s.RecordHyperliquidLeverageSynced})
+	if subErr != nil {
+		return trade.LiveExecReceipt{}, subErr
+	}
+	return HyperliquidReceipt(res, preview.Intent.Size, effPrice, client)
 }

@@ -50,7 +50,7 @@ type SavedSession struct {
 
 func NewClient(ctx context.Context, dir string) (*Client, error) {
 	endpointPath := filepath.Join(dir, "endpoint.json")
-	data, err := readPrivateFile(endpointPath)
+	data, err := ReadPrivateFile(endpointPath)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, fmt.Errorf("core is not running; start the engine first: %w", ErrCoreUnavailable)
@@ -259,7 +259,7 @@ func (c *Client) RefreshCSRF(ctx context.Context) error {
 
 func (c *Client) loadSavedSession(ctx context.Context, dir string) error {
 	file := filepath.Join(dir, "cli-session.json")
-	data, err := readPrivateFile(file)
+	data, err := ReadPrivateFile(file)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return fmt.Errorf("CLI login required: %w", ErrUnauthorized)

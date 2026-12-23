@@ -555,7 +555,7 @@ func (s Runtime) RunGraph(ctx context.Context, task tasks.Task, input tasks.RunI
 				var personas []tasks.TaskPersona
 				var skills []tasks.TaskSkill
 				if eng != nil {
-					if libs, lErr := eng.Store().ListLibraries(ctx); lErr == nil {
+					if libs, lErr := eng.ListLibraries(ctx); lErr == nil {
 						for _, p := range libs.Personas {
 							if p.ID == task.Attachments.PersonaID {
 								personas = append(personas, p)
@@ -636,7 +636,7 @@ func (s Runtime) RunGraph(ctx context.Context, task tasks.Task, input tasks.RunI
 				st.condPassed = false
 				break
 			}
-			if err := node.ValidateOrderTarget(effectiveCfg); err != nil {
+			if err := node.ValidateOrderTarget(effectiveCfg, task.ExecutionBinding); err != nil {
 				finalOut.Status = "failed"
 				finalOut.ActionTaken = "invalid_order_target"
 				return finalOut, err

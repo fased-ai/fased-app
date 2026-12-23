@@ -32,7 +32,11 @@ func (s *Store) worldIntelService() (*worldintel.Service, error) {
 
 func (s *Store) openWorldIntelService(in serviceInputs) (*worldintel.Service, error) {
 	return worldintel.NewService(worldintel.Config{
-		DataDir:       in.dir,
+		DataDir: in.dir,
+		SourcesChanged: func(rows []worldintel.SourceConfig) error {
+			s.notifyWorldIntelConfigChanged()
+			return s.feeds.ProjectSources(rows)
+		},
 		FixtureMode:   in.fixture,
 		Now:           in.now,
 		HTTPTransport: s.worldIntelTransport,
@@ -178,8 +182,6 @@ func (h *HTTPHandler) worldIntelAPI(w http.ResponseWriter, r *http.Request, toke
 				writeError(w, 400, err.Error())
 				return
 			}
-			h.store.feeds.SyncWorldIntelSourceState(saved.ID, saved)
-			h.store.notifyWorldIntelConfigChanged()
 			writeJSON(w, 200, saved)
 		default:
 			writeError(w, 405, "method not allowed")
@@ -240,8 +242,6 @@ func (h *HTTPHandler) worldIntelAPI(w http.ResponseWriter, r *http.Request, toke
 			writeError(w, 400, err.Error())
 			return
 		}
-		h.store.feeds.SyncWorldIntelSourceState(saved.ID, saved)
-		h.store.notifyWorldIntelConfigChanged()
 		writeJSON(w, 200, saved)
 
 	case strings.HasPrefix(rel, "sources/") && !strings.Contains(strings.TrimPrefix(rel, "sources/"), "/"):
@@ -262,7 +262,6 @@ func (h *HTTPHandler) worldIntelAPI(w http.ResponseWriter, r *http.Request, toke
 			writeError(w, 404, "intel source not found")
 			return
 		}
-		h.store.notifyWorldIntelConfigChanged()
 		writeJSON(w, 200, map[string]any{"deleted": true, "id": id})
 
 	case rel == "sync":
@@ -273,9 +272,7 @@ func (h *HTTPHandler) worldIntelAPI(w http.ResponseWriter, r *http.Request, toke
 		if !h.v2Mutation(w, r, token, false) {
 			return
 		}
-		var body struct {
-			SourceID string `json:"sourceId"`
-		}
+		var body worldintel.SyncRequest
 		if strings.Contains(strings.ToLower(r.Header.Get("Content-Type")), "application/json") && r.ContentLength != 0 {
 			if !decodeJSON(w, r, &body) {
 				return
@@ -416,29 +413,12 @@ func (h *HTTPHandler) worldIntelAPI(w http.ResponseWriter, r *http.Request, toke
 		if !decodeJSON(w, r, &body) {
 			return
 		}
-		updated, activated, alreadyActive, err := svc.ActivateSourcePacks(ctx, body.PackIDs)
+		result, err := svc.ActivatePacks(ctx, body.PackIDs, body.Sync)
 		if err != nil {
 			writeError(w, 400, err.Error())
 			return
 		}
-		for _, src := range updated {
-			h.store.feeds.SyncWorldIntelSourceState(src.ID, src)
-		}
-		h.store.notifyWorldIntelConfigChanged()
-		var syncRes *worldintel.SyncResult
-		if body.Sync && len(updated) > 0 {
-			if sr, sErr := svc.Sync(ctx, ""); sErr == nil {
-				syncRes = &sr
-			}
-		}
-		packs, _ := svc.ListSourcePacksWithStatus(ctx)
-		writeJSON(w, 200, worldintel.ActivatePacksResult{
-			ActivatedPacks: activated,
-			EnabledSources: len(updated),
-			AlreadyActive:  alreadyActive,
-			Packs:          packs,
-			SyncResult:     syncRes,
-		})
+		writeJSON(w, 200, result)
 
 	case strings.HasPrefix(rel, "packs/") && strings.HasSuffix(rel, "/toggle"):
 		if r.Method != http.MethodPost {
@@ -459,7 +439,7 @@ func (h *HTTPHandler) worldIntelAPI(w http.ResponseWriter, r *http.Request, toke
 		if !decodeJSON(w, r, &body) {
 			return
 		}
-		updated, err := svc.ToggleSourcePack(ctx, packID, body.Enabled)
+		result, err := svc.ChangePack(ctx, packID, body.Enabled)
 		if err != nil {
 			if errors.Is(err, os.ErrNotExist) {
 				writeError(w, 404, "source pack not found")
@@ -468,17 +448,7 @@ func (h *HTTPHandler) worldIntelAPI(w http.ResponseWriter, r *http.Request, toke
 			writeError(w, 400, err.Error())
 			return
 		}
-		for _, src := range updated {
-			h.store.feeds.SyncWorldIntelSourceState(src.ID, src)
-		}
-		h.store.notifyWorldIntelConfigChanged()
-		packs, _ := svc.ListSourcePacksWithStatus(ctx)
-		writeJSON(w, 200, map[string]any{
-			"packId":  packID,
-			"enabled": body.Enabled,
-			"updated": len(updated),
-			"packs":   packs,
-		})
+		writeJSON(w, 200, result)
 
 	case rel == "scorecards":
 		if r.Method != http.MethodGet {
@@ -598,10 +568,6 @@ func (h *HTTPHandler) worldIntelAPI(w http.ResponseWriter, r *http.Request, toke
 			writeError(w, 400, err.Error())
 			return
 		}
-		if src.ID != "" {
-			h.store.feeds.SyncWorldIntelSourceState(src.ID, src)
-		}
-		h.store.notifyWorldIntelConfigChanged()
 		writeJSON(w, 200, map[string]any{"entry": entry, "source": src})
 
 	case rel == "directory/bulk":
@@ -624,12 +590,6 @@ func (h *HTTPHandler) worldIntelAPI(w http.ResponseWriter, r *http.Request, toke
 			writeError(w, 400, err.Error())
 			return
 		}
-		for _, src := range updated {
-			if src.ID != "" {
-				h.store.feeds.SyncWorldIntelSourceState(src.ID, src)
-			}
-		}
-		h.store.notifyWorldIntelConfigChanged()
 		writeJSON(w, 200, map[string]any{"updated": len(updated), "sources": updated})
 
 	case rel == "match-markets":

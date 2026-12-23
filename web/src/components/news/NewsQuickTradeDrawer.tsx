@@ -127,18 +127,7 @@ export function NewsQuickTradeDrawer({
       fetchInstruments(core, venue, controller.signal).catch(() => []),
     ]).then(([accts, insts]) => {
       if (!active) return;
-      const list =
-        accts.length > 0
-          ? accts
-          : [
-              {
-                id: "paper",
-                label: "Paper",
-                kind: "paper",
-                executionMode: "paper" as const,
-              },
-            ];
-      setAccounts(list);
+      setAccounts(accts.accounts);
       setInstruments(insts);
     });
     return () => {

@@ -624,11 +624,11 @@ func TestOrderBoundaryDirectCancel(t *testing.T) {
 	if err := s.writeVenueFixture([]venueAccountRecord{rec}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.CancelVenueAccountOrderForVault(t.Context(), "one", "ETH", "12", ""); err != nil {
+	if err := s.orderChanges().CancelAccount(t.Context(), &s.hl, &s.lt, "one", "ETH", "12", ""); err != nil {
 		t.Fatal(err)
 	}
 	for _, v := range [][2]string{{"ETH", "0"}, {"ETH", "bad"}, {"", "12"}} {
-		if err := s.CancelVenueAccountOrderForVault(t.Context(), "one", v[0], v[1], ""); err == nil {
+		if err := s.orderChanges().CancelAccount(t.Context(), &s.hl, &s.lt, "one", v[0], v[1], ""); err == nil {
 			t.Errorf("accepted unbound cancellation %q", v)
 		}
 	}

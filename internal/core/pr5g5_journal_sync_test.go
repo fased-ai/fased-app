@@ -199,12 +199,14 @@ func TestPR5G5_HyperliquidSpotFIFOTidUniquenessAndAutoSync(t *testing.T) {
 	t.Cleanup(store.clearStage4Runtime)
 
 	// Feed a non-snapshot userEvents fill on testnet -> debounced auto-sync must persist the BTC round-trip.
-	store.hl.HandleHyperliquidUserStreamNotifications(hyperliquid.UserStreamEvent{
+	if err := store.hl.HandleBoundHLNotifications(hyperliquid.UserStreamEvent{
 		Channel: "userEvents",
 		Network: "testnet",
 		User:    userAddr,
 		Data:    json.RawMessage(`{"isSnapshot":false,"fills":[{"coin":"BTC","px":"51000","sz":"0.1","side":"A","closedPnl":"100","dir":"Close Long","oid":2,"tid":12}]}`),
-	})
+	}, trade.VenueOrderRef{}); err != nil {
+		t.Fatal(err)
+	}
 
 	ds, err := store.deskService()
 	if err != nil {

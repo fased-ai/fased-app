@@ -2074,13 +2074,16 @@ func BuildCancelWirePayload(intent venuecrypto.HyperliquidCancelIntent, signed *
 	return body, nil
 }
 
-func parseExchangeStatuses(raw []byte) (ExchangeSubmissionResult, error) {
+func parseExchangeStatuses(raw []byte, operation string) (ExchangeSubmissionResult, error) {
 	var envelope struct {
 		Status   string          `json:"status"`
 		Response json.RawMessage `json:"response"`
 	}
 	if err := json.Unmarshal(raw, &envelope); err != nil {
 		return ExchangeSubmissionResult{State: "unknown", Message: "malformed exchange response"}, err
+	}
+	if envelope.Status != "ok" && envelope.Status != "err" {
+		return ExchangeSubmissionResult{State: "unknown"}, errors.New("unrecognized exchange status")
 	}
 	if envelope.Status != "ok" {
 		msg := fmt.Sprintf("exchange status %q", envelope.Status)
@@ -2099,13 +2102,16 @@ func parseExchangeStatuses(raw []byte) (ExchangeSubmissionResult, error) {
 	if err := json.Unmarshal(envelope.Response, &payload); err != nil {
 		return ExchangeSubmissionResult{State: "unknown", Message: "malformed exchange response"}, err
 	}
-	if payload == nil || payload.Data == nil || len(payload.Data.Statuses) == 0 {
-		return ExchangeSubmissionResult{State: "unknown", Message: "missing exchange status entry"}, nil
+	if payload == nil || payload.Data == nil || len(payload.Data.Statuses) != 1 || (payload.Type != operation && !(operation == "modify" && payload.Type == "order")) {
+		return ExchangeSubmissionResult{State: "unknown"}, errors.New("unconfirmed exchange operation or status count")
 	}
 	rawStatus := payload.Data.Statuses[0]
 	var strStatus string
 	if err := json.Unmarshal(rawStatus, &strStatus); err == nil {
 		trimmed := strings.TrimSpace(strStatus)
+		if operation != "cancel" || trimmed == "" {
+			return ExchangeSubmissionResult{State: "unknown"}, errors.New("unexpected exchange status")
+		}
 		if strings.EqualFold(trimmed, "success") {
 			return ExchangeSubmissionResult{State: "cancelled", Message: "success"}, nil
 		}
@@ -2128,6 +2134,9 @@ func parseExchangeStatuses(raw []byte) (ExchangeSubmissionResult, error) {
 	if st.Error != "" {
 		return ExchangeSubmissionResult{State: "rejected", Message: st.Error}, nil
 	}
+	if operation == "cancel" || st.Filled != nil && st.Resting != nil {
+		return ExchangeSubmissionResult{State: "unknown"}, errors.New("unexpected exchange order result")
+	}
 	if st.Filled != nil {
 		return ExchangeSubmissionResult{
 			State:      "filled",
@@ -2142,7 +2151,7 @@ func parseExchangeStatuses(raw []byte) (ExchangeSubmissionResult, error) {
 			OrderID: st.Resting.Oid,
 		}, nil
 	}
-	return ExchangeSubmissionResult{State: "cancelled"}, nil
+	return ExchangeSubmissionResult{State: "unknown"}, errors.New("unrecognized exchange order result")
 }
 
 func (c *Client) canSubmit(network string) error {
@@ -2172,7 +2181,7 @@ func (c *Client) SubmitSignedOrder(ctx context.Context, intent venuecrypto.Hyper
 	if err != nil {
 		return ExchangeSubmissionResult{State: "unknown", Message: err.Error()}, err
 	}
-	return parseExchangeStatuses(raw)
+	return parseExchangeStatuses(raw, "order")
 }
 
 func parseModifyResponse(raw []byte, fallbackOID uint64) (ExchangeSubmissionResult, error) {
@@ -2188,7 +2197,7 @@ func parseModifyResponse(raw []byte, fallbackOID uint64) (ExchangeSubmissionResu
 			return ExchangeSubmissionResult{State: "ok", OrderID: fallbackOID}, nil
 		}
 	}
-	res, err := parseExchangeStatuses(raw)
+	res, err := parseExchangeStatuses(raw, "modify")
 	if err == nil && res.OrderID == 0 {
 		res.OrderID = fallbackOID
 	}
@@ -2224,11 +2233,7 @@ func (c *Client) SubmitSignedCancel(ctx context.Context, intent venuecrypto.Hype
 	if err != nil {
 		return ExchangeSubmissionResult{State: "unknown", Message: err.Error()}, err
 	}
-	res, err := parseExchangeStatuses(raw)
-	if err == nil && res.State != "rejected" && res.State != "unknown" {
-		res.State = "cancelled"
-	}
-	return res, err
+	return parseExchangeStatuses(raw, "cancel")
 }
 
 func parseUpdateLeverageResponse(raw []byte) (ExchangeSubmissionResult, error) {

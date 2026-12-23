@@ -8963,6 +8963,24 @@ export const pageCopy = {
     "相关新闻",
     "종목 뉴스",
   ],
+  "Review in Tasks": [
+    "Проверить в задачах",
+    "Revisar en Tareas",
+    "在任务中查看",
+    "작업에서 검토",
+  ],
+  "No trading tasks yet": [
+    "Торговых задач пока нет",
+    "Aún no hay tareas de trading",
+    "暂无交易任务",
+    "아직 거래 작업이 없습니다",
+  ],
+  "News unavailable": [
+    "Новости недоступны",
+    "Noticias no disponibles",
+    "新闻暂不可用",
+    "뉴스를 불러올 수 없습니다",
+  ],
   "No recent headlines": [
     "Нет свежих заголовков",
     "Sin titulares recientes",

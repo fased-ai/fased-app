@@ -11,12 +11,14 @@ import (
 
 	"github.com/fased-ai/fased-app/internal/accounting"
 	"github.com/fased-ai/fased-app/internal/custody"
+	"github.com/fased-ai/fased-app/internal/hyperliquid"
 	"github.com/fased-ai/fased-app/internal/lighter"
 	"github.com/fased-ai/fased-app/internal/onchain"
 	"github.com/fased-ai/fased-app/internal/portfolio"
 	"github.com/fased-ai/fased-app/internal/predictions"
 	"github.com/fased-ai/fased-app/internal/trade"
 	"github.com/fased-ai/fased-app/internal/tradeaccounts"
+	"github.com/fased-ai/fased-app/internal/tradeexec"
 )
 
 func TestJournalProjectionReplayAndScope(t *testing.T) {
@@ -363,4 +365,299 @@ func TestStep6ExportCoverage(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestJournalModePersistence(t *testing.T) {
+	ctx := t.Context()
+	idx := map[string]int{"symbol": 0, "side": 1, "px": 2, "sz": 3, "mode": 4, "account_id": 5, "time": 6, "network": 7}
+	rows := [][]string{}
+	for _, m := range []string{"live", "testnet", "paper"} {
+		rows = append(rows, []string{"BTC", "buy", "10", "1", m, "a", "1700000000", ""}, []string{"BTC", "sell", "15", "1", m, "a", "1700000001", ""})
+	}
+	entries, _ := parseCSVBatch(idx, rows, "hyperliquid", "", nil, 1700000010000)
+	if len(entries) != 3 {
+		t.Fatal(entries)
+	}
+	cfg := Config{DataDir: t.TempDir(), Now: time.Now}
+	svc, err := NewService(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, _ := svc.ingest(ctx, entries); n != 3 {
+		t.Fatal("imports", n)
+	}
+	svc.Close()
+	svc, err = NewService(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+	if _, err := svc.AnalyzeJournal(ctx, JournalFilter{}); err == nil {
+		t.Error("mixed imported environments included in one analysis")
+	}
+	for _, m := range []string{"live", "testnet", "paper"} {
+		scope := m
+		if m == "live" {
+			scope = "observed"
+		}
+		v, err := svc.ListJournalFiltered(ctx, JournalFilter{Mode: scope})
+		if err != nil || len(v) != 1 || v[0].Mode != m || v[0].PnLUSD != 5 {
+			t.Errorf("lost %s FIFO scope: %+v %v", m, v, err)
+		}
+	}
+}
+func TestJournalConflictingReplay(t *testing.T) {
+	s, err := NewService(Config{DataDir: t.TempDir(), Now: time.Now})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctx := t.Context()
+	e := JournalEntry{ID: "id", Mode: "live", Source: "solana", Venue: "solana", TicketID: "tx", Symbol: "ABC", PnLUSD: 2}
+	if _, err = s.UpsertExternalJournalEntry(ctx, e); err != nil {
+		t.Fatal(err)
+	}
+	for _, field := range []string{"environment", "source", "receipt"} {
+		conflict := e
+		conflict.PnLUSD = 100
+		switch field {
+		case "environment":
+			conflict.Mode = "paper"
+		case "source":
+			conflict.Source = "csv"
+		case "receipt":
+			conflict.TicketID = "other"
+		}
+		if _, err = s.UpsertExternalJournalEntry(ctx, conflict); err == nil {
+			t.Errorf("replaced %s", field)
+		}
+	}
+	v, err := s.ListJournalFiltered(ctx, JournalFilter{Mode: "live"})
+	if err != nil || len(v) != 1 || v[0].PnLUSD != 2 {
+		t.Error("original changed", v, err)
+	}
+}
+func TestJournalScopedClose(t *testing.T) {
+	pos := accounting.WalletPosition{Movements: []accounting.WalletMovement{{Network: "mainnet-beta", Wallet: "other", Signature: "tx", Side: "sell", Quantity: 1, ValueUSD: 10, CostUSD: 1, BasisKnown: true}}}
+	if len(solanaCloses("mainnet-beta", "a", "mint", "A", pos)) != 0 {
+		t.Error("other wallet produced a journal close")
+	}
+}
+
+type repeatedAsset struct{ multiAssetTransfer }
+
+func (m repeatedAsset) FetchWalletHistoryPageFiltered(ctx context.Context, id string, n int, before string, skip []string) ([]custody.OnchainTxRecord, error) {
+	rows, err := m.multiAssetTransfer.FetchWalletHistoryPageFiltered(ctx, id, n, before, skip)
+	for i := range rows {
+		rows[i].TokenDeltas = append(rows[i].TokenDeltas, rows[i].TokenDeltas...)
+	}
+	return rows, err
+}
+func TestTaxTransferDuplicateAsset(t *testing.T) {
+	s := Sources{CustodyBackend: func() (custody.Backend, error) { return repeatedAsset{}, nil }, Now: time.Now}
+	if data, _, err := s.BuildTaxExportCSV(t.Context(), "standard", "devnet"); err == nil || len(data) > 0 {
+		t.Error("duplicate receipt asset exported")
+	}
+}
+
+func TestJournalPaperAttribution(t *testing.T) {
+	ctx := t.Context()
+	svc, err := NewService(Config{DataDir: t.TempDir(), Now: time.Now})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+	src := Sources{DeskService: func() (*Service, error) { return svc, nil }, Now: time.Now}
+	pos := trade.PaperPosition{ID: "p", TaskID: "task", Symbol: "BTC", Quantity: 2, FeesUSD: 1, RealizedPnLUSD: 10, FundingUSD: -2}
+	var amount int64
+	err = src.RecordPaperClose(ctx, pos, 10, "closed", func(_ context.Context, id string, n int64, note string) error {
+		amount = n
+		return context.DeadlineExceeded
+	})
+	if !errors.Is(err, context.DeadlineExceeded) || amount != 7000000 {
+		t.Fatal(err, amount)
+	}
+	if ok, err := svc.UpsertExternalJournalEntry(ctx, PaperEntry(pos, 10, "", time.Now().UnixMilli())); err != nil || ok {
+		t.Fatal("duplicated close", ok, err)
+	}
+	rows, err := svc.ListJournalFiltered(ctx, JournalFilter{Mode: "paper"})
+	if err != nil || len(rows) != 1 || rows[0].PnLUSD != 7 {
+		t.Fatal(rows, err)
+	}
+}
+
+func TestJournalLiveScopeBeforeLimit(t *testing.T) {
+	s, err := NewService(Config{DataDir: t.TempDir(), Now: time.Now})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctx := t.Context()
+	for i, source := range []string{"solana", "manual", "csv", "replay", "watch"} {
+		if _, err = s.UpsertExternalJournalEntry(ctx, JournalEntry{ID: source, Mode: "live", Source: source, Venue: "solana", CreatedAt: int64(i + 1)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	live, err := s.ListJournalFiltered(ctx, JournalFilter{Mode: "live", Limit: 1})
+	if err != nil || len(live) != 1 || live[0].Source != "solana" {
+		t.Error("observations displaced live receipt", live, err)
+	}
+	if _, err := s.AnalyzeJournal(ctx, JournalFilter{}); err == nil {
+		t.Error("analytics mixed observations with live")
+	}
+}
+
+type receiptHistory struct {
+	transferHistory
+	rows  []custody.OnchainTxRecord
+	watch bool
+}
+
+func (h receiptHistory) ListWallets(context.Context) ([]custody.WalletPublic, error) {
+	w := custody.WalletPublic{ID: "receiver", PublicKey: "receiver", Name: "receiver", Role: custody.RoleTrading, RPC: custody.WalletRPCStatus{Cluster: "devnet"}}
+	if h.watch {
+		w.Custody = custody.CustodyWatch
+	}
+	return []custody.WalletPublic{w}, nil
+}
+
+func (h receiptHistory) FetchWalletHistoryPageFiltered(context.Context, string, int, string, []string) ([]custody.OnchainTxRecord, error) {
+	return h.rows, nil
+}
+
+func TestWalletReceiptExportParity(t *testing.T) {
+	tx := custody.OnchainTxRecord{Signature: "external", Direction: "in", Status: "confirmed", Cluster: "devnet", BlockTime: 1700000000, OwnerPaidFee: true, FeeLamports: 5000, SOLDeltaLamports: 999995000, OpeningSOL: "1", ClosingSOL: "1.999995"}
+	h := receiptHistory{rows: []custody.OnchainTxRecord{tx, tx}}
+	s := Sources{CustodyBackend: func() (custody.Backend, error) { return h, nil }, Now: time.Now}
+	stmt := accounting.WalletStatement(accounting.WalletEffects("receiver", "devnet", nil, h.rows))
+	if len(stmt) != 1 || !stmt[0].Reconciled || stmt[0].TransferIn != "1" || stmt[0].Fees != "0.000005" {
+		t.Fatal(stmt)
+	}
+	for _, format := range []string{"standard", "cointracker", "koinly"} {
+		data, _, err := s.BuildTaxExportCSV(t.Context(), format, "devnet")
+		if err != nil || strings.Count(string(data), "\n") != 2 || strings.Contains(string(data), "0.999995") || !strings.Contains(string(data), ",1,") || !strings.Contains(string(data), ",0.000005,") {
+			t.Errorf("%s amount or fee disagrees with statement: %s %v", format, data, err)
+		}
+	}
+	h.watch = true
+	if data, _, err := s.BuildTaxExportCSV(t.Context(), "standard", "devnet"); err != nil || strings.Contains(string(data), "external") {
+		t.Errorf("watch-only custody entered owned history: %v", err)
+	}
+	h.watch = false
+	h.rows[1].SOLDeltaLamports++
+	if data, _, err := s.BuildTaxExportCSV(t.Context(), "standard", "devnet"); err == nil || len(data) > 0 {
+		t.Error("contradictory receipt exported using first copy")
+	}
+}
+
+func TestWalletReceiptFeeOnlyAndSmallDeposit(t *testing.T) {
+	tx := custody.OnchainTxRecord{Signature: "one-lamport", Direction: "in", Status: "confirmed", Cluster: "devnet", BlockTime: 1700000000, OwnerPaidFee: true, FeeLamports: 5000, SOLDeltaLamports: -4999}
+	failed := tx
+	failed.Signature = "failed"
+	failed.Status = "failed"
+	failed.SOLDeltaLamports = -5000
+	h := receiptHistory{rows: []custody.OnchainTxRecord{tx, failed, failed}}
+	s := Sources{CustodyBackend: func() (custody.Backend, error) { return h, nil }, Now: time.Now}
+	data, _, err := s.BuildTaxExportCSV(t.Context(), "koinly", "devnet")
+	if err != nil || strings.Count(string(data), "0.000005,") != 2 || strings.Count(string(data), "0.000000001,") != 1 || strings.Count(string(data), "deposit,") != 1 || strings.Count(string(data), "failed") != 1 {
+		t.Fatalf("expected one measured deposit and two distinct payer fees: %s %v", data, err)
+	}
+}
+
+type conflictingLedger struct{ transferHistory }
+
+func (h conflictingLedger) ListLedgerEntries(ctx context.Context, id string, n int, ts int64, before string) ([]custody.LedgerEntry, error) {
+	rows, err := h.transferHistory.ListLedgerEntries(ctx, id, n, ts, before)
+	if len(rows) > 1 {
+		rows[1].AmountHuman = "2"
+	}
+	return rows, err
+}
+func TestWalletExportConflictingTransfer(t *testing.T) {
+	s := Sources{CustodyBackend: func() (custody.Backend, error) { return conflictingLedger{}, nil }, Now: time.Now}
+	if data, _, err := s.BuildTaxExportCSV(t.Context(), "standard", "devnet"); err == nil || len(data) > 0 {
+		t.Error("conflicting amounts for one confirmed signature must not produce an export")
+	}
+}
+
+func TestVenueExportUsesStoredPostingsAfterRestart(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+	open := func() *trade.Service {
+		s, err := trade.NewService(trade.Config{DataDir: dir})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	ts := open()
+	ref := trade.VenueOrderRef{Venue: "hyperliquid", Network: "testnet", AccountID: "venue:one"}
+	spot := hyperliquid.UserFill{Coin: "ETH/BTC", Oid: 3, Tid: 12, Time: 1700000000123, Side: "B", Px: "0.010000009", Sz: "0.1", Fee: "-0.00001", FeeToken: "ETH"}
+	perp := hyperliquid.UserFill{Coin: "BTC", Oid: 4, Tid: 13, Time: 1700000000124, Side: "A", Px: "22000", Sz: "2", Fee: "1", FeeToken: "USDC"}
+	if err := tradeexec.ReconcileHLFills(ctx, ts, ref, []hyperliquid.UserFill{spot, perp, spot}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := ts.Close(); err != nil {
+		t.Fatal(err)
+	}
+	ts = open()
+	defer ts.Close()
+	s := Sources{CustodyBackend: func() (custody.Backend, error) { return transferHistory{}, nil }, TradeService: func() (*trade.Service, error) { return ts, nil }, Now: time.Now}
+	for _, format := range []string{"standard", "koinly", "cointracker"} {
+		data, meta, err := s.BuildTaxExportCSV(ctx, format, "testnet")
+		got := string(data)
+		sent, received, rebate := ",0.0010000009,BTC,", ",0.1,ETH,", ",0.00001,ETH,"
+		if format == "standard" {
+			sent, received, rebate = ",BTC,0.0010000009,", ",ETH,0.1,", ",ETH,0.00001,"
+			if !strings.Contains(got, ",sell,BTC,2,,filled,13,exposure,") || meta == nil || meta.Partial {
+				t.Errorf("standard missing exposure detail: %s", got)
+			}
+		}
+		if err != nil || strings.Count(got, "\n") != 4 || !strings.Contains(got, sent) || !strings.Contains(got, received) || !strings.Contains(got, rebate) || !strings.Contains(got, ",1,USDC,") || strings.Contains(got, "44000") || strings.Contains(got, "ETH/BTC") {
+			t.Errorf("%s expected exact spot legs, one rebate and perp fee without notional transfer: %s %v", format, got, err)
+		}
+		if format != "standard" && (meta == nil || !meta.Partial) {
+			t.Errorf("%s cannot represent perp exposure", format)
+		}
+	}
+}
+
+type swapHistory struct{ receiptHistory }
+
+func (h swapHistory) ListLedgerEntries(context.Context, string, int, int64, string) ([]custody.LedgerEntry, error) {
+	return []custody.LedgerEntry{{WalletID: "receiver", Cluster: "devnet", State: custody.LedgerConfirmed, CreatedAt: 1700000000, TxSignature: "swap-sig", Operation: "jupiter.swap", Asset: "SOL", Mint: onchain.SOL, AmountHuman: "1", OutputMint: onchain.USDC, QuotedOutRaw: 999000000}}, nil
+}
+
+// The filtered history endpoint omits signatures already in the signer ledger.
+func (h swapHistory) FetchWalletHistoryPageFiltered(context.Context, string, int, string, []string) ([]custody.OnchainTxRecord, error) {
+	return nil, nil
+}
+
+func (h swapHistory) ListCachedWalletHistory(context.Context, string, int) ([]custody.OnchainTxRecord, error) {
+	return h.rows, nil
+}
+
+func TestWalletExportMeasuredSwapOnly(t *testing.T) {
+	tx := custody.OnchainTxRecord{Signature: "swap-sig", Direction: "swap", Status: "confirmed", Cluster: "devnet", BlockTime: 1700000001, OwnerPaidFee: true, FeeLamports: 5000, SOLDeltaLamports: -1000005000, TokenDeltas: []custody.OnchainTokenDelta{{Mint: onchain.USDC, DeltaHuman: "+120.000001", Decimals: 6}}}
+	h := swapHistory{}
+	s := Sources{CustodyBackend: func() (custody.Backend, error) { return h, nil }, Now: time.Now}
+	check := func(measured bool) {
+		t.Helper()
+		data, meta, err := s.BuildTaxExportCSV(t.Context(), "standard", "devnet")
+		got := string(data)
+		if err != nil || meta == nil || meta.Partial == measured || strings.Count(got, "swap-sig") != 1 || strings.Contains(got, "999") || strings.Contains(got, ",USDC,120.000001,0.000005,") != measured {
+			t.Errorf("measured=%v, metadata=%+v: %s %v", measured, meta, got, err)
+		}
+	}
+	check(false)
+	h.rows = []custody.OnchainTxRecord{tx}
+	check(true)
+	h.rows[0].Cluster = "mainnet-beta"
+	check(false)
+	h.rows[0] = tx
+	h.rows[0].SOLDeltaLamports--
+	check(false)
+	h.rows[0] = tx
+	h.rows[0].BlockTime -= 2
+	check(false)
 }

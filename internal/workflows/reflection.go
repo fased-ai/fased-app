@@ -33,15 +33,15 @@ func (s Runtime) Reflect(ctx context.Context, taskID string) (ReflectionEvalResp
 	if err != nil {
 		return ReflectionEvalResponse{}, err
 	}
-	t, err := eng.Store().GetTask(ctx, taskID)
+	t, err := eng.GetTask(ctx, taskID)
 	if err != nil {
 		return ReflectionEvalResponse{}, err
 	}
-	runs, err := eng.Store().ListRuns(ctx, taskID, 30)
+	runs, err := eng.ListRuns(ctx, taskID, 30)
 	if err != nil {
 		return ReflectionEvalResponse{}, err
 	}
-	existingLessons, _ := eng.Store().ListLessons(ctx, taskID, 10)
+	existingLessons, _ := eng.ListLessons(ctx, taskID, 10)
 
 	var (
 		totalEvaluated int

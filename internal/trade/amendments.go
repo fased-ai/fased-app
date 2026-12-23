@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"strings"
 	"time"
 )
 
@@ -27,8 +26,7 @@ type amendmentHold struct {
 }
 
 func amendmentKey(ref VenueOrderRef) string {
-	raw, _ := json.Marshal(ref.normalized())
-	return "amend:" + string(raw)
+	return "amend:" + orderKey(ref)
 }
 
 func (s *Service) reserveChanges(ctx context.Context, scope AccountScope, changes []Amendment) ([]amendmentHold, error) {
@@ -181,22 +179,20 @@ func (s *Service) ExecuteAmendments(ctx context.Context, scope AccountScope, cha
 	results, err := send(ctx)
 	finish, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer cancel()
+	seen, err := batchResults(len(holds), results, err)
 	if errors.Is(err, ErrExecutionUncertain) {
 		return err
-	}
-	if err == nil && len(results) != len(holds) {
-		return ErrExecutionUncertain
-	}
-	seen := map[string]int{}
-	for _, r := range results {
-		if !r.Rejected {
-			seen[strings.TrimSpace(r.VenueOrderID)]++
-		}
 	}
 	var bound []VenueOrderRef
 	s.opMu.Lock()
 	var failures error
 	for i, h := range holds {
+		if err == nil {
+			if e := results[i].checkLeg(h.Ref, h.Quantity, seen); e != nil {
+				failures = errors.Join(failures, e)
+				continue
+			}
+		}
 		if err != nil || results[i].Rejected {
 			failures = errors.Join(failures, s.store.release(finish, amendmentKey(h.Ref)))
 			continue
@@ -204,10 +200,6 @@ func (s *Service) ExecuteAmendments(ctx context.Context, scope AccountScope, cha
 		r := results[i]
 		// Lighter transaction acceptance does not prove an order replacement.
 		if h.Ref.Venue == "lighter" {
-			continue
-		}
-		if seen[strings.TrimSpace(r.VenueOrderID)] != 1 {
-			failures = errors.Join(failures, ErrExecutionUncertain)
 			continue
 		}
 		if e := s.retainAndCommitChange(finish, h, r); e != nil {
@@ -228,10 +220,7 @@ func (s *Service) ExecuteAmendments(ctx context.Context, scope AccountScope, cha
 }
 
 func (s *Service) commitChange(ctx context.Context, h amendmentHold, r LiveExecReceipt) error {
-	id := strings.TrimSpace(r.VenueOrderID)
-	if id == "" || id == "0" || r.ExecutionNetwork != "" && r.ExecutionNetwork != h.Ref.Network {
-		return ErrExecutionUncertain
-	}
+	id := r.VenueOrderID
 	p, err := s.store.activeVenuePlan(ctx, h.Ref)
 	if h.External {
 		if !errors.Is(err, ErrPlanNotFound) {
@@ -296,6 +285,11 @@ func (s *Service) commitChange(ctx context.Context, h amendmentHold, r LiveExecR
 		return err
 	}
 	err = s.store.riskWrite(ctx, func(tx *sql.Tx) error {
+		if id != h.Ref.OrderID || h.External {
+			if err := claimOrderID(ctx, tx, p, id); err != nil {
+				return err
+			}
+		}
 		var amount float64
 		var story, cluster string
 		if err := tx.QueryRowContext(ctx, `DELETE FROM trade_reservations WHERE id=? AND kind='amend' AND json_extract(attempt,'$.Attempt')=? RETURNING amount,story,cluster`, amendmentKey(h.Ref), h.Attempt).Scan(&amount, &story, &cluster); err != nil {
@@ -361,10 +355,7 @@ var ErrAmendmentPending = errors.New("order amendment awaiting confirmation")
 // Keep the provider acknowledgement independently of the policy transaction.
 // A restart may apply the saved result, never dispatch it again.
 func (s *Service) retainAndCommitChange(ctx context.Context, h amendmentHold, r LiveExecReceipt) error {
-	id := strings.TrimSpace(r.VenueOrderID)
-	if id == "" || id == "0" || r.Rejected || r.ExecutionNetwork != "" && r.ExecutionNetwork != h.Ref.Network {
-		return ErrExecutionUncertain
-	}
+
 	raw, err := json.Marshal(r)
 	if err != nil {
 		return err
@@ -406,7 +397,7 @@ func (s *Service) recoverChanges(ctx context.Context) error {
 			return e
 		}
 		var x saved
-		if json.Unmarshal([]byte(a), &x.h) != nil || json.Unmarshal([]byte(r), &x.r) != nil || x.h.Attempt == "" || amendmentKey(x.h.Ref) != id || x.r.Rejected {
+		if json.Unmarshal([]byte(a), &x.h) != nil || json.Unmarshal([]byte(r), &x.r) != nil || x.h.Attempt == "" || amendmentKey(x.h.Ref) != id || x.r.Rejected || x.r.checkLeg(x.h.Ref, x.h.Quantity, nil) != nil {
 			return ErrExecutionUncertain
 		}
 		pending = append(pending, x)

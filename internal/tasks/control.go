@@ -111,7 +111,7 @@ func (e *Engine) ReviewControl(ctx context.Context, a Control) (Control, Task, e
 	if err != nil {
 		return a, Task{}, err
 	}
-	t, err := e.store.GetTask(ctx, a.TaskID)
+	t, err := e.GetTask(ctx, a.TaskID)
 	if err != nil {
 		return a, t, err
 	}
@@ -197,7 +197,7 @@ func (e *Engine) ActivateReviewed(ctx context.Context, review Control) (Task, er
 
 // PrepareEdit carries the existing deployment identity across owner authentication.
 func (e *Engine) PrepareEdit(ctx context.Context, in Task) (Task, error) {
-	cur, err := e.store.GetTask(ctx, in.ID)
+	cur, err := e.GetTask(ctx, in.ID)
 	if err != nil {
 		return Task{}, err
 	}
@@ -218,7 +218,16 @@ func (e *Engine) PrepareEdit(ctx context.Context, in Task) (Task, error) {
 }
 
 func (e *Engine) SaveEdit(ctx context.Context, in Task) (Task, error) {
-	t, err := e.store.UpdateTask(ctx, in)
+	return e.saveEdit(ctx, in, "")
+}
+
+func (e *Engine) saveEdit(ctx context.Context, in Task, expected TaskStatus) (Task, error) {
+	ctx, done, err := e.workContext(ctx)
+	if err != nil {
+		return Task{}, err
+	}
+	defer done()
+	t, err := e.store.updateTask(ctx, in, expected)
 	if err != nil {
 		return Task{}, err
 	}
@@ -231,7 +240,13 @@ func (e *Engine) SaveEdit(ctx context.Context, in Task) (Task, error) {
 
 // PauseForScript invalidates every dependent task, including those beyond
 // the dashboard page. Use the same script set as deployment grant checks.
-func (s *Store) PauseForScript(ctx context.Context, scriptID string) error {
+func (e *Engine) PauseForScript(ctx context.Context, scriptID string) error {
+	ctx, done, err := e.workContext(ctx)
+	if err != nil {
+		return err
+	}
+	defer done()
+	s := e.store
 	list, err := s.listMatchingTasks(ctx, TaskFilter{})
 	if err != nil {
 		return err
@@ -251,11 +266,97 @@ func (s *Store) PauseForScript(ctx context.Context, scriptID string) error {
 				tk.Status = StatusPaused
 				tk.LastError = "bound script overwritten by Hub package; owner re-review required"
 			}
-			if _, err := s.UpdateTask(ctx, tk); err != nil {
+			if _, err := e.SaveEdit(ctx, tk); err != nil {
 				failures = append(failures, err)
 			}
 			break
 		}
 	}
 	return errors.Join(failures...)
+}
+
+// GraphEdit binds a proposed DAG to the exact deployment seen in the preview.
+type GraphEdit struct {
+	TaskID string        `json:"taskId"`
+	Graph  WorkflowGraph `json:"graph"`
+	Note   string        `json:"note,omitempty"`
+	Policy string        `json:"policyHash,omitempty"`
+	Status TaskStatus    `json:"status,omitempty"`
+}
+
+func (e *Engine) graphTask(ctx context.Context, a GraphEdit) (Task, error) {
+	if err := ValidateWorkflowGraph(&a.Graph); err != nil {
+		return Task{}, err
+	}
+	t, err := e.GetTask(ctx, strings.TrimSpace(a.TaskID))
+	if err != nil {
+		return Task{}, err
+	}
+	if a.Policy != "" && a.Policy != t.PolicyHash || a.Status != "" && a.Status != t.Status {
+		return Task{}, errors.New("workflow changed, reload before saving")
+	}
+	t.WorkflowGraph = &a.Graph
+	return t, t.validateExecutionTarget()
+}
+
+func (e *Engine) ReviewGraph(ctx context.Context, a GraphEdit) (GraphEdit, error) {
+	t, err := e.graphTask(ctx, a)
+	if err != nil {
+		return GraphEdit{}, err
+	}
+	a.TaskID, a.Policy, a.Status = t.ID, t.PolicyHash, t.Status
+	return a, nil
+}
+
+func (e *Engine) ApplyGraphReview(ctx context.Context, a GraphEdit, tainted bool) (Task, error) {
+	if a.Policy == "" || a.Status == "" {
+		return Task{}, errors.New("missing workflow edit review")
+	}
+	t, err := e.graphTask(ctx, a)
+	if err != nil {
+		return Task{}, err
+	}
+	t.Tainted = t.Tainted || tainted
+	if t.Tainted || t.Status == StatusActive {
+		t.ApprovalPolicy = ApprovalManual
+	}
+	if t.Status == StatusActive {
+		t.Status = StatusPaused
+		t.LastError = "workflow edited by agent, review required"
+	}
+	return e.saveEdit(ctx, t, a.Status)
+}
+
+func (e *Engine) SaveWorkflowGraph(ctx context.Context, id string, graph WorkflowGraph, policy string) (Task, error) {
+	t, err := e.graphTask(ctx, GraphEdit{TaskID: id, Graph: graph, Policy: policy})
+	if err != nil {
+		return Task{}, err
+	}
+	return e.saveEdit(ctx, t, t.Status)
+}
+
+func (e *Engine) DeleteTask(ctx context.Context, id string) error {
+	ctx, done, err := e.workContext(ctx)
+	if err != nil {
+		return err
+	}
+	defer done()
+	if err = e.store.DeleteTask(ctx, id); err == nil {
+		e.cancelTaskRuns(id)
+	}
+	return err
+}
+func (e *Engine) DeleteEdge(ctx context.Context, id, edge string) error {
+	ctx, done, err := e.workContext(ctx)
+	if err != nil {
+		return err
+	}
+	defer done()
+	return e.store.DeleteEdge(ctx, id, edge)
+}
+func (e *Engine) AddEdge(ctx context.Context, edge TaskEdge) (TaskEdge, error) {
+	return taskWork(e, ctx, func(ctx context.Context) (TaskEdge, error) { return e.store.AddEdge(ctx, edge) })
+}
+func (e *Engine) RejectRevision(ctx context.Context, id, rev string) (TaskRevision, error) {
+	return taskWork(e, ctx, func(ctx context.Context) (TaskRevision, error) { return e.store.RejectRevision(ctx, id, rev) })
 }

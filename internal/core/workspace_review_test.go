@@ -13,6 +13,7 @@ import (
 	"github.com/fased-ai/fased-app/internal/hub"
 	"github.com/fased-ai/fased-app/internal/providers"
 	"github.com/fased-ai/fased-app/internal/tasks"
+	"github.com/fased-ai/fased-app/internal/trade"
 )
 
 func TestStep6AgentDraft(t *testing.T) {
@@ -138,6 +139,19 @@ func TestStep6HubReplayPaper(t *testing.T) {
 	if len(snap.Plans) != 1 || !snap.Plans[0].Simulated || snap.Plans[0].BotID != draft.ID {
 		t.Fatalf("expected a single Paper order, got %d plans", len(snap.Plans))
 	}
+	runs, err := eng.Store().ListRuns(ctx, draft.ID, 10)
+	if err != nil || len(runs) != 1 || runs[0].ParentRunID == "" || runs[0].Status != "completed" {
+		t.Fatal("missing committed Paper run", runs, err)
+	}
+	// A delayed callback must not turn a completed run into a second submission.
+	_, _, _, err = s.workflows().RouteOrder(ctx, draft, runs[0].ID, "a", trade.OrderRequest{Venue: "hyperliquid", Symbol: "BTC", Interval: "15m", Strategy: trade.StrategyMarket, Side: trade.SideBuy, Quantity: 0.001})
+	if err == nil {
+		t.Error("completed Paper run still routed an order")
+	}
+	if snap, err = ts.GetSnapshot(ctx); err != nil || len(snap.Plans) != 1 {
+		t.Errorf("duplicate Paper effect: %d plans, %v", len(snap.Plans), err)
+	}
+
 }
 
 func TestStep6NewsScope(t *testing.T) {
@@ -382,9 +396,18 @@ func TestMCPApprovalTaintIsAtomic(t *testing.T) {
 	if _, err = a.DB.ExecContext(ctx, "CREATE TRIGGER reject_taint BEFORE INSERT ON approval_taint BEGIN SELECT RAISE(ABORT,'taint unavailable'); END"); err != nil {
 		t.Fatal(err)
 	}
-	_, _, err = queueMCPToolApproval(ctx, s, "trading-analyst", "draft_swap", json.RawMessage("{}"), agents.Draft{Title: "test", PayloadJSON: "{}"})
+	_, _, err = s.History.QueueMCPReview(ctx, "trading-analyst", "draft_swap", json.RawMessage("{}"), agents.Draft{Title: "test", PayloadJSON: "{}"})
 	if err == nil || !strings.Contains(err.Error(), "taint unavailable") {
 		t.Errorf("expected taint failure, got %v", err)
+	}
+	if _, err = s.queueTaskReview(ctx, tasks.Task{ID: "review", Tainted: true}, "order", "summary", json.RawMessage("{}")); err == nil || !strings.Contains(err.Error(), "taint unavailable") {
+		t.Fatalf("expected workflow write failure, got %v", err)
+	}
+	for _, table := range []string{"messages", "tool_calls"} {
+		var orphans int
+		if err = a.DB.QueryRowContext(ctx, "SELECT count(*) FROM "+table+" WHERE status='awaiting_approval'").Scan(&orphans); err != nil || orphans != 0 {
+			t.Errorf("orphan %s=%d err=%v", table, orphans, err)
+		}
 	}
 	var n int
 	if err = a.DB.QueryRowContext(ctx, "SELECT count(*) FROM approvals WHERE tool_name='draft_swap'").Scan(&n); err != nil || n != 0 {

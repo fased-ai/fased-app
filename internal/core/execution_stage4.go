@@ -14,8 +14,6 @@ import (
 	"github.com/fased-ai/fased-app/internal/venuecrypto"
 )
 
-const hyperliquidActivationEnabled = false
-
 // TestnetExecutionConfig configures opt-in Stage 4 non-WEN Devnet/Testnet/Mainnet-capped execution
 // backed by unified Custody V2 (internal/custody) and stateless internal/venuecrypto.
 type TestnetExecutionConfig struct {
@@ -247,7 +245,7 @@ func (server *Server) ConfigureTestnetExecution(ctx context.Context, cfg Testnet
 func (s *Store) executionStatus(ctx context.Context) ExecutionStatusView {
 	view := ExecutionStatusView{
 		Profile:       venuecrypto.ExecutionProfileOff,
-		MainnetLocked: !hyperliquidActivationEnabled && !venuecrypto.HyperliquidActivationEnabled,
+		MainnetLocked: !venuecrypto.HyperliquidActivationEnabled,
 		WENHeld:       !miningActivationEnabled,
 	}
 	rt := s.stage4Runtime()
@@ -373,7 +371,7 @@ func (h *HTTPHandler) agentVaultsAPI(w http.ResponseWriter, r *http.Request) {
 		"vaults":        vaults,
 		"profile":       profile,
 		"activeVaultId": activeID,
-		"mainnetLocked": !hyperliquidActivationEnabled && !venuecrypto.HyperliquidActivationEnabled,
+		"mainnetLocked": !venuecrypto.HyperliquidActivationEnabled,
 		"wenHeld":       !miningActivationEnabled,
 	})
 }
@@ -455,7 +453,7 @@ func toolListAgentVaults(ctx context.Context, s *Store, _ string, rawArgs json.R
 		"vaults":        vaults,
 		"count":         len(vaults),
 		"activeVaultId": activeID,
-		"mainnetLocked": !hyperliquidActivationEnabled && !venuecrypto.HyperliquidActivationEnabled,
+		"mainnetLocked": !venuecrypto.HyperliquidActivationEnabled,
 		"wenHeld":       !miningActivationEnabled,
 	}, nil
 }

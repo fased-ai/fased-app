@@ -67,25 +67,6 @@ func newLighterClientOrderIndex() int64 {
 	return v
 }
 
-func (s *LighterAdapter) ResolveLighterCustodyV2Account(ctx context.Context, accountID string) (*tradeaccounts.Record, custody.Backend, bool) {
-	if s == nil {
-		return nil, nil, false
-	}
-	clean := strings.TrimPrefix(strings.TrimPrefix(strings.TrimSpace(accountID), "@"), "venue:")
-	if clean == "" {
-		return nil, nil, false
-	}
-	rec, err := s.Accounts.Lookup(clean)
-	if err != nil || rec.AccountType != "lighter_api" || !rec.CustodyV2Managed {
-		return nil, nil, false
-	}
-	cs, cErr := s.CustodyBackend()
-	if cErr != nil || cs == nil {
-		return &rec, nil, true
-	}
-	return &rec, cs, true
-}
-
 func (s *LighterAdapter) CheckLighterAccountTradingGuard(ctx context.Context, accountID string) (tradeaccounts.Record, error) {
 	if s == nil {
 		return tradeaccounts.Record{}, errors.New("store unavailable")
@@ -997,36 +978,85 @@ func (s *LighterAdapter) ExecutePreparedLighterMargin(ctx context.Context, prep 
 	return map[string]any{"state": "ok", "txHash": txHash, "usdcAmount": intent.USDCAmount, "direction": intent.Direction, "nonce": intent.Nonce}, nil
 }
 
-// executeLiveLighterOrder routes a live trade.OrderRequest to Lighter L2 via Custody V2 fased-signer.
-func (s *LighterAdapter) executeLiveLighterOrder(ctx context.Context, req trade.OrderRequest, refPrice float64) (trade.LiveExecReceipt, error) {
-	if prep := preparedLighterOrderFromCtx(ctx); prep != nil {
-		return s.ExecutePreparedLighterOrder(ctx, prep)
+// Check every leg after any blocking market, fee and nonce lookups.
+func (a *LighterAction) matchesOrder(v tradeaccounts.VenueAccountPublic) bool {
+	if a == nil || a.AccountID != v.ID || a.Network != v.Network || a.Policy.Network != v.Network {
+		return false
 	}
-	// Non-HTTP / autonomous path (e.g. Task / Bot / Strategy slice under Testnet AutoApproveMaxMicroUSD).
-	rec, _, ok := s.ResolveLighterCustodyV2Account(ctx, req.AccountID)
-	if !ok || rec == nil {
-		return trade.LiveExecReceipt{}, errors.New("live Lighter execution requires a Custody V2 Lighter API account")
+	match := func(net string, index int64, key uint8) bool {
+		return net == v.Network && index == v.LighterAccountIndex && key == v.LighterApiKeyIndex
 	}
-	if HasProtection(req) {
-		batchReq := ProtectionBatch(req, req.Quantity, req.EntryPrice, req.Strategy, req.TimeInForce, "")
-		prep, err := s.PrepareLighterBatchOrderAction(ctx, "", rec.ID, batchReq, false)
+	if g := a.GroupedIntent; g != nil {
+		return a.OrderIntent == nil && len(a.BatchIntents) == 0 && match(g.Network, g.AccountIndex, g.ApiKeyIndex)
+	}
+	if i := a.OrderIntent; i != nil {
+		return len(a.BatchIntents) == 0 && match(i.Network, i.AccountIndex, i.ApiKeyIndex)
+	}
+	for _, i := range a.BatchIntents {
+		if !match(i.Network, i.AccountIndex, i.ApiKeyIndex) {
+			return false
+		}
+	}
+	return len(a.BatchIntents) > 0
+}
+
+func (s *LighterAdapter) Dispatch(ctx context.Context, order Order) (trade.LiveExecReceipt, error) {
+	q, v := order.Request, order.Binding.Account
+	if q.VaultAddress != "" {
+		return trade.LiveExecReceipt{}, errLighterVault
+	}
+	prep := preparedLighterOrderFromCtx(ctx)
+	if prep == nil {
+		var err error
+		if HasProtection(q) {
+			batch := ProtectionBatch(q, q.Quantity, q.EntryPrice, q.Strategy, q.TimeInForce, "")
+			prep, err = s.PrepareLighterBatchOrderAction(ctx, "", v.ID, batch, false)
+		} else {
+			prep, err = s.PrepareLighterOrderAction(ctx, "", v.ID, ExecutionLeg(q, order.Price), LTPrepKindOrder, false, 0, nil)
+		}
 		if err != nil {
 			return trade.LiveExecReceipt{}, err
 		}
-		return s.ExecutePreparedLighterOrder(ctx, prep)
 	}
-
-	prepReq := ExecutionLeg(req, refPrice)
-	prep, err := s.PrepareLighterOrderAction(ctx, "", rec.ID, prepReq, LTPrepKindOrder, false, 0, nil)
-	if err != nil {
+	if !prep.matchesOrder(v) {
+		return trade.LiveExecReceipt{}, errors.New("prepared Lighter order account mismatch")
+	}
+	if err := s.TradeAccounts().Recheck(ctx, q, order.Binding); err != nil {
 		return trade.LiveExecReceipt{}, err
 	}
-	return s.ExecutePreparedLighterOrder(ctx, prep)
+	rec, err := s.ExecutePreparedLighterOrder(ctx, prep)
+	rec.ExecutionNetwork, rec.VenueAccountIndex = v.Network, v.LighterAccountIndex
+	return rec, err
+}
+
+var ErrCancelPending = errors.New("Lighter cancellation awaiting venue confirmation")
+
+func (t Target) lighterTarget(plan trade.OrderPlan) (Target, error) {
+	if t.AccountIndex <= 0 || t.Vault != "" {
+		return Target{}, errors.New("invalid Lighter account binding")
+	}
+	oid, err := strconv.ParseUint(strings.TrimSpace(plan.VenueOrderID), 10, 63)
+	if err != nil || oid == 0 {
+		return Target{}, errors.New("positive numeric venue order ID required")
+	}
+	// A provisional client index is not a venue order index, even if padded.
+	if client, err := strconv.ParseUint(strings.TrimSpace(plan.ClientOrderID), 10, 63); err == nil && client == oid {
+		return Target{}, ErrCancelPending
+	}
+	t.OrderID = oid
+	return t, nil
+}
+
+func (m Modification) VerifyLighter(ctx context.Context, id string, p venuecrypto.LighterPolicy, i *venuecrypto.LighterModifyIntent) error {
+	if m.Venue != marketdata.VenueLighter || id != m.AccountID || p.Network != m.Network || i == nil || i.Network != m.Network || i.AccountIndex != m.AccountIndex || i.ApiKeyIndex != m.Account.LighterApiKeyIndex || i.OrderIndex != int64(m.OrderID) {
+		return errors.New("Lighter modify binding changed")
+	}
+	return m.recheck(ctx)
 }
 
 func (s *LighterAdapter) Modify(ctx context.Context, m Modification) (trade.LiveExecReceipt, error) {
 	oid := int64(m.OrderID)
-	prep, err := s.PrepareLighterModifyAction(ctx, "", m.AccountID, oid, m.LighterTerms(), false)
+	prep, err := s.PrepareLighterModifyAction(ctx, "", m.AccountID, oid, m.Terms, false)
 	if err != nil {
 		return trade.LiveExecReceipt{}, err
 	}
@@ -1046,7 +1076,7 @@ func (s *LighterAdapter) Modify(ctx context.Context, m Modification) (trade.Live
 	return trade.LiveExecReceipt{
 		VenueOrderID: strconv.FormatInt(oid, 10),
 		TxSignature:  txHash,
-		FilledPrice:  m.Price,
+		FilledPrice:  m.Terms.Price,
 	}, nil
 }
 
@@ -1070,7 +1100,7 @@ func (s *LighterAdapter) Cancel(ctx context.Context, t Target) error {
 		return err
 	}
 	if isFixture {
-		return nil
+		return ErrCancelPending
 	}
 	cs, cErr := s.CustodyBackend()
 	if cErr != nil || cs == nil {
@@ -1084,8 +1114,14 @@ func (s *LighterAdapter) Cancel(ctx context.Context, t Target) error {
 	if err != nil {
 		return err
 	}
+	if err := s.Accounts.RecheckIdentity(rec); err != nil {
+		return err
+	}
 	_, err = (LighterDispatch{Signer: cs, Client: cli, AccountID: rec.ID}).Cancel(ctx, intent)
-	return err
+	if err != nil {
+		return err
+	}
+	return ErrCancelPending
 }
 
 // CancelLighterOrdersBatch cancels 1..50 specific Lighter orders (via SendTxBatch of Tx 15)

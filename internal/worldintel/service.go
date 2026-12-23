@@ -48,6 +48,7 @@ type cachedEventScore struct {
 
 // Config parameterizes the clean-room WorldIntel Service.
 type Config struct {
+	SourcesChanged  func([]SourceConfig) error
 	DataDir         string
 	FixtureMode     bool
 	Now             func() time.Time
@@ -63,6 +64,8 @@ type Config struct {
 // Service manages clean-room global news/geo/seismic/prediction feeds, scoring,
 // cluster correlation, and live SSE broadcast without vendoring AGPL code.
 type Service struct {
+	sourceMu         sync.Mutex
+	sourcesChanged   func([]SourceConfig) error
 	store            *store
 	bus              *Bus
 	ring             *storyRing
@@ -136,6 +139,7 @@ func NewService(cfg Config) (*Service, error) {
 	}
 	return &Service{
 		store:            st,
+		sourcesChanged:   cfg.SourcesChanged,
 		bus:              NewBus(),
 		ring:             ring,
 		breakers:         newHostBreakerRegistry(),
@@ -616,38 +620,73 @@ func (s *Service) RetrySource(ctx context.Context, sourceID string) (SourceConfi
 
 // SaveSource validates and persists an intel feed configuration.
 func (s *Service) SaveSource(ctx context.Context, in SourceInput) (SourceConfig, error) {
-	return s.store.saveSource(ctx, in)
+	s.sourceMu.Lock()
+	defer s.sourceMu.Unlock()
+	src, err := s.store.saveSource(ctx, in)
+	if err == nil {
+		err = s.publishSources([]SourceConfig{src})
+	}
+	return src, err
 }
 
 // DeleteSource deletes a custom non-built-in source configuration.
 func (s *Service) DeleteSource(ctx context.Context, id string) (bool, error) {
+	s.sourceMu.Lock()
+	defer s.sourceMu.Unlock()
+	id = strings.TrimSpace(id)
+	// Keep a disabled, retryable source until the catalog has acknowledged
+	// removal. A failed projection must not lose the source identity.
+	src, err := s.store.getSource(ctx, id)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if src.BuiltIn {
+		return false, fmt.Errorf("built-in intel source %q cannot be deleted", src.ID)
+	}
+	if s.sourcesChanged != nil {
+		rows, _, err := s.store.setEnabled(ctx, []string{id}, false, false)
+		if err != nil {
+			return false, err
+		}
+		if err = s.publishSources(rows); err != nil {
+			return false, err
+		}
+	}
 	return s.store.deleteSource(ctx, id)
 }
 
 // ToggleSourceEnabled flips Enabled on any existing built-in or custom intel source without
 // clobbering lane, pack, tier, or polling metadata.
 func (s *Service) ToggleSourceEnabled(ctx context.Context, id string, enabled bool) (SourceConfig, error) {
-	src, err := s.store.getSource(ctx, strings.TrimSpace(id))
+	rows, _, err := s.setEnabled(ctx, []string{strings.TrimSpace(id)}, enabled, false)
 	if err != nil {
 		return SourceConfig{}, err
 	}
-	en := enabled
-	return s.store.saveSource(ctx, SourceInput{
-		ID:              src.ID,
-		Name:            src.Name,
-		Kind:            src.Kind,
-		Endpoint:        src.Endpoint,
-		Category:        src.Category,
-		Region:          src.Region,
-		Lane:            src.Lane,
-		PackID:          src.PackID,
-		Tier:            src.Tier,
-		SourceType:      src.SourceType,
-		PropagandaRisk:  src.PropagandaRisk,
-		PollIntervalSec: src.PollIntervalSec,
-		Enabled:         &en,
-		AllowLocalhost:  src.AllowLocalhost,
-	})
+	return rows[0], nil
+}
+
+func (s *Service) publishSources(rows []SourceConfig) error {
+	if len(rows) > 0 && s.sourcesChanged != nil && s.sourcesChanged(rows) != nil {
+		return errors.New("source settings saved, feed catalog update incomplete; retry this change")
+	}
+	return nil
+}
+
+func (s *Service) setEnabled(ctx context.Context, ids []string, enabled, activation bool) ([]SourceConfig, int, error) {
+	s.sourceMu.Lock()
+	defer s.sourceMu.Unlock()
+	rows, n, err := s.store.setEnabled(ctx, ids, enabled, activation)
+	if err != nil {
+		return nil, 0, err
+	}
+	// Replay the full projection even when the database was committed before a restart.
+	if err = s.publishSources(rows); err != nil {
+		return nil, 0, err
+	}
+	return rows[:len(rows)-n], n, nil
 }
 
 // ListEvents queries scored global events matching optional filters.
@@ -792,45 +831,25 @@ func (s *Service) ListSourcePacksWithStatus(ctx context.Context) ([]SourcePackSt
 
 // ToggleSourcePack enables or disables every source in a curated pack in one action.
 func (s *Service) ToggleSourcePack(ctx context.Context, packID string, enabled bool) ([]SourceConfig, error) {
-	var target *SourcePack
 	for _, pk := range CuratedSourcePacks() {
 		if pk.ID == strings.TrimSpace(packID) {
-			cp := pk
-			target = &cp
-			break
+			rows, _, err := s.setEnabled(ctx, pk.SourceIDs, enabled, false)
+			return rows, err
 		}
 	}
-	if target == nil {
-		return nil, os.ErrNotExist
+	return nil, os.ErrNotExist
+}
+
+func (s *Service) ChangePack(ctx context.Context, id string, enabled bool) (map[string]any, error) {
+	rows, err := s.ToggleSourcePack(ctx, id, enabled)
+	if err != nil {
+		return nil, err
 	}
-	updated := make([]SourceConfig, 0, len(target.SourceIDs))
-	for _, id := range target.SourceIDs {
-		src, err := s.store.getSource(ctx, id)
-		if err != nil {
-			continue
-		}
-		en := enabled
-		saved, err := s.store.saveSource(ctx, SourceInput{
-			ID:             src.ID,
-			Name:           src.Name,
-			Kind:           src.Kind,
-			Endpoint:       src.Endpoint,
-			Category:       src.Category,
-			Region:         src.Region,
-			Enabled:        &en,
-			AllowLocalhost: src.AllowLocalhost,
-			Lane:           src.Lane,
-			PackID:         src.PackID,
-			Tier:           src.Tier,
-			SourceType:     src.SourceType,
-			PropagandaRisk: src.PropagandaRisk,
-		})
-		if err != nil {
-			return nil, err
-		}
-		updated = append(updated, saved)
+	packs, err := s.ListSourcePacksWithStatus(ctx)
+	if err != nil {
+		return nil, err
 	}
-	return updated, nil
+	return map[string]any{"packId": id, "enabled": enabled, "updated": len(rows), "packs": packs}, nil
 }
 
 // ActivatePacksResult summarizes a batch template pack activation request.
@@ -840,10 +859,11 @@ type ActivatePacksResult struct {
 	AlreadyActive  int                `json:"alreadyActive"`
 	Packs          []SourcePackStatus `json:"packs"`
 	SyncResult     *SyncResult        `json:"syncResult,omitempty"`
+	SyncError      string             `json:"syncError,omitempty"`
 }
 
 // ActivateSourcePacks idempotently enables all built-in curated sources belonging to packIDs
-// (ignoring unknown IDs only if none match, returning os.ErrNotExist when 0 valid packs provided).
+// Validate the whole request before writing any source.
 func (s *Service) ActivateSourcePacks(ctx context.Context, packIDs []string) ([]SourceConfig, []string, int, error) {
 	if len(packIDs) == 0 {
 		return nil, nil, 0, errors.New("at least one packId is required")
@@ -858,8 +878,7 @@ func (s *Service) ActivateSourcePacks(ctx context.Context, packIDs []string) ([]
 	seenPack := make(map[string]bool, len(packIDs))
 	seenSrc := make(map[string]bool, 64)
 	activated := make([]string, 0, len(packIDs))
-	updated := make([]SourceConfig, 0, 32)
-	alreadyActive := 0
+	var ids []string
 
 	for _, rawID := range packIDs {
 		id := strings.TrimSpace(rawID)
@@ -877,41 +896,17 @@ func (s *Service) ActivateSourcePacks(ctx context.Context, packIDs []string) ([]
 				continue
 			}
 			seenSrc[srcID] = true
-			src, err := s.store.getSource(ctx, srcID)
-			if err != nil {
-				continue
-			}
-			if src.Enabled {
-				alreadyActive++
-				continue
-			}
-			en := true
-			saved, err := s.store.saveSource(ctx, SourceInput{
-				ID:              src.ID,
-				Name:            src.Name,
-				Kind:            src.Kind,
-				Endpoint:        src.Endpoint,
-				Category:        src.Category,
-				Region:          src.Region,
-				Enabled:         &en,
-				AllowLocalhost:  src.AllowLocalhost,
-				Lane:            src.Lane,
-				PackID:          src.PackID,
-				Tier:            src.Tier,
-				SourceType:      src.SourceType,
-				PropagandaRisk:  src.PropagandaRisk,
-				PollIntervalSec: src.PollIntervalSec,
-			})
-			if err != nil {
-				return nil, nil, 0, err
-			}
-			updated = append(updated, saved)
+			ids = append(ids, srcID)
 		}
 	}
 	if len(activated) == 0 {
 		return nil, nil, 0, errors.New("at least one valid packId is required")
 	}
-	return updated, activated, alreadyActive, nil
+	updated, already, err := s.setEnabled(ctx, ids, true, true)
+	if err != nil {
+		return nil, nil, 0, err
+	}
+	return updated, activated, already, nil
 }
 
 // GetStage2Config returns the active Stage-1/Stage-2 LLM triage configuration.
@@ -1233,7 +1228,11 @@ func (s *Service) ListPredictions(ctx context.Context, filter PredictionFilter) 
 
 // Sync fetches, parses, enriches, scores, persists, and broadcasts updates for one or all enabled sources.
 func (s *Service) Sync(ctx context.Context, sourceID string) (SyncResult, error) {
-	return s.syncInternal(ctx, sourceID, true)
+	a := SyncRequest{SourceID: sourceID}
+	if err := a.Validate(); err != nil {
+		return SyncResult{}, err
+	}
+	return s.syncInternal(ctx, a.SourceID, true)
 }
 
 // SyncDue runs scheduled broad-lane synchronization, skipping any enabled source whose
@@ -1944,4 +1943,39 @@ func (s *Service) scoreAndStoreEventsWithSource(ctx context.Context, src SourceC
 	// Trigger non-blocking Stage-2 auto-triage and delayed +15m/+4h/+24h outcome checkpoints for qualifying stories.
 	s.maybeScheduleStoryFollowups(ctx, src, stories, nowSec)
 	return len(scored), 0, nil
+}
+
+// ActivatePacks keeps optional network refresh separate from the committed
+// configuration. A retry can refresh an already active pack.
+func (s *Service) ActivatePacks(ctx context.Context, ids []string, refresh bool) (ActivatePacksResult, error) {
+	rows, active, already, err := s.ActivateSourcePacks(ctx, ids)
+	if err != nil {
+		return ActivatePacksResult{}, err
+	}
+	result := ActivatePacksResult{ActivatedPacks: active, EnabledSources: len(rows), AlreadyActive: already}
+	if refresh {
+		if sr, e := s.Sync(ctx, ""); e == nil {
+			result.SyncResult = &sr
+		} else {
+			result.SyncError = "source refresh incomplete"
+		}
+	}
+	result.Packs, err = s.ListSourcePacksWithStatus(ctx)
+	return result, err
+}
+
+type SyncRequest struct {
+	SourceID string `json:"sourceId"`
+}
+
+func (a *SyncRequest) Validate() error {
+	a.SourceID = strings.TrimSpace(a.SourceID)
+	if a.SourceID != "" && !safeIDPattern.MatchString(a.SourceID) {
+		return errors.New("invalid source identifier")
+	}
+	return nil
+}
+
+func (res SyncResult) ToolReport() map[string]any {
+	return map[string]any{"status": "synced", "syncedSources": res.SyncedSources, "eventCount": res.EventCount, "predictionCount": res.PredictionCount, "errorCount": len(res.Errors), "syncedAt": res.SyncedAt, "liveExecution": false}
 }

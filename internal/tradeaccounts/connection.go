@@ -22,7 +22,19 @@ func (b *Book) observe(target Record, apply func(*Record)) (VenueAccountPublic, 
 	})
 }
 
+// Initial L1 discovery can resolve an unknown L2 index. No other identity
+// change is a balance update.
+func balanceIdentity(target Record, acct VenueAccountPublic) bool {
+	if target.AccountType == "lighter_api" && target.LighterAccountIndex == 0 && acct.LighterAccountIndex > 0 {
+		target.LighterAccountIndex = acct.LighterAccountIndex
+	}
+	return sameAccount(target, Record{VenueAccountPublic: acct})
+}
+
 func (b *Book) Balance(target Record, acct VenueAccountPublic) (VenueAccountPublic, error) {
+	if !balanceIdentity(target, acct) {
+		return VenueAccountPublic{}, errors.New("venue balance identity changed")
+	}
 	pub, err := b.observe(target, func(r *Record) {
 		r.AccountValueUSD = acct.AccountValueUSD
 		r.WithdrawableUSD = acct.WithdrawableUSD
@@ -138,12 +150,14 @@ func (b *Book) Probe(ctx context.Context, id string, balance func(context.Contex
 		return VenueAccountPublic{}, ConnectionProbeResult{}, e
 	}
 	lat := time.Since(start).Milliseconds()
-	// Initial L1 discovery may resolve a previously unknown L2 index.
-	if rec.AccountType == "lighter_api" && rec.LighterAccountIndex == 0 && updated.LighterAccountIndex > 0 && err == nil {
-		rec.LighterAccountIndex = updated.LighterAccountIndex
-	}
-	if err == nil && !sameAccount(rec, Record{VenueAccountPublic: updated}) {
+	if err != nil {
+		// A failed balance callback can return stale or partial data. Only
+		// record its failure, never its balances or permission flags.
+		updated = VenueAccountPublic{}
+	} else if !balanceIdentity(rec, updated) {
 		return VenueAccountPublic{}, ConnectionProbeResult{}, errors.New("venue probe identity changed")
+	} else if rec.AccountType == "lighter_api" {
+		rec.LighterAccountIndex = updated.LighterAccountIndex
 	}
 	var msg string
 	if rec.AccountType == "lighter_api" {
@@ -154,7 +168,11 @@ func (b *Book) Probe(ctx context.Context, id string, balance func(context.Contex
 			if e := ctx.Err(); e != nil {
 				return VenueAccountPublic{}, ConnectionProbeResult{}, e
 			}
-			err = auth(ctx, rec, start.Unix()+300)
+			if auth == nil {
+				err = errors.New("Lighter authentication unavailable")
+			} else {
+				err = auth(ctx, rec, start.Unix()+300)
+			}
 			if e := ctx.Err(); e != nil {
 				return VenueAccountPublic{}, ConnectionProbeResult{}, e
 			}

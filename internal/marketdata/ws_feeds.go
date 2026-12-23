@@ -833,14 +833,6 @@ func (b *l2BookState) pruneSideLocked(side map[float64]float64, keepTop int, des
 	}
 }
 
-func (b *l2BookState) depthCounts() (bids, asks int) {
-	b.mu.Lock()
-	bids = len(b.bids)
-	asks = len(b.asks)
-	b.mu.Unlock()
-	return bids, asks
-}
-
 func (b *l2BookState) seedSnapshotLevels(bids, asks []OrderBookLevel, seq int64) {
 	b.mu.Lock()
 	clear(b.bids)

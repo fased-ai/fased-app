@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync"
@@ -725,7 +726,7 @@ func (s *Service) batchProbeSolanaWatchBalances(ctx context.Context, addrs []str
 				if rErr != nil {
 					chunkErr = rErr
 				}
-				if wallets, wErr := svc.ListWallets(ctx); wErr == nil {
+				if wallets, wErr := listWallets(ctx, svc); wErr == nil {
 					for _, w := range wallets {
 						if !w.RPC.Configured {
 							continue
@@ -820,15 +821,15 @@ func (s *Service) probeSolanaWatchState(ctx context.Context, addr string) (nativ
 	if svc, sErr := s.Backend(); sErr == nil && svc != nil {
 		if res, rErr := svc.ReadDefaultSolanaAccountsSlicedRPC(ctx, []string{addr}, 0, 1); rErr == nil && len(res.Lamports) > 0 {
 			sol := float64(res.Lamports[0]) / 1e9
-			solPrice := s.EstimateSolanaBridgeInputUSD(ctx, "SOL", 1.0)
+			solPrice := s.SOLPriceUSD(ctx)
 			return fmt.Sprintf("%.4f", sol), sol * solPrice, "", nil
 		}
-		if wallets, wErr := svc.ListWallets(ctx); wErr == nil {
+		if wallets, wErr := listWallets(ctx, svc); wErr == nil {
 			for _, w := range wallets {
 				if w.RPC.Configured {
 					if res, rErr := svc.ReadWalletAccountsSlicedRPC(ctx, w.ID, []string{addr}, 0, 1); rErr == nil && len(res.Lamports) > 0 {
 						sol := float64(res.Lamports[0]) / 1e9
-						solPrice := s.EstimateSolanaBridgeInputUSD(ctx, "SOL", 1.0)
+						solPrice := s.SOLPriceUSD(ctx)
 						return fmt.Sprintf("%.4f", sol), sol * solPrice, "", nil
 					}
 					break
@@ -867,7 +868,7 @@ func (s *Service) probeSolanaWatchState(ctx context.Context, addr string) (nativ
 		return "", 0, "", err
 	}
 	sol := float64(balResp.Result.Value) / 1e9
-	solPrice := s.EstimateSolanaBridgeInputUSD(ctx, "SOL", 1.0)
+	solPrice := s.SOLPriceUSD(ctx)
 	nativeBal = fmt.Sprintf("%.4f", sol)
 	usdEst = sol * solPrice
 
@@ -1057,6 +1058,9 @@ func (s *Service) CheckWatchedWallets(ctx context.Context, ids []string) (Watche
 	if s == nil {
 		return WatchedWalletCheckResult{}, errors.New("store unavailable")
 	}
+	if err := ctx.Err(); err != nil {
+		return WatchedWalletCheckResult{}, err
+	}
 	filterSet := map[string]bool{}
 	for _, id := range ids {
 		if clean := strings.TrimSpace(id); clean != "" {
@@ -1075,7 +1079,7 @@ func (s *Service) CheckWatchedWallets(ctx context.Context, ids []string) (Watche
 	}
 
 	type updatedState struct {
-		id        string
+		before    *WatchedWallet
 		nativeBal string
 		usdEst    float64
 		sig       string
@@ -1099,7 +1103,7 @@ func (s *Service) CheckWatchedWallets(ctx context.Context, ids []string) (Watche
 	solBatchBals, solBatchFailed, solQuotaErr := s.batchProbeSolanaWatchBalances(ctx, solAddrs)
 	var batchSolPrice float64
 	if len(solBatchBals) > 0 {
-		batchSolPrice = s.EstimateSolanaBridgeInputUSD(ctx, "SOL", 1.0)
+		batchSolPrice = s.SOLPriceUSD(ctx)
 	}
 	enrichedTokens := s.enrichWatchedSolanaTokens(ctx, list)
 	enrichedTokByID := make(map[string]WatchedWallet, len(enrichedTokens))
@@ -1109,7 +1113,7 @@ func (s *Service) CheckWatchedWallets(ctx context.Context, ids []string) (Watche
 		}
 	}
 
-	for _, w := range list {
+	for i, w := range list {
 		if len(filterSet) > 0 && !filterSet[w.ID] {
 			continue
 		}
@@ -1224,7 +1228,7 @@ func (s *Service) CheckWatchedWallets(ctx context.Context, ids []string) (Watche
 		}
 
 		updates = append(updates, updatedState{
-			id:        w.ID,
+			before:    &list[i],
 			nativeBal: nativeBal,
 			usdEst:    usdEst,
 			sig:       sig,
@@ -1244,8 +1248,11 @@ func (s *Service) CheckWatchedWallets(ctx context.Context, ids []string) (Watche
 		}
 		changed := false
 		for _, up := range updates {
-			targetIdx, exists := idxByID[up.id]
-			if !exists {
+			// Probes run without the file lock. Never overwrite a newer
+			// observation or use alert rules changed while the probe was in flight.
+			targetIdx, exists := idxByID[up.before.ID]
+			if !exists || !reflect.DeepEqual(latestList[targetIdx], *up.before) {
+				unavailable++
 				continue
 			}
 			latestList[targetIdx].LastBalanceNative = up.nativeBal
@@ -1262,14 +1269,19 @@ func (s *Service) CheckWatchedWallets(ctx context.Context, ids []string) (Watche
 			}
 			changed = true
 		}
-		if changed {
-			_ = s.saveWatchedWalletsLocked(latestList)
+		if lErr = ctx.Err(); lErr == nil && changed {
+			lErr = s.saveWatchedWalletsLocked(latestList)
 		}
 		list = latestList
 	}
 	watchFilesMu.Unlock()
 
-	s.PublishWatch(ctx, list, events)
+	if lErr != nil {
+		return WatchedWalletCheckResult{}, lErr
+	}
+	if len(events) > 0 && s.PublishWatch != nil {
+		s.PublishWatch(ctx, list, events)
+	}
 	return WatchedWalletCheckResult{
 		Checked:     checked,
 		Unavailable: unavailable,

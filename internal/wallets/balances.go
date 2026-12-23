@@ -100,9 +100,26 @@ func (c *snapshots) invalidate(id string) {
 type QuotaError string
 
 func (q QuotaError) Error() string { return string(q) }
+func (s *Service) SOLPriceUSD(ctx context.Context) float64 {
+	if s == nil || s.Tokens == nil {
+		return 0
+	}
+	eng, err := s.Tokens()
+	if err != nil || eng == nil {
+		return 0
+	}
+	pCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	prices := eng.FetchPrices(pCtx, []string{onchain.SOL})
+	if p, ok := prices[onchain.SOL]; ok && p.USDPrice > 0 {
+		return p.USDPrice
+	}
+	return 0
+}
+
 func (s *Service) Balance(ctx context.Context, svc custody.Backend, id string, force bool) (custody.BalanceResult, error) {
 	epoch := s.balances.version()
-	w, err := lookupWallet(ctx, svc, id)
+	w, err := Lookup(ctx, svc, id)
 	if err != nil {
 		return custody.BalanceResult{}, err
 	}
@@ -124,12 +141,15 @@ func (s *Service) Balance(ctx context.Context, svc custody.Backend, id string, f
 		bal = eng.EnrichBalance(ctx, bal, s.AccountReader(svc, w.ID))
 	}
 	s.balances.save(epoch, w, bal, false)
+	if epoch != s.balances.version() {
+		return custody.BalanceResult{}, custody.ErrPolicyConflict
+	}
 	return bal, nil
 }
 
 func (s *Service) Summary(ctx context.Context, svc custody.Backend, force bool) (map[string]custody.BalanceResult, int, error) {
 	epoch := s.balances.version()
-	wallets, err := svc.ListWallets(ctx)
+	wallets, err := listWallets(ctx, svc)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -244,14 +264,18 @@ func (s *Service) Summary(ctx context.Context, svc custody.Backend, force bool) 
 			}
 		}
 	}
+	if epoch != s.balances.version() {
+		return nil, batchedCalls, custody.ErrPolicyConflict
+	}
 	return out, batchedCalls, nil
 }
 
 func (s *Service) EVMBalance(ctx context.Context, svc custody.Backend, id string, tokens []string) (custody.EVMBalanceResult, error) {
+	epoch := s.balances.version()
 	if err := s.EVMQuota(); err != nil {
 		return custody.EVMBalanceResult{}, QuotaError(err.Error())
 	}
-	w, err := lookupEVM(ctx, svc, id)
+	w, err := LookupEVM(ctx, svc, id)
 	if err != nil {
 		return custody.EVMBalanceResult{}, err
 	}
@@ -267,6 +291,9 @@ func (s *Service) EVMBalance(ctx context.Context, svc custody.Backend, id string
 	}
 
 	s.EVMUsage(bal.RPCHost, "balance", int64(1+len(tokens)*3))
+	if epoch != s.balances.version() {
+		return custody.EVMBalanceResult{}, custody.ErrPolicyConflict
+	}
 	return bal, nil
 }
 
@@ -361,7 +388,7 @@ func (s *Service) agentWallets(ctx context.Context) (custody.Backend, []custody.
 	if cs == nil {
 		return nil, nil, errors.New("wallet backend unavailable")
 	}
-	ws, err := cs.ListWallets(ctx)
+	ws, err := listWallets(ctx, cs)
 	return cs, ws, err
 }
 

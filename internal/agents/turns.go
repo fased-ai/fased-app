@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -48,6 +49,10 @@ type AgentV2SecretSubmission struct {
 	Value      string `json:"value"`
 	Passphrase string `json:"passphrase,omitempty"`
 	Name       string `json:"name,omitempty"`
+}
+
+func (s *AgentV2SecretSubmission) containsInput(text string) bool {
+	return strings.Contains(text, strings.TrimSpace(s.Value)) || s.Passphrase != "" && strings.Contains(text, s.Passphrase)
 }
 
 // Turns owns the conversation loop and approval state machine. It only receives
@@ -159,13 +164,36 @@ func emitEvent(emit func(AgentStreamEvent), ev AgentStreamEvent) {
 }
 
 func (s *Turns) Run(ctx context.Context, threadID string, input AgentV2PromptInput, emit func(AgentStreamEvent)) (AgentV2RunResult, error) {
-	content, err := PromptContent(input.Content)
+	content, detail, target, err := s.prepare(ctx, threadID, input.Content, input.ConnectionRef, input.Model)
 	if err != nil {
 		return AgentV2RunResult{}, err
 	}
-	if err := s.History.ValidateRoute(input.ConnectionRef, input.Model); err != nil {
-		return AgentV2RunResult{}, err
+	return s.runResolved(ctx, detail, content, target, input, emit)
+}
+
+var ErrThreadUnavailable = errors.New("thread unavailable")
+
+func (s *Turns) prepare(ctx context.Context, id, raw, ref, model string) (string, AgentThreadDetail, Route, error) {
+	content, err := PromptContent(raw)
+	if err == nil {
+		err = s.History.ValidateRoute(ref, model)
 	}
+	if err != nil {
+		return "", AgentThreadDetail{}, Route{}, err
+	}
+	d, err := s.History.GetThread(ctx, id)
+	if err != nil {
+		if !errors.Is(err, ErrThreadNotFound) && ctx.Err() == nil {
+			err = ErrThreadUnavailable
+		}
+		return "", AgentThreadDetail{}, Route{}, err
+	}
+	r, err := s.Resolve(ctx, ref, d.Thread.ConnectionRef, model, d.Thread.Model, d.Thread.ProfileID)
+	return content, d, r, err
+}
+
+func (s *Turns) runResolved(ctx context.Context, detail AgentThreadDetail, content string, target Route, input AgentV2PromptInput, emit func(AgentStreamEvent)) (AgentV2RunResult, error) {
+	threadID := detail.Thread.ID
 	turnImages, err := ValidateImages(input.Images)
 	if err != nil {
 		return AgentV2RunResult{}, err
@@ -173,23 +201,13 @@ func (s *Turns) Run(ctx context.Context, threadID string, input AgentV2PromptInp
 	if len(turnImages) > 0 {
 		ctx = withAgentV2TurnImages(ctx, turnImages)
 	}
-	detail, err := s.History.GetThread(ctx, threadID)
-	if err != nil {
-		return AgentV2RunResult{}, err
-	}
-
-	target, err := s.Resolve(ctx, input.ConnectionRef, detail.Thread.ConnectionRef, input.Model, detail.Thread.Model, detail.Thread.ProfileID)
-	if err != nil {
-		return AgentV2RunResult{}, err
-	}
-
 	prevProvider, prevModel, switched := DetectModelSwitch(detail.Messages, target.Provider, target.Model)
 	var handoffNote string
 	if switched {
 		handoffNote = ModelHandoffNote(detail, prevProvider, prevModel, target.Provider, target.Model)
 	}
 
-	// Update thread title on first message or update sticky provider/model preferences when explicitly supplied.
+	// Bind an implicit first selection too. Later profile edits must not redirect thread history.
 	var patch ThreadUpdateInput
 	needPatch := false
 	if (detail.Thread.Title == "" || detail.Thread.Title == "New chat") && len(detail.Messages) == 0 {
@@ -197,7 +215,7 @@ func (s *Turns) Run(ctx context.Context, threadID string, input AgentV2PromptInp
 		patch.Title = &title
 		needPatch = true
 	}
-	if strings.TrimSpace(input.ConnectionRef) != "" && target.Ref != "" && target.Ref != detail.Thread.ConnectionRef {
+	if target.Ref != "" && target.Ref != detail.Thread.ConnectionRef {
 		patch.ConnectionRef = &target.Ref
 		patch.Model = &target.Model
 		needPatch = true
@@ -247,22 +265,10 @@ func (s *Turns) Run(ctx context.Context, threadID string, input AgentV2PromptInp
 // RunAgentV2SideQuestion answers an ephemeral side question against the current
 // thread window without mutating `messages` or `threads.summary`.
 func (s *Turns) SideQuestion(ctx context.Context, threadID string, input AgentV2SideInput, emit func(AgentStreamEvent)) (AgentV2SideResult, error) {
-	content, err := PromptContent(input.Content)
+	content, detail, target, err := s.prepare(ctx, threadID, input.Content, input.ConnectionRef, input.Model)
 	if err != nil {
 		return AgentV2SideResult{}, err
 	}
-	if err := s.History.ValidateRoute(input.ConnectionRef, input.Model); err != nil {
-		return AgentV2SideResult{}, err
-	}
-	detail, err := s.History.GetThread(ctx, threadID)
-	if err != nil {
-		return AgentV2SideResult{}, err
-	}
-	target, err := s.Resolve(ctx, input.ConnectionRef, detail.Thread.ConnectionRef, input.Model, detail.Thread.Model, detail.Thread.ProfileID)
-	if err != nil {
-		return AgentV2SideResult{}, err
-	}
-
 	prevProvider, prevModel, switched := DetectModelSwitch(detail.Messages, target.Provider, target.Model)
 	summary, windowMsgs, err := s.History.ContextWindowForModel(ctx, detail, target.Model, false)
 	if err != nil {
@@ -348,13 +354,22 @@ func (s *Turns) SideQuestion(ctx context.Context, threadID string, input AgentV2
 	return res, nil
 }
 
+func (s *Turns) currentTool(name string) (ToolBinding, bool) {
+	e, ok := s.Lookup(name)
+	return e, ok && e.valid(name, s.Specs())
+}
+
+func (e ToolBinding) valid(name string, specs []AgentToolSpec) bool {
+	return e.Spec.Name == name && e.Execute != nil && (e.Spec.Tier != ToolTierAction || e.Preview != nil) && Granted(specs, e.Spec)
+}
+
 func (s *Turns) loop(ctx context.Context, threadID, latestQuery, handoffNote, hiddenCtx string, started *AgentStreamEvent, target Route, toolsEnabled bool, maxRounds int, emit func(AgentStreamEvent)) (*AgentV2Message, bool, error) {
 	if maxRounds <= 0 {
 		maxRounds = 1
 	}
 	var specs []AgentToolSpec
 	if toolsEnabled {
-		specs = s.Specs()
+		specs = slices.Clone(s.Specs())
 	}
 
 	var lastAssistant *AgentV2Message
@@ -377,6 +392,10 @@ func (s *Turns) loop(ctx context.Context, threadID, latestQuery, handoffNote, hi
 			detail.Thread.Title == "Event Automation Feed" || detail.Thread.Title == "MCP Approvals" {
 			toolsEnabled = false
 			specs = nil
+		}
+		if round > 0 && len(specs) > 0 {
+			live := s.Specs()
+			specs = slices.DeleteFunc(specs, func(e AgentToolSpec) bool { return !Granted(live, e) })
 		}
 		if latestQuery == "" {
 			for i := len(detail.Messages) - 1; i >= 0; i-- {
@@ -592,7 +611,7 @@ func (s *Turns) loop(ctx context.Context, threadID, latestQuery, handoffNote, hi
 			if argsJSON == "" {
 				argsJSON = "{}"
 			}
-			entry, known := s.Lookup(call.Name)
+			entry, known := s.currentTool(call.Name)
 			known = known && Granted(specs, entry.Spec)
 			tier := ToolTierRead
 			if known {
@@ -612,44 +631,35 @@ func (s *Turns) loop(ctx context.Context, threadID, latestQuery, handoffNote, hi
 				return nil, false, err
 			}
 
-			if !known {
+			failCall := func(status, reason string) error {
 				tc.Status = "error"
-				tc.ErrorText = fmt.Sprintf("unknown tool %q", call.Name)
-				tc.ResultJSON = EncodeToolResultJSON(map[string]any{"status": "error", "error": tc.ErrorText})
+				tc.ErrorText = reason
+				tc.ResultJSON = EncodeToolResultJSON(map[string]any{"status": status, "error": reason})
 				tc.CompletedAt = s.History.Now().Unix()
-				_ = s.History.UpdateToolCall(ctx, tc)
-				_, _ = s.History.AppendMessage(ctx, AgentV2Message{
-					ThreadID: threadID,
-					Role:     "tool",
-					Content:  tc.ResultJSON,
-					CallID:   tc.CallID,
-					ToolName: tc.ToolName,
-					Status:   "error",
-				})
-				emitEvent(emit, AgentStreamEvent{Type: "tool_call", ThreadID: threadID, MessageID: assistantMsg.ID, ToolCall: &tc})
-				emitEvent(emit, AgentStreamEvent{Type: "tool_result", ThreadID: threadID, MessageID: assistantMsg.ID, ToolCall: &tc})
+				if err := s.History.UpdateToolCall(ctx, tc); err != nil {
+					return err
+				}
+				if _, err := s.History.AppendMessage(ctx, AgentV2Message{ThreadID: threadID, Role: "tool", Content: tc.ResultJSON, CallID: tc.CallID, ToolName: tc.ToolName, Status: "error"}); err != nil {
+					return err
+				}
+				for _, kind := range []string{"tool_call", "tool_result"} {
+					emitEvent(emit, AgentStreamEvent{Type: kind, ThreadID: threadID, MessageID: assistantMsg.ID, ToolCall: &tc})
+				}
 				assistantMsg.ToolCalls = append(assistantMsg.ToolCalls, tc)
+				return nil
+			}
+			if !known {
+				if err := failCall("error", fmt.Sprintf("unknown tool %q", call.Name)); err != nil {
+					return nil, false, err
+				}
 				continue
 			}
 
 			if entry.Spec.Tier == ToolTierRead {
 				if turnTainted && IsEgressToolBlockedWhenTainted(call.Name) {
-					tc.Status = "error"
-					tc.ErrorText = fmt.Sprintf("tool %q blocked after untrusted external content entered this turn; ask the owner to start a fresh turn", call.Name)
-					tc.ResultJSON = EncodeToolResultJSON(map[string]any{"status": "blocked", "error": tc.ErrorText})
-					tc.CompletedAt = s.History.Now().Unix()
-					_ = s.History.UpdateToolCall(ctx, tc)
-					_, _ = s.History.AppendMessage(ctx, AgentV2Message{
-						ThreadID: threadID,
-						Role:     "tool",
-						Content:  tc.ResultJSON,
-						CallID:   tc.CallID,
-						ToolName: tc.ToolName,
-						Status:   "error",
-					})
-					emitEvent(emit, AgentStreamEvent{Type: "tool_call", ThreadID: threadID, MessageID: assistantMsg.ID, ToolCall: &tc})
-					emitEvent(emit, AgentStreamEvent{Type: "tool_result", ThreadID: threadID, MessageID: assistantMsg.ID, ToolCall: &tc})
-					assistantMsg.ToolCalls = append(assistantMsg.ToolCalls, tc)
+					if err := failCall("blocked", fmt.Sprintf("tool %q blocked after untrusted external content entered this turn; ask the owner to start a fresh turn", call.Name)); err != nil {
+						return nil, false, err
+					}
 					continue
 				}
 				tc.Status = "running"
@@ -658,6 +668,11 @@ func (s *Turns) loop(ctx context.Context, threadID, latestQuery, handoffNote, hi
 
 				toolCtx, toolCancel := context.WithTimeout(WithTaintState(ctx, turnTainted), AgentV2PerToolTimeout)
 				res, execErr := entry.Execute(toolCtx, detail.Thread.ProfileID, json.RawMessage(argsJSON))
+				if toolCtx.Err() != nil {
+					execErr = toolCtx.Err()
+				} else if !Granted(s.Specs(), entry.Spec) {
+					execErr = errors.New("tool no longer available")
+				}
 				toolCancel()
 				if IsUntrustedExternalTool(call.Name) {
 					turnTainted = true
@@ -696,42 +711,19 @@ func (s *Turns) loop(ctx context.Context, threadID, latestQuery, handoffNote, hi
 
 			// Tier 2 action tool: validate & generate approval card without executing.
 			if totalDrafts >= AgentV2MaxDraftsPerTurn {
-				tc.Status = "error"
-				tc.ErrorText = fmt.Sprintf("maximum %d action approval proposals per turn reached", AgentV2MaxDraftsPerTurn)
-				tc.ResultJSON = EncodeToolResultJSON(map[string]any{"status": "error", "error": tc.ErrorText})
-				tc.CompletedAt = s.History.Now().Unix()
-				_ = s.History.UpdateToolCall(ctx, tc)
-				_, _ = s.History.AppendMessage(ctx, AgentV2Message{
-					ThreadID: threadID,
-					Role:     "tool",
-					Content:  tc.ResultJSON,
-					CallID:   tc.CallID,
-					ToolName: tc.ToolName,
-					Status:   "error",
-				})
-				emitEvent(emit, AgentStreamEvent{Type: "tool_call", ThreadID: threadID, MessageID: assistantMsg.ID, ToolCall: &tc})
-				emitEvent(emit, AgentStreamEvent{Type: "tool_result", ThreadID: threadID, MessageID: assistantMsg.ID, ToolCall: &tc})
-				assistantMsg.ToolCalls = append(assistantMsg.ToolCalls, tc)
+				if err := failCall("error", fmt.Sprintf("maximum %d action approval proposals per turn reached", AgentV2MaxDraftsPerTurn)); err != nil {
+					return nil, false, err
+				}
 				continue
 			}
-			draft, prevErr := entry.Preview(ctx, detail.Thread.ProfileID, json.RawMessage(argsJSON))
+			draft, prevErr := entry.Preview(WithTaintState(ctx, turnTainted), detail.Thread.ProfileID, json.RawMessage(argsJSON))
+			if !Granted(s.Specs(), entry.Spec) {
+				prevErr = errors.New("tool no longer available")
+			}
 			if prevErr != nil {
-				tc.Status = "error"
-				tc.ErrorText = prevErr.Error()
-				tc.ResultJSON = EncodeToolResultJSON(map[string]any{"status": "error", "error": prevErr.Error()})
-				tc.CompletedAt = s.History.Now().Unix()
-				_ = s.History.UpdateToolCall(ctx, tc)
-				_, _ = s.History.AppendMessage(ctx, AgentV2Message{
-					ThreadID: threadID,
-					Role:     "tool",
-					Content:  tc.ResultJSON,
-					CallID:   tc.CallID,
-					ToolName: tc.ToolName,
-					Status:   "error",
-				})
-				emitEvent(emit, AgentStreamEvent{Type: "tool_call", ThreadID: threadID, MessageID: assistantMsg.ID, ToolCall: &tc})
-				emitEvent(emit, AgentStreamEvent{Type: "tool_result", ThreadID: threadID, MessageID: assistantMsg.ID, ToolCall: &tc})
-				assistantMsg.ToolCalls = append(assistantMsg.ToolCalls, tc)
+				if err := failCall("error", prevErr.Error()); err != nil {
+					return nil, false, err
+				}
 				continue
 			}
 
@@ -843,12 +835,12 @@ func (s *Turns) resolveApproval(ctx context.Context, approvalID, decision, note 
 			return AgentV2ApprovalResult{}, s.History.Conflict
 		}
 		if ap.ToolName != "workflow_trade_order" {
-			entry, ok := s.Lookup(ap.ToolName)
-			if !ok || entry.Spec.Tier != ToolTierAction || tc.Tier != ToolTierAction || entry.Preview == nil || entry.Execute == nil {
+			entry, ok := s.currentTool(ap.ToolName)
+			if !ok || entry.Spec.Tier != ToolTierAction || tc.Tier != ToolTierAction {
 				return AgentV2ApprovalResult{}, errors.New("tool no longer available")
 			}
 			switch ap.ToolName {
-			case "draft_task_control", "draft_live_trade_order", "draft_trade_order":
+			case "edit_workflow_graph", "draft_task_control", "draft_live_trade_order", "draft_trade_order":
 				draft, err := entry.Preview(ctx, thread.ProfileID, json.RawMessage(tc.ArgsJSON))
 				if err != nil || draft.PayloadJSON != ap.PayloadJSON {
 					return AgentV2ApprovalResult{}, errors.New("review changed, request fresh approval")
@@ -859,8 +851,8 @@ func (s *Turns) resolveApproval(ctx context.Context, approvalID, decision, note 
 			if secret == nil || strings.TrimSpace(secret.Value) == "" {
 				return AgentV2ApprovalResult{}, errors.New("enter a secret value before saving")
 			}
-			if strings.TrimSpace(note) != "" && strings.Contains(note, strings.TrimSpace(secret.Value)) {
-				return AgentV2ApprovalResult{}, errors.New("do not include secrets in approval notes")
+			if secret.containsInput(note) || secret.containsInput(secret.Name) {
+				return AgentV2ApprovalResult{}, errors.New("do not include secrets in approval notes or connection names")
 			}
 			res, execErr := s.Secret(ctx, ap, secret)
 			if execErr != nil {
@@ -898,15 +890,15 @@ func (s *Turns) resolveApproval(ctx context.Context, approvalID, decision, note 
 			if err != nil {
 				return AgentV2ApprovalResult{}, err
 			}
-			entry, ok := s.Lookup(ap.ToolName)
-			if !ok {
+			entry, ok := s.currentTool(ap.ToolName)
+			if !ok || entry.Spec.Tier != ToolTierAction {
 				tc.Status = "error"
 				tc.ErrorText = "tool no longer registered"
 				tc.ResultJSON = EncodeToolResultJSON(map[string]any{"status": "error", "error": tc.ErrorText})
 			} else {
 				execCtx := WithAgentThreadID(WithTaintState(ctx, apTainted), thread.ID)
 				args := tc.ArgsJSON
-				if ap.ToolName == "draft_task_control" {
+				if ap.ToolName == "draft_task_control" || ap.ToolName == "edit_workflow_graph" {
 					args = ap.PayloadJSON
 				}
 				res, execErr := entry.Execute(execCtx, thread.ProfileID, json.RawMessage(args))
@@ -1005,4 +997,34 @@ func (s *Turns) resolveApproval(ctx context.Context, approvalID, decision, note 
 	}
 
 	return result, nil
+}
+
+// RunTrigger never offers tools. Record an offline event once even without a route.
+func (s *Turns) RunTrigger(ctx context.Context, id, prompt string, untrusted bool) error {
+	target, err := s.History.SourceThread(ctx, "", "automation", id, "Event Automation Feed")
+	if err != nil {
+		return err
+	}
+	if untrusted {
+		prompt = WrapUntrustedContextBlock("untrusted_trigger_event", prompt)
+	}
+	turnCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	content, d, r, err := s.prepare(turnCtx, target.ID, prompt, "", "")
+	if err == nil {
+		off := false
+		_, err = s.runResolved(turnCtx, d, content, r, AgentV2PromptInput{ToolsEnabled: &off}, nil)
+		if err == nil {
+			return nil
+		}
+		return err
+	}
+	if content == "" || ctx.Err() != nil {
+		return err
+	}
+	if _, err = s.History.AppendMessage(ctx, AgentV2Message{ThreadID: target.ID, Role: "user", Content: content, Status: "completed"}); err != nil {
+		return err
+	}
+	_, err = s.History.AppendMessage(ctx, AgentV2Message{ThreadID: target.ID, Role: "assistant", Content: "Trigger recorded. Connect an AI provider in Settings to run autonomous triage.", Status: "completed"})
+	return err
 }

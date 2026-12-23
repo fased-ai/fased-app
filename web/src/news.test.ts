@@ -1,3 +1,7 @@
+import {
+  gridPanesOverlap,
+  TERMINAL_GRID_VIEWPORT_ROWS,
+} from "./components/terminal/terminal-grid-math";
 import { describe, expect, it, vi } from "vitest";
 import {
   activateIntelPacks,
@@ -66,20 +70,17 @@ import {
   getMarketTapeSymbolsForTopic,
   getPaneTabs,
   GRID_COLS,
-  GRID_VIEWPORT_ROWS,
   movePaneOnGrid,
   NEWS_DESK_TEMPLATES,
   NEWS_PANE_CATALOG,
-  panesOverlap,
   removePaneInstance,
   removePaneTab,
-  reorderPanes,
-  resizePane,
   resizePaneOnGrid,
   resolveActivePaneTab,
   resolveEffectiveTopic,
   selectPaneTab,
   snapColSpan,
+  snapRowSpan,
   topicUsesPredictionTape,
   updatePaneConfig,
 } from "./components/news/news-desk-templates";
@@ -788,27 +789,10 @@ describe("news helpers and API wrappers", () => {
     expect(geoDesk.autoPacks).toContain("geo-energy");
     expect(geoDesk.autoPacks).toContain("telegram-osint-geo");
 
-    // Drag-to-reorder swaps panes cleanly.
-    const reordered = reorderPanes(
-      marketsDesk.panes,
-      marketsDesk.panes[1].instanceId,
-      marketsDesk.panes[0].instanceId,
-    );
-    expect(reordered[0].instanceId).toBe(marketsDesk.panes[1].instanceId);
-
     // Corner resize snapping & persistence helpers.
     expect(snapColSpan(5.4)).toBe(6);
     expect(snapColSpan(9.2)).toBe(8);
     expect(snapColSpan(11.1)).toBe(12);
-    const resized = resizePane(
-      marketsDesk.panes,
-      marketsDesk.panes[0].instanceId,
-      8,
-      3,
-    );
-    expect(resized[0].colSpan).toBe(8);
-    expect(resized[0].rowSpan).toBe(3);
-
     // Multi-instance Add Pane allows adding a 2nd independent pinned wire.
     const withSecondWire = addPaneInstance(marketsDesk.panes, "wire", {
       scopeMode: "pinned",
@@ -1021,14 +1005,14 @@ describe("news helpers and API wrappers", () => {
         expect(a.x).toBeGreaterThanOrEqual(0);
         expect(a.y).toBeGreaterThanOrEqual(0);
         expect(a.x + a.w).toBeLessThanOrEqual(GRID_COLS);
-        expect(a.y + a.h).toBeLessThanOrEqual(GRID_VIEWPORT_ROWS);
+        expect(a.y + a.h).toBeLessThanOrEqual(TERMINAL_GRID_VIEWPORT_ROWS);
         totalArea += a.w * a.h;
         for (let j = i + 1; j < tpl.panes.length; j++) {
-          expect(panesOverlap(a, tpl.panes[j])).toBe(false);
+          expect(gridPanesOverlap(a, tpl.panes[j])).toBe(false);
         }
       }
       // Every template fills the entire 24x24 viewport seamlessly with zero empty gaps.
-      expect(totalArea).toBe(GRID_COLS * GRID_VIEWPORT_ROWS);
+      expect(totalArea).toBe(GRID_COLS * TERMINAL_GRID_VIEWPORT_ROWS);
     }
 
     // Every native News pane in NEWS_PANE_CATALOG is featured across the 8 built-in templates,
@@ -1074,9 +1058,11 @@ describe("news helpers and API wrappers", () => {
     );
     expect(resized[0].w).toBe(10);
     expect(resized[0].h).toBe(15);
+    expect(resized[0].colSpan).toBe(snapColSpan(5));
+    expect(resized[0].rowSpan).toBe(snapRowSpan(15 / 8));
     for (let i = 0; i < resized.length; i++) {
       for (let j = i + 1; j < resized.length; j++) {
-        expect(panesOverlap(resized[i], resized[j])).toBe(false);
+        expect(gridPanesOverlap(resized[i], resized[j])).toBe(false);
       }
     }
 

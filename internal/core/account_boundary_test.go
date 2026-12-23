@@ -27,13 +27,19 @@ func TestAccountBoundaryDiscoveryOnly(t *testing.T) {
 	if err = os.WriteFile(s.feeds.DataPluginsPath(), []byte(`{"version":1,"plugins":[]}`), 0600); err != nil {
 		t.Fatal(err)
 	}
-	for range 2 {
+	for _, broken := range []bool{false, true} {
+		if broken {
+			if err := os.WriteFile(filepath.Join(s.dir, "venue-accounts.json"), []byte("{"), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
 		r := stage4Req(h, "GET", origin, "/api/v1/trade/accounts", "", token, "", "")
 		var out struct {
-			Accounts []TradeAccountOption
-			Count    int
+			Accounts   []TradeAccountOption
+			Count      int
+			Incomplete bool
 		}
-		if r.Code != 200 || json.Unmarshal(r.Body.Bytes(), &out) != nil || out.Count != 1 || len(out.Accounts) != 1 || out.Accounts[0].ID != "paper" {
+		if r.Code != 200 || json.Unmarshal(r.Body.Bytes(), &out) != nil || out.Incomplete != broken || out.Count != 1 || len(out.Accounts) != 1 || out.Accounts[0].ID != "paper" {
 			t.Fatalf("paper discovery: %d", r.Code)
 		}
 	}

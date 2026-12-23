@@ -52,24 +52,23 @@ export function ApplicationUpdatesPanel() {
 
   const refresh = useCallback(async () => {
     const n = ++epoch.current;
-    const [prefsRes, selfRes, releaseRes] = await Promise.allSettled([
-      request("updates/preferences"),
+    // Preferences are local. A stalled release feed must not hide the policy.
+    const status = Promise.allSettled([
       request("updates/apply"),
       request("updates/desktop-release"),
     ]);
-    if (n !== epoch.current) return;
-    if (prefsRes.status === "fulfilled") {
-      try {
-        setPrefs(readUpdatePreferences(prefsRes.value));
-        setError("");
-      } catch {
-        setPrefs(null);
-        setError("Update status unavailable. Refresh and try again.");
-      }
-    } else {
+    try {
+      const value = await request("updates/preferences");
+      if (n !== epoch.current) return;
+      setPrefs(readUpdatePreferences(value));
+      setError("");
+    } catch {
+      if (n !== epoch.current) return;
       setPrefs(null);
       setError("Update status unavailable. Refresh and try again.");
     }
+    const [selfRes, releaseRes] = await status;
+    if (n !== epoch.current) return;
     let nextSelf: SelfUpdateStatusView | null = null;
     if (selfRes.status === "fulfilled") {
       try {

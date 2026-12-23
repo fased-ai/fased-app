@@ -452,7 +452,19 @@ func csvScope(idx map[string]int, row []string) string {
 	return fmt.Sprintf("|%q|%q|%q", mode, network, account)
 }
 
+func csvMode(idx map[string]int, row []string) string {
+	mode := strings.ToLower(colVal(idx, row, "mode"))
+	if mode == "" {
+		mode = journalMode(colVal(idx, row, "network", "cluster"))
+		if mode == "unknown" {
+			return "imported"
+		}
+	}
+	return mode
+}
+
 type csvRawFill struct {
+	mode        string
 	scope       string
 	idx         int
 	venue       string
@@ -515,7 +527,7 @@ func parseCSVBatch(idx map[string]int, rows [][]string, defaultVenue, defaultSet
 			if setup == "" {
 				setup = defaultSetup
 			}
-			f := csvRawFill{scope: csvScope(idx, row),
+			f := csvRawFill{scope: csvScope(idx, row), mode: csvMode(idx, row),
 				idx:         i,
 				venue:       venue,
 				symbol:      sym,
@@ -661,7 +673,7 @@ func matchCSVFillsFIFO(fills []csvRawFill, nowMs int64) []JournalEntry {
 				Symbol:     closeFill.symbol,
 				ScriptID:   setup,
 				Side:       side,
-				Mode:       "imported",
+				Mode:       closeFill.mode,
 				Outcome:    classifyClosedOutcome(netPnL),
 				Score:      8.0,
 				EntryPrice: roundPrice(entryPx),
@@ -681,13 +693,10 @@ func matchCSVFillsFIFO(fills []csvRawFill, nowMs int64) []JournalEntry {
 		}
 		avgEntry := match.Entry
 		totalFee := match.Fees
-		var grossPnL float64
+		match.Side = side
+		grossPnL := match.Gross(closeFill.px)
 		if closeFill.hasClosedPn {
 			grossPnL = closeFill.closedPnL * (matchedQty / closeFill.qty)
-		} else if side == "BUY" {
-			grossPnL = (closeFill.px - avgEntry) * matchedQty
-		} else {
-			grossPnL = (avgEntry - closeFill.px) * matchedQty
 		}
 		netPnL := grossPnL - totalFee
 		if openTs <= 0 {
@@ -704,7 +713,7 @@ func matchCSVFillsFIFO(fills []csvRawFill, nowMs int64) []JournalEntry {
 			Symbol:     closeFill.symbol,
 			ScriptID:   setup,
 			Side:       side,
-			Mode:       "imported",
+			Mode:       closeFill.mode,
 			Outcome:    classifyClosedOutcome(netPnL),
 			Score:      8.0,
 			EntryPrice: roundPrice(avgEntry),
@@ -800,10 +809,7 @@ func parseCSVTradeRow(idx map[string]int, row []string, defaultVenue, defaultSet
 	if source == "" {
 		source = "csv"
 	}
-	mode := strings.ToLower(colVal(idx, row, "mode"))
-	if mode == "" {
-		mode = "imported"
-	}
+	mode := csvMode(idx, row)
 	scriptID := colVal(idx, row, "script_id", "scriptid")
 	if scriptID == "" {
 		scriptID = setup

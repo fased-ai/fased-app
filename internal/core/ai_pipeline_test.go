@@ -272,3 +272,164 @@ func TestAgentConnectionAuthChange(t *testing.T) {
 		t.Errorf("stale authentication reached transport: %d %v", calls, err)
 	}
 }
+
+func TestAgentBoundaryMemory(t *testing.T) {
+	s := fixtureStore(t)
+	ctx := t.Context()
+	if _, err := agents.PreviewSaveMemory(json.RawMessage(`{"title":"note","content":"api_key=fixture-only"}`)); err == nil {
+		t.Error("credential reached memory preview")
+	}
+	if _, err := previewRequestSecret(ctx, s, "", json.RawMessage(`{"kind":"provider_api_key","provider":"openai","reason":"api_key=fixture-only"}`)); err == nil {
+		t.Error("credential reached card preview")
+	}
+	for _, tail := range []string{" []", " false", " !"} {
+		if err := decodeToolArgs(json.RawMessage("{}"+tail), &struct{}{}); err == nil {
+			t.Errorf("accepted trailing %q", tail)
+		}
+	}
+	clean, err := s.Memory.CreateMemory(ctx, MemoryInput{Title: "clean", Content: "orchard"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bad, err := s.Memory.CreateMemory(ctx, MemoryInput{Title: "legacy", Content: "legacy orchard", Pinned: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := s.Memory.Open(ctx, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.ExecContext(ctx, "UPDATE memories SET content=? WHERE id=?", "api_key=fixture-only", bad.ID); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := s.Memory.SharedSearch(ctx, "", "", 1)
+	if err != nil || len(rows) != 1 || rows[0].ID != clean.ID {
+		t.Errorf("filtered row displaced visible memory: %d, %v", len(rows), err)
+	}
+	if _, err = s.Memory.SaveMemory(agents.WithTaintState(ctx, true), "trading-analyst", json.RawMessage(`{"title":"external","content":"quarantined orchard","pinned":true}`)); err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range s.Memory.Recall(ctx, "trading-analyst", "orchard") {
+		if m.Title == "external" {
+			t.Error("external content became trusted prompt memory")
+		}
+	}
+}
+
+func TestAgentBoundaryTurn(t *testing.T) {
+	for _, when := range []string{"before", "during", "retained"} {
+		t.Run(when, func(t *testing.T) {
+			s := fixtureStore(t)
+			ctx := t.Context()
+			th, err := s.History.CreateThread(ctx, "trading-analyst", "test", "", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			route := agents.Route{Provider: "local", Ref: strings.Repeat("A", 43), Model: "model-one"}
+			s.Turns.Resolve = func(context.Context, string, string, string, string, string) (agents.Route, error) { return route, nil }
+			spec := agents.AgentToolSpec{Name: "list_wallets", Tier: agents.ToolTierRead}
+			specs := []agents.AgentToolSpec{spec}
+			s.Turns.Specs = func() []agents.AgentToolSpec { return specs }
+			called := 0
+			s.Turns.Lookup = func(string) (agents.ToolBinding, bool) {
+				return agents.ToolBinding{Spec: spec, Execute: func(context.Context, string, json.RawMessage) (any, error) {
+					called++
+					if when == "during" {
+						specs = nil
+					}
+					return "private-marker", nil
+				}}, true
+			}
+			first := true
+			s.Turns.Stream = func(context.Context, agents.Route, agents.Prompt, agents.Callbacks) (agents.Result, error) {
+				if !first {
+					return agents.Result{Text: "done"}, nil
+				}
+				first = false
+				if when == "before" {
+					specs = nil
+				}
+				return agents.Result{ToolCalls: []agents.ProviderToolCall{{Name: spec.Name, CallID: "test-call", ArgsJSON: "{}"}}}, nil
+			}
+			on := true
+			if _, err = s.Turns.Run(ctx, th.ID, agents.AgentV2PromptInput{Content: "check", ToolsEnabled: &on}, nil); err != nil {
+				t.Fatal(err)
+			}
+			detail, err := s.History.GetThread(ctx, th.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if detail.Thread.ConnectionRef != route.Ref || detail.Thread.Model != route.Model {
+				t.Error("first resolved route was not pinned")
+			}
+			if (called == 0) != (when == "before") {
+				t.Errorf("executions = %d", called)
+			}
+			data, _ := json.Marshal(detail.Messages)
+			if bytes.Contains(data, []byte("private-marker")) != (when == "retained") {
+				t.Error("tool result visibility disagrees with current grant")
+			}
+		})
+	}
+}
+
+func TestAgentBoundaryExplicitAccount(t *testing.T) {
+	s := fixtureStore(t)
+	ctx := t.Context()
+	first := addNativeAccount(t, s, "openai", false)
+	second, err := s.AI.ChangeAIConnection(ctx, AIConnectionCommand{Action: "add", Provider: "openai", Name: "other", CredentialMode: "test", Key: "fased-test-openai-disposable-other", Passphrase: testVaultPassword})
+	if err != nil || second.Ref == first.Ref {
+		t.Fatal("second test connection", err)
+	}
+	if _, err := providers.Resolve(ctx, s.AI, "openai", "", "", "", ""); err == nil {
+		t.Error("provider name selected between accounts without consent")
+	}
+	if route, err := providers.Resolve(ctx, s.AI, first.Ref, "", "", "", ""); err != nil || route.Ref != first.Ref {
+		t.Error("explicit account failed", err)
+	}
+}
+func TestAgentBoundarySecretAlias(t *testing.T) {
+	s := fixtureStore(t)
+	ctx := t.Context()
+	th, err := s.History.CreateThread(ctx, "operator", "test", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ap := createPendingApprovalFixture(t, s, th.ID, "request_secret", json.RawMessage(`{"kind":"provider_api_key","provider":"openai"}`))
+	secret := &agents.AgentV2SecretSubmission{Value: "fased-test-openai-disposable-other", Passphrase: testVaultPassword}
+	for _, name := range []string{secret.Value, secret.Passphrase} {
+		secret.Name = "visible " + name
+		if _, err := s.Turns.ResolveApproval(ctx, ap.ID, "approve", "", secret, false, nil); err == nil {
+			t.Fatal("saved credential as a public account name")
+		}
+	}
+	if v, err := s.AI.AIConnection(); err != nil || len(v.Connections) != 0 {
+		t.Fatal("rejected request changed credentials", err)
+	}
+}
+func TestAgentBoundaryTrigger(t *testing.T) {
+	s := fixtureStore(t)
+	ctx := t.Context()
+	calls := 0
+	s.Turns.Resolve = func(context.Context, string, string, string, string, string) (agents.Route, error) {
+		calls++
+		return agents.Route{Provider: "local", Model: "one"}, nil
+	}
+	s.Turns.Stream = func(_ context.Context, _ agents.Route, p agents.Prompt, _ agents.Callbacks) (agents.Result, error) {
+		if len(p.Tools) != 0 || !strings.Contains(p.Messages[len(p.Messages)-1].Content, "untrusted_trigger_event") {
+			t.Error("trigger escaped isolation")
+		}
+		return agents.Result{}, io.ErrUnexpectedEOF
+	}
+	if err := s.Turns.RunTrigger(ctx, "test", "event", true); err == nil || calls != 1 {
+		t.Fatal("unexpected trigger route", calls, err)
+	}
+	th, err := s.History.SourceThread(ctx, "", "automation", "test", "Event Automation Feed")
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err := s.History.GetThread(ctx, th.ID)
+	if err != nil || len(d.Messages) != 2 || d.Messages[0].Role != "user" || d.Messages[1].Status != "error" {
+		t.Errorf("expected one event and a failure, got %d messages, %v", len(d.Messages), err)
+	}
+}

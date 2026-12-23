@@ -41,11 +41,16 @@ func TestAdapterOwnership(t *testing.T) {
 		ast.Inspect(f, func(n ast.Node) bool {
 			switch node := n.(type) {
 			case *ast.CompositeLit:
+				if sel, ok := node.Type.(*ast.SelectorExpr); ok && (sel.Sel.Name == "ModifyTerms" || sel.Sel.Name == "HyperliquidLeverageRequest") {
+					t.Errorf("%s builds venue terms %s", name, sel.Sel)
+				}
 				if sel, ok := node.Type.(*ast.SelectorExpr); ok && (sel.Sel.Name == "PolymarketApprovalRequest" || sel.Sel.Name == "PolymarketRedeemRequest") {
 					t.Errorf("%s constructs signer request %s", name, sel.Sel)
 				}
 			case *ast.BasicLit:
 				switch node.Value {
+				case `"lighter_user:"`, `"hl_user:"`:
+					t.Errorf("%s parses a private venue stream", name)
 				case `"jupiter.swap"`:
 					if name == "jupiter_quote.go" {
 						t.Error("Core still builds swap signer request")
@@ -55,6 +60,10 @@ func TestAdapterOwnership(t *testing.T) {
 				}
 			case *ast.FuncDecl:
 				switch node.Name.Name {
+				case "lookupPreparedCustodyPlan", "storePreparedCustodyPlan", "deletePreparedCustodyPlan":
+					t.Errorf("%s retains a second signer review cache", name)
+				case "executeBoundLighterSign", "writeHyperliquidExecError":
+					t.Errorf("%s owns venue-specific preparation or response handling %s", name, node.Name)
 				case "parseDraftStrategyArgs", "parseDraftLabScriptArgs":
 					t.Errorf("%s retains agent strategy or script validation %s", name, node.Name)
 				case "runAgentV2Loop", "ResolveAgentV2ApprovalWithSecret", "RunAgentV2Turn", "RunAgentV2SideQuestion":
@@ -87,6 +96,8 @@ func TestAdapterOwnership(t *testing.T) {
 					t.Errorf("%s still owns market data policy %s", name, node.Name)
 				case "GetPolymarketWalletConfig", "SavePolymarketWalletConfig", "addressBookPath", "addressLookalikeMatch", "readCustodyWalletBalanceSnapshot", "prepareBatchDisperse", "prepareBatchConsolidate", "prepareBatchSolanaSwap", "getCachedWalletBalance", "PrepareSolanaBridge", "BuildEVMBridgeSendRequest", "PrepareHyperliquidBridgeDeposit", "loadWatchedWalletsLocked":
 					t.Errorf("%s still owns wallet rules or state %s", name, node.Name)
+				case "privateDir", "readPrivateFile", "DeleteVenueAccount", "CancelVenueAccountOrderForVault":
+					t.Errorf("%s retains displaced forwarding path %s", name, node.Name)
 				case "checkVenueRisk", "nativeOrders", "dispatchSolana", "checkCancelFreeze", "guardLiveOrder", "checkPredictionExposure", "reviewPredictionWallet", "prepareLivePolymarketOrder", "emitVerifiedFill", "emitLiveFill", "recordExternalFillLossOnce", "swapAuthority":
 					t.Errorf("%s still owns financial decision %s", name, node.Name)
 				case "dispatchHyperliquid", "dispatchLighter", "prepareHLOrderAction", "prepareLighterOrderAction",
@@ -97,6 +108,16 @@ func TestAdapterOwnership(t *testing.T) {
 			case *ast.CallExpr:
 				if sel, ok := node.Fun.(*ast.SelectorExpr); ok {
 					switch sel.Sel.Name {
+					case "SyncWorldIntelSourceState", "ActivateSourcePacks", "ToggleSourcePack", "UpsertExternalJournalEntry", "PaperEntry", "ListJournal":
+						if name == "worldintel.go" || name == "trade.go" || name == "desk.go" {
+							t.Errorf("Core still owns projection %s in %s", sel.Sel.Name, name)
+						}
+
+					case "SecretCardProvider", "TestAICredential", "ValidateChatRoute", "ParseMemoryDraft", "HasScope", "ToolDefinitions", "Resolve":
+						switch name {
+						case "agent_v2_secret_card.go", "agent_v2_http.go", "agent_tools.go", "agent_mcp.go", "worldintel_v2.go", "workflow_host.go", "automation.go":
+							t.Errorf("%s still owns AI policy via %s", name, sel.Sel.Name)
+						}
 					case "UpdatePolicy", "DeleteWallet", "WithRemovalDigest", "RemovalBalance", "Funded":
 						if name == "wallets.go" {
 							t.Errorf("wallet lifecycle decision %s still in HTTP handler at offset %d", sel.Sel.Name, node.Pos())
@@ -109,8 +130,12 @@ func TestAdapterOwnership(t *testing.T) {
 						if strings.HasPrefix(name, "agent_") {
 							t.Errorf("%s still owns route or memory policy via %s", name, sel.Sel)
 						}
-					case "GetTemplate", "UpdateTask", "RunWebhook", "ActiveMacroWindow", "ActiveMacroBlackout":
-						if name == "tasks_http.go" || name == "automation.go" {
+					case "CreateToolCall", "CreateApproval":
+						if name == "workflow_host.go" || name == "agent_mcp.go" {
+							t.Errorf("%s still writes partial approvals via %s", name, sel.Sel)
+						}
+					case "SubscribeMulti", "NewFeed", "InferNotificationSource", "ValidateWorkflowGraph", "GetTemplate", "UpdateTask", "RunWebhook", "ActiveMacroWindow", "ActiveMacroBlackout":
+						if name == "tasks_http.go" || name == "automation.go" || name == "agent_trade_tools_pr5d4.go" {
 							t.Errorf("%s still owns task decisions via %s", name, sel.Sel)
 						}
 					case "ListWallets", "ListEVMWallets":
@@ -125,14 +150,26 @@ func TestAdapterOwnership(t *testing.T) {
 				}
 			case *ast.SelectorExpr:
 				switch node.Sel.Name {
+				case "SaveWorkflowGraph":
+					if call, ok := node.X.(*ast.Ident); ok && call.Name == "store" {
+						t.Errorf("%s bypasses graph lifecycle", name)
+					}
 				case "PromoteRevision", "RollbackRevision", "ClaimOrder", "ClaimTaskSignal", "RecordReflection", "ResolveOrder", "RecordPaperReview":
 					t.Errorf("%s still writes task decisions %s", name, node.Sel)
+				case "TopicSnapshot", "ParseHistoryQuery", "ParseHistoryWindow", "QueryFootprint", "SolanaRateLimited", "GetCandlesWithOptions", "GetTradesWithPool", "ListInstruments", "EffectiveVenue", "GetAllMids", "GetOrderBook", "GetFootprint", "GetCandles", "ComputeTPOProfile", "GetOrderbookHeatmap", "GetCrossExchangeComposite", "QueryLiquidations":
+					if name == "marketdata.go" || name == "market_recorder_http.go" || name == "stream_ws.go" {
+						t.Errorf("%s still selects market source, history or subscription via %s", name, node.Sel)
+					}
 				case "RecorderVenue":
 					if name == "market_recorder_http.go" {
 						t.Errorf("%s still resolves recording source", name)
 					}
 				case "AcquireFeed", "AcquireAllMids", "AcquireLiquidations", "MarkIntervalActive", "TransformCandles", "DecisionCandles":
 					t.Errorf("%s still controls provider subscriptions or replay %s", name, node.Sel)
+				case "GetWallet", "GetEVMWallet", "ReconcileLedgerEntry", "CreateNativeWalletWithOptions", "AttachExternalWallet", "CreateNativeEVMWallet", "AttachWatchEVMWallet", "EVMPolicyProof", "UpdateEVMPolicy", "ImportEncryptedRecovery", "ImportEVMEncryptedRecovery":
+					if name == "wallets.go" || name == "evm_wallets.go" {
+						t.Errorf("%s bypasses Wallets via %s", name, node.Sel)
+					}
 				case "ForRemovalBalance", "FetchBalance", "FetchEVMBalance", "ExportRawKeyMaterial", "ExportEVMRawPrivateKey", "SealedAgentKey", "AgentPrivateKey", "LighterPrivateKey", "ExecuteNativeReview", "SubmitHardwareSignedReview", "SendEVMTransfer", "PlanWalletSweep":
 					t.Errorf("%s still handles wallet secrets or dispatch %s", name, node.Sel)
 				case "HLPrepKindLeverage", "LTPrepKindLeverage", "PrepareHLOrderAction", "PrepareLighterOrderAction", "ExecuteNativeHLBatchOrder", "ExecuteNativeLighterOrder", "ExecutePreparedHLModify", "ExecutePreparedLighterModify", "ResolveHyperliquidCustodyV2Account", "ResolveLighterCustodyV2Account", "HLLeverageRequestFingerprint", "LighterRoute", "BatchReview", "PrepareHLLeverageAction", "ExecutePreparedHLLeverage", "PrepareLighterLeverageAction", "HLPrepKindModify", "LTPrepKindModify":
@@ -143,7 +180,7 @@ func TestAdapterOwnership(t *testing.T) {
 					if importsVenue {
 						t.Errorf("%s still submits venue orders", name)
 					}
-				case "ExecuteNativeOrders", "ExecuteAmendments", "ExecutePrediction", "BuildOrderIntent", "SubmitSwap", "ReconcileOnchainSolanaTriggers", "ReconcileVenueReceipt", "ReconcileFills", "ReconcilePrediction":
+				case "RegisterBatchManifest", "ExecutePrepared", "ExecuteEscrow", "ExecuteNativeOrders", "ExecuteAmendments", "ExecutePrediction", "BuildOrderIntent", "SubmitSwap", "ReconcileOnchainSolanaTriggers", "ReconcileVenueReceipt", "ReconcileFills", "ReconcilePrediction":
 					t.Errorf("%s still controls execution or recovery %s", name, node.Sel)
 				case "RegisterHyperliquidAgentKey", "RegisterLighterAPIKey", "UpdateHyperliquidAgentKeyPolicy", "UpdateLighterAPIKeyPolicy",
 					"SubmitSignedCancel", "FetchSubAccounts", "BuildApproveBuilderFeePayload", "LighterFeeTick",
@@ -251,7 +288,7 @@ func TestStep312Ownership(t *testing.T) {
 			}
 			owner, _, _ := strings.Cut(pkg, "/")
 			target, _, _ := strings.Cut(to, "/")
-			if !host[owner] && (host[target] || target == "core" && owner != "core") {
+			if !host[pkg] && (host[target] || target == "core" && pkg != "core") {
 				t.Errorf("reverse dependency %s -> %s", path, to)
 			}
 			if owner == "fillevent" || owner == "decision" || owner == "auth" {
@@ -285,21 +322,29 @@ func TestStep312Ownership(t *testing.T) {
 	for pkg := range deps {
 		check(pkg)
 	}
-	for owner, forbidden := range map[string][]string{"hub": {"agents", "trade"}, "dataplugins": {"tradeaccounts"}} {
-		for _, dep := range deps[owner] {
-			if slices.Contains(forbidden, dep) {
-				t.Errorf("%s still imports %s directly", owner, dep)
+	direct := map[string][]string{"hub": {"agents", "trade"}, "dataplugins": {"tradeaccounts"}}
+	for pkg, imports := range deps {
+		owner, _, _ := strings.Cut(pkg, "/")
+		for _, dep := range imports {
+			target, _, _ := strings.Cut(dep, "/")
+			if slices.Contains(direct[owner], target) {
+				t.Errorf("%s still imports %s directly", pkg, dep)
 			}
 		}
 	}
 	// Include nested producers even if no file in the top-level package imports them.
 	blocked := map[string][]string{
-		"tasks":      {"trade", "workflows", "tradeexec", "tradeaccounts", "custody", "wallets", "providers", "agents"},
-		"trade":      {"tasks", "workflows", "tradeexec", "tradeaccounts", "custody", "wallets", "providers", "agents"},
-		"marketdata": {"trade", "tradeexec", "tradeaccounts", "tasks", "workflows", "custody", "wallets"},
-		"agents":     {"providers", "tasks", "workflows", "trade", "tradeexec", "custody", "wallets"},
-		"custody":    {"trade", "tradeaccounts", "tradeexec", "wallets", "tasks", "workflows"},
-		"accounting": {"portfolio", "tradeexec", "tasks", "workflows"},
+		"tradeexec":     {"tasks", "workflows", "agents", "portfolio", "desk", "wallets"},
+		"wallets":       {"tasks", "workflows", "agents", "portfolio", "desk"},
+		"tradeaccounts": {"tasks", "workflows", "agents", "tradeexec", "wallets", "portfolio", "desk"},
+		"desk":          {"tasks", "workflows", "portfolio", "agents"},
+		"portfolio":     {"tasks", "workflows", "desk", "agents"},
+		"tasks":         {"trade", "workflows", "tradeexec", "tradeaccounts", "custody", "wallets", "providers", "agents"},
+		"trade":         {"tasks", "workflows", "tradeexec", "tradeaccounts", "custody", "wallets", "providers", "agents"},
+		"marketdata":    {"trade", "tradeexec", "tradeaccounts", "tasks", "workflows", "custody", "wallets"},
+		"agents":        {"providers", "tasks", "workflows", "trade", "tradeexec", "custody", "wallets"},
+		"custody":       {"trade", "tradeaccounts", "tradeexec", "wallets", "tasks", "workflows"},
+		"accounting":    {"portfolio", "tradeexec", "tasks", "workflows"},
 	}
 	for root, forbidden := range blocked {
 		seen := map[string]bool{}
@@ -327,7 +372,7 @@ func TestStep312Ownership(t *testing.T) {
 		}
 	}
 	for file, forbidden := range map[string][]string{
-		"automation.go":             {"writeSSE :="},
+		"automation.go":             {"writeSSE :=", ".Store()"},
 		"worldintel.go":             {"writeSSE :="},
 		"marketdata.go":             {"writeSSE :="},
 		"portfolio_drawdown.go":     {"eng.Store()", "DrawdownAction", "FlattenAllPaperPositions("},
@@ -335,10 +380,10 @@ func TestStep312Ownership(t *testing.T) {
 		"solana_tokens.go":          {"strings.Split(rawMints"},
 		"worldintel_runners.go":     {"map[*Store]"},
 		"execution_stage4.go":       {"map[*Store]"},
-		"tasks_http.go":             {"writeSSE :=", "taskBridges", ".ListRevisions(", ".ListReflections(", "DefaultWorkflowGraphForTask(", "GetSnapshot(", "DailyLossMicroUSD("},
+		"tasks_http.go":             {"writeSSE :=", "taskBridges", "c.eng.Store()", "eng.Store().List", ".ListRevisions(", ".ListReflections(", "DefaultWorkflowGraphForTask(", "GetSnapshot(", "DailyLossMicroUSD("},
 		"notifications_bridge.go":   {"eng.Store()"},
 		"agent_tools.go":            {"eng.Store()", "fasedscript.Compile(", "len(in.Rule) > 400"},
-		"agent_market_tools.go":     {"eng.Store().ListTasks(", "JupiterPrice", "https://lite-api.jup.ag/"},
+		"agent_market_tools.go":     {"eng.Store()", "JupiterPrice", "https://lite-api.jup.ag/"},
 		"workflow_host.go":          {"eng.Store()", "tasks.ParseRunRejection("},
 		"trade.go":                  {"type draftPaperTradeOrderArgs ", "toPaperOrderRequest(", `EmitEvent(ctx, "trade.fill"`},
 		"../hub/deployment.go":      {"*tasks.Engine", ".Store()", "*quantlab.Service", "*desk.Service", "*marketdata.Service"},
@@ -355,6 +400,19 @@ func TestStep312Ownership(t *testing.T) {
 			if strings.Contains(string(raw), token) {
 				t.Errorf("%s still depends on %s", file, token)
 			}
+		}
+	}
+}
+
+func TestAdapterBoundaryPrivateStream(t *testing.T) {
+	for _, topic := range []string{"hl_user:id:", "hl_user:id: ", "lighter_user:id:other", "hl_user:bad/id", "lighter_user:"} {
+		if _, err := parseStreamTopic(topic); err == nil {
+			t.Errorf("accepted ambiguous private topic %q", topic)
+		}
+	}
+	for _, topic := range []string{"hl_user:id", "lighter_user:id"} {
+		if parsed, err := parseStreamTopic(topic); err != nil || parsed.raw != topic {
+			t.Error("missing private stream", topic, err)
 		}
 	}
 }

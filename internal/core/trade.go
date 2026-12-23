@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -16,9 +15,9 @@ import (
 	"github.com/fased-ai/fased-app/internal/agents"
 	"github.com/fased-ai/fased-app/internal/automation"
 	"github.com/fased-ai/fased-app/internal/custody"
-	"github.com/fased-ai/fased-app/internal/desk"
 	"github.com/fased-ai/fased-app/internal/httpapi"
 	"github.com/fased-ai/fased-app/internal/marketdata"
+	"github.com/fased-ai/fased-app/internal/tasks"
 	"github.com/fased-ai/fased-app/internal/trade"
 	"github.com/fased-ai/fased-app/internal/tradeexec"
 )
@@ -92,25 +91,23 @@ func (s *Store) tradeService() (*trade.Service, error) {
 			}
 			return md.ResolveSymbolAliases(venue, symbol)
 		},
-		OnPaperFill: func(ctx context.Context, fill trade.PaperFill) {
-			if tEng, tErr := s.tasksEngine(); tErr == nil && tEng != nil {
-				if err := fill.Deliver(ctx, tEng); err != nil {
-					coreLogger.Warn("paper fill requires review", "fill", fill.ID)
-				}
+		OnPaperFill: func(ctx context.Context, fill trade.PaperFill) error {
+			// Either service can open first. Never recursively open Tasks
+			// while Trade is replaying receipts during construction.
+			eng := s.loadedTasksEngine()
+			if eng == nil {
+				return trade.ErrExecutionUncertain
 			}
+			return fill.Deliver(ctx, eng)
 		},
-		OnPaperPositionClosed: func(ctx context.Context, pos trade.PaperPosition, exitPrice float64, reason string) {
-			netPnL := pos.RealizedPnLUSD - pos.FeesUSD + pos.FundingUSD
-			if pos.TaskID != "" {
-				if tEng, tErr := s.tasksEngine(); tErr == nil && tEng != nil {
-					_ = tEng.Store().RecordTaskRunPnL(ctx, pos.TaskID, int64(math.Round(netPnL*1_000_000)), fmt.Sprintf("%s %s %s closed @ %.4f ($%.2f)", pos.Venue, pos.Symbol, strings.ToUpper(pos.Side), exitPrice, netPnL))
+		OnPaperPositionClosed: func(ctx context.Context, pos trade.PaperPosition, exitPrice float64, reason string) error {
+			return s.journalSources().RecordPaperClose(ctx, pos, exitPrice, reason, func(ctx context.Context, id string, amount int64, note string) error {
+				eng := s.loadedTasksEngine()
+				if eng == nil {
+					return trade.ErrExecutionUncertain
 				}
-			}
-			ds, dErr := s.deskService()
-			if dErr != nil || ds == nil {
-				return
-			}
-			_, _ = ds.UpsertExternalJournalEntry(ctx, desk.PaperEntry(pos, exitPrice, reason, s.now().UnixMilli()))
+				return eng.RecordPaperSettlement(ctx, tasks.PaperSettlement{TaskID: id, PositionID: pos.ID, ClosedAt: pos.ClosedAt, MicroUSD: amount, Summary: note})
+			})
 		},
 	})
 	if err != nil {
@@ -530,8 +527,8 @@ func (c tradeHTTP) read(ctx context.Context, rel string) {
 	}
 	s, w := c.h.store, c.w
 	if rel == "accounts" {
-		accounts := s.tradeAccounts().List(ctx)
-		writeJSON(w, 200, map[string]any{"accounts": accounts, "count": len(accounts)})
+		accounts, incomplete := s.tradeAccounts().Discover(ctx)
+		writeJSON(w, 200, map[string]any{"accounts": accounts, "count": len(accounts), "incomplete": incomplete})
 		return
 	}
 	svc := c.service()
@@ -607,7 +604,7 @@ func (c tradeHTTP) submit(ctx context.Context) {
 		return
 	}
 	if err != nil {
-		writeHyperliquidExecError(w, err)
+		writeVenueError(w, err)
 		return
 	}
 	writeJSON(w, 200, plan)
@@ -899,7 +896,7 @@ func (h *HTTPHandler) reviewVenueOrder(w http.ResponseWriter, r *http.Request, t
 	ctx := r.Context()
 	route, err := tradeexec.ResolveOrderRoute(ctx, &h.store.hl, &h.store.lt, norm)
 	if err != nil {
-		writeHyperliquidExecError(w, err)
+		writeVenueError(w, err)
 		return ctx, market, false
 	}
 	rec, action, market := route.Account, route.Action, route.Market
@@ -910,7 +907,7 @@ func (h *HTTPHandler) reviewVenueOrder(w http.ResponseWriter, r *http.Request, t
 		return marketdata.LoadedFeed(h.store.loadedMarketDataService).ReviewQuote(ctx, marketdata.HistoryReader(h.store.marketDataService), norm.Venue, norm.Symbol, norm.Interval, norm.EntryPrice)
 	})
 	if err != nil {
-		writeHyperliquidExecError(w, err)
+		writeVenueError(w, err)
 		return ctx, market, false
 	}
 	if review == nil {

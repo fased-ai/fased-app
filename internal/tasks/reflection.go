@@ -165,22 +165,6 @@ type TaskLesson struct {
 	CreatedAt       int64  `json:"createdAt"`
 }
 
-// SaveWorkflowGraph validates and persists the visual workflow graph for a task.
-func (s *Store) SaveWorkflowGraph(ctx context.Context, taskID string, graph WorkflowGraph, expected ...string) (Task, error) {
-	if err := ValidateWorkflowGraph(&graph); err != nil {
-		return Task{}, err
-	}
-	t, err := s.GetTask(ctx, taskID)
-	if err != nil {
-		return Task{}, err
-	}
-	if len(expected) > 0 && expected[0] != "" && t.PolicyHash != expected[0] {
-		return Task{}, errors.New("workflow changed, reload before saving")
-	}
-	t.WorkflowGraph = &graph
-	return s.UpdateTask(ctx, t)
-}
-
 // DailyLossMicroUSD returns the sum of negative PnL (returned as a positive loss magnitude in micro-USD) since sinceUnix.
 func (s *Store) DailyLossMicroUSD(ctx context.Context, taskID string, sinceUnix int64) (int64, error) {
 	s.mu.RLock()

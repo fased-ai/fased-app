@@ -18,27 +18,6 @@ var (
 	ErrBotNotFound = errors.New("trade bot not found")
 )
 
-// LiveExecReceipt records a verified live execution result returned by Core's Stage 4 router.
-type LiveExecReceipt struct {
-	Swap              *SwapBounds
-	Rejected          bool // explicit refusal of one leg in a native batch
-	ExecutionNetwork  string
-	VaultAddress      string
-	VenueAccountIndex int64
-
-	VenueOrderID    string
-	ExtraOrderIDs   []string
-	StopOrderID     string
-	TPOrderIDs      []string
-	TxSignature     string
-	PartialQty      float64 `json:",omitempty"`
-	FilledPrice     float64
-	Immediate       bool
-	ExchangeManaged bool
-	ExecTransport   string
-	ExecLatencyMs   int64
-}
-
 // TradeBot persists an automated FasedScript or AI Agent trading worker.
 type TradeBot struct {
 	ID             string  `json:"id"`

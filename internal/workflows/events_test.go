@@ -3,7 +3,9 @@ package workflows
 import (
 	"context"
 	"encoding/json"
+	"github.com/fased-ai/fased-app/internal/marketdata"
 	"testing"
+	"time"
 
 	"github.com/fased-ai/fased-app/internal/tasks"
 	"github.com/fased-ai/fased-app/internal/trade"
@@ -64,5 +66,90 @@ func TestWorkflowRevokedWhileReviewingAccount(t *testing.T) {
 	}}
 	if _, err = s.QueueOrder(ctx, a, "run", "node", trade.OrderRequest{AccountID: "venue:a", Venue: "lighter", Symbol: "BTC", Quantity: 1}); err == nil || queued {
 		t.Errorf("review queued after revoke: %v %v", queued, err)
+	}
+}
+
+func TestWorkflowReviewAfterAccountRead(t *testing.T) {
+	for _, during := range []string{"expires", "revoked", "wrong revision", "valid"} {
+		t.Run(during, func(t *testing.T) {
+			ctx := t.Context()
+			now := time.Unix(1900000000, 0)
+			e, err := tasks.NewEngine(tasks.Config{DataDir: t.TempDir(), Now: func() time.Time { return now }})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer e.Close()
+			task, err := e.CreateTask(ctx, tasks.Task{Name: "Order", GoalDomain: tasks.GoalTrading, Status: tasks.StatusActive, ExecutionBinding: tasks.ExecutionBinding{AccountID: "venue:a"}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			p := workflowOrderApprovalPayload{TaskPolicy: task.PolicyHash, TaskID: task.ID, AccountID: "venue:a", RunID: "run", AccountPolicy: "current"}
+			raw, err := json.Marshal(p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ap := Approval{ToolName: "workflow_trade_order", PayloadJSON: string(raw), CreatedAt: now.Unix(), ID: "review", Status: "pending"}
+			rev := task.ActiveRevision
+			if during == "wrong revision" {
+				rev++
+			}
+			if _, err = e.Store().RecordRun(ctx, tasks.TaskRun{ID: "run", TaskID: task.ID, RevisionVersion: rev, Status: "pending_approval", ResultJSON: `{"context":{"pendingOrder":{"approvalId":"review"}}}`}, 0); err != nil {
+				t.Fatal(err)
+			}
+			wf := Runtime{Now: func() time.Time { return now }, Tasks: func() (*tasks.Engine, error) { return e, nil }, Review: func(context.Context, trade.OrderRequest) (string, error) {
+				switch during {
+				case "expires":
+					now = now.Add(300 * time.Second)
+				case "revoked":
+					if _, err := e.Pause(ctx, task.ID, "hold"); err != nil {
+						t.Fatal(err)
+					}
+				}
+				return "current", nil
+			}}
+			_, _, err = wf.ReviewOrder(ctx, ap, raw)
+			if (err == nil) != (during == "valid") {
+				t.Fatalf("review result %v", err)
+			}
+		})
+	}
+}
+
+func TestWorkflowFeedLifetime(t *testing.T) {
+	open := func() *marketdata.Service {
+		s, err := marketdata.NewService(marketdata.Config{DataDir: t.TempDir(), FixtureMode: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { s.Close() })
+		return s
+	}
+	a, b := open(), open()
+	var f Sources
+	defer f.Close()
+	f.Attach(a, nil, 10)
+	ch := f.Market
+	f.Attach(a, nil, 20)
+	if ch == nil || f.Market != ch || f.marketFeed.since != 10 {
+		t.Fatal("reset active subscription")
+	}
+	f.OnMarket(t.Context(), nil, b, marketdata.Event{Delivery: 1, Timestamp: 20000}, true, 20)
+	if f.Market == nil || f.Market == ch || f.marketFeed.seq != 0 {
+		t.Fatal("admitted replaced source")
+	}
+	c, cancel := context.WithCancel(t.Context())
+	cancel()
+	f.OnMarket(c, nil, a, marketdata.Event{}, true, 21)
+	if f.market != b {
+		t.Error("canceled delivery replaced a live source")
+	}
+	f.OnMarket(t.Context(), nil, b, marketdata.Event{}, false, 21)
+	if f.Market != nil {
+		t.Fatal("closed channel left selectable")
+	}
+	f.Close()
+	f.OnMarket(t.Context(), nil, a, marketdata.Event{}, true, 22)
+	if f.marketFeed.close != nil || f.market != nil {
+		t.Fatal("subscription retained")
 	}
 }

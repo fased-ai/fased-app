@@ -238,29 +238,6 @@ func (e *Engine) CheckMiningRun(ctx context.Context, t Task) error {
 	return nil
 }
 
-// Preserve the existing scheduler window for unrelated tasks. A group must
-// never lose a member when newer tasks push it out of the dashboard window.
-func (s *Store) scheduledTasks(ctx context.Context) ([]Task, error) {
-	rows, err := s.ListTasks(ctx, TaskFilter{Status: StatusActive, Limit: 200})
-	if err != nil || len(rows) < 200 {
-		return rows, err
-	}
-	all, err := s.ActiveMiningTasks(ctx)
-	if err != nil {
-		return nil, err
-	}
-	seen := make(map[string]bool, len(rows))
-	for _, t := range rows {
-		seen[t.ID] = true
-	}
-	for _, t := range all {
-		if !seen[t.ID] && t.Attachments.MiningPolicyHash != "" {
-			rows = append(rows, t)
-		}
-	}
-	return rows, nil
-}
-
 func automaticMinerWallet(t Task) string {
 	if t.GoalDomain != GoalMining || t.Status != StatusActive || t.ApprovalPolicy != ApprovalAuto || t.ExecutionBinding.Cluster != "devnet" {
 		return ""

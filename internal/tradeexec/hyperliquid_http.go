@@ -354,7 +354,7 @@ func (h *VenueRoutes) handleHyperliquidL1ExtendedRoute(w http.ResponseWriter, r 
 			return true
 		}
 		if isLighter {
-			if err := h.Cancel(ctx, parts[0], in.Symbol, parts[1], ""); err != nil {
+			if err := h.Cancel(ctx, h.HL, h.LT, parts[0], in.Symbol, parts[1], ""); err != nil {
 				h.Failure(w, err)
 				return true
 			}

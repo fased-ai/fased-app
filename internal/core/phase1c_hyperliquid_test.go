@@ -2,6 +2,7 @@ package core
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -9,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/fased-ai/fased-app/internal/custody"
@@ -17,11 +19,11 @@ import (
 	"github.com/fased-ai/fased-app/internal/venuecrypto"
 )
 
-type phase1cCoreMockHLRT struct{}
+type phase1cCoreMockHLRT struct{ nextOrder atomic.Uint64 }
 
-func (phase1cCoreMockHLRT) ControlledFixture() bool { return true }
+func (*phase1cCoreMockHLRT) ControlledFixture() bool { return true }
 
-func (phase1cCoreMockHLRT) RoundTrip(r *http.Request) (*http.Response, error) {
+func (rt *phase1cCoreMockHLRT) RoundTrip(r *http.Request) (*http.Response, error) {
 	bodyBytes, _ := io.ReadAll(r.Body)
 	switch r.URL.Path {
 	case "/info":
@@ -43,14 +45,17 @@ func (phase1cCoreMockHLRT) RoundTrip(r *http.Request) (*http.Response, error) {
 		var q map[string]any
 		_ = json.Unmarshal(bodyBytes, &q)
 		act, _ := q["action"].(map[string]any)
-		respJSON := `{"status":"ok","response":{"type":"order","data":{"statuses":[{"resting":{"oid":9191}}]}}}`
+		// Each distinct exchange receipt needs its own identity, including
+		// the trigger after a modification and both legs of a reversal.
+		oid := 9190 + rt.nextOrder.Add(1)
+		respJSON := fmt.Sprintf(`{"status":"ok","response":{"type":"order","data":{"statuses":[{"resting":{"oid":%d}}]}}}`, oid)
 		// IOC execution must have explicit size and price evidence. Leave limit orders resting.
 		if orders, ok := act["orders"].([]any); ok && len(orders) == 1 {
 			order, _ := orders[0].(map[string]any)
 			typ, _ := order["t"].(map[string]any)
 			limit, _ := typ["limit"].(map[string]any)
 			if limit["tif"] == "Ioc" {
-				b, _ := json.Marshal(map[string]any{"status": "ok", "response": map[string]any{"type": "order", "data": map[string]any{"statuses": []any{map[string]any{"filled": map[string]any{"oid": 9191, "totalSz": order["s"], "avgPx": order["p"]}}}}}})
+				b, _ := json.Marshal(map[string]any{"status": "ok", "response": map[string]any{"type": "order", "data": map[string]any{"statuses": []any{map[string]any{"filled": map[string]any{"oid": oid, "totalSz": order["s"], "avgPx": order["p"]}}}}}})
 				respJSON = string(b)
 			}
 		}
@@ -111,7 +116,7 @@ func setupUnapprovedHyperliquidHTTPTest(t *testing.T, approvalMode string) (*Sto
 	st.providerFixture = true
 	st.ConfigureCustodySocket(appSock)
 	st.ConfigureCustodyOwnerSocket(ownerSock)
-	hlCli, err := hyperliquid.NewControlledClient("testnet", phase1cCoreMockHLRT{})
+	hlCli, err := hyperliquid.NewControlledClient("testnet", &phase1cCoreMockHLRT{})
 	if err != nil {
 		t.Fatalf("NewControlledClient: %v", err)
 	}

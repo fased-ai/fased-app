@@ -58,30 +58,31 @@ func (o PredictionOrder) Execute(ctx context.Context, risk *trade.Service, reche
 	}
 	digest := venuecrypto.EIP712Digest(sep, o.Hash)
 	id := "poly_" + hex.EncodeToString(digest[:])
-	prior := func(ctx context.Context) (predictions.OrderRecord, bool, error) {
-		saved, ok, err := orders.GetOrder(ctx, id)
-		if err != nil {
-			return zero, false, err
-		}
-		if ok && (saved.WalletID != o.WalletID || !strings.EqualFold(saved.SignerAddress, o.Address) || saved.OrderHash != "0x"+hex.EncodeToString(digest[:]) || saved.VenueOrderID == "") {
-			return zero, false, trade.ErrExecutionUncertain
-		}
-		return saved, ok, nil
-	}
-	if saved, ok, err := prior(ctx); err != nil || ok {
-		if ok {
-			if r, venue, valid, _ := PredictionEvidence(saved); valid {
-				err = risk.ReconcilePrediction(ctx, r, venue)
-			}
-		}
-		return saved, err
-	}
 	rec := o.Record
 	rec.WalletID = o.WalletID
 	rec.SignerAddress = o.Address
 	rec.OrderHash = "0x" + hex.EncodeToString(digest[:])
 	rec.ID = id
 	r := predictionRisk(rec, o.Intent.ChainID)
+	prior := func(ctx context.Context) (predictions.OrderRecord, bool, error) {
+		saved, ok, err := orders.GetOrder(ctx, id)
+		if err != nil {
+			return zero, false, err
+		}
+		if ok {
+			evidence, _, valid, e := PredictionEvidence(saved)
+			if e != nil || !valid || evidence != r || !strings.EqualFold(saved.SignerAddress, o.Address) || saved.OrderHash != rec.OrderHash || saved.TokenID != rec.TokenID {
+				return zero, false, trade.ErrExecutionUncertain
+			}
+		}
+		return saved, ok, nil
+	}
+	if saved, ok, err := prior(ctx); err != nil || ok {
+		if ok {
+			err = risk.ReconcilePrediction(ctx, r, saved.VenueOrderID)
+		}
+		return saved, err
+	}
 	replayed := errors.New("prediction receipt already recorded")
 	err = risk.ExecutePrediction(ctx, r, func(ctx context.Context) (string, error) {
 		// A concurrent call may have completed between the first read and reservation.

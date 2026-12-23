@@ -15,6 +15,7 @@ import (
 	"github.com/fased-ai/fased-app/internal/marketdata"
 	"github.com/fased-ai/fased-app/internal/trade"
 	"github.com/fased-ai/fased-app/internal/tradeaccounts"
+	"github.com/fased-ai/fased-app/internal/venuecrypto"
 )
 
 // VenueServices contains the shared application capabilities used by both
@@ -239,6 +240,35 @@ func scopedAccount(book *tradeaccounts.Book, id, vault string) (tradeaccounts.Re
 func (s *VenueServices) LighterRoute(id, vault string) (bool, error) {
 	rec, err := scopedAccount(s.Accounts, id, vault)
 	return rec.AccountType == "lighter_api", err
+}
+
+const (
+	HLUserTopic      = "hl_user"
+	LighterUserTopic = "lighter_user"
+)
+
+type UserTopic struct{ Kind, Account, Vault string }
+
+// Recognize the private wire topics before the host falls back to market data.
+// An explicit but empty vault must never select the parent account.
+func ParseUserTopic(raw string) (UserTopic, bool, error) {
+	kind, scope, ok := strings.Cut(raw, ":")
+	if !ok || (kind != HLUserTopic && kind != LighterUserTopic) {
+		return UserTopic{}, false, nil
+	}
+	id, vault, hasVault := strings.Cut(scope, ":")
+	id = strings.TrimSpace(id)
+	if id == "" || strings.ContainsAny(id, " \t\r\n/") || hasVault && kind != HLUserTopic {
+		return UserTopic{}, true, errors.New("invalid private venue topic")
+	}
+	if hasVault {
+		var err error
+		vault, err = venuecrypto.ValidateEthereumAddress(vault)
+		if err != nil {
+			return UserTopic{}, true, errors.New("invalid hl_user vaultAddress")
+		}
+	}
+	return UserTopic{Kind: kind, Account: id, Vault: vault}, true, nil
 }
 
 // A replaced key cannot inherit another subscription's cached private frames.

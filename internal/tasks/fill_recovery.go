@@ -27,7 +27,7 @@ func (e *Engine) AcceptFill(ctx context.Context, event fillevent.Receipt) (int, 
 		key, stamp = v.Key(), v.AtMS
 		raw, err = json.Marshal(v)
 	case fillevent.PaperFill:
-		paper = true
+		paper, recovered = true, v.Recovered
 		if v.ID == "" || v.ID != strings.TrimSpace(v.ID) || v.CreatedAt > math.MaxInt64/1000 || v.CreatedAt <= 0 {
 			return 0, errors.New("invalid paper fill")
 		}

@@ -1,3 +1,8 @@
+import type {
+  CalendarViewMode,
+  CalendarImpactFilter,
+} from "./NewsCalendarView";
+import type { TreemapColorMode } from "./MarketSentimentTreemap";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Check,
@@ -26,6 +31,7 @@ import {
   saveDeskStore,
   writeAutoPacksPref,
   type NewsDeskTemplate,
+  type NewsDeskStore,
   type NewsDeskWorkspace,
   type NewsPaneInstance,
   type NewsPaneKind,
@@ -62,6 +68,57 @@ const ADD_PANE_GROUPS: ReadonlyArray<{
   { id: "automation", label: "Automation" },
 ];
 
+const defaults = {
+  heatmapMode: "price" as TreemapColorMode,
+  velocityView: "bars" as "bars" | "plot",
+  calCompactView: "list" as CalendarViewMode,
+  calCompactImpact: "all" as CalendarImpactFilter,
+  screenerTab: "screener" as "screener" | "seasonality",
+  wireQualityMode: "all" as "all" | "signal",
+  seasonSymbol: "BTC" as "BTC" | "ETH" | "SOL",
+};
+type View = typeof defaults;
+function useNewsPaneViews(desks: NewsDeskStore["desks"], deskId: string) {
+  const [views, setViews] = useState<Record<string, View>>({});
+  // Pane and tab IDs can be reused after removal. Retain every inactive tab
+  // that still belongs to a saved desk and drop only detached drafts.
+  useEffect(() => {
+    setViews((previous) => {
+      if (!Object.keys(previous).length) return previous;
+      const keys = new Set<string>();
+      for (const desk of Object.values(desks))
+        for (const pane of desk.panes)
+          for (const tab of getPaneTabs(pane)) {
+            keys.add(
+              JSON.stringify([desk.id, pane.instanceId, tab.tabId, tab.kind]),
+            );
+          }
+      const retained = Object.entries(previous).filter(([key]) =>
+        keys.has(key),
+      );
+      return retained.length === Object.keys(previous).length
+        ? previous
+        : Object.fromEntries(retained);
+    });
+  }, [desks]);
+  return (pane: NewsPaneInstance) => {
+    const key = JSON.stringify([
+      deskId,
+      pane.instanceId,
+      pane.activeTabId ?? getPaneTabs(pane)[0].tabId,
+      pane.kind,
+    ]);
+    function set<K extends keyof View>(field: K) {
+      return (value: View[K]) =>
+        setViews((prev) => ({
+          ...prev,
+          [key]: { ...(prev[key] ?? defaults), [field]: value },
+        }));
+    }
+    return { key, ...(views[key] ?? defaults), set };
+  };
+}
+export type NewsPaneView = ReturnType<ReturnType<typeof useNewsPaneViews>>;
 export function useNewsDesk({
   core,
   t,
@@ -513,7 +570,9 @@ export function useNewsDesk({
     </>
   );
 
+  const viewFor = useNewsPaneViews(deskStore.desks, activeDesk.id);
   return {
+    viewFor,
     activeDesk,
     updateActiveDesk,
     lens,

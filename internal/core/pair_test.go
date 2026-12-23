@@ -421,7 +421,7 @@ func TestConfigureConnectionWithTransportModes(t *testing.T) {
 	if err = srv.ConfigureConnectionWithTransport("remote", "cloudflare"); err != nil {
 		t.Fatalf("cloudflare transport rejected: %v", err)
 	}
-	data, err := readPrivateFile(filepath.Join(dir, "endpoint.json"))
+	data, err := ReadPrivateFile(filepath.Join(dir, "endpoint.json"))
 	if err != nil {
 		t.Fatal(err)
 	}

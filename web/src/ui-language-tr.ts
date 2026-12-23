@@ -8,6 +8,8 @@ export const trCopy: Record<string, string> = {
   "Layout changed in another window. Local edits are unsaved.":
     "Düzen başka bir pencerede değişti. Yerel değişiklikler kaydedilmedi.",
   "Local only · choose a provider": "Yalnızca yerel · sağlayıcı seçin",
+  "Some trading accounts could not be loaded. Refresh to retry.":
+    "Bazı işlem hesapları yüklenemedi. Tekrar denemek için yenileyin.",
   "Account unavailable. Select an account again.":
     "Hesap kullanılamıyor. Yeniden bir hesap seçin.",
   "Imported draft": "İçe aktarılan taslak",
@@ -2705,6 +2707,9 @@ export const trCopy: Record<string, string> = {
   "No active indicators": "Aktif gösterge yok",
   "No drawings": "Çizim yok",
   "Symbol News": "Sembol Haberleri",
+  "Review in Tasks": "Görevlerde incele",
+  "No trading tasks yet": "Henüz alım satım görevi yok",
+  "News unavailable": "Haberlere ulaşılamıyor",
   "No recent headlines": "Son başlık yok",
   "Open Studio": "Stüdyoyu Aç",
   "Edit in Studio": "Stüdyoda Düzenle",

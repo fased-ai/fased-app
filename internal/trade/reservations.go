@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 	"time"
 )
@@ -162,6 +163,16 @@ func claimIdentity(ctx context.Context, tx *sql.Tx, p OrderPlan, key string) err
 	return nil
 }
 
+// Claim provider identities in the same transaction as their first durable
+// receipt. Client indices, provider order IDs and chain signatures are distinct.
+func claimOrderID(ctx context.Context, tx *sql.Tx, p OrderPlan, id string) error {
+	ref := p.VenueOrderRef(id).normalized()
+	if !ref.valid() {
+		return nil
+	}
+	return claimIdentity(ctx, tx, p, "order:"+orderKey(ref))
+}
+
 // Check the entire batch against earlier attempts before inserting siblings.
 // Several signed legs in the same batch can share an instrument.
 func (st *store) reserveAll(ctx context.Context, batch []reservation) error {
@@ -250,6 +261,16 @@ func (st *store) retainReceipt(ctx context.Context, p OrderPlan) error {
 				return err
 			}
 			return claimIdentity(ctx, tx, p, "prediction:receipt:"+p.VenueOrderID)
+		}
+		if p.Venue == "solana" || p.Venue == "onchain" {
+			if p.TxSignature != "" {
+				return claimIdentity(ctx, tx, p, "swap:"+p.TxSignature)
+			}
+		}
+		for _, id := range uniquePlanVenueOrderIDs(p) {
+			if e := claimOrderID(ctx, tx, p, id); e != nil {
+				return e
+			}
 		}
 		return nil
 	})
@@ -346,26 +367,91 @@ func (s *Service) recoverReservations(ctx context.Context) error {
 	return s.recoverLinkedReceipts(ctx)
 }
 
-func (s *Service) prepareSubmitOrder(ctx context.Context, pre submitOrderPreflight) (OrderPlan, RiskPolicy, OrderRequest, float64, bool, error) {
+// Admission and commit re-evaluate the original request. Never scale a previously
+// scaled quantity again or commit a plan after its authorized size has changed.
+func (s *Service) orderRiskLocked(ctx context.Context, pre submitOrderPreflight, needsSlot bool) (RiskPolicy, OrderRequest, error) {
+
+	halted, ks, err := s.isKillHalted(ctx)
+	if err != nil {
+		return RiskPolicy{}, OrderRequest{}, err
+	}
+	if halted {
+		return RiskPolicy{}, OrderRequest{}, fmt.Errorf("%w: %s", ErrKillSwitchActive, ks.Reason)
+	}
+
+	req := pre.req
+	pol, err := s.refreshPolicyDay(ctx)
+	if err != nil {
+		return RiskPolicy{}, OrderRequest{}, err
+	}
+	paper := req.ExecutionMode == ExecutionModePaper
+	env := riskEnvironment(req.Venue, pre.scope.Network, paper)
+	usage := pol.usage(req.Venue, pre.scope.Network, paper)
+	if !req.ReduceOnly {
+		if pol.DrawdownBreakerEnabled && pol.DrawdownTripped {
+			if strings.EqualFold(pol.DrawdownAction, DrawdownActionHalveSizing) {
+				scale := pol.DrawdownSizingScale
+				if scale <= 0 || scale >= 1 {
+					scale = 0.5
+				}
+				req.Quantity = math.Round(req.Quantity*scale*1e8) / 1e8
+				pre.notional = req.Quantity * pre.riskPrice
+			} else {
+				reason := strings.TrimSpace(pol.DrawdownTrippedReason)
+				if reason == "" {
+					reason = "portfolio daily drawdown circuit breaker tripped"
+				}
+				return RiskPolicy{}, OrderRequest{}, fmt.Errorf("%w: %s (reduceOnly closes still allowed)", ErrRiskRejected, reason)
+			}
+		}
+		if usage.DailyLossUSD >= pol.MaxDailyLossUSD {
+			return RiskPolicy{}, OrderRequest{}, fmt.Errorf("%w: daily loss limit ($%.2f / $%.2f) reached", ErrRiskRejected, usage.DailyLossUSD, pol.MaxDailyLossUSD)
+		}
+		slots, pending, err := s.store.scopedCapacity(ctx, req.Venue, pre.scope.Network, paper)
+		if err != nil {
+			return RiskPolicy{}, OrderRequest{}, err
+		}
+		activePlans, err := s.store.activeCount(ctx, env)
+		if err != nil {
+			return RiskPolicy{}, OrderRequest{}, err
+		}
+		if needsSlot && activePlans+slots+pre.batchSlots >= pol.MaxOpenPlans {
+			return RiskPolicy{}, OrderRequest{}, fmt.Errorf("%w: max open plans (%d) reached", ErrRiskRejected, pol.MaxOpenPlans)
+		}
+		if pre.notional > pol.MaxOrderNotionalUSD {
+			return RiskPolicy{}, OrderRequest{}, fmt.Errorf("%w: order notional $%.2f exceeds max $%.2f", ErrRiskRejected, pre.notional, pol.MaxOrderNotionalUSD)
+		}
+		if pol.MaxDailyNotionalUSD > 0 && usage.DailyNotionalUSD+pending+pre.batchUSD+pre.notional > pol.MaxDailyNotionalUSD {
+			return RiskPolicy{}, OrderRequest{}, fmt.Errorf("%w: cumulative daily notional $%.2f + $%.2f exceeds max $%.2f", ErrRiskRejected, usage.DailyNotionalUSD, pre.notional, pol.MaxDailyNotionalUSD)
+		}
+	}
+	if err := s.checkStoryRiskLocked(ctx, pol, env, req.StoryID, req.ClusterKey, req.ReduceOnly, pre.notional); err != nil {
+		return RiskPolicy{}, OrderRequest{}, err
+	}
+
+	return pol, req, nil
+}
+
+func (s *Service) prepareSubmitOrder(ctx context.Context, pre submitOrderPreflight) (OrderPlan, OrderRequest, float64, bool, error) {
 	s.opMu.Lock()
 	defer s.opMu.Unlock()
-	p, pol, r, ref, live, err := s.prepareSubmitOrderLocked(ctx, pre)
+	p, r, ref, live, err := s.prepareSubmitOrderLocked(ctx, pre)
 	if err != nil || !live {
-		return p, pol, r, ref, live, err
+		return p, r, ref, live, err
 	}
 	amount := p.Quantity * pre.riskPrice
 	if err := s.checkAccountUsage(ctx, p, pre.scope, amount); err != nil {
-		return OrderPlan{}, pol, r, ref, false, err
+		return OrderPlan{}, r, ref, false, err
 	}
 	kind := "plan"
 	if p.ReduceOnly {
 		kind = "reduce"
 	}
 	if err := s.store.reserve(ctx, p, amount, kind); err != nil {
-		return OrderPlan{}, pol, r, ref, false, err
+		return OrderPlan{}, r, ref, false, err
 	}
 	s.liveInFlight.Add(1)
-	return p, pol, r, ref, true, nil
+	return p, r, ref, true, nil
 }
 
 // VenueUsage reads the complete day, independent of display pagination.
@@ -418,15 +504,18 @@ func (s *Service) venueUsageLocked(ctx context.Context, account, network string)
 	return volume + pending, loss, err
 }
 
-func validateReceipt(p OrderPlan, r LiveExecReceipt) error {
-	id := strings.TrimSpace(r.VenueOrderID)
-	if id != r.VenueOrderID || strings.TrimSpace(r.TxSignature) != r.TxSignature || (id == "" && r.TxSignature == "") || id == "0" || r.Rejected ||
-		(r.ExecutionNetwork != "" && p.ExecutionNetwork != "" && r.ExecutionNetwork != p.ExecutionNetwork) ||
-		(p.VaultAddress != "" && !strings.EqualFold(p.VaultAddress, r.VaultAddress)) ||
-		(r.PartialQty != 0 && (!isFinitePositive(r.PartialQty) || r.PartialQty > p.Quantity || r.Immediate)) || (r.FilledPrice != 0 && !isFinitePositive(r.FilledPrice)) {
-		return fmt.Errorf("%w: invalid execution receipt", ErrExecutionUncertain)
+// An error accompanied by evidence of an effect is never a clean refusal.
+func (st *store) failedDispatch(ctx context.Context, id string, err error, effect bool) error {
+	if errors.Is(err, ErrExecutionUncertain) {
+		return err
 	}
-	return nil
+	if effect {
+		return errors.Join(ErrExecutionUncertain, err)
+	}
+	if release := st.release(ctx, id); release != nil {
+		return errors.Join(ErrExecutionUncertain, err, release)
+	}
+	return err
 }
 
 // PredictionRisk carries correlation and exposure only. Predictions owns the
@@ -454,10 +543,7 @@ func (s *Service) ExecutePrediction(ctx context.Context, r PredictionRisk, send 
 	commit, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer cancel()
 	if err != nil {
-		if errors.Is(err, ErrExecutionUncertain) {
-			return err
-		}
-		return errors.Join(err, s.store.release(commit, p.ID))
+		return s.store.failedDispatch(commit, p.ID, err, id != "")
 	}
 	if !validPredictionID(id) {
 		return ErrExecutionUncertain
@@ -546,15 +632,15 @@ func (a *legAttempt) dispatch(ctx context.Context, s *Service, p OrderPlan, send
 		err = validateReceipt(p, r)
 	}
 	if err != nil {
-		if errors.Is(err, ErrExecutionUncertain) {
-			a.unresolved = err
-			return zero, err
-		}
 		finish, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
-		a.unresolved = s.store.release(finish, id)
-		a.id = ""
-		return zero, errors.Join(err, a.unresolved)
+		err = s.store.failedDispatch(finish, id, err, r.hasEffect())
+		if errors.Is(err, ErrExecutionUncertain) {
+			a.unresolved = err
+		} else {
+			a.id = ""
+		}
+		return zero, err
 	}
 	a.receipt = r
 	return r, nil
@@ -572,7 +658,7 @@ func claimAttempt(ctx context.Context, tx *sql.Tx, id, account, network, symbol,
 }
 
 func (a *legAttempt) save(ctx context.Context, st *store, p OrderPlan) error {
-	if a.id == "" {
+	if a.id == "" && a.receipt.VenueOrderID == "" {
 		return st.savePlan(ctx, p)
 	}
 	raw, err := json.Marshal(p)
@@ -580,12 +666,17 @@ func (a *legAttempt) save(ctx context.Context, st *store, p OrderPlan) error {
 		return err
 	}
 	err = st.riskWrite(ctx, func(tx *sql.Tx) error {
-		r, err := tx.ExecContext(ctx, "DELETE FROM trade_reservations WHERE id=? AND kind='leg'", a.id)
-		if err != nil {
-			return err
+		if a.id != "" {
+			r, err := tx.ExecContext(ctx, "DELETE FROM trade_reservations WHERE id=? AND kind='leg'", a.id)
+			if err != nil {
+				return err
+			}
+			if n, e := r.RowsAffected(); e != nil || n != 1 {
+				return errors.Join(ErrExecutionUncertain, e)
+			}
 		}
-		if n, e := r.RowsAffected(); e != nil || n != 1 {
-			return errors.Join(ErrExecutionUncertain, e)
+		if err := claimOrderID(ctx, tx, p, a.receipt.VenueOrderID); err != nil {
+			return err
 		}
 		_, err = tx.ExecContext(ctx, savePlanSQL, p.ID, p.Venue, p.Symbol, p.Interval, p.Side, p.Mode, p.Strategy, p.Status, string(raw), p.CreatedAt, p.UpdatedAt)
 		return err

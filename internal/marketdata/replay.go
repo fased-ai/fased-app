@@ -160,7 +160,8 @@ func (ev Event) ObservedTick() (float64, int64) {
 		return 0, 0
 	}
 	if bar.AvailableAt != 0 {
-		if bar.AvailableAt < bar.Time || bar.AvailableAt > received {
+		// A post-close revision is chart history, not a fresh executable price.
+		if bar.AvailableAt < bar.Time || bar.AvailableAt > received || bar.AvailableAt-bar.Time > step {
 			return 0, 0
 		}
 		return bar.Close, bar.AvailableAt
@@ -168,9 +169,9 @@ func (ev Event) ObservedTick() (float64, int64) {
 	return bar.Close, min(received, bar.Time+step)
 }
 
-// RecordedFootprint uses only local closed candles and trades observable at
+// recordedFootprint uses only local closed candles and trades observable at
 // the decision. It never calls the live provider, cache or estimation path.
-func (s *Service) RecordedFootprint(ctx context.Context, venue, symbol, interval string, stepSize float64, tickMult, limit int, to int64) (FootprintSeries, error) {
+func (s *Service) recordedFootprint(ctx context.Context, venue, symbol, interval string, stepSize float64, tickMult, limit int, from, to int64) (FootprintSeries, error) {
 	out := FootprintSeries{Source: "missing-coverage", To: to, Bars: []FootprintBar{}, UpdatedAt: to}
 	if to <= 0 || to > s.now().Unix() || limit < 1 || limit > 200 || tickMult < 1 || tickMult > 10 || !isFiniteNonNeg(stepSize) {
 		return out, errors.New("invalid footprint window")
@@ -186,10 +187,10 @@ func (s *Service) RecordedFootprint(ctx context.Context, venue, symbol, interval
 		return out, err
 	}
 	step := validIntervals[out.Interval]
-	if to <= step {
+	if to <= step || from > to-step {
 		return out, nil
 	}
-	rows, err := s.store.QueryCandles(ctx, out.Venue, out.Symbol, out.Interval, max(1, to-int64(limit)*step), to-step, limit)
+	rows, err := s.store.QueryCandles(ctx, out.Venue, out.Symbol, out.Interval, max(1, from, to-int64(limit)*step), to-step, limit)
 	if err != nil || len(rows) == 0 {
 		return out, err
 	}

@@ -1,6 +1,15 @@
 package agents
 
-import ()
+func JournalParameters() map[string]any {
+	return map[string]any{"type": "object", "properties": map[string]any{
+		"symbol":  map[string]any{"type": "string"},
+		"outcome": map[string]any{"type": "string", "description": "Journal outcome such as CLOSED_WIN, CLOSED_LOSS or CLOSED_FLAT."},
+		"mode":    map[string]any{"type": "string", "enum": []string{"live", "testnet", "paper", "replay", "observed"}},
+		"source":  map[string]any{"type": "string"},
+		"tag":     map[string]any{"type": "string"},
+		"limit":   map[string]any{"type": "integer", "minimum": 1},
+	}}
+}
 
 func Catalog() []AgentToolSpec {
 	return []AgentToolSpec{
@@ -487,15 +496,8 @@ func Catalog() []AgentToolSpec {
 		{
 			Name:        "list_desk_journal",
 			Tier:        ToolTierRead,
-			Description: "Read Multi-Seat Trading Desk Trade Journal entries with optional symbol, outcome, and limit filters.",
-			Parameters: map[string]any{
-				"type": "object",
-				"properties": map[string]any{
-					"symbol":  map[string]any{"type": "string", "description": "Optional asset symbol filter."},
-					"outcome": map[string]any{"type": "string", "description": "Optional outcome filter (SHADOW, PENDING_PM, FILLED, CLOSED_WIN, CLOSED_LOSS, KILLED_BY_SKEPTIC, FAILED_RISK_CHECK, REJECTED_BY_PM)."},
-					"limit":   map[string]any{"type": "integer", "description": "Maximum entries to return (1-250)."},
-				},
-			},
+			Description: "Read Journal entries filtered by mode, source, symbol, outcome or tag.",
+			Parameters:  JournalParameters(),
 		},
 		{
 			Name:        "list_desk_lessons",

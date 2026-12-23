@@ -312,3 +312,63 @@ func (e *Engine) ReadRejections(ctx context.Context, id string, limit int) (*Rej
 
 	return &RejectionReport{e.reportMeta(), len(out), out, recentLogs, id}, nil
 }
+
+// taskWork admits a short operation into the same cancellation and drain
+// boundary as a run. Callers never acquire the database or a shutdown lease.
+func taskWork[T any](e *Engine, ctx context.Context, op func(context.Context) (T, error)) (T, error) {
+	ctx, done, err := e.workContext(ctx)
+	if err != nil {
+		var zero T
+		return zero, err
+	}
+	defer done()
+	return op(ctx)
+}
+
+func (e *Engine) ActiveCount(ctx context.Context) (int, error) {
+	return taskWork(e, ctx, func(ctx context.Context) (int, error) { n, _, err := e.store.CountActiveTasks(ctx); return n, err })
+}
+func (e *Engine) RunNoticeChannels(ctx context.Context, id string) []string {
+	ctx, done, err := e.workContext(ctx)
+	if err != nil {
+		return nil
+	}
+	defer done()
+	return e.store.RunNoticeChannels(ctx, id)
+}
+func (e *Engine) ListLibraries(ctx context.Context) (TaskLibraries, error) {
+	return taskWork(e, ctx, e.store.ListLibraries)
+}
+func (e *Engine) ListTasks(ctx context.Context, f TaskFilter) ([]Task, error) {
+	return taskWork(e, ctx, func(ctx context.Context) ([]Task, error) {
+		list, err := e.store.ListTasks(ctx, f)
+		if err == nil && f.WithProgress {
+			e.store.AttachMiningProgress(ctx, list)
+		}
+		return list, err
+	})
+}
+func (e *Engine) GetTask(ctx context.Context, id string) (Task, error) {
+	return taskWork(e, ctx, func(ctx context.Context) (Task, error) { return e.store.GetTask(ctx, id) })
+}
+func (e *Engine) ListEdges(ctx context.Context, id string) ([]TaskEdge, error) {
+	return taskWork(e, ctx, func(ctx context.Context) ([]TaskEdge, error) { return e.store.ListEdges(ctx, id) })
+}
+func (e *Engine) ListRecentPulses(ctx context.Context, goal string, limit int) ([]TaskPulse, error) {
+	return taskWork(e, ctx, func(ctx context.Context) ([]TaskPulse, error) { return e.store.ListRecentPulses(ctx, goal, limit) })
+}
+func (e *Engine) ListRuns(ctx context.Context, id string, limit int) ([]TaskRun, error) {
+	return taskWork(e, ctx, func(ctx context.Context) ([]TaskRun, error) { return e.store.ListRuns(ctx, id, limit) })
+}
+func (e *Engine) ListLogs(ctx context.Context, id string, limit int) ([]TaskLog, error) {
+	return taskWork(e, ctx, func(ctx context.Context) ([]TaskLog, error) { return e.store.ListLogs(ctx, id, limit) })
+}
+func (e *Engine) ListLessons(ctx context.Context, id string, limit int) ([]TaskLesson, error) {
+	return taskWork(e, ctx, func(ctx context.Context) ([]TaskLesson, error) { return e.store.ListLessons(ctx, id, limit) })
+}
+func (e *Engine) ListRevisions(ctx context.Context, id string, limit int) ([]TaskRevision, error) {
+	return taskWork(e, ctx, func(ctx context.Context) ([]TaskRevision, error) { return e.store.ListRevisions(ctx, id, limit) })
+}
+func (e *Engine) DailyLossMicroUSD(ctx context.Context, id string, since int64) (int64, error) {
+	return taskWork(e, ctx, func(ctx context.Context) (int64, error) { return e.store.DailyLossMicroUSD(ctx, id, since) })
+}

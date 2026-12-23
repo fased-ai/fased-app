@@ -36,7 +36,7 @@ type BatchSwapWalletResult struct {
 	WalletID       string `json:"walletId"`
 	WalletName     string `json:"walletName,omitempty"`
 	PublicKey      string `json:"publicKey,omitempty"`
-	Status         string `json:"status"` // quoted | skipped | executed | failed
+	Status         string `json:"status"` // quoted | skipped | executed | pending | failed
 	AmountHuman    string `json:"amountHuman,omitempty"`
 	OutAmountHuman string `json:"outAmountHuman,omitempty"`
 	ReviewID       string `json:"reviewId,omitempty"`
@@ -54,6 +54,7 @@ type BatchSwapResponse struct {
 	Quoted     int                     `json:"quoted"`
 	Executed   int                     `json:"executed"`
 	Skipped    int                     `json:"skipped"`
+	Pending    int                     `json:"pending,omitempty"`
 	Failed     int                     `json:"failed"`
 }
 
@@ -124,7 +125,7 @@ func (s *Service) PrepareBatchSolanaSwap(ctx context.Context, req BatchSwapReque
 	if err != nil || svc == nil {
 		return "", nil, nil, BatchSwapResponse{}, errors.New("custody service unavailable")
 	}
-	allWallets, err := svc.ListWallets(ctx)
+	allWallets, err := listWallets(ctx, svc)
 	if err != nil {
 		return "", nil, nil, BatchSwapResponse{}, err
 	}
@@ -276,7 +277,7 @@ func (s *Service) PrepareBatchSolanaSwap(ctx context.Context, req BatchSwapReque
 		})
 	}
 	countResults := func() {
-		resp.Quoted, resp.Executed, resp.Skipped, resp.Failed = 0, 0, 0, 0
+		resp.Quoted, resp.Executed, resp.Skipped, resp.Failed, resp.Pending = 0, 0, 0, 0, 0
 		for _, r := range resp.Results {
 			switch r.Status {
 			case "quoted":
@@ -285,6 +286,8 @@ func (s *Service) PrepareBatchSolanaSwap(ctx context.Context, req BatchSwapReque
 				resp.Executed++
 			case "skipped":
 				resp.Skipped++
+			case "pending":
+				resp.Pending++
 			default:
 				resp.Failed++
 			}
@@ -308,15 +311,9 @@ func (s *Service) PrepareBatchSolanaSwap(ctx context.Context, req BatchSwapReque
 				sem <- struct{}{}
 				defer func() { <-sem }()
 				res := resp.Results[idx]
-				entry, eErr := s.Execute(execCtx, svc, wid, revID, "batch-swap")
-				if eErr != nil {
-					res.Status = "failed"
-					res.Error = eErr.Error()
-					resp.Results[idx] = res
-					return
-				}
-				res.Status = "executed"
-				res.TxSignature = nonEmpty(entry.TxSignature, entry.ID)
+				entry, err := s.confirmed(execCtx, svc, wid, revID, "batch-swap", nil)
+				res.Status, res.Error = batchStatus(err)
+				res.TxSignature = entry.TxSignature
 				resp.Results[idx] = res
 			}()
 		}

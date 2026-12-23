@@ -58,8 +58,8 @@ func busTypeVenueKey(evType, venueLower string) string {
 	return evType + "\x00" + venueLower
 }
 
-func busTypeVenueSymKey(evType, venueLower, symUpper string) string {
-	return evType + "\x00" + venueLower + "\x00" + symUpper
+func busTypeVenueSymKey(evType, venueLower, symbol string) string {
+	return evType + "\x00" + venueLower + "\x00" + symbol
 }
 
 func classifyFilterBucket(f Filter) busBucketRef {
@@ -74,7 +74,7 @@ func classifyFilterBucket(f Filter) busBucketRef {
 	if sym == "" {
 		return busBucketRef{kind: bucketTypeVenue, key: busTypeVenueKey(f.Type, vLow)}
 	}
-	canonSym := strings.ToUpper(venueQuerySymbol(vLow, sym))
+	canonSym := feedSymbol(vLow, sym)
 	return busBucketRef{kind: bucketTypeVenueSym, key: busTypeVenueSymKey(f.Type, vLow, canonSym)}
 }
 
@@ -202,15 +202,10 @@ func matchesFilter(f Filter, evt Event) bool {
 	if f.Venue != "" && evt.Venue != "" && !strings.EqualFold(f.Venue, evt.Venue) {
 		return false
 	}
-	if f.Symbol != "" && evt.Symbol != "" {
-		if !strings.EqualFold(f.Symbol, evt.Symbol) {
-			venue := evt.Venue
-			if venue == "" {
-				venue = f.Venue
-			}
-			if venue == "" || !strings.EqualFold(venueQuerySymbol(venue, f.Symbol), venueQuerySymbol(venue, evt.Symbol)) {
-				return false
-			}
+	if f.Symbol != "" && evt.Symbol != "" && f.Symbol != evt.Symbol {
+		venue := strings.ToLower(firstNonEmptyStr(evt.Venue, f.Venue))
+		if feedSymbol(venue, f.Symbol) != feedSymbol(venue, evt.Symbol) {
+			return false
 		}
 	}
 	if f.Interval != "" && evt.Interval != "" && f.Interval != evt.Interval {
@@ -276,7 +271,7 @@ func (b *Bus) Publish(evt Event) {
 	if vLow != "" {
 		b3 = b.byTypeVenue[busTypeVenueKey(evt.Type, vLow)]
 		if symTrim != "" {
-			canonSym := strings.ToUpper(venueQuerySymbol(vLow, symTrim))
+			canonSym := feedSymbol(vLow, symTrim)
 			b4 = b.byTypeVenueSym[busTypeVenueSymKey(evt.Type, vLow, canonSym)]
 		} else if len(b.byTypeVenueSym) > 0 {
 			// Empty event symbol can match symbol-specific filters on the same (type, venue).
@@ -402,7 +397,7 @@ func (b *Bus) HasSubscribers(evt Event) bool {
 		return false
 	}
 	if vLow != "" && symTrim != "" {
-		canonSym := strings.ToUpper(venueQuerySymbol(vLow, symTrim))
+		canonSym := feedSymbol(vLow, symTrim)
 		if check(b.byTypeVenueSym[busTypeVenueSymKey(evt.Type, vLow, canonSym)]) {
 			return true
 		}

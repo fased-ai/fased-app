@@ -197,10 +197,11 @@ func TestPR5D4_ToolRegistryAndSecurityInvariants(t *testing.T) {
 	}
 	graphArgs := `{"taskId":"` + createdTask.ID + `","note":"connect candle to threshold","graph":{"version":1,"nodes":[{"id":"n1","kind":"trigger","subtype":"cron","label":"Tick","x":10,"y":10},{"id":"n2","kind":"notify","subtype":"notify_alert","label":"Ping","x":200,"y":10}],"edges":[{"id":"e1","source":"n1","target":"n2","condition":"always"}],"viewport":{"x":0,"y":0,"zoom":1}}}`
 	wfEntry, _ := lookupAgentV2Tool("edit_workflow_graph")
-	if _, err := wfEntry.preview(t.Context(), s, "", json.RawMessage(graphArgs)); err != nil {
+	review, err := wfEntry.preview(t.Context(), s, "", json.RawMessage(graphArgs))
+	if err != nil {
 		t.Fatalf("edit_workflow_graph preview: %v", err)
 	}
-	if _, err := wfEntry.execute(t.Context(), s, "", json.RawMessage(graphArgs)); err != nil {
+	if _, err := wfEntry.execute(t.Context(), s, "", json.RawMessage(review.PayloadJSON)); err != nil {
 		t.Fatalf("edit_workflow_graph execute: %v", err)
 	}
 	reloadedTask, err := eng.Store().GetTask(t.Context(), createdTask.ID)

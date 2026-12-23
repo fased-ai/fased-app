@@ -123,7 +123,7 @@ func (s *Service) getSolanaCandles(ctx context.Context, q CandleQuery, sym, iv s
 		source = "fixture"
 		usedProv = "fixture"
 	} else {
-		cachedSQL, _ := s.store.QueryCandles(ctx, VenueSolana, storageSym, iv, startSec, endSec, limit)
+		cachedSQL, _ := s.store.queryCandles(ctx, VenueSolana, storageSym, iv, startSec, endSec, q.ToSec, limit)
 		isHistPage := q.ToSec > 0 && endSec < nowBucket-stepSec
 		if isHistPage && len(cachedSQL) >= max(1, (limit*4)/5) {
 			base = cachedSQL
@@ -315,7 +315,7 @@ func (s *Service) getSolanaCandles(ctx context.Context, q CandleQuery, sym, iv s
 			}
 			if len(base) == 0 {
 				if len(cachedSQL) == 0 {
-					cachedSQL, _ = s.store.QueryCandles(ctx, VenueSolana, storageSym, iv, 0, endSec, limit)
+					cachedSQL, _ = s.store.queryCandles(ctx, VenueSolana, storageSym, iv, 0, endSec, q.ToSec, limit)
 				}
 				if len(cachedSQL) > 0 {
 					base = cachedSQL

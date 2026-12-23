@@ -611,6 +611,21 @@ func TestStep312PaperReceiptRestart(t *testing.T) {
 	if err != nil || len(runs) != 1 {
 		t.Fatalf("replayed receipt created %d records: %v", len(runs), err)
 	}
+	// Same-second crash recovery must never get a live execution window.
+	fill.ID = "pf-missed"
+	fill.Recovered = true
+	if err = fill.Deliver(ctx, e); err != nil {
+		t.Fatal(err)
+	}
+	fill.Recovered = false
+	if err = fill.Deliver(ctx, e); err != nil {
+		t.Fatal(err)
+	}
+	runs, err = e.ListRuns(ctx, task.ID, 10)
+	if err != nil || len(runs) != 2 || (runs[0].Status != "blocked" && runs[1].Status != "blocked") {
+		t.Fatalf("missed receipt must produce one blocked review: %+v %v", runs, err)
+	}
+
 }
 
 func TestStep312EmptyOpenCannotPublish(t *testing.T) {
@@ -663,11 +678,112 @@ func TestStep312TaskReadScope(t *testing.T) {
 			t.Error(err)
 		}
 	}
+	if _, err := toolTasksLibraries(ctx, s, "", json.RawMessage(`{"profileId":"other"}`)); err == nil {
+		t.Error("unsupported library scope accepted")
+	}
 	eng.Stop()
+	if _, err := eng.CreateTask(ctx, tasks.Task{Name: "Late", GoalDomain: tasks.GoalMonitoring, GoalObjective: "Review history", ScheduleKind: tasks.ScheduleEvent, ScheduleSpec: tasks.ScheduleSpec{EventFilter: "market.tick"}}); err == nil {
+		t.Error("created a task after stop")
+	}
+	for name, read := range map[string]func(context.Context, *Store, string, json.RawMessage) (any, error){"list": toolTasksList, "libraries": toolTasksLibraries, "runs": toolTasksRuns} {
+		args := json.RawMessage("{}")
+		if name == "runs" {
+			args = json.RawMessage(`{"taskId":"` + task.ID + `"}`)
+		}
+		if _, err := read(ctx, s, "", args); err == nil {
+			t.Errorf("%s used stopped store", name)
+		}
+	}
+	for _, section := range []string{"", "libraries", "runs", "logs", "pulses", "edges", "lessons", "graph"} {
+		w := httptest.NewRecorder()
+		id := task.ID
+		if section == "" {
+			id = ""
+		}
+		taskHTTP{eng: eng, w: w, r: httptest.NewRequest(http.MethodGet, "/", nil)}.read(ctx, id, section)
+		if w.Code < 500 {
+			t.Errorf("stopped read %q returned %d", section, w.Code)
+		}
+	}
 	if _, err := toolListTasks(ctx, s, "", json.RawMessage("{}")); err == nil {
 		t.Error("list used stopped task store")
 	}
 	if _, err = toolTasksRejectionTrace(ctx, s, "", json.RawMessage("{}")); err == nil {
 		t.Error("stopped task service still exposed its store")
+	}
+}
+
+// A partial close and the final close can share a second. Their original
+// amounts must survive even though the position now holds cumulative PnL.
+func TestStep312PaperCloseRetry(t *testing.T) {
+	ctx := t.Context()
+	s := fixtureStore(t)
+	s.providerFixture = true
+	dir := s.dir
+	e, err := s.tasksEngine()
+	if err != nil {
+		t.Fatal(err)
+	}
+	task, err := e.CreateTask(ctx, tasks.Task{Name: "Close retry", GoalDomain: tasks.GoalTrading, GoalObjective: "Attribute losses", ScheduleKind: tasks.ScheduleInterval, ScheduleSpec: tasks.ScheduleSpec{IntervalSec: 300}, Status: tasks.StatusActive})
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc, err := s.tradeService()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = svc.SubmitOrder(ctx, trade.OrderRequest{BotID: task.ID, Venue: "hyperliquid", Symbol: "BTC", Interval: "1m", Strategy: trade.StrategyMarket, Side: trade.SideBuy, Quantity: 0.2, Leverage: 5}); err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", filepath.Join(dir, "trade", "trade.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err = db.Exec("CREATE TRIGGER delayed_ack BEFORE UPDATE OF task_pending ON paper_fills BEGIN SELECT RAISE(ABORT,'retry'); END"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = svc.ClosePaperPosition(ctx, "BTC", 0.1); err != nil {
+		t.Fatal(err)
+	}
+	runs, err := e.ListRuns(ctx, task.ID, 10)
+	if err != nil || len(runs) != 1 || runs[0].PnLMicroUSD == 0 {
+		t.Fatal("missing first leg", runs, err)
+	}
+	first := runs[0]
+	e.Stop()
+	if _, err = svc.ClosePaperPosition(ctx, "BTC", 0); err != nil {
+		t.Fatal(err)
+	}
+	var pending int
+	if err = db.QueryRow("SELECT count(*) FROM paper_fills WHERE task_pending=1 AND pending_close<>''").Scan(&pending); err != nil || pending != 2 {
+		t.Fatal("missing close legs", pending, err)
+	}
+	if _, err = db.Exec("DROP TRIGGER delayed_ack"); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err = s.Close(); err != nil {
+			t.Fatal(err)
+		}
+		s = reopenFixtureStore(t, dir)
+		s.providerFixture = true
+		if _, err = s.tradeService(); err != nil {
+			t.Fatal(err)
+		}
+		e, err = s.tasksEngine()
+		if err != nil {
+			t.Fatal(err)
+		}
+		runs, err = e.ListRuns(ctx, task.ID, 10)
+		if err != nil || len(runs) != 2 {
+			t.Fatal("missing or repeated settlement", runs, err)
+		}
+		if runs[0].ID != first.ID && runs[1].ID != first.ID {
+			t.Fatal("replaced partial settlement")
+		}
+		if err = db.QueryRow("SELECT count(*) FROM paper_fills WHERE task_pending=1 OR pending_close<>''").Scan(&pending); err != nil || pending != 0 {
+			t.Fatal("retained acknowledged close", pending, err)
+		}
 	}
 }

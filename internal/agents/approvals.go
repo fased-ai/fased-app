@@ -15,6 +15,12 @@ func (s *History) CreateToolCall(ctx context.Context, tc AgentToolCall) (AgentTo
 	if err != nil {
 		return AgentToolCall{}, err
 	}
+	return s.insertToolCall(ctx, v2.DB, tc)
+}
+
+func (s *History) insertToolCall(ctx context.Context, db interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}, tc AgentToolCall) (AgentToolCall, error) {
 	if tc.ID == "" {
 		id, err := auth.RandomToken()
 		if err != nil {
@@ -25,7 +31,7 @@ func (s *History) CreateToolCall(ctx context.Context, tc AgentToolCall) (AgentTo
 	if tc.CreatedAt == 0 {
 		tc.CreatedAt = s.Now().Unix()
 	}
-	_, err = v2.DB.ExecContext(ctx,
+	_, err := db.ExecContext(ctx,
 		`INSERT INTO tool_calls(id,thread_id,message_id,call_id,tool_name,tier,args_json,status,result_json,error_text,created_at,completed_at)
 		 VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`,
 		tc.ID, tc.ThreadID, tc.MessageID, tc.CallID, tc.ToolName, tc.Tier, tc.ArgsJSON, tc.Status, tc.ResultJSON, tc.ErrorText, tc.CreatedAt, tc.CompletedAt,
@@ -62,6 +68,71 @@ func (s *History) CreateApproval(ctx context.Context, ap AgentApproval) (AgentAp
 	if err != nil {
 		return AgentApproval{}, err
 	}
+	return historyWrite(ctx, v2, func(tx *sql.Tx) (AgentApproval, error) { return s.insertApproval(ctx, tx, ap) })
+}
+
+func historyWrite[T any](ctx context.Context, db *Database, write func(*sql.Tx) (T, error)) (T, error) {
+	var zero T
+	tx, err := db.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return zero, err
+	}
+	defer tx.Rollback()
+	value, err := write(tx)
+	if err != nil {
+		return zero, err
+	}
+	if err = tx.Commit(); err != nil {
+		return zero, err
+	}
+	return value, nil
+}
+
+// QueueReview creates one standalone review. A failed call, approval or
+// provenance write must never leave an apparent pending action in the inbox.
+func (s *History) QueueReview(ctx context.Context, thread AgentThread, tool, args string, draft Draft, tainted bool) (AgentApproval, error) {
+	db, err := s.Open(ctx)
+	if err != nil {
+		return AgentApproval{}, err
+	}
+	callID, err := auth.RandomToken()
+	if err != nil {
+		return AgentApproval{}, err
+	}
+	return historyWrite(ctx, db, func(tx *sql.Tx) (AgentApproval, error) {
+		threadID := thread.ID
+		prefix := "wf_"
+		switch thread.SourceKind {
+		case "task":
+			if tool != "workflow_trade_order" {
+				return AgentApproval{}, errors.New("invalid workflow review")
+			}
+		case "mcp":
+			prefix = "mcp_"
+			var n int
+			if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM approvals WHERE thread_id=? AND status='pending'", threadID).Scan(&n); err != nil {
+				return AgentApproval{}, err
+			}
+			if n >= 5 {
+				return AgentApproval{}, errors.New("pending MCP approval queue full (max 5); resolve existing items in Fased UI first")
+			}
+			tainted = true
+		default:
+			return AgentApproval{}, errors.New("invalid approval source")
+		}
+		msg, err := s.appendMessage(ctx, tx, AgentV2Message{ThreadID: threadID, Role: "assistant", Content: draft.Summary, Status: "awaiting_approval"})
+		if err != nil {
+			return AgentApproval{}, err
+		}
+		tc, err := s.insertToolCall(ctx, tx, AgentToolCall{ThreadID: threadID, MessageID: msg.ID, CallID: prefix + callID, ToolName: tool, Tier: ToolTierAction, ArgsJSON: args, Status: "awaiting_approval"})
+		if err != nil {
+			return AgentApproval{}, err
+		}
+		return s.insertApproval(ctx, tx, AgentApproval{ThreadID: threadID, MessageID: msg.ID, ToolCallID: tc.ID, ToolName: tool, Title: draft.Title, Summary: draft.Summary, PayloadJSON: draft.PayloadJSON, Tainted: tainted})
+	})
+}
+
+func (s *History) insertApproval(ctx context.Context, tx *sql.Tx, ap AgentApproval) (AgentApproval, error) {
 	if ap.ID == "" {
 		id, err := auth.RandomToken()
 		if err != nil {
@@ -75,12 +146,7 @@ func (s *History) CreateApproval(ctx context.Context, ap AgentApproval) (AgentAp
 	if ap.CreatedAt == 0 {
 		ap.CreatedAt = s.Now().Unix()
 	}
-	tx, err := v2.DB.BeginTx(ctx, nil)
-	if err != nil {
-		return AgentApproval{}, err
-	}
-	defer tx.Rollback()
-	_, err = tx.ExecContext(ctx,
+	_, err := tx.ExecContext(ctx,
 		`INSERT INTO approvals(id,thread_id,message_id,tool_call_id,tool_name,title,summary,payload_json,status,decision_note,created_at,decided_at)
 		 VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`,
 		ap.ID, ap.ThreadID, ap.MessageID, ap.ToolCallID, ap.ToolName, ap.Title, ap.Summary, ap.PayloadJSON, ap.Status, ap.DecisionNote, ap.CreatedAt, ap.DecidedAt,
@@ -92,9 +158,6 @@ func (s *History) CreateApproval(ctx context.Context, ap AgentApproval) (AgentAp
 		if _, err = tx.ExecContext(ctx, `INSERT INTO approval_taint(approval_id, tainted) VALUES(?, 1)`, ap.ID); err != nil {
 			return AgentApproval{}, err
 		}
-	}
-	if err = tx.Commit(); err != nil {
-		return AgentApproval{}, err
 	}
 	return ap, nil
 }

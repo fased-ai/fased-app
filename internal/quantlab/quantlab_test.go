@@ -220,7 +220,7 @@ func TestValidationAndConfigStatisticalFixes(t *testing.T) {
 
 	// 2. buildParamGrid spans full [Min, Max] range while guaranteeing Min, Max, and user-supplied cfg.Params center.
 	inputs := []fasedscript.InputSpec{{Name: "fast", Default: 9, Min: 5, Max: 30, Step: 2}}
-	grid := buildParamGrid(inputs, map[string]float64{"fast": 20})
+	grid := buildParamGridWithAxes(inputs, map[string]float64{"fast": 20}).grid
 	if len(grid) < 5 || grid[0]["fast"] != 5 || grid[len(grid)-1]["fast"] != 30 {
 		t.Fatalf("expected full-range grid [5..30], got %+v", grid)
 	}

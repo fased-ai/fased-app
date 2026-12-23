@@ -93,13 +93,7 @@ func MatchLighterRoundTrips(venueID, network string, accountIndex int64, rawTrad
 		lots[tr.MarketID] = book
 		if match.Quantity > 0 {
 			closedQty, avgEntry, totalFee, openTimeMs, closedSide := match.Quantity, match.Entry, match.Fees, match.OpenedMS, match.Side
-			var grossPnL float64
-			if closedSide == "BUY" {
-				grossPnL = (px - avgEntry) * closedQty
-			} else {
-				grossPnL = (avgEntry - px) * closedQty
-			}
-			netPnL := grossPnL - totalFee
+			netPnL := match.Gross(px) - totalFee
 			outcome := classifyClosedOutcome(netPnL)
 			if openTimeMs <= 0 {
 				openTimeMs = tsMs

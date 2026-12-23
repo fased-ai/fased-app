@@ -3,6 +3,7 @@ package desk
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math"
 	"strings"
 	"time"
@@ -39,8 +40,27 @@ func nonEmpty(s, fallback string) string {
 	}
 	return s
 }
+
+// RecordPaperClose applies the same economics as replay. Task attribution uses
+// microdollars and runs only on the close notification, never on journal reads.
+func (s *Sources) RecordPaperClose(ctx context.Context, pos trade.PaperPosition, exitPrice float64, reason string, attribute func(context.Context, string, int64, string) error) error {
+	net := paperNet(pos)
+	var taskErr error
+	if pos.TaskID != "" {
+		taskErr = attribute(ctx, pos.TaskID, int64(math.Round(net*1_000_000)), fmt.Sprintf("%s %s %s closed @ %.4f ($%.2f)", pos.Venue, pos.Symbol, strings.ToUpper(pos.Side), exitPrice, net))
+	}
+	svc, err := s.DeskService()
+	if err == nil {
+		_, err = svc.UpsertExternalJournalEntry(ctx, PaperEntry(pos, exitPrice, reason, s.Now().UnixMilli()))
+	}
+	return errors.Join(taskErr, err)
+}
+func paperNet(pos trade.PaperPosition) float64 {
+	return pos.RealizedPnLUSD - pos.FeesUSD + pos.FundingUSD
+}
+
 func PaperEntry(pos trade.PaperPosition, exitPrice float64, description string, nowMs int64) JournalEntry {
-	netPnL := pos.RealizedPnLUSD - pos.FeesUSD + pos.FundingUSD
+	netPnL := paperNet(pos)
 	stopPx := pos.InitialStopPrice
 	if stopPx <= 0 {
 		stopPx = pos.StopPrice
@@ -55,12 +75,7 @@ func PaperEntry(pos trade.PaperPosition, exitPrice float64, description string, 
 		pnlR = math.Round((netPnL/initialRiskUSD)*100) / 100
 	}
 	maeUSD, mfeUSD := trade.PaperPositionExcursionUSD(pos, pos.Quantity)
-	outcome := OutcomeClosedFlat
-	if netPnL > 0.0001 {
-		outcome = OutcomeClosedWin
-	} else if netPnL < -0.0001 {
-		outcome = OutcomeClosedLoss
-	}
+	outcome := classifyClosedOutcome(netPnL)
 	createdMs := pos.OpenedAt
 	if createdMs > 0 && createdMs < 1_000_000_000_000 {
 		createdMs *= 1000

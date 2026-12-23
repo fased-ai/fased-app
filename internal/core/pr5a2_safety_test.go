@@ -480,5 +480,8 @@ func createJupiterTriggerV1Order(t *testing.T, s *Store,
 	if err != nil {
 		return "", err
 	}
-	return s.solanaExecution().ExecutePrepared(ctx, plan)
+	if _, err = s.solanaExecution().ExecutePrepared(ctx, plan); err != nil {
+		return "", err
+	}
+	return plan.Order, nil
 }

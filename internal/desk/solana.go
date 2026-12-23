@@ -64,7 +64,9 @@ func (s *Sources) collectSolanaSwapJournalEntries(ctx context.Context) ([]Journa
 			if m := metas[mint]; m.Symbol != "" {
 				sym = strings.ToUpper(m.Symbol)
 			}
-			for _, entry := range solanaCloses(w.RPC.Cluster, w.ID, mint, sym, window.Basis(mint, w.ID)) {
+			position := window.Basis(mint, w.ID)
+			partial = partial || position.MissingBasis
+			for _, entry := range solanaCloses(w.RPC.Cluster, w.ID, mint, sym, position) {
 				mintByEntryID[entry.ID] = mint
 				out = append(out, entry)
 			}
@@ -89,13 +91,13 @@ func solanaCloses(network, wallet, mint, sym string, position accounting.WalletP
 		return nil
 	}
 	for _, mk := range position.Movements {
-		if mk.Network != network || mk.Side != "sell" || !mk.BasisKnown {
+		if mk.Wallet != wallet || mk.Network != network || mk.Side != "sell" || !mk.BasisKnown {
 			continue
 		}
 		avgEntryPx, exitPx := mk.CostUSD/mk.Quantity, mk.ValueUSD/mk.Quantity
 		openMs, tsMs := mk.OpenedMS, mk.AtMS
 		// Network fees stay in native units until a historical conversion is available.
-		pnlUSD := mk.ValueUSD - mk.CostUSD
+		pnlUSD := mk.RealizedUSD
 		outcome := classifyClosedOutcome(pnlUSD)
 		sum := sha256.Sum256([]byte(fmt.Sprintf("%s|%s|%s|%s", network, wallet, mint, mk.Signature)))
 		id := "sol_" + hex.EncodeToString(sum[:6])

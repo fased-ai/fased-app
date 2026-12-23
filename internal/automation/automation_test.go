@@ -1328,3 +1328,39 @@ func TestStep6IndependentDeliveryGrants(t *testing.T) {
 		})
 	}
 }
+
+func TestAutomationStrategyClock(t *testing.T) {
+	ctx := t.Context()
+	bars := sampleRisingCandles(40, 100)
+	last := &bars[len(bars)-1]
+	now := time.Unix(last.Time+3600, 0)
+	last.AvailableAt = now.Unix() + 1
+	s, err := NewService(Config{DataDir: t.TempDir(), Now: func() time.Time { return now },
+		ScriptReader: func(context.Context, string) (string, error) { return "strategy({ long: close > 490 });", nil },
+		MarketReader: func(context.Context, string, string, string, int) ([]marketdata.Candle, error) { return bars, nil }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	tr, err := s.SaveTrigger(ctx, TriggerInput{ID: "clock", Name: "Clock", Kind: KindFasedScript, Condition: TriggerCondition{ScriptID: "clock", Venue: "hyperliquid", Symbol: "BTC", Interval: "1h"}, Action: TriggerAction{Type: ActionNotify, Severity: SeverityWarn}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(want bool) {
+		t.Helper()
+		r, err := s.EvaluateTrigger(ctx, tr.ID, true, true)
+		if err != nil || r.Matched != want {
+			t.Errorf("want matched=%v, got %+v %v", want, r, err)
+		}
+	}
+	check(false)
+	now = now.Add(time.Second)
+	if _, err = s.EvaluateTrigger(ctx, tr.ID, true, true); err == nil {
+		t.Fatal("late bar used as a closed observation")
+	}
+	last.AvailableAt = last.Time + 3600
+	check(true)
+	last.AvailableAt = 0
+	now = time.Unix(last.Time+3599, 0)
+	check(false)
+}

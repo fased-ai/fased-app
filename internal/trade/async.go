@@ -5,9 +5,322 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math"
+	"strings"
 	"time"
 )
+
+// LiveExecReceipt is adapter evidence. Acknowledgement alone does not prove a fill.
+type LiveExecReceipt struct {
+	Swap              *SwapBounds
+	Rejected          bool // explicit refusal of one leg in a native batch
+	ExecutionNetwork  string
+	VaultAddress      string
+	VenueAccountIndex int64
+
+	VenueOrderID    string
+	ExtraOrderIDs   []string
+	StopOrderID     string
+	TPOrderIDs      []string
+	TxSignature     string
+	PartialQty      float64 `json:",omitempty"`
+	FilledPrice     float64
+	Immediate       bool
+	ExchangeManaged bool
+	ExecTransport   string
+	ExecLatencyMs   int64
+}
+
+func (r LiveExecReceipt) hasEffect() bool {
+	return r.VenueOrderID != "" || r.TxSignature != "" || r.PartialQty != 0 || r.Immediate || r.FilledPrice != 0 || r.StopOrderID != "" || len(r.TPOrderIDs)+len(r.ExtraOrderIDs) > 0 || r.Swap != nil || r.ExchangeManaged
+}
+
+// Native orders and modifications share positional replies. Only an unambiguous
+// refusal can release a hold. Do not let one bad leg settle its siblings.
+func batchResults(count int, replies []LiveExecReceipt, err error) (map[string]int, error) {
+	if err != nil {
+		for _, r := range replies {
+			if r.hasEffect() {
+				return nil, errors.Join(ErrExecutionUncertain, err)
+			}
+		}
+		return nil, err
+	}
+	if len(replies) != count {
+		return nil, ErrExecutionUncertain
+	}
+	seen := make(map[string]int, count)
+	for _, r := range replies {
+		seen[strings.TrimSpace(r.VenueOrderID)]++
+	}
+	return seen, nil
+}
+
+func (r *LiveExecReceipt) checkLeg(ref VenueOrderRef, quantity float64, seen map[string]int) error {
+	if r.ExecutionNetwork != "" && r.ExecutionNetwork != ref.Network || r.VenueAccountIndex != 0 && r.VenueAccountIndex != ref.AccountIndex || r.VaultAddress != "" && !strings.EqualFold(ref.VaultAddress, r.VaultAddress) {
+		return ErrExecutionUncertain
+	}
+	if r.Rejected {
+		if r.hasEffect() {
+			return ErrExecutionUncertain
+		}
+		return nil
+	}
+	if r.VenueOrderID == "" || seen != nil && seen[strings.TrimSpace(r.VenueOrderID)] != 1 {
+		return ErrExecutionUncertain
+	}
+	if r.ExecutionNetwork == "" {
+		r.ExecutionNetwork, r.VenueAccountIndex, r.VaultAddress = ref.Network, ref.AccountIndex, ref.VaultAddress
+	}
+	if r.VenueAccountIndex != ref.AccountIndex {
+		return ErrExecutionUncertain
+	}
+	return validateReceipt(OrderPlan{Quantity: quantity, ExecutionNetwork: ref.Network, VaultAddress: ref.VaultAddress}, *r)
+}
+
+func validateReceipt(p OrderPlan, r LiveExecReceipt) error {
+	id := strings.TrimSpace(r.VenueOrderID)
+	if id != r.VenueOrderID || strings.TrimSpace(r.TxSignature) != r.TxSignature || (id == "" && r.TxSignature == "") || id == "0" || r.Rejected ||
+		(r.ExecutionNetwork != "" && p.ExecutionNetwork != "" && r.ExecutionNetwork != p.ExecutionNetwork) ||
+		(p.VaultAddress != "" && !strings.EqualFold(p.VaultAddress, r.VaultAddress)) ||
+		(r.PartialQty != 0 && (!isFinitePositive(r.PartialQty) || r.PartialQty > p.Quantity || r.Immediate)) || (r.FilledPrice != 0 && !isFinitePositive(r.FilledPrice)) {
+		return fmt.Errorf("%w: invalid execution receipt", ErrExecutionUncertain)
+	}
+	return nil
+}
+
+func bindExecution(plan *OrderPlan, receipt LiveExecReceipt) {
+	if receipt.ExecutionNetwork != "" {
+		plan.ExecutionNetwork = receipt.ExecutionNetwork
+		plan.VaultAddress = receipt.VaultAddress
+		plan.VenueAccountIndex = receipt.VenueAccountIndex
+	}
+}
+
+// Single orders retain the provider order ID after an immediate response.
+// Use individual executions as their one event source when available.
+func (p OrderPlan) tracksIndividualFills() bool {
+	if !p.VenueOrderRef(p.VenueOrderID).normalized().valid() {
+		return false
+	}
+	switch p.Strategy {
+	case StrategyMarket, StrategyLimit, StrategyChaseLimit:
+		return true
+	}
+	return false
+}
+
+func applyLiveSubmitReceipt(plan *OrderPlan, pre submitOrderPreflight, receipt LiveExecReceipt) {
+	req := pre.req
+	plan.SubmittedAt = plan.UpdatedAt
+	refPrice := pre.refPrice
+	bindExecution(plan, receipt)
+	recordVenueOrderID(plan, receipt.VenueOrderID)
+	for _, extraID := range receipt.ExtraOrderIDs {
+		rememberOrderID(plan, strings.TrimSpace(extraID))
+	}
+	if strings.TrimSpace(receipt.StopOrderID) != "" {
+		plan.StopOrderID = strings.TrimSpace(receipt.StopOrderID)
+		rememberOrderID(plan, plan.StopOrderID)
+	}
+	for i, tpOID := range receipt.TPOrderIDs {
+		if i < len(plan.TakeProfitLegs) && strings.TrimSpace(tpOID) != "" {
+			plan.TakeProfitLegs[i].VenueOrderID = strings.TrimSpace(tpOID)
+			rememberOrderID(plan, plan.TakeProfitLegs[i].VenueOrderID)
+		}
+	}
+	if strings.TrimSpace(receipt.ExecTransport) != "" {
+		plan.ExecTransport = strings.TrimSpace(receipt.ExecTransport)
+		plan.ExecLatencyMs = receipt.ExecLatencyMs
+	}
+	plan.TxSignature = receipt.TxSignature
+	plan.Swap = receipt.Swap
+	qty := plan.Quantity
+	switch plan.Strategy {
+	case StrategyTWAP, StrategyDCA:
+		qty /= float64(plan.Slices)
+	case StrategyIceberg:
+		qty = plan.ActiveClipQty
+	}
+	switch {
+	case !receipt.Immediate:
+		plan.beginPending(receipt, qty, plan.Side, false)
+	case plan.tracksIndividualFills():
+		plan.PendingQty, plan.PendingFilled, plan.PendingSide = qty, qty, plan.Side
+	default:
+		plan.settleLeg(receipt.VenueOrderID, plan.Side, qty)
+	}
+	if receipt.FilledPrice > 0 {
+		refPrice = receipt.FilledPrice
+	}
+	if receipt.PartialQty > 0 {
+		plan.FilledQty = receipt.PartialQty
+		plan.AvgFillPrice = refPrice
+		plan.Status = StatusActive
+		plan.ExchangeManaged = true
+		return
+	}
+	if !receipt.Immediate && req.Strategy != StrategyLimit && req.Strategy != StrategyIceberg && req.Strategy != StrategyChaseLimit {
+		plan.Status = StatusActive
+		plan.EntryPrice = refPrice
+		plan.ExchangeManaged = true
+		return
+	}
+	nowSec := plan.UpdatedAt
+	hasLiveBreakevenWatch := plan.BreakevenOnTP1 && plan.StopOrderID != "" && len(plan.TakeProfitLegs) > 0 && plan.TakeProfitLegs[0].VenueOrderID != ""
+	switch req.Strategy {
+	case StrategyMarket:
+		plan.EntryPrice = refPrice
+		plan.FilledQty = req.Quantity
+		plan.AvgFillPrice = refPrice
+		plan.UnrealizedPnLUSD = calcUnrealizedPnL(req.Side, req.Quantity, refPrice, pre.markPrice)
+		if hasLiveBreakevenWatch {
+			plan.ExchangeManaged = true
+			plan.Status = StatusActive
+		} else {
+			plan.Status = StatusFilled
+		}
+	case StrategyLimit:
+		plan.EntryPrice = refPrice
+		if receipt.Immediate {
+			plan.FilledQty = req.Quantity
+			plan.AvgFillPrice = refPrice
+			plan.UnrealizedPnLUSD = calcUnrealizedPnL(req.Side, req.Quantity, refPrice, pre.markPrice)
+			if hasLiveBreakevenWatch {
+				plan.ExchangeManaged = true
+				plan.Status = StatusActive
+			} else {
+				plan.Status = StatusFilled
+			}
+		} else {
+			plan.Status = StatusActive
+		}
+	case StrategyChaseLimit:
+		if receipt.Immediate {
+			plan.Status = StatusFilled
+			plan.FilledQty = req.Quantity
+			plan.AvgFillPrice = refPrice
+			plan.EntryPrice = refPrice
+			plan.UnrealizedPnLUSD = calcUnrealizedPnL(req.Side, req.Quantity, refPrice, pre.markPrice)
+		} else {
+			plan.Status = StatusActive
+			plan.LastEvaluatedAt = nowSec
+		}
+	case StrategyIceberg:
+		clipQty := plan.ActiveClipQty
+		if clipQty <= 0 {
+			clipQty = math.Min(req.ClipSize, req.Quantity)
+		}
+		if receipt.Immediate {
+			plan.ClipsFilled = 1
+			plan.FilledQty = clipQty
+			plan.AvgFillPrice = refPrice
+			plan.VenueOrderID = ""
+			rem := math.Max(0, req.Quantity-plan.FilledQty)
+			plan.ActiveClipQty = math.Min(req.ClipSize, rem)
+			plan.UnrealizedPnLUSD = calcUnrealizedPnL(req.Side, clipQty, refPrice, pre.markPrice)
+			if rem <= 1e-9 {
+				plan.Status = StatusCompleted
+			} else {
+				plan.Status = StatusActive
+			}
+		} else {
+			plan.ActiveClipQty = clipQty
+			plan.Status = StatusActive
+		}
+	case StrategyBracket:
+		plan.EntryPrice = refPrice
+		if receipt.ExchangeManaged {
+			// Native exchange TP/SL batch (e.g. Hyperliquid normalTpsl) manages exit legs on L1;
+			// mark ExchangeManaged so local EvaluateActive never fires a duplicate close order.
+			plan.ExchangeManaged = true
+			if receipt.Immediate {
+				plan.FilledQty = req.Quantity
+				plan.AvgFillPrice = refPrice
+				plan.UnrealizedPnLUSD = calcUnrealizedPnL(req.Side, req.Quantity, refPrice, pre.markPrice)
+				if hasLiveBreakevenWatch {
+					plan.Status = StatusActive
+				} else {
+					plan.Status = StatusFilled
+				}
+			} else {
+				plan.Status = StatusActive
+			}
+		} else {
+			plan.FilledQty = req.Quantity
+			plan.AvgFillPrice = refPrice
+			plan.UnrealizedPnLUSD = calcUnrealizedPnL(req.Side, req.Quantity, refPrice, pre.markPrice)
+			plan.Status = StatusActive
+		}
+	case StrategyTrailingATR:
+		plan.EntryPrice = refPrice
+		plan.FilledQty = req.Quantity
+		plan.AvgFillPrice = refPrice
+		offset := pre.atr * req.ATRMultiplier
+		if req.Side == SideBuy {
+			plan.TrailingStopPrice = math.Max(refPrice*0.1, refPrice-offset)
+		} else {
+			plan.TrailingStopPrice = refPrice + offset
+		}
+		plan.UnrealizedPnLUSD = calcUnrealizedPnL(req.Side, req.Quantity, refPrice, pre.markPrice)
+		plan.Status = StatusActive
+	case StrategyDCA, StrategyTWAP:
+		sliceQty := req.Quantity / float64(req.Slices)
+		plan.EntryPrice = refPrice
+		plan.SlicesFilled = 1
+		plan.FilledQty = sliceQty
+		plan.AvgFillPrice = refPrice
+		plan.LastEvaluatedAt = nowSec
+		plan.UnrealizedPnLUSD = calcUnrealizedPnL(req.Side, sliceQty, refPrice, pre.markPrice)
+		if req.Slices <= 1 {
+			plan.Status = StatusCompleted
+		} else {
+			plan.Status = StatusActive
+		}
+	}
+}
+
+func (s *Service) commitSubmittedOrder(ctx context.Context, plan OrderPlan) (OrderPlan, error) {
+	s.opMu.Lock()
+	var targets []string
+	if halted, ks, e := s.isKillHalted(ctx); e != nil {
+		s.opMu.Unlock()
+		return OrderPlan{}, e
+	} else if halted && (plan.Status == StatusActive || plan.Status == StatusFilled) {
+		targets = plan.prepareStop(ks)
+	}
+	err := s.store.commitReceipt(ctx, plan)
+	s.opMu.Unlock()
+	if err != nil {
+		return OrderPlan{}, errors.Join(ErrExecutionUncertain, err)
+	}
+	s.store.notifyMutated()
+
+	if len(targets) > 0 {
+		if err := s.cancelStopped(ctx, stopWork{plan.ID, targets}); err != nil {
+			return plan, err
+		}
+		cur, e := s.store.getPlan(ctx, plan.ID)
+		if e != nil {
+			return plan, e
+		}
+		for _, oid := range targets {
+			if cur.stopPending(oid) {
+				return cur, errors.New("mid-flight cancellation unresolved")
+			}
+		}
+		return cur, nil
+	}
+	if (plan.Status == StatusActive || plan.Status == StatusFilled && plan.tracksIndividualFills()) && plan.VenueOrderID != "" {
+		if changed, e := s.replayBoundFills(ctx, plan.VenueOrderRef(plan.VenueOrderID)); e != nil {
+			return plan, errors.Join(ErrExecutionUncertain, e)
+		} else if changed {
+			return s.store.getPlan(ctx, plan.ID)
+		}
+	}
+	return plan, nil
+}
 
 // VenueReceipt is a cumulative provider observation, never an incremental
 // trade delta. History, snapshots and stream updates may overlap.
@@ -153,11 +466,11 @@ func (s *Service) ReconcileVenueReceipt(ctx context.Context, v VenueReceipt) int
 			p.prepareStop(ks)
 		}
 	}
-	if v.heldLeg != "" {
-		a := legAttempt{id: v.heldLeg}
-		err = a.save(ctx, s.store, p)
-	} else if held {
+	if held && v.heldLeg == "" {
 		err = s.store.commitReceipt(ctx, p)
+	} else if v.newBinding {
+		a := legAttempt{id: v.heldLeg, receipt: LiveExecReceipt{VenueOrderID: v.Ref.OrderID}}
+		err = a.save(ctx, s.store, p)
 	} else {
 		err = s.store.savePlan(ctx, p)
 	}

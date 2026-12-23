@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/fased-ai/fased-app/internal/agents"
-	"github.com/fased-ai/fased-app/internal/providers"
 )
 
 const agentV2TurnTimeout = 5 * time.Minute
@@ -548,33 +547,12 @@ func (h *HTTPHandler) agentV2MessagesAPI(w http.ResponseWriter, r *http.Request,
 	if !decodeV2JSON(w, r, &in, 3*1024*1024) {
 		return
 	}
-	h.serveAgentPrompt(w, r, token, threadID, in.Content, in.ConnectionRef, in.Model, func(ctx context.Context, emit func(AgentStreamEvent)) (any, error) {
+	h.serveAgentPrompt(w, r, token, threadID, func(ctx context.Context, emit func(AgentStreamEvent)) (any, error) {
 		return h.store.Turns.Run(ctx, threadID, in, emit)
 	})
 }
 
-func (h *HTTPHandler) serveAgentPrompt(w http.ResponseWriter, r *http.Request, token, threadID, raw, ref, model string, run func(context.Context, func(AgentStreamEvent)) (any, error)) {
-	if _, err := agents.PromptContent(raw); err != nil {
-		writeError(w, 400, err.Error())
-		return
-	}
-	if err := providers.ValidateChatRoute(ref, model); err != nil {
-		writeError(w, 400, err.Error())
-		return
-	}
-	detail, err := h.store.History.GetThread(r.Context(), threadID)
-	if errors.Is(err, agents.ErrThreadNotFound) {
-		writeError(w, 404, err.Error())
-		return
-	}
-	if err != nil {
-		writeError(w, 500, "thread unavailable")
-		return
-	}
-	if _, err := providers.Resolve(r.Context(), h.store.AI, ref, detail.Thread.ConnectionRef, model, detail.Thread.Model, detail.Thread.ProfileID); err != nil {
-		writeError(w, 400, err.Error())
-		return
-	}
+func (h *HTTPHandler) serveAgentPrompt(w http.ResponseWriter, r *http.Request, token, threadID string, run func(context.Context, func(AgentStreamEvent)) (any, error)) {
 	release, ok := h.acquireAgentV2Turn(w, r)
 	if !ok {
 		return
@@ -586,26 +564,38 @@ func (h *HTTPHandler) serveAgentPrompt(w http.ResponseWriter, r *http.Request, t
 	unreg := h.registerSessionStream(tokenHash(token), turnCancel)
 	defer unreg()
 
-	if !v2WantsSSE(r) {
-		_ = http.NewResponseController(w).SetWriteDeadline(time.Time{})
-		res, err := run(turnCtx, nil)
-		if err != nil {
-			writeError(w, 400, err.Error())
-			return
+	var emit, send func(AgentStreamEvent)
+	if v2WantsSSE(r) {
+		// Commit SSE headers only after the turn has accepted the prompt and route.
+		emit = func(event AgentStreamEvent) {
+			if send == nil {
+				send, _ = startV2SSE(w)
+			}
+			send(event)
 		}
-		writeJSON(w, 200, res)
+	} else {
+		_ = http.NewResponseController(w).SetWriteDeadline(time.Time{})
+	}
+	res, err := run(turnCtx, emit)
+	if send != nil {
+		if err != nil && turnCtx.Err() == nil {
+			send(AgentStreamEvent{Type: "error", ThreadID: threadID, Error: err.Error()})
+		}
 		return
 	}
-
-	emit, _ := startV2SSE(w)
-	_, err = run(turnCtx, emit)
-	if err != nil && turnCtx.Err() == nil {
-		emit(AgentStreamEvent{
-			Type:     "error",
-			ThreadID: threadID,
-			Error:    err.Error(),
-		})
+	if errors.Is(err, agents.ErrThreadUnavailable) {
+		writeError(w, 500, err.Error())
+		return
 	}
+	if errors.Is(err, agents.ErrThreadNotFound) {
+		writeError(w, 404, err.Error())
+		return
+	}
+	if err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	writeJSON(w, 200, res)
 }
 
 func (h *HTTPHandler) agentV2CompactAPI(w http.ResponseWriter, r *http.Request, token, threadID string) {
@@ -670,7 +660,7 @@ func (h *HTTPHandler) agentV2SideAPI(w http.ResponseWriter, r *http.Request, tok
 	if !decodeV2JSON(w, r, &in, 48*1024) {
 		return
 	}
-	h.serveAgentPrompt(w, r, token, threadID, in.Content, in.ConnectionRef, in.Model, func(ctx context.Context, emit func(AgentStreamEvent)) (any, error) {
+	h.serveAgentPrompt(w, r, token, threadID, func(ctx context.Context, emit func(AgentStreamEvent)) (any, error) {
 		return h.store.Turns.SideQuestion(ctx, threadID, in, emit)
 	})
 }

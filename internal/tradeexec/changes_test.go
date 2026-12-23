@@ -4,9 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -48,7 +51,7 @@ func TestOrderBoundaryCancellation(t *testing.T) {
 				t.Fatal("stale account")
 			}
 			calls++
-			return nil
+			return ErrCancelPending
 		}}
 	p := orderPlan()
 	p.VaultAddress = "vault"
@@ -77,7 +80,7 @@ func TestOrderBoundaryCancellation(t *testing.T) {
 type bothKeys struct{ reader }
 
 func (bothKeys) ListLighterAPIKeys(context.Context) ([]custody.LighterKeyPublic, error) {
-	return []custody.LighterKeyPublic{{AccountID: "one", Network: "testnet", PublicKeyHex: "key", L2AccountIndex: 7, ApiKeyIndex: 9}}, nil
+	return []custody.LighterKeyPublic{{AccountID: "one", Network: "testnet", MainAddress: "owner", PublicKeyHex: "key", L2AccountIndex: 7, ApiKeyIndex: 9}}, nil
 }
 func TestOrderBoundaryModify(t *testing.T) {
 	for _, venue := range []string{"hyperliquid", "lighter"} {
@@ -93,7 +96,7 @@ func TestOrderBoundaryModify(t *testing.T) {
 				f.LighterPublicKeyHex = "key"
 				f.LighterKeyRegistered = true
 			}
-			c := Changes{Accounts: tradeaccounts.Service{ReadCustody: func(context.Context) tradeaccounts.PublicCustody { return bothKeys{} }, Venues: func() ([]tradeaccounts.VenueFact, error) { return []tradeaccounts.VenueFact{f}, nil }},
+			c := Changes{Accounts: tradeaccounts.Service{ReadCustody: func(context.Context) (tradeaccounts.PublicCustody, error) { return bothKeys{}, nil }, Venues: func() ([]tradeaccounts.VenueFact, error) { return []tradeaccounts.VenueFact{f}, nil }},
 				Guard: func(context.Context) error { return nil }, CheckRisk: func(_ context.Context, _ tradeaccounts.VenueAccountPublic, q trade.OrderRequest, value float64) error {
 					if value != 24 || !q.ReduceOnly || q.Side != "sell" {
 						t.Fatalf("risk lost terms %v", q)
@@ -104,14 +107,14 @@ func TestOrderBoundaryModify(t *testing.T) {
 			revoke := false
 			send := func(ctx context.Context, m Modification) (trade.LiveExecReceipt, error) {
 				calls++
-				if m.OrderID != 42 || m.Terms.TimeInForce != "Gtc" || m.Terms.Quantity != 2 || m.Terms.TPSL != "sl" {
+				if m.OrderID != 42 || m.Terms.Size != 2 || m.Terms.TPSL != "sl" {
 					t.Fatal("lost terms")
 				}
 				if revoke {
 					f.Trading = false
 				}
 				if venue == "hyperliquid" {
-					if m.Terms.Price != 0 {
+					if terms := m.hyperliquidTerms(); terms.Price != 0 || terms.TimeInForce != "Gtc" {
 						t.Fatal("market trigger was priced like a limit")
 					}
 					pol := venuecrypto.HyperliquidPolicy{Network: "testnet"}
@@ -122,7 +125,7 @@ func TestOrderBoundaryModify(t *testing.T) {
 					i.OrderID = 42
 					return trade.LiveExecReceipt{}, m.VerifyHyperliquid(ctx, "one", pol, i)
 				}
-				if m.LighterTerms().Price != 12 || m.LighterTerms().Size != 2 {
+				if m.Terms.Price != 12 || m.Terms.Size != 2 {
 					t.Fatal("wrong Lighter limit")
 				}
 				i := &venuecrypto.LighterModifyIntent{Network: "testnet", AccountIndex: 7, ApiKeyIndex: 8, OrderIndex: 42}
@@ -524,5 +527,223 @@ func TestVenueHTTPExpiredReview(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+type accountReply func(*http.Request) (*http.Response, error)
+
+func (f accountReply) ControlledFixture() bool                           { return true }
+func (f accountReply) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestAdapterBoundaryAccountReply(t *testing.T) {
+	for _, tc := range []struct {
+		name, reply   string
+		ok, uncertain bool
+	}{
+		{"ack", `{"code":200,"tx_hash":"accepted"}`, true, false},
+		{"empty", `{"code":200}`, false, true},
+		{"malformed", `{"code":`, false, true},
+		{"refusal", `{"code":400,"message":"denied"}`, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			clients := new(Clients)
+			defer clients.Close()
+			calls := 0
+			err := clients.UseControlledLighter("testnet", accountReply(func(r *http.Request) (*http.Response, error) {
+				calls++
+				if r.URL.Path != "/api/v1/sendTx" || r.FormValue("tx_type") != "8" || r.FormValue("tx_info") != "{}" || r.FormValue("price_protection") != "" {
+					t.Fatal("wrong account transport")
+				}
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(tc.reply)), Request: r}, nil
+			}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			hash, err := clients.SendLighterAccountTx(t.Context(), "testnet", 8, "{}")
+			if calls != 1 || (err == nil) != tc.ok || (hash == "accepted") != tc.ok || errors.Is(err, trade.ErrExecutionUncertain) != tc.uncertain {
+				t.Fatalf("calls=%d hash=%q err=%v", calls, hash, err)
+			}
+		})
+	}
+}
+
+func TestAdapterBoundaryLighterDispatch(t *testing.T) {
+	v := tradeaccounts.VenueFact{Trading: true, VenueAccountPublic: tradeaccounts.VenueAccountPublic{ID: "one", Venue: "lighter", Network: "testnet", AccountType: "lighter_api", HasCredentials: true, CustodyV2Managed: true, MainAddress: "owner", LighterKeyRegistered: true, LighterAccountIndex: 7, LighterApiKeyIndex: 9, LighterPublicKeyHex: "key"}}
+	accounts := tradeaccounts.Service{ReadCustody: func(context.Context) (tradeaccounts.PublicCustody, error) { return bothKeys{}, nil }, Venues: func() ([]tradeaccounts.VenueFact, error) { return []tradeaccounts.VenueFact{v}, nil }}
+	adapter := LighterAdapter{VenueServices: &VenueServices{TradeAccounts: func() tradeaccounts.Service { return accounts }}}
+	q := trade.OrderRequest{AccountID: "venue:one", Venue: "lighter", ExecutionMode: "live", ExpectedNetwork: "testnet"}
+	binding, err := accounts.Bind(t.Context(), q)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prep := &LighterAction{ID: "prepared", AccountID: v.ID, Network: v.Network, IsFixture: true, Kind: LTPrepKindOrder, Policy: venuecrypto.LighterPolicy{Network: "testnet"}, OrderIntent: &venuecrypto.LighterOrderIntent{AccountIndex: 7, ApiKeyIndex: 9, Network: "testnet", ClientOrderIndex: 5}}
+	ctx := WithPreparedLighterOrder(t.Context(), prep)
+	send := func() error { _, err := adapter.Dispatch(ctx, Order{Request: q, Binding: binding}); return err }
+	if err := send(); err != nil {
+		t.Fatal(err)
+	}
+	for _, mutate := range []func(*venuecrypto.LighterOrderIntent){func(i *venuecrypto.LighterOrderIntent) { i.AccountIndex++ }, func(i *venuecrypto.LighterOrderIntent) { i.ApiKeyIndex++ }, func(i *venuecrypto.LighterOrderIntent) { i.Network = "mainnet" }} {
+		orig := *prep.OrderIntent
+		mutate(prep.OrderIntent)
+		if send() == nil {
+			t.Error("dispatched mismatched prepared Lighter scope")
+		}
+		*prep.OrderIntent = orig
+	}
+	v.Trading = false
+	if send() == nil {
+		t.Error("dispatched after grant revocation")
+	}
+}
+
+func TestAdapterBoundaryPreviewOwnership(t *testing.T) {
+	// Native and autonomous orders must share profile selection and fee injection.
+	files, err := filepath.Glob("*.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, selector := range []string{"hyperliquid.PreviewOrderForCustodyV2(", "hyperliquid.PreviewOrderForProfile("} {
+		calls := 0
+		for _, file := range files {
+			if strings.HasSuffix(file, "_test.go") {
+				continue
+			}
+			raw, err := os.ReadFile(file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			calls += strings.Count(string(raw), selector)
+		}
+		if calls != 1 {
+			t.Errorf("%s has %d owners", selector, calls)
+		}
+	}
+}
+
+func TestAdapterBoundaryAccountReview(t *testing.T) {
+	now := time.Unix(500, 0)
+	reviews := new(Preparations)
+	lt := &LighterAdapter{VenueServices: &VenueServices{Reviews: reviews, Now: func() time.Time { return now }}}
+	h := VenueRoutes{LT: lt, Session: "s", Owner: func(context.Context) bool { return true }}
+	var preps, sends int
+	prepare := func(_ context.Context) (string, func(context.Context) (any, error), error) {
+		preps++
+		return "digest", func(context.Context) (any, error) { sends++; return "ok", nil }, nil
+	}
+	invoke := func(approved, clear bool) int {
+		w := httptest.NewRecorder()
+		h.AuthorizeBound = func(w http.ResponseWriter, r *http.Request, token, kind, id, digest string) (context.Context, bool) {
+			if id != "id" || kind != "lighter-sign" || digest != "digest" {
+				t.Fatal("wrong approval scope")
+			}
+			if clear {
+				reviews.Clear()
+			}
+			if !approved {
+				w.WriteHeader(403)
+			}
+			return r.Context(), approved
+		}
+		h.signLighterAccount(w, httptest.NewRequest("POST", "/", nil), "token", "register", "id", struct{}{}, prepare)
+		return w.Code
+	}
+	if invoke(false, false) != 403 || invoke(true, false) != 200 || preps != 1 || sends != 1 {
+		t.Fatal("did not reuse challenged intent", preps, sends)
+	}
+	if invoke(false, false) != 403 || preps != 2 || invoke(true, true) != 409 || sends != 1 {
+		t.Fatal("consumed stale review", preps, sends)
+	}
+	if invoke(false, false) != 403 {
+		t.Fatal("missing owner challenge")
+	}
+	now = now.Add(111 * time.Second)
+	if invoke(false, false) != 403 || preps != 4 || sends != 1 {
+		t.Fatal("expired review reused", preps, sends)
+	}
+}
+
+func TestAdapterBoundaryLighterAccountUncertain(t *testing.T) {
+	b := tradeaccounts.OpenBook(t.TempDir())
+	r := tradeaccounts.Record{VenueAccountPublic: tradeaccounts.VenueAccountPublic{ID: "one", Venue: "lighter", AccountType: "lighter_api", Network: "testnet", LighterAccountIndex: 7, LighterApiKeyIndex: 9}}
+	if err := b.Add(r); err != nil {
+		t.Fatal(err)
+	}
+	clients := new(Clients)
+	defer clients.Close()
+	if err := clients.UseControlledLighter("testnet", accountReply(func(r *http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"code":200}`)), Request: r}, nil
+	})); err != nil {
+		t.Fatal(err)
+	}
+	a := LighterAdapter{VenueServices: &VenueServices{VenueClients: clients, Accounts: b, Now: time.Now, ProviderFixture: func() bool { return false }}}
+	_, err := a.submitAccount(t.Context(), r, LighterL1{AccountID: r.ID, Network: r.Network, ExpiredAt: time.Now().Add(time.Minute).UnixMilli(), Kind: "change_pubkey", TxInfoJSON: "{}", TxHash: "local"})
+	if !errors.Is(err, trade.ErrExecutionUncertain) {
+		t.Fatal(err)
+	}
+	w := httptest.NewRecorder()
+	new(VenueRoutes).lighterAccountResult(w, nil, err, false)
+	got, e := b.Lookup(r.ID)
+	if w.Code != 409 || e != nil || got.LighterKeyRegistered {
+		t.Error("missing hash persisted or acknowledged", w.Code, e)
+	}
+}
+
+func TestAdapterBoundaryOrderIDs(t *testing.T) {
+	p := orderPlan()
+	p.Venue = "lighter"
+	p.VenueAccountIndex = 7
+	for _, id := range []string{"42", " 42 ", "00042"} {
+		p.ClientOrderID = id
+		if _, err := OrderTarget(p); !errors.Is(err, ErrCancelPending) {
+			t.Errorf("unconfirmed Lighter order %q became amendable", id)
+		}
+	}
+	p.ClientOrderID = "41"
+	if _, err := OrderTarget(p); err != nil {
+		t.Fatal(err)
+	}
+	p.VenueOrderID = "9223372036854775808"
+	if _, err := OrderTarget(p); err == nil {
+		t.Fatal("Lighter signed index overflow")
+	}
+	p.Venue, p.VenueAccountIndex = "hyperliquid", 0
+	if _, err := OrderTarget(p); err != nil {
+		t.Fatal("valid unsigned Hyperliquid order", err)
+	}
+}
+
+func TestAdapterBoundaryHyperliquidDispatch(t *testing.T) {
+	s := HyperliquidAdapter{VenueServices: &VenueServices{Now: time.Now}}
+	req := trade.OrderRequest{AccountID: "venue:one", ExpectedNetwork: "testnet", Quantity: 1}
+	leg := venuecrypto.HyperliquidOrderIntent{Network: "testnet", Size: "1"}
+	p := &HyperliquidAction{Kind: HLPrepKindOrder, IsFixture: true, AccountID: "one", Policy: venuecrypto.HyperliquidPolicy{Network: "testnet"}, OrderIntent: leg}
+	send := func(check func() error) error {
+		_, err := s.executeLiveHyperliquidOrder(WithPreparedHLOrder(t.Context(), p), req, 10, check)
+		return err
+	}
+	allow := func() error { return nil }
+	if err := send(allow); err != nil {
+		t.Fatal(err)
+	}
+	p.OrderIntent.Network = "mainnet"
+	if send(allow) == nil {
+		t.Error("accepted a mismatched order network")
+	}
+	p.OrderIntent = leg
+	p.OrderIntent.Size = "NaN"
+	if send(allow) == nil {
+		t.Error("accepted a non-finite order size")
+	}
+	p.Kind = HLPrepKindBatchOrder
+	p.OrderIntent = venuecrypto.HyperliquidOrderIntent{}
+	p.BatchOrderIntent = venuecrypto.HyperliquidBatchOrderIntent{Network: "testnet", Orders: []venuecrypto.HyperliquidOrderIntent{leg, leg}}
+	stop := errors.New("stop before submission")
+	check := func() error { return stop }
+	if !errors.Is(send(check), stop) {
+		t.Fatal("valid batch did not reach the final account check")
+	}
+	p.BatchOrderIntent.Orders[1].Network = "mainnet"
+	if err := send(check); err == nil || errors.Is(err, stop) {
+		t.Error("mixed-network batch reached dispatch")
 	}
 }

@@ -162,7 +162,13 @@ func (p *Clients) SendLighterAccountTx(ctx context.Context, network string, kind
 		return "", err
 	}
 	result, err := client.SendTx(ctx, kind, payload, false)
-	return result.TxHash, err
+	if err != nil && result.Code != 0 && result.Code != 200 {
+		return "", err
+	}
+	if err != nil || strings.TrimSpace(result.TxHash) == "" {
+		return "", errors.Join(trade.ErrExecutionUncertain, err)
+	}
+	return result.TxHash, nil
 }
 
 func (p *Clients) HyperliquidTelemetry(mainnet, testnet *hyperliquid.Client) *trade.FastLaneTelemetry {

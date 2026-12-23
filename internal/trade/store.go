@@ -244,16 +244,28 @@ CREATE INDEX IF NOT EXISTS idx_paper_fills_created ON paper_fills (created_at DE
 		_ = db.Close()
 		return nil, err
 	}
-	var hasAttempt int
-	if err := db.QueryRowContext(ctx, "SELECT COUNT(*) FROM pragma_table_info('trade_reservations') WHERE name='attempt'").Scan(&hasAttempt); err != nil {
-		db.Close()
-		return nil, err
-	}
-	if hasAttempt == 0 {
-		if _, err := db.ExecContext(ctx, "ALTER TABLE trade_reservations ADD COLUMN attempt TEXT NOT NULL DEFAULT ''"); err != nil {
+	// Existing paper history predates receipts. Only newly committed
+	// fills with a configured receiver may require delivery.
+	for _, col := range []struct{ table, name, definition string }{
+		{"trade_reservations", "attempt", "TEXT NOT NULL DEFAULT ''"},
+		{"paper_fills", "task_pending", "INTEGER NOT NULL DEFAULT 0"},
+		{"paper_fills", "pending_close", "TEXT NOT NULL DEFAULT ''"},
+	} {
+		var exists bool
+		if err := db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM pragma_table_info(?) WHERE name=?)", col.table, col.name).Scan(&exists); err != nil {
 			db.Close()
 			return nil, err
 		}
+		if !exists {
+			if _, err := db.ExecContext(ctx, "ALTER TABLE "+col.table+" ADD COLUMN "+col.name+" "+col.definition); err != nil {
+				db.Close()
+				return nil, err
+			}
+		}
+	}
+	if _, err := db.ExecContext(ctx, "CREATE INDEX IF NOT EXISTS paper_pending ON paper_fills(id) WHERE task_pending=1"); err != nil {
+		db.Close()
+		return nil, err
 	}
 	if err := initStoryRiskSchema(ctx, db); err != nil {
 		_ = db.Close()
@@ -1142,7 +1154,17 @@ func (s *store) queryPaperPositions(ctx context.Context, status string, limit in
 	return out, rows.Err()
 }
 
-func (s *store) appendPaperFill(ctx context.Context, f PaperFill) error {
+func (s *store) appendPaperFill(ctx context.Context, f PaperFill, pending bool, leg *paperCloseEvent) error {
+	var closeJSON string
+	if leg != nil {
+		// A position row accumulates partial closes. Preserve just this leg
+		// alongside the fill until both consumers have committed it.
+		raw, err := json.Marshal(leg)
+		if err != nil {
+			return err
+		}
+		closeJSON = string(raw)
+	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	if s.closed || s.db == nil {
@@ -1157,15 +1179,15 @@ func (s *store) appendPaperFill(ctx context.Context, f PaperFill) error {
 	if _, err := s.db.ExecContext(ctx, `
 		INSERT INTO paper_fills (
 			id, plan_id, position_id, venue, symbol, side, strategy, liquidity,
-			quantity, price, notional_usd, fee_usd, realized_pnl_usd, reduce_only, note, created_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			quantity, price, notional_usd, fee_usd, realized_pnl_usd, reduce_only, note, created_at,task_pending,pending_close
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		f.ID, f.PlanID, f.PositionID, f.Venue, f.Symbol, f.Side, f.Strategy, f.Liquidity,
-		f.Quantity, f.Price, f.NotionalUSD, f.FeeUSD, f.RealizedPnLUSD, redInt, f.Note, f.CreatedAt,
+		f.Quantity, f.Price, f.NotionalUSD, f.FeeUSD, f.RealizedPnLUSD, redInt, f.Note, f.CreatedAt, pending || leg != nil, closeJSON,
 	); err != nil {
 		return err
 	}
 	_, _ = s.db.ExecContext(ctx, `
-		DELETE FROM paper_fills WHERE id NOT IN (
+		DELETE FROM paper_fills WHERE task_pending=0 AND id NOT IN (
 			SELECT id FROM paper_fills ORDER BY created_at DESC, id ASC LIMIT 2000
 		)`,
 	)

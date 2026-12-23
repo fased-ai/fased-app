@@ -1100,7 +1100,9 @@ func (c *Client) SendTx(ctx context.Context, txType uint8, txInfoJSON string, pr
 		TxHash               string `json:"tx_hash"`
 		PredictedExecutionMs int64  `json:"predicted_execution_time_ms"`
 	}
-	_ = json.Unmarshal(body, &parsed)
+	if err := json.Unmarshal(body, &parsed); err != nil {
+		return SendTxResult{}, fmt.Errorf("invalid Lighter transaction response: %w", err)
+	}
 	if resp.StatusCode != http.StatusOK || (parsed.Code != 0 && parsed.Code != 200) {
 		msg := strings.TrimSpace(parsed.Message)
 		if msg == "" {

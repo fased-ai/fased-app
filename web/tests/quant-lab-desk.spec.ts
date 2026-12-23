@@ -11,6 +11,50 @@ import {
 
 installCoreFixture(false);
 
+test("Strategy handoffs reject stale IDs before any draft and preserve saved News references", async ({
+  page,
+}) => {
+  await stop();
+  await start(true, "127.0.0.1:0", "local", false);
+  const writes: string[] = [];
+  page.on("request", (r) => {
+    const path = new URL(r.url()).pathname;
+    if (r.method() === "POST" && /^\/api\/v1\/tasks(?:\/|$)/.test(path))
+      writes.push(path);
+  });
+  await page.goto(url + "/#overview");
+  const openSeed = async (templateId: string) => {
+    await page.evaluate(
+      (id) =>
+        sessionStorage.setItem(
+          "fased.trade.workflow.seed.v1",
+          JSON.stringify({
+            templateId: id,
+            symbol: "BTC",
+            venue: "hyperliquid",
+          }),
+        ),
+      templateId,
+    );
+    await page.goto(url + "/#strategies");
+    await expect(page.getByTestId("deploy-wf-wf-grid-mm")).toBeVisible();
+  };
+  await openSeed("wf-unknown");
+  await expect(page.locator(".trd-banner-error").first()).toContainText(
+    "Unavailable",
+  );
+  await expect(page.getByTestId("strat-wf-seed-confirm")).toHaveCount(0);
+  await page.goto(url + "/#overview");
+  await expect(page.getByTestId("overview-trade-widget")).toBeVisible();
+  await openSeed("wf-news-poly-kalshi-spread-guard");
+  await expect(page.getByTestId("strat-wf-seed-confirm")).toContainText(
+    "wf-news-poly-spread-guard",
+  );
+  await page.getByTestId("strat-wf-seed-cancel-btn").click();
+  await expect(page.getByTestId("strat-wf-seed-confirm")).toHaveCount(0);
+  expect(writes).toEqual([]);
+});
+
 test("Quant Lab IDE, 4-Gate validation, Unified Paper Engine, Journal Analytics, Overview widget & Dark/Light WCAG AA", async ({
   page,
   isMobile,

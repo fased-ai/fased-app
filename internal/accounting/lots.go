@@ -17,6 +17,15 @@ type Match struct {
 	OpenedMS                         int64
 }
 
+// Gross uses the actual inventory side. Importers may keep separate long
+// and short queues even when both store positive quantities.
+func (m Match) Gross(exit float64) float64 {
+	if m.Side == "SELL" {
+		return (m.Entry - exit) * m.Quantity
+	}
+	return (exit - m.Entry) * m.Quantity
+}
+
 func validFill(side string, qty, price, fee float64) bool {
 	return !((side != "BUY" && side != "SELL") || qty <= 0 || price <= 0 || math.IsNaN(qty) || math.IsInf(qty, 0) || math.IsNaN(price) || math.IsInf(price, 0) || math.IsNaN(fee) || math.IsInf(fee, 0))
 }

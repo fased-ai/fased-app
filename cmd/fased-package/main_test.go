@@ -1,8 +1,11 @@
 package main
 
 import (
+	"archive/tar"
+	"compress/gzip"
 	"encoding/json"
 	"encoding/xml"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -99,6 +102,37 @@ func TestUbuntuReleaseFormatProducer(t *testing.T) {
 			}
 			if _, ok := receipt.Manifest.Files["INSTALL.txt"]; !ok {
 				t.Fatal("producer omitted inventoried guide")
+			}
+			if variant == "engineering" {
+				f, err := os.Open(receipt.Archive)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer f.Close()
+				gz, err := gzip.NewReader(f)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer gz.Close()
+				tr := tar.NewReader(gz)
+				for {
+					h, err := tr.Next()
+					if err != nil {
+						t.Fatal("reading INSTALL.txt", err)
+					}
+					if filepath.Base(h.Name) != "INSTALL.txt" {
+						continue
+					}
+					guide, err := io.ReadAll(tr)
+					if err != nil {
+						t.Fatal(err)
+					}
+					text := string(guide)
+					if strings.Contains(text, "--vps") || !strings.Contains(text, "install.sh --server") || !strings.Contains(text, "install --bundle . --interactive") {
+						t.Fatalf("incorrect installation instructions: %s", text)
+					}
+					break
+				}
 			}
 		})
 	}

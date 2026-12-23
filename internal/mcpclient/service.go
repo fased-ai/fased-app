@@ -412,6 +412,10 @@ func (s *Service) callTool(ctx context.Context, serverID, toolName string, rawAr
 	if err != nil {
 		return CallResult{}, err
 	}
+	// A grant revoked in flight also invalidates the response and its session.
+	if err := recheck(); err != nil {
+		return CallResult{}, err
+	}
 	if nextSess != "" {
 		s.setSession(serverID, nextSess, true)
 	}

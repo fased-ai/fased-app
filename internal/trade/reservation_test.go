@@ -470,3 +470,38 @@ func TestStoppedReceiptChronology(t *testing.T) {
 		t.Error("ambiguous receipt identity accepted")
 	}
 }
+
+func TestFinancialBoundaryReceiptIdentityRestart(t *testing.T) {
+	cfg := reservationConfig(t)
+	cfg.LiveExecutor = func(context.Context, OrderRequest, float64) (LiveExecReceipt, error) {
+		return LiveExecReceipt{ExecutionNetwork: "testnet", VenueOrderID: "771"}, nil
+	}
+	ctx := t.Context()
+	s, e := NewService(cfg)
+	if e != nil {
+		t.Fatal(e)
+	}
+	q := reservationOrder()
+	if _, e = s.SubmitOrder(ctx, q); e != nil {
+		t.Fatal(e)
+	}
+	s.Close()
+	s, e = NewService(cfg)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer s.Close()
+	if _, e = s.SubmitOrder(ctx, q); !errors.Is(e, ErrExecutionUncertain) {
+		t.Errorf("receipt already owned by another plan: %v", e)
+	}
+	if n, e := s.store.outstanding(ctx); n != 1 || e != nil {
+		t.Errorf("lost disputed attempt: %d %v", n, e)
+	}
+	if pol, e := s.store.getPolicy(ctx); e != nil || pol.Simulation.Hyperliquid.DailyNotionalUSD != 100 {
+		t.Fatal(pol.Simulation.Hyperliquid.DailyNotionalUSD, e)
+	}
+	q.AccountID = "venue:two"
+	if _, e = s.SubmitOrder(ctx, q); e != nil {
+		t.Fatal("other account:", e)
+	}
+}

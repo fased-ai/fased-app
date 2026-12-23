@@ -74,7 +74,7 @@ func queryCount(params url.Values, key string, def, maxCount int) (int, error) {
 
 // QueryFootprint uses recorded observations exclusively when a cutoff is supplied.
 func (s *Service) QueryFootprint(ctx context.Context, venue string, q url.Values) (FootprintSeries, error) {
-	_, to, err := ParseHistoryWindow(q)
+	from, to, err := ParseHistoryWindow(q)
 	if err != nil {
 		return FootprintSeries{}, err
 	}
@@ -94,7 +94,7 @@ func (s *Service) QueryFootprint(ctx context.Context, venue string, q url.Values
 		}
 	}
 	if to > 0 {
-		return s.RecordedFootprint(ctx, venue, q.Get("symbol"), q.Get("interval"), step, mult, limit, to)
+		return s.recordedFootprint(ctx, venue, q.Get("symbol"), q.Get("interval"), step, mult, limit, from, to)
 	}
 	return s.GetFootprintWithTickMult(ctx, venue, q.Get("symbol"), q.Get("interval"), step, mult, limit)
 }
@@ -347,7 +347,7 @@ func (s *Service) GetCandlesWithOptions(ctx context.Context, q CandleQuery) (Can
 	var base []Candle
 	source := "cache"
 	if v == VenueCustom {
-		cached, qErr := s.store.QueryCandles(ctx, v, sym, iv, q.FromSec, q.ToSec, limit)
+		cached, qErr := s.store.queryCandles(ctx, v, sym, iv, q.FromSec, q.ToSec, q.ToSec, limit)
 		if qErr != nil {
 			return CandleSeries{}, qErr
 		}
@@ -380,7 +380,7 @@ func (s *Service) GetCandlesWithOptions(ctx context.Context, q CandleQuery) (Can
 		}
 		cacheKey := fmt.Sprintf("candles:%s:%s:%s:%d:%d:%d", v, venueQuerySymbol(v, fetchSym), iv, limit, q.FromSec, q.ToSec)
 		if q.ToSec > 0 {
-			if cachedHist, cErr := s.store.QueryCandles(ctx, v, fetchSym, iv, startSec, fetchEnd, limit); cErr == nil && len(cachedHist) >= limit {
+			if cachedHist, cErr := s.store.queryCandles(ctx, v, fetchSym, iv, startSec, fetchEnd, q.ToSec, limit); cErr == nil && len(cachedHist) >= limit {
 				base = cachedHist
 				source = "sqlite"
 			}
@@ -421,23 +421,14 @@ func (s *Service) GetCandlesWithOptions(ctx context.Context, q CandleQuery) (Can
 						source = v
 					}
 				}
-				if q.ToSec > 0 && len(base) < limit {
-					if cachedHist, cErr := s.store.QueryCandles(ctx, v, fetchSym, iv, startSec, fetchEnd, limit); cErr == nil && len(cachedHist) > len(base) {
-						base = cachedHist
-						if source == "cache" {
+				if len(base) < limit {
+					cached, cacheErr := s.store.queryCandles(ctx, v, fetchSym, iv, startSec, fetchEnd, q.ToSec, limit)
+					if cacheErr == nil && len(cached) > len(base) {
+						base = cached
+						if q.ToSec > 0 {
 							source = "sqlite"
 						}
-					}
-				} else if q.ToSec == 0 && len(base) > 0 && len(base) < limit {
-					if cachedAll, cErr := s.store.QueryCandles(ctx, v, fetchSym, iv, startSec, fetchEnd, limit); cErr == nil && len(cachedAll) > len(base) {
-						base = cachedAll
-					}
-				}
-				if len(base) == 0 {
-					cached, cacheErr := s.store.QueryCandles(ctx, v, fetchSym, iv, startSec, fetchEnd, limit)
-					if cacheErr == nil && len(cached) > 0 {
-						base = cached
-					} else if fetchErr != nil {
+					} else if len(base) == 0 && fetchErr != nil {
 						return CandleSeries{}, fetchErr
 					}
 				}
@@ -628,4 +619,72 @@ func (loaded LoadedFeed) ReviewQuote(ctx context.Context, open HistoryReader, ve
 		}
 	}
 	return bid, ask, entry
+}
+
+// ChartRead keeps historical series isolated from live-only depth and tape.
+func (s *Service) ChartRead(ctx context.Context, kind string, q url.Values) (any, error) {
+	if err := validateRead(q); err != nil {
+		return nil, err
+	}
+	venue := EffectiveVenue(q.Get("venue"), q.Get("network"))
+	switch kind {
+	case "footprint":
+		return s.QueryFootprint(ctx, venue, q)
+	case "candles":
+		query, err := ParseHistoryQuery(venue, q)
+		if err != nil {
+			return nil, err
+		}
+		return s.GetCandlesWithOptions(ctx, query)
+	case "orderbook", "trades":
+		if q.Has("to") {
+			return nil, errors.New("use recorded market points for historical trades or depth")
+		}
+	default:
+		return nil, errors.New("unsupported market series")
+	}
+	if kind == "orderbook" {
+		limit, err := queryCount(q, "limit", 20, 100)
+		if err != nil {
+			return nil, err
+		}
+		return s.GetOrderBook(ctx, venue, q.Get("symbol"), limit)
+	}
+	limit, err := queryCount(q, "limit", 60, 200)
+	if err != nil {
+		return nil, err
+	}
+	symbol := strings.TrimSpace(q.Get("symbol"))
+	trades, err := s.GetTradesWithPool(ctx, venue, symbol, q.Get("pool"), limit)
+	if err != nil && SolanaRateLimited(venue, err) {
+		return map[string]any{"venue": VenueSolana, "symbol": symbol, "trades": []TradeTick{}, "count": 0, "rateLimited": true}, nil
+	}
+	return map[string]any{"venue": venue, "symbol": symbol, "trades": trades, "count": len(trades)}, err
+}
+
+// Tool queries keep the strict fields advertised for each read.
+type BookQuery struct {
+	Venue  string
+	Symbol string
+	Limit  int
+}
+type CandleRequest struct {
+	BookQuery
+	Interval string
+	Style    string
+}
+type FootprintQuery struct {
+	BookQuery
+	Interval string
+	StepSize float64
+}
+
+func (s *Service) ReadCandle(ctx context.Context, args CandleRequest) (CandleSeries, error) {
+	return s.GetCandles(ctx, firstNonEmptyStr(args.Venue, VenueHyperliquid), args.Symbol, args.Interval, TransformOptions{Style: args.Style}, args.Limit)
+}
+func (s *Service) ReadBook(ctx context.Context, args BookQuery) (OrderBookSnapshot, error) {
+	return s.GetOrderBook(ctx, firstNonEmptyStr(args.Venue, VenueHyperliquid), args.Symbol, args.Limit)
+}
+func (s *Service) ReadFootprint(ctx context.Context, args FootprintQuery) (FootprintSeries, error) {
+	return s.GetFootprint(ctx, firstNonEmptyStr(args.Venue, VenueHyperliquid), args.Symbol, args.Interval, args.StepSize, args.Limit)
 }

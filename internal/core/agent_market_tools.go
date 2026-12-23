@@ -52,24 +52,22 @@ func toolGetPortfolioSummary(ctx context.Context, s *Store, _ string, rawArgs js
 	if err := decodeToolArgs(rawArgs, &args); err != nil {
 		return nil, err
 	}
-	summary, err := s.portfolioSource().Summary(ctx, args.Network, &s.funds, s.rpcAdmission, agents.KnownMintSymbol)
-	if err != nil {
-		return nil, err
-	}
-	activeTasks, pendingApprovals, strategiesCount := 0, 0, 0
-	if eng, tErr := s.tasksEngine(); tErr == nil && eng != nil {
-		if total, _, err := eng.Store().CountActiveTasks(ctx); err == nil {
-			activeTasks = total
+	source := s.portfolioSource()
+	source.ActiveTasks = func(ctx context.Context) (int, error) {
+		eng, err := s.tasksEngine()
+		if err != nil {
+			return 0, err
 		}
+		return eng.ActiveCount(ctx)
 	}
-	if ql, qErr := s.quantLabService(); qErr == nil && ql != nil {
-		if scripts, sErr := ql.ListScripts(ctx); sErr == nil {
-			strategiesCount = len(scripts)
+	source.Strategies = func(ctx context.Context) (int, error) {
+		lab, err := s.quantLabService()
+		if err != nil {
+			return 0, err
 		}
+		scripts, err := lab.ListScripts(ctx)
+		return len(scripts), err
 	}
-	pendingApprovals, _ = s.History.Pending(ctx, "")
-	summary["activeTasks"] = activeTasks
-	summary["pendingApprovals"] = pendingApprovals
-	summary["strategiesCount"] = strategiesCount
-	return summary, nil
+	source.PendingApprovals = func(ctx context.Context) (int, error) { return s.History.Pending(ctx, "") }
+	return source.Summary(ctx, args.Network, &s.funds, s.rpcAdmission, agents.KnownMintSymbol)
 }

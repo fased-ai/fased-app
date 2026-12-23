@@ -54,8 +54,8 @@ type Config struct {
 	AgentEvaluator        func(ctx context.Context, bot TradeBot, candles []marketdata.Candle) (signal string, side string, note string, err error)
 	OnAlert               func(ctx context.Context, severity, title, body string)
 	OnTradeNotification   func(ctx context.Context, n TradeNotification)
-	OnPaperPositionClosed func(ctx context.Context, pos PaperPosition, exitPrice float64, reason string)
-	OnPaperFill           func(ctx context.Context, fill PaperFill)
+	OnPaperPositionClosed func(ctx context.Context, pos PaperPosition, exitPrice float64, reason string) error
+	OnPaperFill           func(ctx context.Context, fill PaperFill) error
 	SymbolAliasResolver   func(venue, symbol string) []string
 }
 
@@ -508,20 +508,19 @@ func (s *Service) SubmitOrder(ctx context.Context, rawReq OrderRequest) (OrderPl
 		}
 	}
 
-	plan, pol, execReq, execRef, needsLiveExec, err := s.prepareSubmitOrder(ctx, pre)
+	reject := func(cause error) (OrderPlan, error) {
+		if !errors.Is(cause, ErrReviewRequired) {
+			title := "Order rejected"
+			if errors.Is(cause, ErrExecutionUncertain) {
+				title = "Order awaiting reconciliation"
+			}
+			s.emitTradeAlert(ctx, tradeAlert{severity: "warn", tone: "error", category: "reject", eventKey: "rejections", sound: "error", venue: req.Venue, symbol: req.Symbol, title: fmt.Sprintf("%s: %s %s", title, strings.ToUpper(req.Side), req.Symbol), body: cause.Error()})
+		}
+		return OrderPlan{}, cause
+	}
+	plan, execReq, execRef, needsLiveExec, err := s.prepareSubmitOrder(ctx, pre)
 	if err != nil {
-		s.emitTradeAlert(ctx, tradeAlert{
-			severity: "warn",
-			tone:     "error",
-			category: "reject",
-			eventKey: "rejections",
-			sound:    "error",
-			venue:    req.Venue,
-			symbol:   req.Symbol,
-			title:    fmt.Sprintf("Order rejected: %s %s", strings.ToUpper(req.Side), req.Symbol),
-			body:     err.Error(),
-		})
-		return OrderPlan{}, err
+		return reject(err)
 	}
 	if needsLiveExec {
 		ctx = s.dispatchContext(ctx, plan, plan.ID)
@@ -529,27 +528,8 @@ func (s *Service) SubmitOrder(ctx context.Context, rawReq OrderRequest) (OrderPl
 		receipt, liveErr := s.cfg.LiveExecutor(ctx, execReq, execRef)
 		commitCtx, finish := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 		defer finish()
-		if liveErr != nil && !errors.Is(liveErr, ErrExecutionUncertain) {
-			if err := s.store.release(commitCtx, plan.ID); err != nil {
-				return OrderPlan{}, errors.Join(liveErr, err)
-			}
-		}
-		if errors.Is(liveErr, ErrReviewRequired) {
-			return OrderPlan{}, liveErr
-		}
 		if liveErr != nil {
-			s.emitTradeAlert(ctx, tradeAlert{
-				severity: "warn",
-				tone:     "error",
-				category: "reject",
-				eventKey: "rejections",
-				sound:    "error",
-				venue:    req.Venue,
-				symbol:   req.Symbol,
-				title:    fmt.Sprintf("Order rejected: %s %s", strings.ToUpper(req.Side), req.Symbol),
-				body:     liveErr.Error(),
-			})
-			return OrderPlan{}, liveErr
+			return reject(s.store.failedDispatch(commitCtx, plan.ID, liveErr, receipt.hasEffect()))
 		}
 		if err := validateReceipt(plan, receipt); err != nil {
 			return OrderPlan{}, err
@@ -587,90 +567,27 @@ func (s *Service) SubmitOrder(ctx context.Context, rawReq OrderRequest) (OrderPl
 		return savedPlan, nil
 	}
 
-	savedPlan, cErr := s.commitPreparedOrder(ctx, plan, pol, pre)
+	savedPlan, cErr := s.commitPreparedOrder(ctx, plan, pre)
 	if cErr != nil {
-		s.emitTradeAlert(ctx, tradeAlert{
-			severity: "warn",
-			tone:     "error",
-			category: "reject",
-			eventKey: "rejections",
-			sound:    "error",
-			venue:    req.Venue,
-			symbol:   req.Symbol,
-			title:    fmt.Sprintf("Order rejected: %s %s", strings.ToUpper(req.Side), req.Symbol),
-			body:     cErr.Error(),
-		})
-		return OrderPlan{}, cErr
+		return reject(cErr)
 	}
 	return savedPlan, nil
 }
 
-func (s *Service) prepareSubmitOrderLocked(ctx context.Context, pre submitOrderPreflight) (OrderPlan, RiskPolicy, OrderRequest, float64, bool, error) {
-
-	halted, ks, err := s.isKillHalted(ctx)
+func (s *Service) prepareSubmitOrderLocked(ctx context.Context, pre submitOrderPreflight) (OrderPlan, OrderRequest, float64, bool, error) {
+	_, req, err := s.orderRiskLocked(ctx, pre, true)
 	if err != nil {
-		return OrderPlan{}, RiskPolicy{}, OrderRequest{}, 0, false, err
-	}
-	if halted {
-		return OrderPlan{}, RiskPolicy{}, OrderRequest{}, 0, false, fmt.Errorf("%w: %s", ErrKillSwitchActive, ks.Reason)
-	}
-
-	req := pre.req
-	pol, err := s.refreshPolicyDay(ctx)
-	if err != nil {
-		return OrderPlan{}, RiskPolicy{}, OrderRequest{}, 0, false, err
-	}
-	usage := pol.usage(req.Venue, pre.scope.Network, req.ExecutionMode == ExecutionModePaper)
-	if !req.ReduceOnly {
-		if pol.DrawdownBreakerEnabled && pol.DrawdownTripped {
-			if strings.EqualFold(pol.DrawdownAction, DrawdownActionHalveSizing) {
-				scale := pol.DrawdownSizingScale
-				if scale <= 0 || scale >= 1 {
-					scale = 0.5
-				}
-				req.Quantity = math.Round(req.Quantity*scale*1e8) / 1e8
-				pre.notional = req.Quantity * pre.riskPrice
-			} else {
-				reason := strings.TrimSpace(pol.DrawdownTrippedReason)
-				if reason == "" {
-					reason = "portfolio daily drawdown circuit breaker tripped"
-				}
-				return OrderPlan{}, RiskPolicy{}, OrderRequest{}, 0, false, fmt.Errorf("%w: %s (reduceOnly closes still allowed)", ErrRiskRejected, reason)
-			}
-		}
-		if usage.DailyLossUSD >= pol.MaxDailyLossUSD {
-			return OrderPlan{}, RiskPolicy{}, OrderRequest{}, 0, false, fmt.Errorf("%w: daily loss limit ($%.2f / $%.2f) reached", ErrRiskRejected, usage.DailyLossUSD, pol.MaxDailyLossUSD)
-		}
-		slots, pending, err := s.store.scopedCapacity(ctx, req.Venue, pre.scope.Network, req.ExecutionMode == ExecutionModePaper)
-		if err != nil {
-			return OrderPlan{}, RiskPolicy{}, OrderRequest{}, 0, false, err
-		}
-		activePlans, err := s.store.activeCount(ctx, riskEnvironment(req.Venue, pre.scope.Network, req.ExecutionMode == ExecutionModePaper))
-		if err != nil {
-			return OrderPlan{}, RiskPolicy{}, OrderRequest{}, 0, false, err
-		}
-		if activePlans+slots+pre.batchSlots >= pol.MaxOpenPlans {
-			return OrderPlan{}, RiskPolicy{}, OrderRequest{}, 0, false, fmt.Errorf("%w: max open plans (%d) reached", ErrRiskRejected, pol.MaxOpenPlans)
-		}
-		if pre.notional > pol.MaxOrderNotionalUSD {
-			return OrderPlan{}, RiskPolicy{}, OrderRequest{}, 0, false, fmt.Errorf("%w: order notional $%.2f exceeds max $%.2f", ErrRiskRejected, pre.notional, pol.MaxOrderNotionalUSD)
-		}
-		if pol.MaxDailyNotionalUSD > 0 && usage.DailyNotionalUSD+pending+pre.batchUSD+pre.notional > pol.MaxDailyNotionalUSD {
-			return OrderPlan{}, RiskPolicy{}, OrderRequest{}, 0, false, fmt.Errorf("%w: cumulative daily notional $%.2f + $%.2f exceeds max $%.2f", ErrRiskRejected, usage.DailyNotionalUSD, pre.notional, pol.MaxDailyNotionalUSD)
-		}
-	}
-	if err := s.checkStoryRiskLocked(ctx, pol, riskEnvironment(req.Venue, pre.scope.Network, req.ExecutionMode == ExecutionModePaper), req.StoryID, req.ClusterKey, req.ReduceOnly, pre.notional); err != nil {
-		return OrderPlan{}, RiskPolicy{}, OrderRequest{}, 0, false, err
+		return OrderPlan{}, OrderRequest{}, 0, false, err
 	}
 	if req.Strategy == StrategyBracket {
 		if err := validateBracketPrices(req.Side, pre.refPrice, req.StopPrice, req.TargetPrice); err != nil {
-			return OrderPlan{}, RiskPolicy{}, OrderRequest{}, 0, false, err
+			return OrderPlan{}, OrderRequest{}, 0, false, err
 		}
 	}
 
 	id, err := newPlanID()
 	if err != nil {
-		return OrderPlan{}, RiskPolicy{}, OrderRequest{}, 0, false, err
+		return OrderPlan{}, OrderRequest{}, 0, false, err
 	}
 	nowSec := s.now().UTC().Unix()
 	plan := OrderPlan{PaperModel: req.PaperModel,
@@ -725,16 +642,16 @@ func (s *Service) prepareSubmitOrderLocked(ctx context.Context, pre submitOrderP
 
 	if req.ExecutionMode == ExecutionModeLive {
 		if s.cfg.LiveExecutor == nil {
-			return OrderPlan{}, RiskPolicy{}, OrderRequest{}, 0, false, errors.New("live execution router is not configured; switch account to Paper or enable an execution profile")
+			return OrderPlan{}, OrderRequest{}, 0, false, errors.New("live execution router is not configured; switch account to Paper or enable an execution profile")
 		}
 		if strings.EqualFold(req.TimeInForce, "fok") {
-			return OrderPlan{}, RiskPolicy{}, OrderRequest{}, 0, false, fmt.Errorf("timeInForce %q is currently available in Paper mode; live venue support lands in PR 5B.2/5B.3", req.TimeInForce)
+			return OrderPlan{}, OrderRequest{}, 0, false, fmt.Errorf("timeInForce %q is currently available in Paper mode; live venue support lands in PR 5B.2/5B.3", req.TimeInForce)
 		}
 		plan.Simulated = false
 		switch req.Strategy {
 		case StrategyStopMarket, StrategyStopLimit:
 			if !strings.EqualFold(req.Venue, marketdata.VenueHyperliquid) && !strings.EqualFold(req.Venue, marketdata.VenueLighter) {
-				return OrderPlan{}, RiskPolicy{}, OrderRequest{}, 0, false, fmt.Errorf("strategy %q is currently available in Paper mode and live Hyperliquid/Lighter only", req.Strategy)
+				return OrderPlan{}, OrderRequest{}, 0, false, fmt.Errorf("strategy %q is currently available in Paper mode and live Hyperliquid/Lighter only", req.Strategy)
 			}
 			execReq := req
 			if execReq.TriggerPrice <= 0 && execReq.StopPrice > 0 {
@@ -747,43 +664,43 @@ func (s *Service) prepareSubmitOrderLocked(ctx context.Context, pre submitOrderP
 			plan.TriggerPrice = execReq.TriggerPrice
 			plan.TriggerIsMarket = execReq.TriggerIsMarket
 			plan.TPSL = execReq.TPSL
-			return plan, pol, execReq, pre.refPrice, true, nil
+			return plan, execReq, pre.refPrice, true, nil
 		case StrategyOCO, StrategyScaled, StrategyTrailingPct:
-			return OrderPlan{}, RiskPolicy{}, OrderRequest{}, 0, false, fmt.Errorf("strategy %q is currently available in Paper mode; live venue support is not enabled", req.Strategy)
+			return OrderPlan{}, OrderRequest{}, 0, false, fmt.Errorf("strategy %q is currently available in Paper mode; live venue support is not enabled", req.Strategy)
 		case StrategyMarket, StrategyLimit:
-			return plan, pol, req, pre.refPrice, true, nil
+			return plan, req, pre.refPrice, true, nil
 		case StrategyBracket:
 			if req.EntryPrice == 0 {
 				entryReq := req
 				entryReq.Strategy = StrategyMarket
-				return plan, pol, entryReq, pre.refPrice, true, nil
+				return plan, entryReq, pre.refPrice, true, nil
 			}
 			if strings.EqualFold(req.Venue, marketdata.VenueHyperliquid) || strings.EqualFold(req.Venue, marketdata.VenueLighter) {
 				entryReq := req
 				entryReq.Strategy = StrategyLimit
-				return plan, pol, entryReq, pre.refPrice, true, nil
+				return plan, entryReq, pre.refPrice, true, nil
 			}
 			plan.Status = StatusActive
-			return plan, pol, OrderRequest{}, 0, false, nil
+			return plan, OrderRequest{}, 0, false, nil
 		case StrategyTrailingATR:
 			entryReq := req
 			entryReq.Strategy = StrategyMarket
-			return plan, pol, entryReq, pre.refPrice, true, nil
+			return plan, entryReq, pre.refPrice, true, nil
 		case StrategyGrid:
 			if req.EntryPrice == 0 {
 				plan.EntryPrice = pre.refPrice
 			}
 			initGridLevels(&plan, pre.refPrice)
 			plan.Status = StatusActive
-			return plan, pol, OrderRequest{}, 0, false, nil
+			return plan, OrderRequest{}, 0, false, nil
 		case StrategyDCA, StrategyTWAP:
 			sliceReq := req
 			sliceReq.Quantity = req.Quantity / float64(req.Slices)
 			sliceReq.Strategy = StrategyMarket
-			return plan, pol, sliceReq, pre.refPrice, true, nil
+			return plan, sliceReq, pre.refPrice, true, nil
 		case StrategyChaseLimit:
 			if !strings.EqualFold(req.Venue, marketdata.VenueHyperliquid) && !strings.EqualFold(req.Venue, marketdata.VenueLighter) {
-				return OrderPlan{}, RiskPolicy{}, OrderRequest{}, 0, false, fmt.Errorf("strategy %q is currently available in Paper mode and live Hyperliquid/Lighter only", req.Strategy)
+				return OrderPlan{}, OrderRequest{}, 0, false, fmt.Errorf("strategy %q is currently available in Paper mode and live Hyperliquid/Lighter only", req.Strategy)
 			}
 			var bid, ask float64
 			if s.cfg.BookReader != nil {
@@ -805,10 +722,10 @@ func (s *Service) prepareSubmitOrderLocked(ctx context.Context, pre submitOrderP
 			execReq.Strategy = StrategyLimit
 			execReq.EntryPrice = chasePx
 			execReq.TimeInForce = "alo"
-			return plan, pol, execReq, chasePx, true, nil
+			return plan, execReq, chasePx, true, nil
 		case StrategyIceberg:
 			if !strings.EqualFold(req.Venue, marketdata.VenueHyperliquid) && !strings.EqualFold(req.Venue, marketdata.VenueLighter) {
-				return OrderPlan{}, RiskPolicy{}, OrderRequest{}, 0, false, fmt.Errorf("strategy %q is currently available in Paper mode and live Hyperliquid/Lighter only", req.Strategy)
+				return OrderPlan{}, OrderRequest{}, 0, false, fmt.Errorf("strategy %q is currently available in Paper mode and live Hyperliquid/Lighter only", req.Strategy)
 			}
 			clipQty := math.Min(req.ClipSize, req.Quantity)
 			plan.ActiveClipQty = clipQty
@@ -818,256 +735,24 @@ func (s *Service) prepareSubmitOrderLocked(ctx context.Context, pre submitOrderP
 			if execReq.TimeInForce == "" {
 				execReq.TimeInForce = "gtc"
 			}
-			return plan, pol, execReq, pre.refPrice, true, nil
+			return plan, execReq, pre.refPrice, true, nil
 		}
 	}
 
-	return plan, pol, OrderRequest{}, 0, false, nil
+	return plan, OrderRequest{}, 0, false, nil
 }
 
-func bindExecution(plan *OrderPlan, receipt LiveExecReceipt) {
-	if receipt.ExecutionNetwork != "" {
-		plan.ExecutionNetwork = receipt.ExecutionNetwork
-		plan.VaultAddress = receipt.VaultAddress
-		plan.VenueAccountIndex = receipt.VenueAccountIndex
-	}
-}
-
-// Single orders retain the provider order ID after an immediate response.
-// Use individual executions as their one event source when available.
-func (p OrderPlan) tracksIndividualFills() bool {
-	if !p.VenueOrderRef(p.VenueOrderID).normalized().valid() {
-		return false
-	}
-	switch p.Strategy {
-	case StrategyMarket, StrategyLimit, StrategyChaseLimit:
-		return true
-	}
-	return false
-}
-
-func applyLiveSubmitReceipt(plan *OrderPlan, pre submitOrderPreflight, receipt LiveExecReceipt) {
-	req := pre.req
-	plan.SubmittedAt = plan.UpdatedAt
-	refPrice := pre.refPrice
-	bindExecution(plan, receipt)
-	recordVenueOrderID(plan, receipt.VenueOrderID)
-	for _, extraID := range receipt.ExtraOrderIDs {
-		rememberOrderID(plan, strings.TrimSpace(extraID))
-	}
-	if strings.TrimSpace(receipt.StopOrderID) != "" {
-		plan.StopOrderID = strings.TrimSpace(receipt.StopOrderID)
-		rememberOrderID(plan, plan.StopOrderID)
-	}
-	for i, tpOID := range receipt.TPOrderIDs {
-		if i < len(plan.TakeProfitLegs) && strings.TrimSpace(tpOID) != "" {
-			plan.TakeProfitLegs[i].VenueOrderID = strings.TrimSpace(tpOID)
-			rememberOrderID(plan, plan.TakeProfitLegs[i].VenueOrderID)
-		}
-	}
-	if strings.TrimSpace(receipt.ExecTransport) != "" {
-		plan.ExecTransport = strings.TrimSpace(receipt.ExecTransport)
-		plan.ExecLatencyMs = receipt.ExecLatencyMs
-	}
-	plan.TxSignature = receipt.TxSignature
-	plan.Swap = receipt.Swap
-	qty := plan.Quantity
-	switch plan.Strategy {
-	case StrategyTWAP, StrategyDCA:
-		qty /= float64(plan.Slices)
-	case StrategyIceberg:
-		qty = plan.ActiveClipQty
-	}
-	switch {
-	case !receipt.Immediate:
-		plan.beginPending(receipt, qty, plan.Side, false)
-	case plan.tracksIndividualFills():
-		plan.PendingQty, plan.PendingFilled, plan.PendingSide = qty, qty, plan.Side
-	default:
-		plan.settleLeg(receipt.VenueOrderID, plan.Side, qty)
-	}
-	if receipt.FilledPrice > 0 {
-		refPrice = receipt.FilledPrice
-	}
-	if receipt.PartialQty > 0 {
-		plan.FilledQty = receipt.PartialQty
-		plan.AvgFillPrice = refPrice
-		plan.Status = StatusActive
-		plan.ExchangeManaged = true
-		return
-	}
-	if !receipt.Immediate && req.Strategy != StrategyLimit && req.Strategy != StrategyIceberg && req.Strategy != StrategyChaseLimit {
-		plan.Status = StatusActive
-		plan.EntryPrice = refPrice
-		plan.ExchangeManaged = true
-		return
-	}
-	nowSec := plan.UpdatedAt
-	hasLiveBreakevenWatch := plan.BreakevenOnTP1 && plan.StopOrderID != "" && len(plan.TakeProfitLegs) > 0 && plan.TakeProfitLegs[0].VenueOrderID != ""
-	switch req.Strategy {
-	case StrategyMarket:
-		plan.EntryPrice = refPrice
-		plan.FilledQty = req.Quantity
-		plan.AvgFillPrice = refPrice
-		plan.UnrealizedPnLUSD = calcUnrealizedPnL(req.Side, req.Quantity, refPrice, pre.markPrice)
-		if hasLiveBreakevenWatch {
-			plan.ExchangeManaged = true
-			plan.Status = StatusActive
-		} else {
-			plan.Status = StatusFilled
-		}
-	case StrategyLimit:
-		plan.EntryPrice = refPrice
-		if receipt.Immediate {
-			plan.FilledQty = req.Quantity
-			plan.AvgFillPrice = refPrice
-			plan.UnrealizedPnLUSD = calcUnrealizedPnL(req.Side, req.Quantity, refPrice, pre.markPrice)
-			if hasLiveBreakevenWatch {
-				plan.ExchangeManaged = true
-				plan.Status = StatusActive
-			} else {
-				plan.Status = StatusFilled
-			}
-		} else {
-			plan.Status = StatusActive
-		}
-	case StrategyChaseLimit:
-		if receipt.Immediate {
-			plan.Status = StatusFilled
-			plan.FilledQty = req.Quantity
-			plan.AvgFillPrice = refPrice
-			plan.EntryPrice = refPrice
-			plan.UnrealizedPnLUSD = calcUnrealizedPnL(req.Side, req.Quantity, refPrice, pre.markPrice)
-		} else {
-			plan.Status = StatusActive
-			plan.LastEvaluatedAt = nowSec
-		}
-	case StrategyIceberg:
-		clipQty := plan.ActiveClipQty
-		if clipQty <= 0 {
-			clipQty = math.Min(req.ClipSize, req.Quantity)
-		}
-		if receipt.Immediate {
-			plan.ClipsFilled = 1
-			plan.FilledQty = clipQty
-			plan.AvgFillPrice = refPrice
-			plan.VenueOrderID = ""
-			rem := math.Max(0, req.Quantity-plan.FilledQty)
-			plan.ActiveClipQty = math.Min(req.ClipSize, rem)
-			plan.UnrealizedPnLUSD = calcUnrealizedPnL(req.Side, clipQty, refPrice, pre.markPrice)
-			if rem <= 1e-9 {
-				plan.Status = StatusCompleted
-			} else {
-				plan.Status = StatusActive
-			}
-		} else {
-			plan.ActiveClipQty = clipQty
-			plan.Status = StatusActive
-		}
-	case StrategyBracket:
-		plan.EntryPrice = refPrice
-		if receipt.ExchangeManaged {
-			// Native exchange TP/SL batch (e.g. Hyperliquid normalTpsl) manages exit legs on L1;
-			// mark ExchangeManaged so local EvaluateActive never fires a duplicate close order.
-			plan.ExchangeManaged = true
-			if receipt.Immediate {
-				plan.FilledQty = req.Quantity
-				plan.AvgFillPrice = refPrice
-				plan.UnrealizedPnLUSD = calcUnrealizedPnL(req.Side, req.Quantity, refPrice, pre.markPrice)
-				if hasLiveBreakevenWatch {
-					plan.Status = StatusActive
-				} else {
-					plan.Status = StatusFilled
-				}
-			} else {
-				plan.Status = StatusActive
-			}
-		} else {
-			plan.FilledQty = req.Quantity
-			plan.AvgFillPrice = refPrice
-			plan.UnrealizedPnLUSD = calcUnrealizedPnL(req.Side, req.Quantity, refPrice, pre.markPrice)
-			plan.Status = StatusActive
-		}
-	case StrategyTrailingATR:
-		plan.EntryPrice = refPrice
-		plan.FilledQty = req.Quantity
-		plan.AvgFillPrice = refPrice
-		offset := pre.atr * req.ATRMultiplier
-		if req.Side == SideBuy {
-			plan.TrailingStopPrice = math.Max(refPrice*0.1, refPrice-offset)
-		} else {
-			plan.TrailingStopPrice = refPrice + offset
-		}
-		plan.UnrealizedPnLUSD = calcUnrealizedPnL(req.Side, req.Quantity, refPrice, pre.markPrice)
-		plan.Status = StatusActive
-	case StrategyDCA, StrategyTWAP:
-		sliceQty := req.Quantity / float64(req.Slices)
-		plan.EntryPrice = refPrice
-		plan.SlicesFilled = 1
-		plan.FilledQty = sliceQty
-		plan.AvgFillPrice = refPrice
-		plan.LastEvaluatedAt = nowSec
-		plan.UnrealizedPnLUSD = calcUnrealizedPnL(req.Side, sliceQty, refPrice, pre.markPrice)
-		if req.Slices <= 1 {
-			plan.Status = StatusCompleted
-		} else {
-			plan.Status = StatusActive
-		}
-	}
-}
-
-func (s *Service) commitPreparedOrder(ctx context.Context, plan OrderPlan, pol RiskPolicy, pre submitOrderPreflight) (OrderPlan, error) {
+func (s *Service) commitPreparedOrder(ctx context.Context, plan OrderPlan, pre submitOrderPreflight) (OrderPlan, error) {
 	notional := plan.Quantity * pre.riskPrice
 	var paperRes paperFillResult
 
 	s.opMu.Lock()
-	if halted, ks, kErr := s.isKillHalted(ctx); kErr != nil {
+	freshPol, checked, err := s.orderRiskLocked(ctx, pre, plan.Status == StatusActive)
+	if err != nil || checked.Quantity != plan.Quantity {
 		s.opMu.Unlock()
-		return OrderPlan{}, kErr
-	} else if halted {
-		s.opMu.Unlock()
-		return OrderPlan{}, fmt.Errorf("%w: %s", ErrKillSwitchActive, ks.Reason)
-	}
-	freshPol, err := s.refreshPolicyDay(ctx)
-	if err != nil {
-		s.opMu.Unlock()
-		return OrderPlan{}, err
-	}
-	usage := freshPol.usage(plan.Venue, plan.ExecutionNetwork, plan.Simulated)
-	if !plan.ReduceOnly {
-		if freshPol.DrawdownBreakerEnabled && freshPol.DrawdownTripped && !strings.EqualFold(freshPol.DrawdownAction, DrawdownActionHalveSizing) {
-			s.opMu.Unlock()
-			reason := strings.TrimSpace(freshPol.DrawdownTrippedReason)
-			if reason == "" {
-				reason = "portfolio daily drawdown circuit breaker tripped"
-			}
-			return OrderPlan{}, fmt.Errorf("%w: %s (reduceOnly closes still allowed)", ErrRiskRejected, reason)
+		if err == nil {
+			err = ErrRiskRejected
 		}
-		if usage.DailyLossUSD >= freshPol.MaxDailyLossUSD {
-			s.opMu.Unlock()
-			return OrderPlan{}, fmt.Errorf("%w: daily loss limit ($%.2f / $%.2f) reached", ErrRiskRejected, usage.DailyLossUSD, freshPol.MaxDailyLossUSD)
-		}
-		slots, pending, err := s.store.scopedCapacity(ctx, plan.Venue, plan.ExecutionNetwork, plan.Simulated)
-		if err != nil {
-			s.opMu.Unlock()
-			return OrderPlan{}, err
-		}
-		if plan.Status == StatusActive {
-			if activePlans, lErr := s.store.activeCount(ctx, riskEnvironment(plan.Venue, plan.ExecutionNetwork, plan.Simulated)); lErr != nil {
-				s.opMu.Unlock()
-				return OrderPlan{}, lErr
-			} else if activePlans+slots+pre.batchSlots >= freshPol.MaxOpenPlans {
-				s.opMu.Unlock()
-				return OrderPlan{}, fmt.Errorf("%w: max open plans (%d) reached", ErrRiskRejected, freshPol.MaxOpenPlans)
-			}
-		}
-		if freshPol.MaxDailyNotionalUSD > 0 && usage.DailyNotionalUSD+pending+notional > freshPol.MaxDailyNotionalUSD {
-			s.opMu.Unlock()
-			return OrderPlan{}, fmt.Errorf("%w: cumulative daily notional $%.2f + $%.2f exceeds max $%.2f", ErrRiskRejected, usage.DailyNotionalUSD, notional, freshPol.MaxDailyNotionalUSD)
-		}
-	}
-	if err := s.checkStoryRiskLocked(ctx, freshPol, riskEnvironment(plan.Venue, plan.ExecutionNetwork, plan.Simulated), plan.StoryID, plan.ClusterKey, plan.ReduceOnly, notional); err != nil {
-		s.opMu.Unlock()
 		return OrderPlan{}, err
 	}
 	if plan.Simulated {
@@ -1151,47 +836,6 @@ func (s *Service) RecordExternalDailyLoss(ctx context.Context, event ExternalLos
 	s.opMu.Lock()
 	defer s.opMu.Unlock()
 	return s.store.applyExternalLoss(ctx, event, s.now())
-}
-
-func (s *Service) commitSubmittedOrder(ctx context.Context, plan OrderPlan) (OrderPlan, error) {
-	s.opMu.Lock()
-	var targets []string
-	if halted, ks, e := s.isKillHalted(ctx); e != nil {
-		s.opMu.Unlock()
-		return OrderPlan{}, e
-	} else if halted && (plan.Status == StatusActive || plan.Status == StatusFilled) {
-		targets = plan.prepareStop(ks)
-	}
-	err := s.store.commitReceipt(ctx, plan)
-	s.opMu.Unlock()
-	if err != nil {
-		return OrderPlan{}, errors.Join(ErrExecutionUncertain, err)
-	}
-	s.store.notifyMutated()
-
-	if len(targets) > 0 {
-		if err := s.cancelStopped(ctx, stopWork{plan.ID, targets}); err != nil {
-			return plan, err
-		}
-		cur, e := s.store.getPlan(ctx, plan.ID)
-		if e != nil {
-			return plan, e
-		}
-		for _, oid := range targets {
-			if cur.stopPending(oid) {
-				return cur, errors.New("mid-flight cancellation unresolved")
-			}
-		}
-		return cur, nil
-	}
-	if (plan.Status == StatusActive || plan.Status == StatusFilled && plan.tracksIndividualFills()) && plan.VenueOrderID != "" {
-		if changed, e := s.replayBoundFills(ctx, plan.VenueOrderRef(plan.VenueOrderID)); e != nil {
-			return plan, errors.Join(ErrExecutionUncertain, e)
-		} else if changed {
-			return s.store.getPlan(ctx, plan.ID)
-		}
-	}
-	return plan, nil
 }
 
 type tradeFeedKey struct{ v, sym, iv string }

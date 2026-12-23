@@ -138,6 +138,35 @@ test("News unified Command Terminal (#news), deep 3-pane Wire (#news/wire), pred
       "aria-pressed",
       "true",
     );
+    // A duplicate heatmap owns its own controls and cannot reset its neighbor.
+    await page.getByTestId("terminal-add-pane-btn").click();
+    await page.getByTestId("add-pane-kind-heatmap").click();
+    const secondHeatmap = page
+      .locator('[data-testid^="grid-tile-pane-heatmap-"]')
+      .last();
+    const secondId = (await secondHeatmap.getAttribute("data-testid"))!.slice(
+      "grid-tile-".length,
+    );
+    await expect(
+      secondHeatmap.getByRole("button", { name: "24h", exact: true }),
+    ).toHaveAttribute("aria-pressed", "true");
+    await expect(page.getByTestId("heatmap-mode-sentiment")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    await secondHeatmap
+      .getByRole("button", { name: "Mood", exact: true })
+      .click();
+    await page.getByTestId(`grid-close-${secondId}`).click({ force: true });
+    await expect(secondHeatmap).toHaveCount(0);
+    // A removed instance can surrender its ID. Its draft must not reappear.
+    await page.getByTestId("terminal-add-pane-btn").click();
+    await page.getByTestId("add-pane-kind-heatmap").click();
+    await expect(
+      secondHeatmap.getByRole("button", { name: "24h", exact: true }),
+    ).toHaveAttribute("aria-pressed", "true");
+    await page.getByTestId(`grid-close-${secondId}`).click({ force: true });
+    await expect(secondHeatmap).toHaveCount(0);
     await page.getByTestId("heatmap-mode-price").click();
 
     // Desk Topic dropdown: Geo swaps Heatmap to Map; Macro/All returns to Heatmap.

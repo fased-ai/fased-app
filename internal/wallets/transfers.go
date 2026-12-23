@@ -6,23 +6,23 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/fased-ai/fased-app/internal/custody"
+	"github.com/fased-ai/fased-app/internal/trade"
 	"github.com/fased-ai/fased-app/internal/tradeaccounts"
 	"github.com/fased-ai/fased-app/internal/tradeexec"
 )
 
-func (s *Service) ManualReview(ctx context.Context, svc custody.Backend, id string, in custody.PrepareReviewRequest, price func(context.Context) float64) (custody.WalletReview, error) {
+func (s *Service) ManualReview(ctx context.Context, svc custody.Backend, id string, in custody.PrepareReviewRequest) (custody.WalletReview, error) {
 	if in.IsBotOrAuto || in.AgentID != "" || in.SkillGrantID != "" {
 		return custody.WalletReview{}, fmt.Errorf("%w: manual wallet reviews cannot request automation grants", custody.ErrPolicyDenied)
 	}
-	w, err := lookupWallet(ctx, svc, id)
+	w, err := Lookup(ctx, svc, id)
 	if err != nil {
 		return custody.WalletReview{}, err
 	}
-	if w.Role == custody.RoleWatch || w.Custody == custody.CustodyWatch {
-		return custody.WalletReview{}, custody.ErrRoleDenied
+	if err = transferSource(w, true); err != nil {
+		return custody.WalletReview{}, err
 	}
 	if err = s.checkNetwork(w); err != nil {
 		return custody.WalletReview{}, err
@@ -43,8 +43,8 @@ func (s *Service) ManualReview(ctx context.Context, svc custody.Backend, id stri
 			amount += leg.AmountRaw
 		}
 	}
-	if amount > 0 && price != nil {
-		if px := price(ctx); px > 0 {
+	if amount > 0 {
+		if px := s.SOLPriceUSD(ctx); px > 0 {
 			in.EstimatedUSD = max(in.EstimatedUSD, float64(amount)/1e9*px)
 		}
 	}
@@ -56,8 +56,11 @@ func (s *Service) ExecutionReview(ctx context.Context, svc custody.Backend, id, 
 	if err != nil {
 		return rev, false, err
 	}
-	w, err := lookupWallet(ctx, svc, id)
+	w, err := Lookup(ctx, svc, id)
 	if err != nil {
+		return custody.WalletReview{}, false, err
+	}
+	if err = transferSource(w, true); err != nil {
 		return custody.WalletReview{}, false, err
 	}
 	if rev.WalletID != w.ID || rev.ID != review || rev.GenesisHash != w.RPC.GenesisHash || rev.Role != w.Role || rev.Custody != w.Custody || rev.PolicyHash != w.Policy.PolicyHash {
@@ -69,53 +72,105 @@ func (s *Service) ExecutionReview(ctx context.Context, svc custody.Backend, id, 
 	return rev, custody.AllowInteractiveAutoExecution(w, rev, "owner"), nil
 }
 
-// Resolve the selector once and check the stop again after signer I/O.
-func (s *Service) dispatchSource(ctx context.Context, svc custody.Backend, id, mode, actor string) (string, error) {
+// Recheck authority after preparation. Only custody may sign or broadcast.
+func (s *Service) dispatch(ctx context.Context, svc custody.Backend, id, review, actor string, hardware *string, grant func(context.Context) error) (custody.LedgerEntry, error) {
+	var entry custody.LedgerEntry
 	if s.Stopped(ctx) {
-		return "", tradeexec.ErrGlobalKillSwitchActive
+		return entry, tradeexec.ErrGlobalKillSwitchActive
 	}
-	w, err := lookupWallet(ctx, svc, id)
+	w, err := Lookup(ctx, svc, id)
 	if err != nil {
-		return "", err
+		return entry, err
 	}
-	if w.Custody != mode || w.Role == custody.RoleWatch || w.Role == custody.RoleVault && actor != "owner" && actor != "batch-disperse" {
-		return "", custody.ErrRoleDenied
+	if (hardware != nil) != (w.Custody == custody.CustodyHardware) {
+		return entry, custody.ErrRoleDenied
 	}
-	if w.Policy.Archived || w.Policy.Frozen {
-		return "", custody.ErrPolicyDenied
+	if err = transferSource(w, actor == "owner" || actor == "batch-disperse"); err != nil {
+		return entry, err
 	}
 	if err = s.checkNetwork(w); err != nil {
-		return "", err
+		return entry, err
+	}
+	if grant != nil {
+		if err = grant(ctx); err != nil {
+			return entry, err
+		}
 	}
 	if s.Stopped(ctx) {
-		return "", tradeexec.ErrGlobalKillSwitchActive
+		return entry, tradeexec.ErrGlobalKillSwitchActive
 	}
-	return w.ID, ctx.Err()
+	if err = ctx.Err(); err != nil {
+		return entry, err
+	}
+	defer s.Invalidate("")
+	if hardware != nil {
+		entry, err = svc.SubmitHardwareSignedReview(ctx, w.ID, review, *hardware, "hardware-device")
+	} else {
+		entry, err = svc.ExecuteNativeReview(ctx, w.ID, review, actor)
+	}
+	if err != nil && entry.ID == "" {
+		return custody.LedgerEntry{}, err
+	}
+	if entry.ID == "" || entry.WalletID != w.ID || review == "" || entry.ReviewID != review || entry.Cluster != w.RPC.Cluster || entry.PolicyHash != w.Policy.PolicyHash || entry.TxSignature == "" {
+		return custody.LedgerEntry{}, custody.ErrAmbiguousState
+	}
+	if err == nil && entry.State != custody.LedgerConfirmed && entry.State != custody.LedgerBroadcast {
+		err = custody.ErrAmbiguousState
+	}
+	return entry, err
 }
 
-func (s *Service) Execute(ctx context.Context, svc custody.Backend, id, review, actor string) (custody.LedgerEntry, error) {
-	id, err := s.dispatchSource(ctx, svc, id, custody.CustodyNativeSigner, actor)
+// SubmitManual cannot impersonate a task or a manifest-bound batch.
+func (s *Service) SubmitManual(ctx context.Context, svc custody.Backend, id, review string, hardware *string) (custody.LedgerEntry, error) {
+	if strings.TrimSpace(review) == "" || hardware != nil && strings.TrimSpace(*hardware) == "" {
+		return custody.LedgerEntry{}, custody.ErrPolicyDenied
+	}
+	return s.dispatch(ctx, svc, id, review, "owner", hardware, nil)
+}
+
+// Read the original signature only. A pending transaction cannot fund a later leg.
+func (s *Service) confirmed(ctx context.Context, svc custody.Backend, id, review, actor string, grant func(context.Context) error) (custody.LedgerEntry, error) {
+	entry, err := s.dispatch(ctx, svc, id, review, actor, nil, grant)
+	if err != nil {
+		if entry.ID != "" && entry.State != custody.LedgerFailed {
+			return entry, errors.Join(custody.ErrAmbiguousState, err)
+		}
+		return entry, err
+	}
+	if entry.State == custody.LedgerBroadcast {
+		entry = waitCustodyLedgerTerminal(ctx, svc, entry.WalletID, entry, 0)
+		s.Invalidate("")
+	}
+	switch entry.State {
+	case custody.LedgerConfirmed:
+		return entry, nil
+	case custody.LedgerFailed:
+		return entry, errors.New("transfer failed")
+	default:
+		return entry, custody.ErrAmbiguousState
+	}
+}
+
+func (s *Service) Reconcile(ctx context.Context, svc custody.Backend, id, ledger string, loaded func() *trade.Service) (custody.LedgerEntry, error) {
+	entry, err := svc.ReconcileLedgerEntry(ctx, id, ledger)
 	if err != nil {
 		return custody.LedgerEntry{}, err
 	}
-	defer s.Invalidate("")
-	return svc.ExecuteNativeReview(ctx, id, review, actor)
-}
-
-func (s *Service) Hardware(ctx context.Context, svc custody.Backend, id, review, signature string) (custody.LedgerEntry, error) {
-	id, err := s.dispatchSource(ctx, svc, id, custody.CustodyHardware, "owner")
-	if err != nil {
-		return custody.LedgerEntry{}, err
+	if id == "" || ledger == "" || entry.ID != ledger || entry.WalletID != id {
+		return custody.LedgerEntry{}, custody.ErrAmbiguousState
 	}
-	defer s.Invalidate("")
-	return svc.SubmitHardwareSignedReview(ctx, id, review, signature, "hardware-device")
+	s.Invalidate("")
+	if ts := loaded(); ts != nil {
+		err = tradeexec.ReconcileWalletEntry(ctx, ts, entry, svc.ListCachedWalletHistory)
+	}
+	return entry, err
 }
 
 func (s *Service) SignTypedData(ctx context.Context, svc custody.Backend, id string, req custody.EVMSignTypedDataRequest) (custody.EVMSignedTypedData, error) {
 	if s.Stopped(ctx) {
 		return custody.EVMSignedTypedData{}, tradeexec.ErrGlobalKillSwitchActive
 	}
-	w, err := lookupEVM(ctx, svc, id)
+	w, err := LookupEVM(ctx, svc, id)
 	if err != nil {
 		return custody.EVMSignedTypedData{}, err
 	}
@@ -189,9 +244,9 @@ func (s *Service) PlanTaskSweep(ctx context.Context, id string) (custody.SweepPl
 	return s.SweepPlan(ctx, svc, id)
 }
 
-func (s *Service) RunSweep(ctx context.Context, plan custody.SweepPlan, task string) ([]string, error) {
+func (s *Service) RunSweep(ctx context.Context, plan custody.SweepPlan, task string, grant func(context.Context) error) ([]string, error) {
 	var sent []string
-	if !plan.Eligible || strings.TrimSpace(task) == "" {
+	if grant == nil || !plan.Enabled || !plan.Eligible || strings.TrimSpace(task) == "" {
 		return nil, custody.ErrPolicyDenied
 	}
 	svc, err := s.Backend()
@@ -202,11 +257,14 @@ func (s *Service) RunSweep(ctx context.Context, plan custody.SweepPlan, task str
 	if err != nil {
 		return nil, err
 	}
-	if !current.Eligible || current.Destination != plan.Destination || current.SweepLamports != plan.SweepLamports || !slices.Equal(current.TokenSweeps, plan.TokenSweeps) {
+	if !current.Enabled || !current.Eligible || current.ReserveLamports != plan.ReserveLamports || current.Destination != plan.Destination || current.SweepLamports != plan.SweepLamports || !slices.Equal(current.TokenSweeps, plan.TokenSweeps) {
 		return nil, custody.ErrPolicyConflict
 	}
 	legs := sweepLegs(current, true)
-	for i, in := range legs {
+	if len(legs) == 0 {
+		return nil, custody.ErrPolicyDenied
+	}
+	for _, in := range legs {
 		rev, err := svc.PrepareReview(ctx, in)
 		if err != nil {
 			return sent, err
@@ -214,22 +272,11 @@ func (s *Service) RunSweep(ctx context.Context, plan custody.SweepPlan, task str
 		if !rev.SimulationOK {
 			return sent, errors.New(nonEmpty(rev.SimulationError, "sweep simulation failed"))
 		}
-		entry, err := s.Execute(ctx, svc, in.WalletID, rev.ID, "task:"+task)
-		if entry.ID != "" {
-			sent = append(sent, nonEmpty(entry.TxSignature, entry.ID))
-		}
+		entry, err := s.confirmed(ctx, svc, in.WalletID, rev.ID, "task:"+task, grant)
 		if err != nil {
 			return sent, err
 		}
-		if i+1 < len(legs) {
-			entry = waitCustodyLedgerTerminal(ctx, svc, in.WalletID, entry, 20*time.Second)
-		}
-		if entry.State == custody.LedgerFailed {
-			return sent, errors.New("sweep transaction failed")
-		}
-		if i+1 < len(legs) && entry.State != custody.LedgerConfirmed {
-			return sent, custody.ErrAmbiguousState
-		}
+		sent = append(sent, entry.TxSignature)
 	}
 	return sent, nil
 }
@@ -298,4 +345,24 @@ func SetLifecycle(ctx context.Context, svc custody.Backend, cur custody.WalletPu
 		return cur, nil
 	}
 	return p.Apply(ctx, svc, cur.ID)
+}
+
+type EVMPolicyChange struct {
+	Policy        custody.EVMPolicy `json:"policy"`
+	ConfirmLoosen bool              `json:"confirmLoosen"`
+}
+
+// Prepare binds the update to the same wallet and policy used for owner authentication.
+func (p EVMPolicyChange) Prepare(ctx context.Context, svc custody.Backend, id string) (string, string, func(context.Context) (custody.EVMWalletPublic, error), error) {
+	cur, err := LookupEVM(ctx, svc, id)
+	if err != nil {
+		return "", "", nil, err
+	}
+	digest, err := custody.EVMPolicyProof(cur, p.Policy)
+	if err != nil {
+		return "", "", nil, err
+	}
+	return cur.ID, digest, func(auth context.Context) (custody.EVMWalletPublic, error) {
+		return svc.UpdateEVMPolicy(auth, cur.ID, p.Policy, p.ConfirmLoosen || digest != "", "owner")
+	}, nil
 }

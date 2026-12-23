@@ -232,6 +232,7 @@ func computePaperAccountSummary(acc *PaperAccount, openPos []PaperPosition) {
 }
 
 type paperCloseEvent struct {
+	fillID    string
 	Pos       PaperPosition
 	ExitPrice float64
 	Reason    string
@@ -436,7 +437,7 @@ func (s *Service) applyPaperFillLocked(ctx context.Context, spec paperFillSpec) 
 	res.FillPrice = execPrice
 	res.FilledQty = execQty
 
-	persistFill := func(posID string, qty, realized float64) error {
+	persistFill := func(posID string, qty, realized float64, closeEvent *paperCloseEvent) error {
 		notional := roundUSD(qty * execPrice)
 		fee := roundUSD6(qty * execPrice * feeRate)
 		fillID, idErr := newRandomHexID("pf-")
@@ -461,8 +462,21 @@ func (s *Service) applyPaperFillLocked(ctx context.Context, spec paperFillSpec) 
 			Note:           spec.Note,
 			CreatedAt:      nowSec,
 		}
-		if err := s.store.appendPaperFill(ctx, pf); err != nil {
+		if closeEvent != nil {
+			closeEvent.fillID = pf.ID
+			if closeEvent.Pos.Status == "partial" {
+				closeEvent.Pos.ID = posID + "-p-" + pf.ID
+			}
+		}
+		pendingClose := closeEvent
+		if s.cfg.OnPaperPositionClosed == nil {
+			pendingClose = nil
+		}
+		if err := s.store.appendPaperFill(ctx, pf, s.cfg.OnPaperFill != nil, pendingClose); err != nil {
 			return err
+		}
+		if closeEvent != nil {
+			res.ClosedPositions = append(res.ClosedPositions, *closeEvent)
 		}
 		res.Fills = append(res.Fills, pf)
 		return nil
@@ -539,7 +553,7 @@ func (s *Service) applyPaperFillLocked(ctx context.Context, spec paperFillSpec) 
 		acc.CashUSD = roundUSD6(acc.CashUSD - fee)
 		acc.TotalFeesUSD = roundUSD6(acc.TotalFeesUSD + fee)
 		openPos = append(openPos, newPos)
-		if err := persistFill(posID, execQty, 0); err != nil {
+		if err := persistFill(posID, execQty, 0, nil); err != nil {
 			return res, err
 		}
 		res.FeeUSD = fee
@@ -616,7 +630,7 @@ func (s *Service) applyPaperFillLocked(ctx context.Context, spec paperFillSpec) 
 			acc.CashUSD = roundUSD6(acc.CashUSD - fee)
 			acc.TotalFeesUSD = roundUSD6(acc.TotalFeesUSD + fee)
 			openPos[existingIdx] = existing
-			if err := persistFill(existing.ID, execQty, 0); err != nil {
+			if err := persistFill(existing.ID, execQty, 0, nil); err != nil {
 				return res, err
 			}
 			res.FeeUSD = fee
@@ -646,13 +660,6 @@ func (s *Service) applyPaperFillLocked(ctx context.Context, spec paperFillSpec) 
 			res.RealizedPnLUSD = roundUSD(realized)
 			res.PositionID = existing.ID
 
-			if err := persistFill(existing.ID, closeQty, realized); err != nil {
-				return res, err
-			}
-			legFillID := ""
-			if len(res.Fills) > 0 {
-				legFillID = res.Fills[len(res.Fills)-1].ID
-			}
 			UpdatePaperPositionExcursion(&existing, execPrice)
 
 			if closeQty >= existing.Quantity-1e-12 {
@@ -679,11 +686,6 @@ func (s *Service) applyPaperFillLocked(ctx context.Context, spec paperFillSpec) 
 				closedPos.FeesUSD = roundUSD6(existing.FeesUSD + closeFee)
 				closedPos.ClosedAt = nowSec
 				closedPos.UpdatedAt = nowSec
-				if err := s.store.savePaperPosition(ctx, closedPos); err != nil {
-					return res, err
-				}
-				_ = s.syncSpotBalanceLocked(ctx, closedPos)
-				openPos = append(openPos[:existingIdx], openPos[existingIdx+1:]...)
 				eventPos := closedPos
 				if hadPriorPartials {
 					// Emit only this final slice's PnL/fee/risk so partial closes + final close sum cleanly.
@@ -695,12 +697,14 @@ func (s *Service) applyPaperFillLocked(ctx context.Context, spec paperFillSpec) 
 						eventPos.InitialRiskUSD = roundUSD(existing.InitialRiskUSD * (closeQty / existing.InitialQuantity))
 					}
 				}
-				res.ClosedPositions = append(res.ClosedPositions, paperCloseEvent{
-					Pos:       eventPos,
-					ExitPrice: execPrice,
-					Reason:    reason,
-				})
-
+				if err := persistFill(existing.ID, closeQty, realized, &paperCloseEvent{Pos: eventPos, ExitPrice: execPrice, Reason: reason}); err != nil {
+					return res, err
+				}
+				if err := s.store.savePaperPosition(ctx, closedPos); err != nil {
+					return res, err
+				}
+				_ = s.syncSpotBalanceLocked(ctx, closedPos)
+				openPos = append(openPos[:existingIdx], openPos[existingIdx+1:]...)
 				if remOpenQty > 1e-9 && !spec.ReduceOnly && !isSpot {
 					computePaperAccountSummary(&acc, openPos)
 					openFee := roundUSD6(remOpenQty * execPrice * feeRate)
@@ -759,7 +763,7 @@ func (s *Service) applyPaperFillLocked(ctx context.Context, spec paperFillSpec) 
 					acc.CashUSD = roundUSD6(acc.CashUSD - openFee)
 					acc.TotalFeesUSD = roundUSD6(acc.TotalFeesUSD + openFee)
 					openPos = append(openPos, newPos)
-					if err := persistFill(newPosID, remOpenQty, 0); err != nil {
+					if err := persistFill(newPosID, remOpenQty, 0, nil); err != nil {
 						return res, err
 					}
 					res.FeeUSD = roundUSD6(res.FeeUSD + openFee)
@@ -772,11 +776,6 @@ func (s *Service) applyPaperFillLocked(ctx context.Context, spec paperFillSpec) 
 					existing.InitialQuantity = existing.Quantity
 				}
 				partialPos := existing
-				partialID := existing.ID + "-p-" + legFillID
-				if legFillID == "" {
-					partialID = fmt.Sprintf("%s-p-%d", existing.ID, nowSec)
-				}
-				partialPos.ID = partialID
 				partialPos.Status = "partial"
 				partialPos.Quantity = closeQty
 				partialPos.MarkPrice = execPrice
@@ -793,11 +792,9 @@ func (s *Service) applyPaperFillLocked(ctx context.Context, spec paperFillSpec) 
 				if partialReason == "" {
 					partialReason = "partial_close"
 				}
-				res.ClosedPositions = append(res.ClosedPositions, paperCloseEvent{
-					Pos:       partialPos,
-					ExitPrice: execPrice,
-					Reason:    partialReason,
-				})
+				if err := persistFill(existing.ID, closeQty, realized, &paperCloseEvent{Pos: partialPos, ExitPrice: execPrice, Reason: partialReason}); err != nil {
+					return res, err
+				}
 
 				existing.Quantity = remQty
 				existing.IsolatedMarginUSD = roundUSD(existing.IsolatedMarginUSD * ratio)
@@ -1315,14 +1312,19 @@ func (s *Service) dispatchPaperSideEffects(ctx context.Context, closes []paperCl
 	for _, a := range alerts {
 		s.emitTradeAlert(ctx, a)
 	}
-	if s.cfg.OnPaperFill != nil {
-		for _, f := range fills {
-			s.cfg.OnPaperFill(ctx, f)
+	// Closing fills and their projections share one durable acknowledgement.
+	for _, f := range fills {
+		var leg *paperCloseEvent
+		if len(closes) > 0 && closes[0].fillID == f.ID {
+			leg = &closes[0]
+			closes = closes[1:]
 		}
-	}
-	if s.cfg.OnPaperPositionClosed != nil {
-		for _, c := range closes {
-			s.cfg.OnPaperPositionClosed(ctx, c.Pos, c.ExitPrice, c.Reason)
+		if s.cfg.OnPaperPositionClosed == nil {
+			leg = nil
+		}
+		if s.cfg.OnPaperFill != nil || leg != nil {
+			// A failed handoff leaves the committed receipt pending for review.
+			_ = s.deliverPaperFill(ctx, f, leg)
 		}
 	}
 }

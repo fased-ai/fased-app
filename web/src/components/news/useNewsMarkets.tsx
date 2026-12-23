@@ -13,13 +13,11 @@ import {
   fetchEconomicCalendar,
   fetchPerpsMatrix,
   fetchScreenerHeatmap,
-  fetchSeasonality,
   type DeFiLlamaIntelSnapshot,
   type EconomicCalendarSnapshot,
   type Instrument,
   type PerpsMatrixSnapshot,
   type ScreenerHeatmapSnapshot,
-  type SeasonalitySnapshot,
   type WatchlistItem,
 } from "../../market-data";
 import { BASE58_MINT_RE, lookupSolanaTokenMeta } from "../../wallets";
@@ -50,9 +48,6 @@ export function useNewsMarkets(
     symbol: string;
     nonce: number;
   } | null>(null);
-  const [seasonSymbol, setSeasonSymbol] = useState<"BTC" | "ETH" | "SOL">(
-    "BTC",
-  );
 
   const [watchlistItems, setWatchlistItems] = useState<WatchlistItem[]>(
     defaultWatchlistItems,
@@ -69,9 +64,6 @@ export function useNewsMarkets(
     null,
   );
   const [perpsMatrix, setPerpsMatrix] = useState<PerpsMatrixSnapshot | null>(
-    null,
-  );
-  const [seasonality, setSeasonality] = useState<SeasonalitySnapshot | null>(
     null,
   );
   const [defiIntel, setDefiIntel] = useState<DeFiLlamaIntelSnapshot | null>(
@@ -97,7 +89,7 @@ export function useNewsMarkets(
     };
   }, []);
 
-  // Hydrate unified multi-asset quotes (shared with #trade), macro calendar, screener/funding, seasonality, DeFi, and news workflows.
+  // Hydrate unified multi-asset quotes (shared with #trade), macro calendar, screener/funding, DeFi, and news workflows.
   useEffect(() => {
     if (core.mode !== "ready") return;
     return observeVisiblePane(() => {
@@ -113,19 +105,13 @@ export function useNewsMarkets(
         fetchEconomicCalendar(core, 30, controller.signal).catch(() => null),
         fetchScreenerHeatmap(core, controller.signal).catch(() => null),
         fetchPerpsMatrix(core, 12, controller.signal).catch(() => null),
-        fetchSeasonality(
-          core,
-          "hyperliquid",
-          seasonSymbol,
-          controller.signal,
-        ).catch(() => null),
         fetchDeFiLlamaIntel(core, controller.signal).catch(() => null),
         listUniversalTasks(
           core,
           { goal: "news", limit: 8 },
           controller.signal,
         ).catch(() => []),
-      ]).then(([marketSnap, wlSnap, cal, scr, perps, seas, defi, tasks]) => {
+      ]).then(([marketSnap, wlSnap, cal, scr, perps, defi, tasks]) => {
         if (controller.signal.aborted) return;
         if (marketSnap) setInstruments(marketSnap.instruments);
         if (wlSnap) {
@@ -183,7 +169,6 @@ export function useNewsMarkets(
         if (cal) setCalendar(cal);
         if (scr) setScreener(scr);
         if (perps) setPerpsMatrix(perps);
-        if (seas) setSeasonality(seas);
         if (defi) setDefiIntel(defi);
         setNewsTasks(tasks);
       });
@@ -191,7 +176,7 @@ export function useNewsMarkets(
         controller.abort();
       };
     });
-  }, [core, seasonSymbol, marketRefreshNonce]);
+  }, [core, marketRefreshNonce]);
 
   const scopedInstruments = useMemo(() => {
     if (venueScope === "all") return instruments;
@@ -298,16 +283,14 @@ export function useNewsMarkets(
     scopedInstruments,
     scopedWatchlistItems,
     wlSections,
+    marketRefreshNonce,
     tradeBridgeSymReq,
     handleTradeAsset,
     findInstrument,
     calendar,
     screener,
     perpsMatrix,
-    seasonality,
     defiIntel,
-    seasonSymbol,
-    setSeasonSymbol,
     newsTasks,
     runningTaskId,
     handleRunTask,

@@ -96,7 +96,11 @@ func TestSprint6BCustodyV2HyperliquidMigrationClustersAndGuards(t *testing.T) {
 	}
 
 	// Delete removes the Hyperliquid key from fased-signer too.
-	if err := st.DeleteVenueAccount(ctx, created.ID); err != nil {
+	target, lookupErr := st.accounts.Lookup(created.ID)
+	if lookupErr != nil {
+		t.Fatal(lookupErr)
+	}
+	if err := st.deleteVenueAccount(ctx, target); err != nil {
 		t.Fatalf("DeleteVenueAccount: %v", err)
 	}
 	hlKeysAfterDel, _ := cs.ListHyperliquidAgentKeys(ctx)

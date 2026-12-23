@@ -380,3 +380,67 @@ func TestAmendmentIncompleteBatchHeld(t *testing.T) {
 		t.Fatal(n, amount, err, calls)
 	}
 }
+
+func TestFinancialBoundaryContradictoryReceipts(t *testing.T) {
+	for name, receipt := range map[string]LiveExecReceipt{
+		"rejection and effect": {Rejected: true, VenueOrderID: "43"},
+		"wrong scope refusal":  {Rejected: true, ExecutionNetwork: "mainnet"},
+		"foreign vault":        {VenueOrderID: "43", VaultAddress: "foreign"},
+		"wrong index":          {VenueOrderID: "43", VenueAccountIndex: 8},
+		"padded":               {VenueOrderID: " 43"},
+		"excess fill":          {VenueOrderID: "43", PartialQty: 5},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			cfg := reservationConfig(t)
+			cfg.LiveExecutor = func(context.Context, OrderRequest, float64) (LiveExecReceipt, error) {
+				return LiveExecReceipt{VenueOrderID: "42", ExecutionNetwork: "testnet"}, nil
+			}
+			s, err := NewService(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer s.Close()
+			p, err := s.SubmitOrder(ctx, reservationOrder())
+			if err != nil {
+				t.Fatal(err)
+			}
+			a := Amendment{Ref: p.VenueOrderRef("42"), Quantity: 1, Price: 120}
+			err = s.ExecuteAmendments(ctx, AccountScope{Network: "testnet"}, []Amendment{a}, func(context.Context) ([]LiveExecReceipt, error) { return []LiveExecReceipt{receipt}, nil })
+			if !errors.Is(err, ErrExecutionUncertain) {
+				t.Errorf("conflict treated as final: %v", err)
+			}
+			if n, e := s.store.outstanding(ctx); e != nil || n != 1 {
+				t.Fatalf("lost hold: %d %v", n, e)
+			}
+			s.Close()
+			next, e := NewService(cfg)
+			if e != nil {
+				t.Fatal(e)
+			}
+			defer next.Close()
+			if n, e := next.store.outstanding(ctx); e != nil || n != 1 {
+				t.Fatalf("lost hold after reopen: %d %v", n, e)
+			}
+		})
+	}
+}
+
+func TestFinancialBoundaryReceiptAndTransportError(t *testing.T) {
+	cfg := reservationConfig(t)
+	cfg.LiveExecutor = func(context.Context, OrderRequest, float64) (LiveExecReceipt, error) {
+		return LiveExecReceipt{VenueOrderID: "42"}, errors.New("reply interrupted")
+	}
+	ctx := t.Context()
+	s, err := NewService(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if _, e := s.SubmitOrder(ctx, reservationOrder()); !errors.Is(e, ErrExecutionUncertain) {
+		t.Errorf("ambiguous reply: %v", e)
+	}
+	if n, e := s.store.outstanding(ctx); e != nil || n != 1 {
+		t.Fatalf("lost hold: %d %v", n, e)
+	}
+}

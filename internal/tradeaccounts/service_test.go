@@ -11,7 +11,7 @@ import (
 
 func TestVenueFactsRecheckedPerDecision(t *testing.T) {
 	fact := VenueFact{VenueAccountPublic: VenueAccountPublic{ID: "one", Name: "Example", Venue: "hyperliquid", AccountType: "hyperliquid_api", Network: "testnet", HasCredentials: true, CustodyV2Managed: true, AgentApproved: true, AgentAddress: "agent", MainAddress: "owner"}, Trading: true}
-	svc := Service{Venues: func() ([]VenueFact, error) { return []VenueFact{fact}, nil }, ReadCustody: func(context.Context) PublicCustody { return accountFixture{fact} }}
+	svc := Service{Venues: func() ([]VenueFact, error) { return []VenueFact{fact}, nil }, ReadCustody: func(context.Context) (PublicCustody, error) { return accountFixture{fact}, nil }}
 	ctx := t.Context()
 	req := trade.OrderRequest{AccountID: "venue:one", Venue: "hyperliquid", ExpectedNetwork: "testnet", ExecutionMode: trade.ExecutionModeLive, Mode: trade.ModeManual}
 	if opts := svc.List(ctx); len(opts) != 2 || opts[1].ID != req.AccountID {
@@ -87,4 +87,89 @@ func (f accountFixture) ListLighterAPIKeys(context.Context) ([]custody.LighterKe
 }
 func (f accountFixture) ListHyperliquidAgentKeys(context.Context) ([]custody.HyperliquidKeyPublic, error) {
 	return []custody.HyperliquidKeyPublic{{AccountID: f.ID, Network: "testnet", AgentAddress: f.AgentAddress, MainAddress: f.MainAddress}}, nil
+}
+
+type signerRead struct {
+	accountFixture
+	hl     []custody.HyperliquidKeyPublic
+	lt     []custody.LighterKeyPublic
+	onRead func()
+}
+
+func (s signerRead) ListHyperliquidAgentKeys(context.Context) ([]custody.HyperliquidKeyPublic, error) {
+	if s.onRead != nil {
+		s.onRead()
+	}
+	return s.hl, nil
+}
+func (s signerRead) ListLighterAPIKeys(context.Context) ([]custody.LighterKeyPublic, error) {
+	if s.onRead != nil {
+		s.onRead()
+	}
+	return s.lt, nil
+}
+
+func TestAccountBoundarySignerConsistency(t *testing.T) {
+	r := fixtureRecord()
+	r.MainAddress, r.HasCredentials, r.LighterKeyRegistered = "owner", true, true
+	lt := custody.LighterKeyPublic{AccountID: r.ID, Network: r.Network, MainAddress: "OWNER", L2AccountIndex: r.LighterAccountIndex, ApiKeyIndex: r.LighterApiKeyIndex, PublicKeyHex: r.LighterPublicKeyHex}
+	other := lt
+	other.MainAddress = "other"
+	hl := custody.HyperliquidKeyPublic{AccountID: r.ID, Network: r.Network, MainAddress: "owner", AgentAddress: "agent"}
+	frozen := hl
+	frozen.Frozen = true
+	for _, tc := range []struct {
+		name   string
+		reader signerRead
+		ok     bool
+	}{
+		{"lighter", signerRead{lt: []custody.LighterKeyPublic{lt}}, true},
+		{"different-owner", signerRead{lt: []custody.LighterKeyPublic{other}}, false},
+		{"duplicate-owner", signerRead{lt: []custody.LighterKeyPublic{lt, other}}, false},
+		{"hyperliquid", signerRead{hl: []custody.HyperliquidKeyPublic{hl}}, true},
+		{"duplicate-frozen", signerRead{hl: []custody.HyperliquidKeyPublic{frozen, hl}}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := r
+			if tc.reader.hl != nil {
+				rec.Venue, rec.AccountType, rec.AgentApproved, rec.AgentAddress = "hyperliquid", "hyperliquid_api", true, hl.AgentAddress
+			}
+			s := Service{ReadCustody: func(context.Context) (PublicCustody, error) { return tc.reader, nil }, Venues: func() ([]VenueFact, error) { return []VenueFact{{rec.VenueAccountPublic, true}}, nil }}
+			req := trade.OrderRequest{AccountID: "venue:" + rec.ID, Venue: rec.Venue, ExecutionMode: trade.ExecutionModeLive, Mode: trade.ModeManual}
+			listed := len(s.List(t.Context())) == 2
+			bound := s.Check(t.Context(), req) == nil
+			verified := rec.CheckSigner(t.Context(), tc.reader) == nil
+			if listed != tc.ok || bound != tc.ok || verified != tc.ok {
+				t.Fatalf("listed=%v bound=%v verified=%v want %v", listed, bound, verified, tc.ok)
+			}
+		})
+	}
+}
+
+func TestAccountBoundaryInterruptedRead(t *testing.T) {
+	for _, cause := range []string{"revoked", "canceled"} {
+		t.Run(cause, func(t *testing.T) {
+			v := VenueFact{VenueAccountPublic: VenueAccountPublic{ID: "id", Venue: "hyperliquid", AccountType: "hyperliquid_api", Network: "testnet", AgentApproved: true, HasCredentials: true, CustodyV2Managed: true, AgentAddress: "agent", MainAddress: "owner"}, Trading: true}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			keys, _ := (accountFixture{v}).ListHyperliquidAgentKeys(ctx)
+			reader := signerRead{hl: keys, onRead: func() {
+				if cause == "revoked" {
+					v.Trading = false
+				} else {
+					cancel()
+				}
+			}}
+			s := Service{ReadCustody: func(context.Context) (PublicCustody, error) { return reader, nil }, Venues: func() ([]VenueFact, error) { return []VenueFact{v}, nil }}
+			if len(s.List(ctx)) != 1 {
+				t.Error("listed stale grant after signer read")
+			}
+			if cause == "revoked" {
+				v.Trading = true
+				if s.Check(ctx, trade.OrderRequest{AccountID: "venue:id", Venue: v.Venue, ExecutionMode: trade.ExecutionModeLive}) == nil {
+					t.Error("bound revoked grant")
+				}
+			}
+		})
+	}
 }

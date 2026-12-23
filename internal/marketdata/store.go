@@ -529,6 +529,12 @@ func (s *Store) UpsertCandles(ctx context.Context, venue, symbol, interval strin
 
 // QueryCandles loads cached candles across existing monthly partitions ordered ascending by time.
 func (s *Store) QueryCandles(ctx context.Context, venue, symbol, interval string, fromSec, toSec int64, limit int) ([]Candle, error) {
+	return s.queryCandles(ctx, venue, symbol, interval, fromSec, toSec, 0, limit)
+}
+
+// Replay limits opening times and publication times independently. Filter
+// before LIMIT so late observations cannot displace an older visible page.
+func (s *Store) queryCandles(ctx context.Context, venue, symbol, interval string, fromSec, toSec, availableBy int64, limit int) ([]Candle, error) {
 	if limit <= 0 {
 		limit = 200
 	} else if limit > maxCandlesLimit {
@@ -553,9 +559,10 @@ func (s *Store) QueryCandles(ctx context.Context, venue, symbol, interval string
 SELECT ts_sec, open, high, low, close, volume, buy_volume, sell_volume, trades, available_at
 FROM candles
 WHERE venue = ? AND symbol = ? AND interval = ? AND ts_sec >= ? AND ts_sec <= ?
+  AND (? = 0 OR available_at <= ?)
 ORDER BY ts_sec DESC
 LIMIT ?
-`, venue, symbol, interval, fromSec, toSec, remaining)
+`, venue, symbol, interval, fromSec, toSec, availableBy, availableBy, remaining)
 		} else {
 			rows, err = rdb.QueryContext(ctx, `
 SELECT ts_sec, open, high, low, close, volume, buy_volume, sell_volume, trades, available_at
@@ -575,6 +582,9 @@ LIMIT ?
 				return scanErr
 			}
 			out = append(out, c)
+		}
+		if err := rows.Err(); err != nil {
+			return err
 		}
 		return rows.Close()
 	}

@@ -92,7 +92,7 @@ func (s *Service) ReconcileCustody(ctx context.Context, c CustodyReceipt) error 
 					return err
 				}
 				b := plan.Swap
-				credit, err := swapCredit(ev, b.Input, b.Output, b.Amount)
+				credit, err := ev.SwapCredit(b.Input, b.Output, b.Amount)
 				if err != nil {
 					return err
 				}
@@ -274,7 +274,7 @@ func recoverLinkedTrigger(ctx context.Context, tx *sql.Tx, tr *SolanaTrigger, c 
 	if reverse {
 		in, out, amount = out, in, tr.FilledOutputAmountHuman
 	}
-	credit, err := swapCredit(ev, in, out, amount)
+	credit, err := ev.SwapCredit(in, out, amount)
 	if err != nil {
 		return err
 	}
@@ -362,9 +362,11 @@ func swapEvidence(ctx context.Context, tx *sql.Tx, c CustodyReceipt, createdAt i
 	return ev, nil
 }
 
-func swapCredit(ev Effect, in, out, amount string) (string, error) {
+// SwapCredit returns the exact measured output for a matching input debit.
+// Extra legs or an unexpected asset leave the result unresolved.
+func (ev Effect) SwapCredit(in, out, amount string) (string, error) {
 	want, ok := Decimal(amount)
-	if !ok || want.Sign() <= 0 || in == out {
+	if !ok || want.Sign() <= 0 || in == out || ev.Ref.Venue != "solana" || !ev.valid() {
 		return "", ErrExecutionUncertain
 	}
 	debit, credit := false, ""
@@ -373,8 +375,8 @@ func swapCredit(ev Effect, in, out, amount string) (string, error) {
 		case leg.From == ev.Ref.AccountID && leg.To == "fee":
 			continue
 		case !debit && leg.Asset == in && leg.From == ev.Ref.AccountID && leg.To == "chain":
-			q, _ := Decimal(leg.Units)
-			if q.Cmp(want) != 0 {
+			q, valid := Decimal(leg.Units)
+			if !valid || q.Cmp(want) != 0 {
 				return "", ErrExecutionUncertain
 			}
 			debit = true

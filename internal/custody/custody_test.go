@@ -1221,3 +1221,23 @@ func TestPhase5ComposableCapabilitiesAndMiningAutoSweep(t *testing.T) {
 		t.Fatalf("expected arbitrary autonomous transfer from mining wallet to be denied, got %v", err)
 	}
 }
+
+func TestWalletDisplayPrecision(t *testing.T) {
+	for _, tc := range []struct {
+		raw   uint64
+		scale uint8
+		want  string
+	}{
+		{0, 20, "0"}, {1, 9, "0.000000001"}, {10, 0, "10"},
+		{^uint64(0), 20, "0.18446744073709551615"},
+		{1, 64, "0." + strings.Repeat("0", 63) + "1"},
+		{10, 255, "0." + strings.Repeat("0", 253) + "1"},
+	} {
+		if got := FormatRawAmount(tc.raw, tc.scale); got != tc.want {
+			t.Errorf("scale %d: got %s, want %s", tc.scale, got, tc.want)
+		}
+	}
+	if _, err := ParseHumanAmountToRaw("1", 20); err == nil {
+		t.Error("display precision expanded send permissions")
+	}
+}

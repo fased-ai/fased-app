@@ -2,6 +2,19 @@ package worldintel
 
 import "testing"
 
+// Historical wire values used only by compatibility and rejection fixtures.
+const (
+	KindKalshi         = "kalshi"
+	KindSECForm4       = "sec_form4"
+	KindSEC8K          = "sec_8k"
+	KindNASDAQHalts    = "nasdaq_halts"
+	KindFasedCloudNews = "fased_cloud_news"
+	KindAlpacaNewsWS   = "alpaca_news_ws"
+	KindKalshiWS       = "kalshi_ws"
+	KindXList          = "x_list"
+	VenueKalshi        = "kalshi"
+)
+
 func TestPublicScopeSources(t *testing.T) {
 	for _, k := range []string{KindSECForm4, KindSEC8K, KindNASDAQHalts, KindKalshi, KindKalshiWS, KindAlpacaNewsWS, KindXList, KindFasedCloudNews} {
 		if validKinds[k] {
@@ -71,5 +84,55 @@ func TestPublicScopeDirectoryAndProbe(t *testing.T) {
 	}
 	if _, n, err := svc.ingestPayloadAt(t.Context(), SourceConfig{Kind: KindFasedCloudNews}, []byte("[]"), 1700000000, 1700000000000); err == nil || n != 0 {
 		t.Error("hosted source dispatch remains")
+	}
+}
+
+func TestPublicScopeOfflineSourceRecovery(t *testing.T) {
+	dir := t.TempDir()
+	ctx := t.Context()
+	open := func() *Service {
+		s, err := NewService(Config{DataDir: dir, FixtureMode: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { s.Close() })
+		return s
+	}
+	s := open()
+	for id, kind := range map[string]string{"kalshi-open": "kalshi", "worldmonitor-local": KindSidecar, "saved-retired": "x_list"} {
+		_, err := s.store.db.ExecContext(ctx, `INSERT INTO intel_sources
+			(id,name,kind,endpoint,category,region,enabled,allow_localhost,built_in,last_sync_at,last_error)
+			VALUES (?,?,?,'https://old.invalid',?,?,1,0,1,123,'offline')`, id, id, kind, CategoryMacro, RegionGlobal)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s = open()
+	for _, id := range []string{"kalshi-open", "worldmonitor-local", "saved-retired"} {
+		if _, err := s.store.getSource(ctx, id); err == nil {
+			t.Errorf("recovered retired source %s", id)
+		}
+		if _, err := s.ToggleSourceEnabled(ctx, id, true); err == nil {
+			t.Errorf("activated %s", id)
+		}
+		if _, err := s.SaveSource(ctx, SourceInput{ID: id, Name: "Replacement", Kind: KindRSS, Endpoint: "https://example.org/feed", Category: CategoryMacro, Region: RegionGlobal}); err == nil {
+			t.Errorf("replaced %s", id)
+		}
+		var n int
+		if err := s.store.db.QueryRowContext(ctx, "SELECT count(*) FROM intel_sources WHERE id=? AND name=? AND last_sync_at=123 AND last_error='offline'", id, id).Scan(&n); err != nil || n != 1 {
+			t.Errorf("lost historical record %s: count=%d err=%v", id, n, err)
+		}
+	}
+	rows, err := s.store.listSources(ctx)
+	if err != nil || len(rows) == 0 {
+		t.Fatal("lost public sources", err)
+	}
+	for _, row := range rows {
+		if row.ID == "worldmonitor-local" {
+			t.Fatal("retired sidecar visible")
+		}
 	}
 }

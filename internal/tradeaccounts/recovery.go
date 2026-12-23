@@ -183,7 +183,7 @@ func (b *Book) finish(id string, i intent, apply bool) (VenueAccountPublic, erro
 
 // Recover reads public signer metadata only. Never replay a policy or key deletion.
 // Empty id checks all outstanding changes before background workers start.
-func (b *Book) Recover(ctx context.Context, id string, open func() (PublicCustody, error)) error {
+func (b *Book) Recover(ctx context.Context, id string, open func(context.Context) (PublicCustody, error)) error {
 	id = strings.TrimPrefix(strings.TrimSpace(id), "venue:")
 	fileMu.Lock()
 	err := b.loadIntents()
@@ -204,7 +204,10 @@ func (b *Book) Recover(ctx context.Context, id string, open func() (PublicCustod
 	return errors.Join(failures...)
 }
 
-func (b *Book) recoverOne(ctx context.Context, id string, i intent, open func() (PublicCustody, error)) error {
+func (b *Book) recoverOne(ctx context.Context, id string, i intent, open func(context.Context) (PublicCustody, error)) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	release, err := b.begin(id)
 	if err != nil {
 		return err
@@ -229,7 +232,7 @@ func (b *Book) recoverOne(ctx context.Context, id string, i intent, open func() 
 	if !exists || fingerprint(r) != i.Before || !r.CustodyV2Managed {
 		return ErrPending
 	}
-	cs, err := open()
+	cs, err := open(ctx)
 	if err != nil {
 		return err
 	}
@@ -260,48 +263,41 @@ func (r Record) CheckSigner(ctx context.Context, cs PublicCustody) error {
 }
 
 func (r Record) readSigner(ctx context.Context, cs PublicCustody) (func(VenueAccountPolicy) bool, error) {
-	var matches func(VenueAccountPolicy) bool
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	switch r.AccountType {
 	case "hyperliquid_api":
-		keys, err := cs.ListHyperliquidAgentKeys(ctx)
+		keys, err := readPublic(ctx, cs.ListHyperliquidAgentKeys)
 		if err != nil {
 			return nil, err
 		}
-		for _, k := range keys {
-			if k.AccountID != r.ID {
-				continue
-			}
-			if matches != nil || !r.matchesHL(k) {
-				return nil, ErrPending
-			}
-			matches = func(p VenueAccountPolicy) bool {
-				order, daily, auto := p.SignerLimits(r.WithdrawalsEnabled)
-				q := custody.HyperliquidKeyPolicyUpdateRequest{MaxNotionalMicroUSD: order, MaxDailyNotionalMicroUSD: daily, AutoApproveMaxMicroUSD: auto, MaxLeverage: p.MaxLeverage, Frozen: p.Frozen, AllowedAssets: p.SignerAssets()}.EffectiveLimits()
-				return k.MaxNotionalMicroUSD == q.MaxNotionalMicroUSD && k.MaxDailyNotionalMicroUSD == q.MaxDailyNotionalMicroUSD && k.AutoApproveMaxMicroUSD == q.AutoApproveMaxMicroUSD && k.MaxLeverage == q.MaxLeverage && k.Frozen == q.Frozen && slices.Equal(k.AllowedAssets, q.AllowedAssets)
-			}
+		k, err := r.hyperliquidKey(keys)
+		if k == nil {
+			return nil, err
 		}
+		return func(p VenueAccountPolicy) bool {
+			order, daily, auto := p.SignerLimits(r.WithdrawalsEnabled)
+			q := custody.HyperliquidKeyPolicyUpdateRequest{MaxNotionalMicroUSD: order, MaxDailyNotionalMicroUSD: daily, AutoApproveMaxMicroUSD: auto, MaxLeverage: p.MaxLeverage, Frozen: p.Frozen, AllowedAssets: p.SignerAssets()}.EffectiveLimits()
+			return k.MaxNotionalMicroUSD == q.MaxNotionalMicroUSD && k.MaxDailyNotionalMicroUSD == q.MaxDailyNotionalMicroUSD && k.AutoApproveMaxMicroUSD == q.AutoApproveMaxMicroUSD && k.MaxLeverage == q.MaxLeverage && k.Frozen == q.Frozen && slices.Equal(k.AllowedAssets, q.AllowedAssets)
+		}, nil
 	case "lighter_api":
-		keys, err := cs.ListLighterAPIKeys(ctx)
+		keys, err := readPublic(ctx, cs.ListLighterAPIKeys)
 		if err != nil {
 			return nil, err
 		}
-		for _, k := range keys {
-			if k.AccountID != r.ID {
-				continue
-			}
-			if matches != nil || !r.matchesLT(k) || !strings.EqualFold(k.MainAddress, r.MainAddress) {
-				return nil, ErrPending
-			}
-			matches = func(p VenueAccountPolicy) bool {
-				order, daily, auto := p.SignerLimits(r.WithdrawalsEnabled)
-				q := custody.LighterKeyPolicyUpdateRequest{MaxNotionalMicroUSD: order, MaxDailyNotionalMicroUSD: daily, AutoApproveMaxMicroUSD: auto, MaxLeverage: p.MaxLeverage, Frozen: p.Frozen, AllowedAssets: p.SignerAssets()}.EffectiveLimits()
-				return k.MaxNotionalMicroUSD == q.MaxNotionalMicroUSD && k.MaxDailyNotionalMicroUSD == q.MaxDailyNotionalMicroUSD && k.AutoApproveMaxMicroUSD == q.AutoApproveMaxMicroUSD && k.MaxLeverage == q.MaxLeverage && k.Frozen == q.Frozen && slices.Equal(k.AllowedAssets, q.AllowedAssets)
-			}
+		k, err := r.lighterKey(keys)
+		if k == nil {
+			return nil, err
 		}
+		return func(p VenueAccountPolicy) bool {
+			order, daily, auto := p.SignerLimits(r.WithdrawalsEnabled)
+			q := custody.LighterKeyPolicyUpdateRequest{MaxNotionalMicroUSD: order, MaxDailyNotionalMicroUSD: daily, AutoApproveMaxMicroUSD: auto, MaxLeverage: p.MaxLeverage, Frozen: p.Frozen, AllowedAssets: p.SignerAssets()}.EffectiveLimits()
+			return k.MaxNotionalMicroUSD == q.MaxNotionalMicroUSD && k.MaxDailyNotionalMicroUSD == q.MaxDailyNotionalMicroUSD && k.AutoApproveMaxMicroUSD == q.AutoApproveMaxMicroUSD && k.MaxLeverage == q.MaxLeverage && k.Frozen == q.Frozen && slices.Equal(k.AllowedAssets, q.AllowedAssets)
+		}, nil
 	default:
 		return nil, ErrPending
 	}
-	return matches, nil
 }
 
 // In an ambiguous timeout, matching the old policy is never evidence that

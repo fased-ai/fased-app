@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"errors"
 
 	"github.com/fased-ai/fased-app/internal/tradeaccounts"
 )
@@ -17,23 +18,19 @@ func (s *Store) tradeAccounts() tradeaccounts.Service {
 	}
 	return tradeaccounts.Service{
 		ReadCustody: s.accountCustody,
-		Venues:      s.venueAccountFacts,
+		Venues:      func() ([]tradeaccounts.VenueFact, error) { return s.accounts.Facts(s.feeds.TradingGrants()) },
 		LiveCustody: s.liveCustodyEnabled,
 	}
 }
 
 // A discovery request may read an existing signer but cannot provision one.
-func (s *Store) accountCustody(ctx context.Context) tradeaccounts.PublicCustody {
+func (s *Store) accountCustody(ctx context.Context) (tradeaccounts.PublicCustody, error) {
 	if s.closing.Load() || ctx.Err() != nil {
-		return nil
+		return nil, errors.New("account reader unavailable")
 	}
 	cs, freeze, err := s.stopSigner(ctx)
-	if err != nil || freeze.Active || cs == nil || s.closing.Load() {
-		return nil
+	if err != nil || freeze.Active || s.closing.Load() {
+		return nil, err
 	}
-	return cs
-}
-
-func (s *Store) venueAccountFacts() ([]tradeaccounts.VenueFact, error) {
-	return s.accounts.Facts(s.feeds.TradingGrants())
+	return cs, nil
 }

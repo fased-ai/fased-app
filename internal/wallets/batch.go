@@ -30,6 +30,9 @@ func waitCustodyLedgerTerminal(ctx context.Context, svc custody.Backend, walletI
 			return cur
 		}
 		if rec, err := svc.ReconcileLedgerEntry(ctx, walletID, cur.ID); err == nil {
+			if rec.ID != entry.ID || rec.WalletID != walletID || rec.ReviewID != entry.ReviewID || rec.TxSignature != entry.TxSignature || rec.Cluster != entry.Cluster || rec.PolicyHash != entry.PolicyHash {
+				return cur
+			}
 			cur = rec
 			if cur.State == custody.LedgerConfirmed || cur.State == custody.LedgerFailed {
 				return cur
@@ -39,10 +42,21 @@ func waitCustodyLedgerTerminal(ctx context.Context, svc custody.Backend, walletI
 		select {
 		case <-ctx.Done():
 			return cur
-		case <-time.After(wait):
+		case <-time.After(min(wait, time.Until(deadline))):
 		}
 	}
 	return cur
+}
+
+// A pending item keeps its signature for reconciliation and stops dependent legs.
+func batchStatus(err error) (string, string) {
+	if err == nil {
+		return "executed", ""
+	}
+	if errors.Is(err, custody.ErrAmbiguousState) {
+		return "pending", err.Error()
+	}
+	return "failed", err.Error()
 }
 
 func (s *Service) RunBatchDisperse(ctx context.Context, req BatchDisperseRequest) (BatchDisperseResponse, error) {
@@ -54,7 +68,7 @@ func (s *Service) PrepareBatchDisperse(ctx context.Context, req BatchDisperseReq
 	if err != nil || svc == nil {
 		return "", nil, nil, BatchDisperseResponse{}, errors.New("custody signer unavailable")
 	}
-	allWallets, err := svc.ListWallets(ctx)
+	allWallets, err := listWallets(ctx, svc)
 	if err != nil {
 		return "", nil, nil, BatchDisperseResponse{}, err
 	}
@@ -321,23 +335,18 @@ func (s *Service) PrepareBatchDisperse(ctx context.Context, req BatchDisperseReq
 	}
 	srcID := src.ID
 	execFn := func(execCtx context.Context) (any, error) {
-		for idx, pc := range preparedChunks {
-			led, eErr := s.Execute(execCtx, svc, srcID, pc.rev.ID, "batch-disperse")
-			if eErr != nil {
-				for _, pl := range pc.chunk {
-					out.Items[pl.itemIdx].Status = "failed"
-					out.Items[pl.itemIdx].Message = eErr.Error()
-				}
-				continue
-			}
-			sig := nonEmpty(led.TxSignature, pc.rev.ID)
+		for _, pc := range preparedChunks {
+			led, err := s.confirmed(execCtx, svc, srcID, pc.rev.ID, "batch-disperse", nil)
+			status, message := batchStatus(err)
 			for _, pl := range pc.chunk {
-				out.Items[pl.itemIdx].Status = "executed"
-				out.Items[pl.itemIdx].TxSignature = sig
-				out.ExecutedCount++
+				item := &out.Items[pl.itemIdx]
+				item.Status, item.Message, item.TxSignature = status, message, led.TxSignature
+				if err == nil {
+					out.ExecutedCount++
+				}
 			}
-			if idx+1 < len(preparedChunks) {
-				waitCustodyLedgerTerminal(execCtx, svc, srcID, led, 20*time.Second)
+			if status == "pending" {
+				break
 			}
 		}
 		return out, nil
@@ -354,7 +363,7 @@ func (s *Service) PrepareBatchConsolidate(ctx context.Context, req BatchConsolid
 	if err != nil || svc == nil {
 		return "", nil, nil, BatchConsolidateResponse{}, errors.New("custody signer unavailable")
 	}
-	allWallets, err := svc.ListWallets(ctx)
+	allWallets, err := listWallets(ctx, svc)
 	if err != nil {
 		return "", nil, nil, BatchConsolidateResponse{}, err
 	}
@@ -549,40 +558,50 @@ func (s *Service) PrepareBatchConsolidate(ctx context.Context, req BatchConsolid
 	}
 	execFn := func(execCtx context.Context) (any, error) {
 		for _, pw := range preparedWallets {
+			item := &out.Items[pw.itemIdx]
 			var (
 				didAny  bool
 				lastSig string
 				errMsgs = append([]string(nil), pw.prepErrs...)
 			)
 			for _, ts := range pw.tokenSweeps {
-				tLed, teErr := s.Execute(execCtx, svc, pw.walletID, ts.rev.ID, "batch-consolidate")
+				tLed, teErr := s.confirmed(execCtx, svc, pw.walletID, ts.rev.ID, "batch-consolidate", nil)
 				if teErr != nil {
+					if errors.Is(teErr, custody.ErrAmbiguousState) {
+						item.Status, item.Message = batchStatus(teErr)
+						item.TxSignature = tLed.TxSignature
+						return out, nil
+					}
 					errMsgs = append(errMsgs, fmt.Sprintf("%s: %v", ts.label, teErr))
 					continue
 				}
 				didAny = true
 				out.TokensConsolidated++
-				lastSig = nonEmpty(tLed.TxSignature, ts.rev.ID)
-				waitCustodyLedgerTerminal(execCtx, svc, pw.walletID, tLed, 20*time.Second)
+				lastSig = tLed.TxSignature
 			}
 			if pw.solRev != nil {
-				if led, eErr := s.Execute(execCtx, svc, pw.walletID, pw.solRev.ID, "batch-consolidate"); eErr != nil {
+				if led, eErr := s.confirmed(execCtx, svc, pw.walletID, pw.solRev.ID, "batch-consolidate", nil); eErr != nil {
+					if errors.Is(eErr, custody.ErrAmbiguousState) {
+						item.Status, item.Message = batchStatus(eErr)
+						item.TxSignature = led.TxSignature
+						return out, nil
+					}
 					errMsgs = append(errMsgs, "SOL: "+eErr.Error())
 				} else {
 					didAny = true
-					lastSig = nonEmpty(led.TxSignature, pw.solRev.ID)
+					lastSig = led.TxSignature
 				}
 			}
 			if didAny {
-				out.Items[pw.itemIdx].Status = "executed"
-				out.Items[pw.itemIdx].TxSignature = lastSig
+				item.Status = "executed"
+				item.TxSignature = lastSig
 				if len(errMsgs) > 0 {
-					out.Items[pw.itemIdx].Message = "Partial consolidation (" + strings.Join(errMsgs, "; ") + ")"
+					item.Message = "Partial consolidation (" + strings.Join(errMsgs, "; ") + ")"
 				}
 				out.ExecutedCount++
 			} else {
-				out.Items[pw.itemIdx].Status = "failed"
-				out.Items[pw.itemIdx].Message = nonEmpty(strings.Join(errMsgs, "; "), "consolidation failed")
+				item.Status = "failed"
+				item.Message = nonEmpty(strings.Join(errMsgs, "; "), "consolidation failed")
 			}
 		}
 		return out, nil
@@ -606,7 +625,7 @@ func (s *Service) PrepareReclaimRent(ctx context.Context, req RentReclaimRequest
 	if err != nil || svc == nil {
 		return "", nil, nil, RentReclaimResponse{}, errors.New("custody signer unavailable")
 	}
-	allWallets, err := svc.ListWallets(ctx)
+	allWallets, err := listWallets(ctx, svc)
 	if err != nil {
 		return "", nil, nil, RentReclaimResponse{}, err
 	}
@@ -881,26 +900,21 @@ func (s *Service) PrepareReclaimRent(ctx context.Context, req RentReclaimRequest
 		return "rent-reclaim", nil, nil, out, nil
 	}
 	execFn := func(execCtx context.Context) (any, error) {
-		for i, op := range preparedOps {
-			led, eErr := s.Execute(execCtx, svc, op.walletID, op.rev.ID, "rent-reclaim")
-			if eErr != nil {
-				for _, itemIdx := range op.itemIdxs {
-					out.Items[itemIdx].Status = "failed"
-					out.Items[itemIdx].Message = eErr.Error()
-				}
-				continue
+		for _, op := range preparedOps {
+			led, err := s.confirmed(execCtx, svc, op.walletID, op.rev.ID, "rent-reclaim", nil)
+			status, message := batchStatus(err)
+			if err == nil && op.isDust {
+				message = "Burned dust & reclaimed rent"
 			}
-			sig := nonEmpty(led.TxSignature, op.rev.ID)
-			for _, itemIdx := range op.itemIdxs {
-				out.Items[itemIdx].Status = "executed"
-				out.Items[itemIdx].TxSignature = sig
-				if op.isDust {
-					out.Items[itemIdx].Message = "Burned dust & reclaimed rent"
+			for _, idx := range op.itemIdxs {
+				item := &out.Items[idx]
+				item.Status, item.Message, item.TxSignature = status, message, led.TxSignature
+				if err == nil {
+					out.ClosedCount++
 				}
-				out.ClosedCount++
 			}
-			if i+1 < len(preparedOps) && preparedOps[i+1].walletID == op.walletID {
-				waitCustodyLedgerTerminal(execCtx, svc, op.walletID, led, 20*time.Second)
+			if status == "pending" {
+				break
 			}
 		}
 		return out, nil

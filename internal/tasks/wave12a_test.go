@@ -58,12 +58,12 @@ func TestWave12AWorkflowGraphValidationPayloadMapAndCron(t *testing.T) {
 			{ID: "e2", Source: "n2", Target: "n1", Condition: EdgeAlways},
 		},
 	}
-	if _, err := eng.Store().SaveWorkflowGraph(ctx, cronTask.ID, cyclic); err == nil || !strings.Contains(err.Error(), "cycle") {
+	if _, err := eng.SaveWorkflowGraph(ctx, cronTask.ID, cyclic, cronTask.PolicyHash); err == nil || !strings.Contains(err.Error(), "cycle") {
 		t.Fatalf("expected cycle detection error, got %v", err)
 	}
 
 	validGraph := DefaultWorkflowGraphForTask(cronTask)
-	saved, err := eng.Store().SaveWorkflowGraph(ctx, cronTask.ID, validGraph)
+	saved, err := eng.SaveWorkflowGraph(ctx, cronTask.ID, validGraph, cronTask.PolicyHash)
 	if err != nil || saved.WorkflowGraph == nil || len(saved.WorkflowGraph.Nodes) < 3 {
 		t.Fatalf("SaveWorkflowGraph: err=%v graph=%+v", err, saved.WorkflowGraph)
 	}

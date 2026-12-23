@@ -138,7 +138,7 @@ func pairDeviceLabelFromUA(ua string) string {
 
 func (s *Store) loadPairingStateLocked() (pairingState, error) {
 	path := filepath.Join(s.dir, pairingStateFile)
-	data, err := readPrivateFile(path)
+	data, err := ReadPrivateFile(path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return pairingState{Version: 1}, nil

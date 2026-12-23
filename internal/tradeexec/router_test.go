@@ -22,7 +22,7 @@ func TestAccountBoundaryDispatch(t *testing.T) {
 	req := trade.OrderRequest{Venue: "hyperliquid", AccountID: "venue:one", ExecutionMode: "live", Mode: trade.ModeManual, Quantity: 1, Strategy: trade.StrategyMarket}
 	calls := 0
 	router := Router{
-		Accounts: tradeaccounts.Service{ReadCustody: func(context.Context) tradeaccounts.PublicCustody { return reader{} }, Venues: func() ([]tradeaccounts.VenueFact, error) { return []tradeaccounts.VenueFact{fact}, nil }},
+		Accounts: tradeaccounts.Service{ReadCustody: func(context.Context) (tradeaccounts.PublicCustody, error) { return reader{}, nil }, Venues: func() ([]tradeaccounts.VenueFact, error) { return []tradeaccounts.VenueFact{fact}, nil }},
 		Guard:    func(context.Context) error { return nil },
 		Hyperliquid: func(_ context.Context, o Order) (trade.LiveExecReceipt, error) {
 			if o.Price != 10 || o.Request.ExpectedNetwork != "testnet" || o.Binding.Account.ID != "one" {

@@ -117,8 +117,12 @@ func TestMarketControllerCutoff(t *testing.T) {
 			check(path+query+bad, 400)
 		}
 	}
-	for _, path := range []string{"trades", "orderbook", "composite", "tpo"} {
+	for _, path := range []string{"trades", "orderbook", "composite", "tpo", "mids", "instruments", "intel/seasonality", "cohorts"} {
 		check(path+query+"to=1700000000", 400)
+	}
+	for _, path := range []string{"points", "heatmap", "candles", "trades", "mids", "orderbook", "footprint"} {
+		check(path+query+"venue=lighter", 400)
+		check(path+query+"network=testnet&network=mainnet", 400)
 	}
 	check("footprint"+query+"stepSize=NaN", 400)
 	check("candles"+query+"from=1700000000&from=1700000001", 400)

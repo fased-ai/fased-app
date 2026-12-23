@@ -3,7 +3,11 @@ import {
   axisPriceToUnitPrice,
   mergePlotStrategyIndicators,
 } from "../../market-data";
-import { buildStrategyWorkflowGraph } from "./strategy-workflow-templates";
+import {
+  buildStrategyWorkflowGraph,
+  STRATEGY_WORKFLOW_TEMPLATES,
+  workflowSymbol,
+} from "./strategy-workflow-templates";
 
 describe("PR 5A.3 P0 workflow & frontend fixes", () => {
   it("wf-twap-macro includes a market_candle node before twap_order", () => {
@@ -60,4 +64,50 @@ describe("PR 5A.3 P0 workflow & frontend fixes", () => {
       { scriptId: "my-strat", visible: true },
     ]);
   });
+});
+
+it("never substitutes a grid for a retired or unknown strategy", () => {
+  const opts = { venue: "hyperliquid", symbol: "BTC" };
+  for (const id of [
+    "",
+    "wf-news-sec-8k-pead-drift",
+    "wf-unknown",
+    "constructor",
+  ])
+    expect(() => buildStrategyWorkflowGraph(id, opts)).toThrow();
+  for (const { id } of STRATEGY_WORKFLOW_TEMPLATES) {
+    expect(
+      buildStrategyWorkflowGraph(id, opts).nodes.some(
+        (n) => n.subtype === "grid_ladder",
+      ),
+    ).toBe(id === "wf-grid-mm");
+  }
+});
+it("resolves existing news handoffs without advertising retired destinations", () => {
+  const opts = { venue: "hyperliquid", symbol: "BTC" };
+  const ids = STRATEGY_WORKFLOW_TEMPLATES.map((t) => t.id);
+  for (const [oldId, id] of [
+    ["wf-news-poly-kalshi-spread-guard", "wf-news-poly-spread-guard"],
+    ["wf-news-cex-listing-orderflow", "wf-news-listing-orderflow"],
+  ]) {
+    expect(ids).not.toContain(oldId);
+    expect(ids).toContain(id);
+    expect(buildStrategyWorkflowGraph(oldId, opts)).toEqual(
+      buildStrategyWorkflowGraph(id, opts),
+    );
+  }
+});
+
+it("keeps the selected workflow symbol consistent across task and graph", () => {
+  for (const [venue, symbol, expected] of [
+    ["hyperliquid", "XYZ:tsla", "xyz:TSLA"],
+    ["solana", "ABcDeF", "ABcDeF"],
+    ["lighter", "eth", "ETH"],
+  ]) {
+    expect(workflowSymbol(venue, symbol)).toBe(expected);
+    const graph = buildStrategyWorkflowGraph("wf-grid-mm", { venue, symbol });
+    expect(
+      graph.nodes.find((n) => n.subtype === "market_candle")?.config?.symbol,
+    ).toBe(expected);
+  }
 });

@@ -42,6 +42,7 @@ type Recovered struct {
 
 // PaperFill records an executed paper fill in the ledger.
 type PaperFill struct {
+	Recovered      bool    `json:"-"` // Restart provides identity only, never a runnable order.
 	ID             string  `json:"id"`
 	PlanID         string  `json:"planId,omitempty"`
 	PositionID     string  `json:"positionId,omitempty"`

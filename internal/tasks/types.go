@@ -373,10 +373,11 @@ type TaskPulse struct {
 
 // TaskFilter narrows task listing queries.
 type TaskFilter struct {
-	GoalDomain GoalDomain `json:"goalDomain,omitempty"`
-	Status     TaskStatus `json:"status,omitempty"`
-	Query      string     `json:"query,omitempty"`
-	Limit      int        `json:"limit,omitempty"`
+	WithProgress bool       `json:"-"`
+	GoalDomain   GoalDomain `json:"goalDomain,omitempty"`
+	Status       TaskStatus `json:"status,omitempty"`
+	Query        string     `json:"query,omitempty"`
+	Limit        int        `json:"limit,omitempty"`
 }
 
 // WorkflowChildSpec configures one child worker in a local workflow.
@@ -533,8 +534,7 @@ func ComputeTaskPolicyHash(t Task) string {
 	if err != nil {
 		return ""
 	}
-	sum := sha256.Sum256(b)
-	return hex.EncodeToString(sum[:])
+	return digest(b)
 }
 
 // Execution targets are independent of watchlists and read-only data sources.
@@ -556,16 +556,33 @@ func validateExecutionBinding(b ExecutionBinding) error {
 	}
 }
 
+// OrderAccount resolves the composer handle without changing Paper into a
+// funded account. Provider selection alone never authorizes a live order.
+func (b ExecutionBinding) OrderAccount() string {
+	id := strings.TrimSpace(b.AccountID)
+	if id == "" {
+		id = strings.TrimSpace(b.WalletHandle)
+	}
+	if strings.HasPrefix(id, "@venue:") {
+		return id[1:]
+	}
+	if id == "" {
+		return "paper"
+	}
+	return id
+}
+
 // ValidateOrderTarget checks action configuration both at import and after
 // edge payload mapping. Market data nodes may use independent public feeds.
-func (n WorkflowNode) ValidateOrderTarget(config map[string]any) error {
+func (n WorkflowNode) ValidateOrderTarget(config map[string]any, binding ExecutionBinding) error {
 	if n.Kind != NodeKindAction {
 		return nil
 	}
 	switch strings.ToLower(strings.TrimSpace(n.Subtype)) {
 	case "trade_order", "twap_order", "grid_ladder", "dca_buy", SubtypePolymarketOrder:
 		var b ExecutionBinding
-		for key, dst := range map[string]*string{"venue": &b.Venue, "accountId": &b.AccountID, "walletHandle": &b.WalletHandle, "broker": &b.Broker} {
+		var mode string
+		for key, dst := range map[string]*string{"executionMode": &mode, "venue": &b.Venue, "accountId": &b.AccountID, "walletHandle": &b.WalletHandle, "broker": &b.Broker} {
 			if v, ok := config[key]; ok && v != nil {
 				text, ok := v.(string)
 				if !ok {
@@ -574,7 +591,29 @@ func (n WorkflowNode) ValidateOrderTarget(config map[string]any) error {
 				*dst = text
 			}
 		}
-		return validateExecutionBinding(b)
+		if err := validateExecutionBinding(b); err != nil {
+			return err
+		}
+		mode = strings.ToLower(strings.TrimSpace(mode))
+		// Polymarket defaults to Paper even for a bound wallet. Payload
+		// mapping cannot supply a live mode absent from the reviewed node.
+		if strings.EqualFold(strings.TrimSpace(n.Subtype), SubtypePolymarketOrder) {
+			saved, _ := n.Config["executionMode"].(string)
+			if mode == "live" && !strings.EqualFold(strings.TrimSpace(saved), "live") {
+				return errors.New("prediction execution mode changed")
+			}
+			return nil
+		}
+		id := binding.OrderAccount()
+		expected := "live"
+		if id == "paper" {
+			expected = "paper"
+		}
+		differentAccount := (b.AccountID != "" || b.WalletHandle != "") && b.OrderAccount() != id
+		differentVenue := expected == "live" && b.Venue != "" && binding.Venue != "" && !strings.EqualFold(b.Venue, binding.Venue)
+		if mode != "" && mode != expected || differentAccount || differentVenue || b.AccountID != "" && b.WalletHandle != "" {
+			return errors.New("workflow action conflicts with the reviewed execution binding")
+		}
 	}
 	return nil
 }
@@ -587,7 +626,7 @@ func (t Task) validateExecutionTarget() error {
 	}
 	if t.WorkflowGraph != nil {
 		for _, n := range t.WorkflowGraph.Nodes {
-			if err := n.ValidateOrderTarget(n.Config); err != nil {
+			if err := n.ValidateOrderTarget(n.Config, t.ExecutionBinding); err != nil {
 				return err
 			}
 		}
@@ -766,15 +805,15 @@ func (t *Task) clearGrant() {
 func (t Task) expired(at int64) bool {
 	return t.Constraints.ExpiresAt > 0 && at >= t.Constraints.ExpiresAt
 }
-func sourceHash(source string) string {
-	sum := sha256.Sum256([]byte(source))
+func digest(data []byte) string {
+	sum := sha256.Sum256(data)
 	return hex.EncodeToString(sum[:])
 }
 
 // Compare the actual bytes consumed by the evaluator too, in case an edit
 // races with admission. Replay of an undeployed draft has its own input frame.
 func (t Task) CheckSource(id, source string) error {
-	if (t.Attachments.GrantID != "" || t.Status == StatusActive) && t.Attachments.ScriptDigests[id] != sourceHash(source) {
+	if (t.Attachments.GrantID != "" || t.Status == StatusActive) && t.Attachments.ScriptDigests[id] != digest([]byte(source)) {
 		return errors.New("strategy changed, review and reactivate the task")
 	}
 	return nil
@@ -820,7 +859,7 @@ func (s *Store) pinScripts(ctx context.Context, t *Task) error {
 		if err != nil {
 			return err
 		}
-		ids[id] = sourceHash(src)
+		ids[id] = digest([]byte(src))
 	}
 	t.Attachments.ScriptDigests = ids
 	return nil

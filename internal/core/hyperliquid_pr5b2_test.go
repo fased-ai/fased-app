@@ -95,7 +95,7 @@ func TestParseStreamTopicHIP3AndHLUser(t *testing.T) {
 		}
 		if got.kind != tc.wantKind || got.market.Venue != tc.wantVen || got.market.Symbol != tc.wantSym ||
 			got.market.Interval != tc.wantIv || got.market.Style != tc.wantSt ||
-			got.hlUserAcct != tc.wantAcct || got.hlUserVault != tc.wantVlt {
+			got.user.Account != tc.wantAcct || got.user.Vault != tc.wantVlt {
 			t.Fatalf("parseStreamTopic(%q) = %+v", tc.raw, got)
 		}
 	}

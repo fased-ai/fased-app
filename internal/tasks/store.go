@@ -146,7 +146,7 @@ func (s *Store) Close() error {
 }
 
 // PruneRetention bounds per-task run and revision history so long-running deployments
-// do not accumulate unbounded task_runs / task_revisions rows.
+// do not accumulate unbounded telemetry. Loss evidence is financial history.
 func (s *Store) PruneRetention(ctx context.Context, maxRunsPerTask, maxRevisionsPerTask int) (int64, error) {
 	if s == nil || s.db == nil {
 		return 0, nil
@@ -160,7 +160,7 @@ DELETE FROM task_runs
 WHERE status NOT IN ('uncertain','pending_approval') AND id IN (
 	SELECT id FROM (
 		SELECT id, ROW_NUMBER() OVER (PARTITION BY task_id ORDER BY started_at DESC, id DESC) AS rn
-		FROM task_runs
+		FROM task_runs WHERE trigger_source<>'pnl_settlement'
  ) WHERE rn > ?
 ) AND NOT EXISTS (SELECT 1 FROM task_signal_dedupe d WHERE d.task_id=task_runs.task_id AND d.node_id=? AND d.bar_time=1 AND d.signal_kind=task_runs.id)`, maxRunsPerTask, inboxNode)
 		if err != nil {
@@ -564,6 +564,12 @@ func (s *Store) ActiveMiningTasks(ctx context.Context) ([]Task, error) {
 	return s.listMatchingTasks(ctx, TaskFilter{GoalDomain: GoalMining, Status: StatusActive})
 }
 
+// Scheduler and event admission must see every active deployment, even
+// when newer tasks have pushed it out of the dashboard window.
+func (s *Store) scheduledTasks(ctx context.Context) ([]Task, error) {
+	return s.listMatchingTasks(ctx, TaskFilter{Status: StatusActive})
+}
+
 // ListTasks applies the dashboard limit after filtering. Wallet exits need all matches.
 func (s *Store) ListTasks(ctx context.Context, f TaskFilter) ([]Task, error) {
 	if f.Limit <= 0 || f.Limit > 200 {
@@ -618,6 +624,10 @@ func (s *Store) listMatchingTasks(ctx context.Context, f TaskFilter) ([]Task, er
 
 // UpdateTask updates mutable definition fields and recomputes PolicyHash.
 func (s *Store) UpdateTask(ctx context.Context, in Task) (Task, error) {
+	return s.updateTask(ctx, in, "")
+}
+
+func (s *Store) updateTask(ctx context.Context, in Task, expected TaskStatus) (Task, error) {
 	s.mu.Lock()
 	mutated := false
 	defer func() { s.finishMutation(mutated, "") }()
@@ -625,7 +635,7 @@ func (s *Store) UpdateTask(ctx context.Context, in Task) (Task, error) {
 	if err != nil {
 		return Task{}, err
 	}
-	if cur.GoalDomain != GoalMining && in.PolicyHash != "" && in.PolicyHash != cur.PolicyHash {
+	if expected != "" && expected != cur.Status || cur.GoalDomain != GoalMining && in.PolicyHash != "" && in.PolicyHash != cur.PolicyHash {
 		return Task{}, errors.New("task grant changed, reload before editing")
 	}
 	if cur.Attachments.MiningPolicyHash != "" || in.Attachments.MiningPolicyHash != "" || in.Constraints.HasMiningLimits() || strings.HasPrefix(in.SwarmGroupID, "mine_") {
@@ -1078,7 +1088,7 @@ func (s *Store) recordRun(ctx context.Context, run TaskRun, updatedHybridAt int6
 	}
 	defer tx.Rollback()
 	if admitted {
-		result, err := tx.ExecContext(ctx, `DELETE FROM task_runs WHERE id=? AND task_id=? AND status='uncertain' AND action_taken IN ('fill_admitted','schedule_admitted') AND trigger_source=?`, run.ID, t.ID, run.TriggerSource)
+		result, err := tx.ExecContext(ctx, `DELETE FROM task_runs WHERE id=? AND task_id=? AND status='uncertain' AND action_taken IN ('fill_admitted','schedule_admitted','paper_admitted','paper_routing') AND trigger_source=?`, run.ID, t.ID, run.TriggerSource)
 		if err != nil {
 			return Task{}, err
 		}
@@ -1318,9 +1328,22 @@ JOIN tasks t ON t.id = r.task_id`
 // uncertain before submission prevents a second dispatch after a crash.
 const approvalRun = ` WHERE task_id=? AND id=? AND status=? AND json_extract(result_json,'$.context.pendingOrder.approvalId')=?`
 
-func (s *Store) PendingApproval(ctx context.Context, taskID, runID, id string) error {
+// The review and the final dispatch claim must refer to the same live
+// deployment, including the revision recorded by the waiting run.
+const waitingOrder = approvalRun + ` AND deployment_policy=? AND EXISTS(
+ SELECT 1 FROM tasks t WHERE t.id=task_runs.task_id AND t.status='active'
+ AND t.policy_hash=task_runs.deployment_policy AND t.active_revision=task_runs.revision_version)`
+
+func (e *Engine) CheckPendingOrder(ctx context.Context, t Task, runID, id string, created int64) error {
 	var hit int
-	return s.db.QueryRowContext(ctx, "SELECT 1 FROM task_runs"+approvalRun, taskID, runID, "pending_approval", id).Scan(&hit)
+	if err := e.store.db.QueryRowContext(ctx, "SELECT 1 FROM task_runs"+waitingOrder, t.ID, runID, "pending_approval", id, t.PolicyHash).Scan(&hit); err != nil {
+		return err
+	}
+	now := e.now().Unix()
+	if e.killBlocked(ctx) || t.expired(now) || !OrderReviewCurrent(created, now) {
+		return errors.New("workflow order review expired or revoked")
+	}
+	return ctx.Err()
 }
 
 // ClaimOrder checks the saved review again after account and risk reads. The
@@ -1333,8 +1356,7 @@ func (e *Engine) ClaimOrder(ctx context.Context, taskID, runID, id, policy strin
 	if !OrderReviewCurrent(created, now) {
 		return errors.New("workflow order review expired")
 	}
-	result, err := e.store.db.ExecContext(ctx, `UPDATE task_runs SET status='uncertain',decision_summary='Approved. Reconcile before retry.'`+approvalRun+
-		` AND deployment_policy=? AND EXISTS(SELECT 1 FROM tasks WHERE id=? AND status='active' AND policy_hash=?)`, taskID, runID, "pending_approval", id, policy, taskID, policy)
+	result, err := e.store.db.ExecContext(ctx, `UPDATE task_runs SET status='uncertain',decision_summary='Approved. Reconcile before retry.'`+waitingOrder, taskID, runID, "pending_approval", id, policy)
 	if err != nil {
 		return err
 	}
@@ -1404,30 +1426,52 @@ func (s *Store) resolveOrder(ctx context.Context, taskID, runID, id, from, statu
 	return err
 }
 
-// RecordTaskRunPnL persists realized PnL settlement for a task into task_runs so DailyLossMicroUSD enforces real losses.
-func (s *Store) RecordTaskRunPnL(ctx context.Context, taskID string, pnlMicroUSD int64, summary string) error {
-	if s == nil || s.db == nil || strings.TrimSpace(taskID) == "" || pnlMicroUSD == 0 {
-		return nil
+// PaperSettlement is a projection of one close leg. Partial closes have
+// their own IDs. Delivery time must never move a loss to a different day.
+type PaperSettlement struct {
+	TaskID, PositionID, Summary string
+	ClosedAt, MicroUSD          int64
+}
+
+func (e *Engine) RecordPaperSettlement(ctx context.Context, v PaperSettlement) error {
+	ctx, done, err := e.workContext(ctx)
+	if err != nil {
+		return err
 	}
+	defer done()
+	if v.TaskID == "" || v.PositionID == "" || v.ClosedAt <= 0 {
+		return errors.New("incomplete paper settlement")
+	}
+	s := e.store
 	s.mu.Lock()
 	mutated := false
 	defer func() { s.finishMutation(mutated, "") }()
-	t, err := s.getTaskLocked(ctx, taskID)
-	if err != nil {
+	runID := "pnl_paper_" + v.PositionID
+	var same bool
+	err = s.db.QueryRowContext(ctx, "SELECT task_id=? AND started_at=? AND pnl_microusd=? AND trigger_source='pnl_settlement' FROM task_runs WHERE id=?", v.TaskID, v.ClosedAt, v.MicroUSD, runID).Scan(&same)
+	if err == nil {
+		if !same {
+			return errors.New("conflicting paper settlement")
+		}
 		return nil
 	}
-	nowUnix := s.now().Unix()
-	outcome := "neutral"
-	if pnlMicroUSD > 0 {
-		outcome = "win"
-	} else if pnlMicroUSD < 0 {
+	if !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	if v.MicroUSD == 0 {
+		return nil
+	}
+	t, err := s.getTaskLocked(ctx, v.TaskID)
+	if errors.Is(err, ErrTaskNotFound) {
+		return nil
+	} // Deleted tasks cannot be recreated by replay.
+	if err != nil {
+		return err
+	}
+	outcome := "win"
+	if v.MicroUSD < 0 {
 		outcome = "loss"
 	}
-	taintedInt := 0
-	if t.Tainted {
-		taintedInt = 1
-	}
-	runID := randomHexID("pnl_")
 	_, err = s.db.ExecContext(ctx, `
 INSERT INTO task_runs (
   id, task_id, parent_run_id, trigger_source, exec_mode, status, tainted,
@@ -1435,8 +1479,8 @@ INSERT INTO task_runs (
   pnl_microusd, sat_earned_atoms, outcome_kind, slippage_bps, revision_version,
   signal_emitted, threshold_hit, action_taken, decision_summary, result_json, error
 ) VALUES (?, ?, '', 'pnl_settlement', ?, 'completed', ?, ?, ?, 0, 0, 0, 0, ?, 0, ?, 0, ?, 0, 0, 'pnl_settlement', ?, '{}', '')`,
-		runID, t.ID, string(t.ExecMode), taintedInt,
-		nowUnix, nowUnix, pnlMicroUSD, outcome, t.ActiveRevision, strings.TrimSpace(summary),
+		runID, t.ID, string(t.ExecMode), t.Tainted,
+		v.ClosedAt, v.ClosedAt, v.MicroUSD, outcome, t.ActiveRevision, strings.TrimSpace(v.Summary),
 	)
 	if err != nil {
 		return err

@@ -444,3 +444,107 @@ func BenchmarkTaskAdmissionIdle(b *testing.B) {
 	}
 	b.StopTimer()
 }
+
+func TestStep312WatchAdmission(t *testing.T) {
+	ctx := t.Context()
+	cfg := Config{DataDir: t.TempDir(), DomainRunner: func(context.Context, Task, RunInput) (RunOutput, error) { return RunOutput{Status: "completed"}, nil }}
+	e, err := NewEngine(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	task, err := e.CreateTask(ctx, Task{Name: "Watch", GoalDomain: GoalMonitoring, GoalObjective: "Check updates", ScheduleKind: ScheduleEvent, ScheduleSpec: ScheduleSpec{EventFilter: "wallet.watch.activity"}, Status: StatusActive})
+	if err != nil {
+		t.Fatal(err)
+	}
+	v := Observation{Topic: "wallet.watch.activity", Source: "watch:test:receive:balance", Timestamp: time.Now().Unix(), Payload: []byte(`{"walletId":"test","direction":"receive"}`)}
+	if e.EmitEvent(ctx, v.Topic, string(v.Payload)) != 0 {
+		t.Fatal("raw watch event bypassed identity")
+	}
+	bad := v
+	bad.Payload = []byte("null")
+	if e.Observe(ctx, bad) != 0 {
+		t.Fatal("invalid watch payload admitted")
+	}
+	bad = v
+	bad.Source = "intel:test"
+	if e.Observe(ctx, bad) != 0 {
+		t.Fatal("wrong source admitted")
+	}
+	if e.Observe(ctx, v) != 1 {
+		t.Fatal("valid watch signal dropped")
+	}
+	if err = e.Close(); err != nil {
+		t.Fatal(err)
+	}
+	e, err = NewEngine(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	if e.Observe(ctx, v) != 0 {
+		t.Error("duplicate watch signal after restart")
+	}
+	e.Stop()
+	if e.HasActiveTasks(ctx) || e.HasActiveEventTasks(ctx) {
+		t.Error("stopped engine advertised active tasks")
+	}
+	if _, err = e.PrepareEdit(ctx, task); err == nil {
+		t.Error("prepared edit after stop")
+	}
+	if _, err = e.Pause(ctx, task.ID, "stopped"); err == nil {
+		t.Error("mutated task after stop")
+	}
+}
+
+func TestStep312PaperSettlement(t *testing.T) {
+	ctx := t.Context()
+	cfg := Config{DataDir: t.TempDir()}
+	e, err := NewEngine(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	task, err := e.CreateTask(ctx, Task{Name: "Attribution", GoalDomain: GoalMonitoring, GoalObjective: "Review results", ScheduleKind: ScheduleEvent, ScheduleSpec: ScheduleSpec{EventFilter: "trade.fill"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	record := func(id string, n int64) error {
+		return e.RecordPaperSettlement(ctx, PaperSettlement{TaskID: task.ID, PositionID: id, MicroUSD: n, ClosedAt: 1700000000, Summary: "closed"})
+	}
+	if err = record("pp-1-p-pf-1", -2000000); err != nil {
+		t.Fatal(err)
+	}
+	if err = record("pp-1", -3000000); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = e.Store().PruneRetention(ctx, 1, 0); err != nil {
+		t.Fatal(err)
+	}
+	if loss, err := e.DailyLossMicroUSD(ctx, task.ID, 1700000001); err != nil || loss != 0 {
+		t.Fatal("settlement moved to receipt day", loss, err)
+	}
+	if err = e.Close(); err != nil {
+		t.Fatal(err)
+	}
+	e, err = NewEngine(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	for _, id := range []string{"pp-1-p-pf-1", "pp-1"} {
+		amount := int64(-2000000)
+		if id == "pp-1" {
+			amount = -3000000
+		}
+		if err = record(id, amount); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if loss, err := e.DailyLossMicroUSD(ctx, task.ID, 0); err != nil || loss != 5000000 {
+		t.Errorf("repeated paper loss %d %v", loss, err)
+	}
+	if err = record("pp-1", -4000000); err == nil {
+		t.Error("accepted contradictory settlement")
+	}
+}

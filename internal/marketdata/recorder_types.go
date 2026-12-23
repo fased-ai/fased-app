@@ -181,19 +181,21 @@ type DerivativeSnapshot struct {
 	OpenInterestUSD float64 `json:"openInterestUsd"`
 	Volume24hUSD    float64 `json:"volume24hUsd"`
 	Status          string  `json:"status"` // ok | geoblocked | degraded
+	AvailableAtMs   int64   `json:"availableAtMs,omitempty"`
 }
 
 // LiquidationEvent captures a forced liquidation print from a derivatives venue.
 type LiquidationEvent struct {
-	ID          string  `json:"id"`
-	Venue       string  `json:"venue"`
-	Symbol      string  `json:"symbol"`
-	Base        string  `json:"base"`
-	Time        int64   `json:"time"` // Unix milliseconds
-	Side        string  `json:"side"` // "long" (forced sell) | "short" (forced buy)
-	Price       float64 `json:"price"`
-	Size        float64 `json:"size"`
-	NotionalUSD float64 `json:"notionalUsd"`
+	ID            string  `json:"id"`
+	Venue         string  `json:"venue"`
+	Symbol        string  `json:"symbol"`
+	Base          string  `json:"base"`
+	Time          int64   `json:"time"` // Unix milliseconds
+	Side          string  `json:"side"` // "long" (forced sell) | "short" (forced buy)
+	Price         float64 `json:"price"`
+	Size          float64 `json:"size"`
+	NotionalUSD   float64 `json:"notionalUsd"`
+	AvailableAtMs int64   `json:"availableAtMs,omitempty"`
 }
 
 // VenueCompositeLeg holds one venue's normalized USD contribution inside a cross-exchange composite.

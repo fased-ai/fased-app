@@ -36,6 +36,7 @@ func (s Runtime) evalWorkflowFasedScriptCondition(ctx context.Context, task task
 	} else if limit > 5000 {
 		limit = 5000
 	}
+	asOf := s.Now().Unix()
 	var cs marketdata.CandleSeries
 	var cErr error
 	if frame != nil {
@@ -49,7 +50,7 @@ func (s Runtime) evalWorkflowFasedScriptCondition(ctx context.Context, task task
 	candles := cs.Candles
 	evalMode := strings.ToLower(nonEmpty(configString(cfg, "evalMode"), "bar_close"))
 	if frame == nil {
-		candles, err = marketdata.DecisionCandles(candles, iv, 0, s.Now().Unix(), limit, evalMode != "live_tick")
+		candles, err = marketdata.DecisionCandles(candles, iv, 0, asOf, limit, evalMode != "live_tick")
 		if err != nil {
 			return "", false, "", err
 		}
@@ -68,17 +69,15 @@ func (s Runtime) evalWorkflowFasedScriptCondition(ctx context.Context, task task
 	graphContext["barTime"] = barTime
 	graphContext["evalMode"] = evalMode
 
-	sigSide, sigKind := strategyEntry(res, last)
-	sigSummary := ""
-	switch {
-	case sigKind != "":
+	sigKind := res.Strategy.SignalAt(last)
+	sigSide, sigSummary := "", ""
+	switch sigKind {
+	case "long", "short", "exit_long", "exit_short":
+		sigSide = trade.SideBuy
+		if sigKind == "short" || sigKind == "exit_long" {
+			sigSide = trade.SideSell
+		}
 		sigSummary = fmt.Sprintf("%s triggered %s on %s %s (bar %d)", rec.Name, strings.ToUpper(sigKind), sym, iv, barTime)
-	case last < len(res.Strategy.ExitLong) && res.Strategy.ExitLong[last]:
-		sigSide, sigKind = trade.SideSell, "exit_long"
-		sigSummary = fmt.Sprintf("%s triggered EXIT_LONG on %s %s (bar %d)", rec.Name, sym, iv, barTime)
-	case last < len(res.Strategy.ExitShort) && res.Strategy.ExitShort[last]:
-		sigSide, sigKind = trade.SideBuy, "exit_short"
-		sigSummary = fmt.Sprintf("%s triggered EXIT_SHORT on %s %s (bar %d)", rec.Name, sym, iv, barTime)
 	default:
 		for _, sig := range res.Signals {
 			if last >= len(sig.Bars) || !sig.Bars[last] {
@@ -161,22 +160,14 @@ func (s Runtime) ScriptBot(ctx context.Context, bot trade.TradeBot, candles []ma
 	if err != nil {
 		return "", "", "", err
 	}
-	side, kind := strategyEntry(res, len(candles)-1)
-	if kind == "" {
+	kind := res.Strategy.SignalAt(len(candles) - 1)
+	side := trade.SideBuy
+	if kind == "short" {
+		side = trade.SideSell
+	} else if kind != "long" {
 		return "hold", "", "", nil
 	}
 	return "enter_" + kind, side, "FasedScript bot " + bot.Name + " " + kind + " signal", nil
-}
-
-// Graph conditions and bots share entry precedence. Only graphs interpret exits and custom signals.
-func strategyEntry(res fasedscript.EvalResult, last int) (string, string) {
-	if last >= 0 && last < len(res.Strategy.Long) && res.Strategy.Long[last] {
-		return trade.SideBuy, "long"
-	}
-	if last >= 0 && last < len(res.Strategy.Short) && res.Strategy.Short[last] {
-		return trade.SideSell, "short"
-	}
-	return "", ""
 }
 
 func (s Runtime) AgentBot(ctx context.Context, bot trade.TradeBot, candles []marketdata.Candle) (string, string, string, error) {

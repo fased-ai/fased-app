@@ -1,6 +1,7 @@
 package tradeaccounts
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -51,7 +52,7 @@ func (b *Book) begin(id string) (func(), error) {
 
 type Book struct {
 	path    string
-	info    os.FileInfo
+	digest  [sha256.Size]byte
 	records []Record
 	index   map[string]int
 	pending map[string]intent
@@ -62,7 +63,7 @@ func OpenBook(dir string) *Book { return &Book{path: filepath.Join(dir, "venue-a
 func (b *Book) Invalidate() {
 	fileMu.Lock()
 	defer fileMu.Unlock()
-	b.info, b.records, b.index = nil, nil, nil
+	b.records, b.index = nil, nil
 }
 
 func (r VenueAccountPublic) clonePublic() VenueAccountPublic {
@@ -89,21 +90,19 @@ func (b *Book) refresh() error {
 	if err := b.loadIntents(); err != nil {
 		return err
 	}
-	fi, err := os.Stat(b.path)
-	if errors.Is(err, os.ErrNotExist) {
-		b.info, b.records, b.index = nil, nil, nil
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	if old := b.info; old != nil && fi.Size() == old.Size() && fi.ModTime().Equal(old.ModTime()) && os.SameFile(old, fi) {
-		return nil
-	}
-	b.info = nil
 	raw, err := os.ReadFile(b.path)
+	if errors.Is(err, os.ErrNotExist) {
+		b.records, b.index = nil, nil
+		return nil
+	}
 	if err != nil {
 		return err
+	}
+	// A restore may preserve the inode, size and timestamp. Only reuse the
+	// decoded snapshot and index when the actual file contents match.
+	digest := sha256.Sum256(raw)
+	if b.index != nil && digest == b.digest {
+		return nil
 	}
 	var records []Record
 	if err = json.Unmarshal(raw, &records); err != nil {
@@ -111,12 +110,12 @@ func (b *Book) refresh() error {
 	}
 	index := make(map[string]int, len(records))
 	for i, r := range records {
-		if _, exists := index[r.ID]; exists {
+		if _, exists := index[r.ID]; exists || !validID(r.ID) {
 			return errors.New("ambiguous venue account ID")
 		}
 		index[r.ID] = i
 	}
-	b.info, b.records, b.index = fi, records, index
+	b.digest, b.records, b.index = digest, records, index
 	return nil
 }
 
@@ -131,7 +130,6 @@ func (b *Book) snapshot() []Record {
 // Commit only a detached snapshot. On failure keep the last durable state.
 // A subsequent read indexes the file that actually won the atomic replace.
 func (b *Book) commit(records []Record) error {
-	b.info = nil
 	return writeAccountFile(b.path, records)
 }
 
@@ -215,15 +213,22 @@ func (b *Book) List() ([]VenueAccountPublic, error) {
 
 // Facts joins the current provider grants to detached public records on every decision.
 func (b *Book) Facts(grants map[string]bool) ([]VenueFact, error) {
+	if grants == nil {
+		return nil, errors.New("trading grants unavailable")
+	}
 	records, err := b.List()
 	if err != nil {
 		return nil, err
 	}
 	facts := make([]VenueFact, len(records))
 	for i, r := range records {
-		facts[i] = VenueFact{VenueAccountPublic: r, Trading: r.Supported() && grants[r.Venue]}
+		facts[i] = VenueFact{VenueAccountPublic: r, Trading: grants[r.Venue]}
 	}
 	return facts, nil
+}
+
+func validID(id string) bool {
+	return id != "" && id == strings.TrimSpace(id) && !strings.HasPrefix(id, "venue:")
 }
 
 func (b *Book) Add(r Record) error {
@@ -235,7 +240,7 @@ func (b *Book) Add(r Record) error {
 	if _, pending := b.pending[r.ID]; pending {
 		return ErrPending
 	}
-	if _, exists := b.index[r.ID]; exists || r.ID == "" || r.ID != strings.TrimSpace(r.ID) || strings.HasPrefix(r.ID, "venue:") || !r.Supported() || (r.Network != "testnet" && r.Network != "mainnet") {
+	if _, exists := b.index[r.ID]; exists || !validID(r.ID) || !r.Supported() || (r.Network != "testnet" && r.Network != "mainnet") {
 		return errors.New("invalid or duplicate venue account")
 	}
 	return b.commit(append(b.snapshot(), r))
@@ -392,30 +397,6 @@ func (b *Book) SetLive(target VenueAccountPublic, enabled bool) (VenueAccountPub
 	pub := list[idx].VenueAccountPublic
 	EnrichFees(&pub)
 	return pub, nil
-}
-
-func (b *Book) Freeze() (int, error) {
-	fileMu.Lock()
-	defer fileMu.Unlock()
-	if err := b.refresh(); err != nil {
-		return 0, err
-	}
-	list := b.snapshot()
-	now := time.Now().Unix()
-	count := 0
-	for i := range list {
-		if list[i].Supported() && !list[i].Policy.Frozen {
-			list[i].Policy.Frozen = true
-			list[i].UpdatedAt = now
-			count++
-		}
-	}
-	if count > 0 {
-		if err := b.commit(list); err != nil {
-			return 0, err
-		}
-	}
-	return count, nil
 }
 
 // LegacyAgents excludes unrelated envelopes from the one-time signer handoff.

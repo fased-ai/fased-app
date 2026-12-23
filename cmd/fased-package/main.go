@@ -117,7 +117,15 @@ func runArgs(args []string) error {
 		}
 		m.Files[n] = id
 	}
-	guide := []byte("Unsigned engineering package; not a public signed release.\nTerminal: ./" + en + " install --bundle . --interactive\nRemote: ./" + en + " install --bundle . --vps --autostart --access ssh\nOptional: --bundle-sha256 <independently obtained bundle.json SHA-256>.\nDesktop: open the bundled Fased desktop client; approve installation for this OS user.\nNo Git, Go, npm, RPC, AI or wallet account is needed at runtime.\nSee https://github.com/fased-ai/fased-app for supported-host and release status.\n")
+	guide := []byte("Unsigned engineering package. This is not a signed public release.\n" +
+		"Terminal: ./" + en + " install --bundle . --interactive\n" +
+		"Optional: --bundle-sha256 <independently obtained bundle.json SHA-256>.\n" +
+		"Remote Linux: use the separate verified server installer (install.sh --server) on the server.\n" +
+		"See https://github.com/fased-ai/fased-app/blob/main/docs/install.md for host requirements.\n" +
+		"See LICENSE and NOTICE in this bundle for licensing and attribution.\n")
+	if *desktop != "" {
+		guide = append(guide, "Desktop: open the bundled Fased desktop client and approve installation for this OS user.\n"...)
+	}
 	if *releaseFormat {
 		guide = []byte("Ubuntu release-format package; this format establishes no publisher authentication or publication.\nStable version/source eligibility and release approval are separate admission requirements.\nNo signer, wallet, update service or permission is installed by packaging.\n")
 	}

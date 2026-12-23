@@ -261,6 +261,13 @@ func (s *Service) SeedDefaultWatchlists(ctx context.Context) error {
 func (s *Service) Close() error {
 	s.topics.mu.Lock()
 	s.topics.closed = true
+	for _, topic := range s.topics.active {
+		for l := range topic.listeners {
+			l.cancel()
+		}
+		clear(topic.listeners)
+	}
+	clear(s.topics.active)
 	s.topics.mu.Unlock()
 	if s.syncer != nil {
 		s.syncer.stop()
@@ -288,12 +295,27 @@ func (s *Service) AcquireFeed(venue, symbol string) func() {
 	return s.hub.Acquire(venue, symbol)
 }
 
-// AcquireLiquidations reference-counts live liquidation WS feeds for a base asset across supported venues.
-func (s *Service) AcquireLiquidations(rawBase string) func() {
-	if s == nil || s.hub == nil {
-		return func() {}
+// Only opted-in production venues provide the cross-venue liquidation tape.
+func liquidationSources(enabled func(string) bool, base string) []Filter {
+	var sources []Filter
+	for _, venue := range []string{VenueLighter, VenueOKX, VenueBinance, VenueBybit} {
+		if enabled(venue) {
+			sources = append(sources, Filter{Type: "liquidation", Venue: venue, Symbol: base})
+		}
 	}
-	return s.hub.AcquireLiquidations(rawBase)
+	return sources
+}
+
+func (s *Service) acquireLiquidations(sources []Filter) func() {
+	var releases []func()
+	for _, f := range sources {
+		releases = append(releases, s.hub.Acquire(f.Venue, f.Symbol))
+	}
+	return func() {
+		for _, release := range releases {
+			release()
+		}
+	}
 }
 
 // AcquireAllMids reference-counts a Hyperliquid allMids WS feed (mainnet or testnet).
@@ -308,7 +330,10 @@ func (s *Service) AcquireAllMids(venue string) func() {
 // serving from FeedCache when fresh (< 5s) or fetching via singleflight REST /info allMids.
 func (s *Service) GetAllMids(ctx context.Context, rawVenue string) (AllMidsPayload, error) {
 	v, err := s.enabledVenue(rawVenue)
-	if err != nil || (v != VenueHyperliquid && v != VenueHyperliquidTestnet && v != VenueLighter && v != VenueLighterTestnet && v != VenueBinance) {
+	if err != nil {
+		return AllMidsPayload{}, err
+	}
+	if v != VenueHyperliquid && v != VenueHyperliquidTestnet && v != VenueLighter && v != VenueLighterTestnet && v != VenueBinance {
 		return AllMidsPayload{}, fmt.Errorf("allMids unsupported for venue %q", rawVenue)
 	}
 	nowMs := s.now().UTC().UnixMilli()

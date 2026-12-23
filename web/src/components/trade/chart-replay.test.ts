@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { Candle } from "../../market-data";
+import { mergeCandlesAscending, type Candle } from "../../market-data";
 import {
   cancelReplayPendingOrder,
   computeReplayStats,
@@ -331,4 +331,13 @@ it("rejects malformed bars before changing the simulation clock", () => {
     { high: NaN },
   ])
     expect(stepReplayBar(state, { ...BARS[0], ...bad })).toBe(state);
+});
+
+it("keeps a late revision out of replay after an unstamped refresh", () => {
+  const late = { ...BARS[0], availableAt: 201 };
+  const refresh = { ...BARS[0] };
+  const merged = mergeCandlesAscending([late], [refresh]);
+  expect(pinReplayHistory(merged, 200, 100)).toEqual([]);
+  expect(merged[0].availableAt).toBe(201);
+  expect(refresh).toEqual(BARS[0]);
 });

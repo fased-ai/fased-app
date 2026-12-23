@@ -545,17 +545,21 @@ func (s *Service) ResolveTargetWallets(ctx context.Context, clusterID string, ex
 	}
 	out := make([]custody.WalletPublic, 0, len(allWallets))
 	implicitAll := strings.TrimSpace(clusterID) == "" && len(explicitIDs) == 0
+	addresses := make(map[[2]string]bool)
 	for _, w := range allWallets {
-		if implicitAll {
-			if w.Role == custody.RoleVault {
-				continue
-			}
-			out = append(out, w)
+		if implicitAll && w.Role == custody.RoleVault || !implicitAll && !wanted[w.ID] {
 			continue
 		}
-		if wanted[w.ID] {
-			out = append(out, w)
+		key := [2]string{w.RPC.Cluster, w.PublicKey}
+		if w.PublicKey != "" && addresses[key] {
+			return nil, custody.ErrPolicyConflict
 		}
+		addresses[key] = true
+		delete(wanted, w.ID)
+		out = append(out, w)
+	}
+	if len(wanted) > 0 {
+		return nil, custody.ErrWalletNotFound
 	}
 	return out, nil
 }

@@ -401,6 +401,8 @@ func TestMarketDisabledDirectReads(t *testing.T) {
 	}
 	_, err = s.ListInstruments(ctx, VenueHyperliquidTestnet)
 	check("instruments", err)
+	_, err = s.GetAllMids(ctx, VenueHyperliquidTestnet)
+	check("mids", err)
 	_, err = s.GetMacroSeries(ctx, "GDP", 5)
 	check("macro", err)
 	_, err = s.GetSECFilings(ctx, "320193", 5)
@@ -570,9 +572,9 @@ func TestMarketReplayLiquidationWindow(t *testing.T) {
 	}
 	defer s.Close()
 	const cutoff = 1700000000000
-	event := LiquidationEvent{ID: "recorded", Venue: VenueHyperliquid, Symbol: "BTC", Base: "BTC", Time: cutoff, Side: "short", Price: 10, Size: 1, NotionalUSD: 10}
+	event := LiquidationEvent{ID: "recorded", Venue: VenueHyperliquid, Symbol: "BTC", Base: "BTC", Time: cutoff, AvailableAtMs: cutoff, Side: "short", Price: 10, Size: 1, NotionalUSD: 10}
 	later, live := event, event
-	later.ID, later.Time = "future", cutoff+1
+	later.ID, later.Time, later.AvailableAtMs = "future", cutoff+1, cutoff+1
 	live.ID, live.Time = "live", cutoff-1
 	s.cache.AppendLiquidation(live)
 	if err := s.store.InsertRecordedLiquidations(t.Context(), []LiquidationEvent{event, later}); err != nil {
@@ -597,18 +599,183 @@ func TestMarketTopicSnapshotSelection(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Close()
-	if s.TopicSnapshot(Filter{Type: "candle"}) != nil {
+	if s.topicSnapshot(Filter{Type: "candle"}) != nil {
 		t.Fatal("a candle feed scheduled an extra initial read")
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	for _, kind := range []string{"allmids", "composite"} {
-		read := s.TopicSnapshot(Filter{Type: kind, Venue: VenueHyperliquid, Symbol: "BTC"})
+		read := s.topicSnapshot(Filter{Type: kind, Venue: VenueHyperliquid, Symbol: "BTC"})
 		if read == nil {
 			t.Fatalf("%s has no initial read", kind)
 		}
 		if _, ok := read(ctx); ok {
 			t.Errorf("%s delivered after disconnect", kind)
 		}
+	}
+}
+
+func TestMarketPaneGapScope(t *testing.T) {
+	s, err := NewService(Config{DataDir: t.TempDir(), FixtureMode: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	stream := ChartStream{service: s, filters: []Filter{{Type: "candle", Venue: VenueHyperliquid, Symbol: "BTC", Interval: "1m", Style: "heikin_ashi"}, {Type: "trade", Venue: VenueHyperliquid, Symbol: "ETH"}}}
+	bar := Event{Type: "candle", Venue: VenueHyperliquid, Symbol: "BTC", Interval: "1m", Style: StyleStandard, Gap: true}
+	stream.Dispatch(bar, func(Event) bool { t.Fatal("unexpected derived candle"); return true })
+	stream.Dispatch(Event{Type: "trade", Venue: VenueHyperliquid, Symbol: "ETH"}, func(e Event) bool {
+		if e.Gap {
+			t.Error("BTC gap transferred to ETH")
+		}
+		return true
+	})
+	s.cache.UpsertCandles(bar.Venue, bar.Symbol, bar.Interval, []Candle{{Time: 60, Open: 1, High: 2, Low: 1, Close: 2, Volume: 1}})
+	bar.Gap = false
+	delivered := false
+	stream.Dispatch(bar, func(e Event) bool {
+		delivered = true
+		if !e.Gap {
+			t.Error("missing BTC gap")
+		}
+		return true
+	})
+	if !delivered {
+		t.Error("missing derived recovery bar")
+	}
+}
+
+func TestMarketPaneSourceIdentity(t *testing.T) {
+	for _, key := range []string{"venue", "network", "symbol", "interval", "subs"} {
+		q := url.Values{"venue": {VenueHyperliquid}, "symbol": {"BTC"}, "interval": {"1m"}}
+		q[key] = []string{q.Get(key), "other"}
+		if _, err := ParseChartFilters(q); err == nil {
+			t.Errorf("duplicate %s selected silently", key)
+		}
+	}
+	s, err := NewService(Config{DataDir: t.TempDir(), FixtureMode: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if _, err = s.GetOrderbookHeatmap(t.Context(), VenueHyperliquid, "BTC", 0, -1, 10); err == nil {
+		t.Error("invalid replay cutoff used live depth")
+	}
+}
+
+func TestMarketPaneMintIdentity(t *testing.T) {
+	s, err := NewService(Config{DataDir: t.TempDir(), FixtureMode: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	a, b := "Abcdef123", "abcdef123"
+	if s.cache.shard(VenueSolana, a, true) == s.cache.shard(VenueSolana, b, true) {
+		t.Error("case-distinct mint shards collapsed")
+	}
+	ch, release := s.Subscribe(Filter{Type: "trade", Venue: VenueSolana, Symbol: a})
+	defer release()
+	if s.BusHasSubscribers(Event{Type: "trade", Venue: VenueSolana, Symbol: b}) {
+		t.Error("foreign mint has subscribers")
+	}
+	for _, symbol := range []string{b, a} {
+		s.Publish(Event{Type: "trade", Venue: VenueSolana, Symbol: symbol})
+	}
+	select {
+	case e := <-ch:
+		if e.Symbol != a {
+			t.Error("cross-mint event", e.Symbol)
+		}
+	default:
+		t.Error("expected matching mint")
+	}
+	if canonicalShardKey(VenueHyperliquid, "btc-perp") != canonicalShardKey(VenueHyperliquid, "BTC") {
+		t.Fatal("lost ticker alias")
+	}
+}
+
+func TestMarketRecorderLiquidationScope(t *testing.T) {
+	cfg := Config{DataDir: t.TempDir(), FixtureMode: true, EnabledProviders: func() Providers { return Providers{VenueLighter: true} }}
+	s, err := NewService(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	if _, err = s.UpdateRecorderConfig(ctx, RecorderConfig{Enabled: true, Symbols: []RecorderTarget{{Venue: VenueLighter, Symbol: "BTC"}}, RecordLiquidations: true}); err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range []LiquidationEvent{
+		{ID: "other", Venue: VenueLighter, Symbol: "ETH", Base: "ETH"},
+		{ID: "test", Venue: VenueLighterTestnet, Symbol: "BTC", Base: "BTC"},
+		{ID: "disabled", Venue: VenueBybit, Symbol: "BTCUSDT", Base: "BTC"},
+		{ID: "kept", Venue: VenueLighter, Symbol: "BTC", Base: "BTC"},
+	} {
+		e.Size = 1
+		e.Price = 10
+		e.Time = time.Now().UnixMilli()
+		s.Publish(Event{Type: "liquidation", Venue: e.Venue, Symbol: e.Base, Payload: e})
+	}
+	s.StopRecorder()
+	if err = s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s, err = NewService(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	rows, err := s.store.QueryRecordedLiquidations(ctx, "", "", 0, 0, 10)
+	if err != nil || len(rows) != 1 || rows[0].ID != "kept" {
+		t.Fatalf("wrong recorded liquidation scope: %+v %v", rows, err)
+	}
+}
+
+func TestMarketPaneSnapshotOrdering(t *testing.T) {
+	s, err := NewService(Config{DataDir: t.TempDir(), FixtureMode: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	entered, unblock := make(chan struct{}), make(chan struct{})
+	frames := make(chan string, 3)
+	encode := func(_ string, ev Event) ([]byte, error) {
+		if ev.Timestamp == 1 {
+			return []byte("live"), nil
+		}
+		close(entered)
+		<-unblock
+		return []byte("initial"), nil
+	}
+	release, err := s.SubscribeTopic(t.Context(), "allmids:hyperliquid", Filter{Type: "allmids", Venue: VenueHyperliquid}, encode, func(b []byte) { frames <- string(b) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	select {
+	case <-entered:
+	case <-time.After(time.Second):
+		close(unblock)
+		s.Close()
+		t.Fatal("initial snapshot missing")
+	}
+	s.Publish(Event{Type: "allmids", Venue: VenueHyperliquid, Timestamp: 1})
+	select {
+	case v := <-frames:
+		if v != "live" {
+			t.Error(v)
+		}
+	case <-time.After(time.Second):
+		t.Error("snapshot stalled live stream")
+	}
+	close(unblock)
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s.topics.mu.Lock()
+	if len(s.topics.active) != 0 {
+		t.Error("closed workspace retained listener")
+	}
+	s.topics.mu.Unlock()
+	if len(frames) != 0 {
+		t.Error("stale snapshot after live update")
 	}
 }

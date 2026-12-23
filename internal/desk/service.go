@@ -43,9 +43,13 @@ func (s *Service) Close() error {
 	return s.store.close()
 }
 
-// ListJournal returns Trade Journal records filtered by optional symbol & outcome.
-func (s *Service) ListJournal(ctx context.Context, symbol, outcome string, limit int) ([]JournalEntry, error) {
-	return s.store.listJournal(ctx, JournalFilter{Symbol: symbol, Outcome: outcome, Limit: limit})
+// JournalPage is the scoped projection shared by HTTP and agent reads.
+func (s *Service) JournalPage(ctx context.Context, filter JournalFilter) (map[string]any, error) {
+	rows, err := s.ListJournalFiltered(ctx, filter)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"journal": rows, "count": len(rows)}, nil
 }
 
 // ListJournalFiltered returns Trade Journal records matching symbol, outcome, source, and tag filters.

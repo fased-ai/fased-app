@@ -13,11 +13,9 @@ func (s *Service) EstimateSolanaBridgeInputUSD(ctx context.Context, asset string
 	if asset != "SOL" {
 		return amt
 	}
-	solPrice := 150.0
-	if eng, tErr := s.Tokens(); tErr == nil && eng != nil {
-		if pm := eng.FetchPrices(ctx, []string{onchain.SOL}); pm[onchain.SOL].USDPrice > 0 {
-			solPrice = pm[onchain.SOL].USDPrice
-		}
+	solPrice := s.SOLPriceUSD(ctx)
+	if solPrice == 0 && s.Fixture() {
+		solPrice = 150
 	}
 	return amt * solPrice
 }

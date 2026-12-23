@@ -17,7 +17,7 @@ import (
 	"github.com/fased-ai/fased-app/internal/automation"
 	"github.com/fased-ai/fased-app/internal/marketdata"
 	"github.com/fased-ai/fased-app/internal/tasks"
-	"github.com/fased-ai/fased-app/internal/venuecrypto"
+	"github.com/fased-ai/fased-app/internal/tradeexec"
 	"github.com/fased-ai/fased-app/internal/worldintel"
 )
 
@@ -266,13 +266,11 @@ func (h *HTTPHandler) streamTicketAPI(w http.ResponseWriter, r *http.Request, to
 }
 
 type parsedStreamTopic struct {
-	raw             string
-	kind            string
-	market          marketdata.Filter
-	symbol          string // task ID for task:<id>
-	hlUserAcct      string
-	hlUserVault     string
-	lighterUserAcct string
+	raw    string
+	kind   string
+	market marketdata.Filter
+	symbol string // task ID for task:<id>
+	user   tradeexec.UserTopic
 }
 
 func parseStreamTopic(raw string) (parsedStreamTopic, error) {
@@ -288,32 +286,8 @@ func parseStreamTopic(raw string) (parsedStreamTopic, error) {
 		}
 		return parsedStreamTopic{raw: trimmed, kind: "task", symbol: taskID}, nil
 	}
-	if strings.HasPrefix(trimmed, "hl_user:") {
-		rest := strings.TrimPrefix(trimmed, "hl_user:")
-		fields := strings.Split(rest, ":")
-		if len(fields) < 1 || len(fields) > 2 {
-			return parsedStreamTopic{}, errors.New("hl_user topic expects hl_user:<accountId>[:vaultAddress]")
-		}
-		acctID := strings.TrimSpace(fields[0])
-		if acctID == "" || strings.ContainsAny(acctID, " \t\r\n/") {
-			return parsedStreamTopic{}, errors.New("invalid hl_user accountId")
-		}
-		vaultAddr := ""
-		if len(fields) == 2 && strings.TrimSpace(fields[1]) != "" {
-			canonVault, vErr := venuecrypto.ValidateEthereumAddress(fields[1])
-			if vErr != nil {
-				return parsedStreamTopic{}, errors.New("invalid hl_user vaultAddress")
-			}
-			vaultAddr = canonVault
-		}
-		return parsedStreamTopic{raw: trimmed, kind: "hl_user", hlUserAcct: acctID, hlUserVault: vaultAddr}, nil
-	}
-	if strings.HasPrefix(trimmed, "lighter_user:") {
-		acctID := strings.TrimSpace(strings.TrimPrefix(trimmed, "lighter_user:"))
-		if acctID == "" || strings.ContainsAny(acctID, " \t\r\n/:") {
-			return parsedStreamTopic{}, errors.New("lighter_user topic expects lighter_user:<accountId>")
-		}
-		return parsedStreamTopic{raw: trimmed, kind: "lighter_user", lighterUserAcct: acctID}, nil
+	if topic, ok, err := tradeexec.ParseUserTopic(trimmed); ok {
+		return parsedStreamTopic{raw: trimmed, kind: topic.Kind, user: topic}, err
 	}
 	f, err := marketdata.ParseTopic(trimmed)
 	if err != nil {
@@ -743,15 +717,15 @@ func (m *streamSessionMux) subscribe(rawTopic string) error {
 				}
 			}
 		}()
-	case "hl_user":
-		ch, unsub, err := h.store.hl.SubscribeHyperliquidUserStream(subCtx, parsed.hlUserAcct, parsed.hlUserVault)
+	case tradeexec.HLUserTopic:
+		ch, unsub, err := h.store.hl.SubscribeHyperliquidUserStream(subCtx, parsed.user.Account, parsed.user.Vault)
 		if err != nil {
 			stopEntry()
 			return err
 		}
 		forwardTopic(m, subCtx, parsed.raw, lease, ch, unsub, userStreamFrame)
-	case "lighter_user":
-		ch, unsub, err := h.store.lt.SubscribeLighterUserStream(subCtx, parsed.lighterUserAcct)
+	case tradeexec.LighterUserTopic:
+		ch, unsub, err := h.store.lt.SubscribeLighterUserStream(subCtx, parsed.user.Account)
 		if err != nil {
 			stopEntry()
 			return err
@@ -777,19 +751,7 @@ func (m *streamSessionMux) subscribe(rawTopic string) error {
 			stopEntry()
 			return context.Canceled
 		}
-		if read := svc.TopicSnapshot(parsed.market); read != nil {
-			m.subWG.Add(1)
-			go func() {
-				defer m.subWG.Done()
-				ctx, cancel := context.WithTimeout(subCtx, 10*time.Second)
-				defer cancel()
-				if snap, ok := read(ctx); ok {
-					if raw, err := encodeMarketEvent(parsed.raw, snap); err == nil {
-						send(raw)
-					}
-				}
-			}()
-		}
+
 	}
 	return nil
 }

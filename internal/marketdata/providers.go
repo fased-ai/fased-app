@@ -3,6 +3,8 @@ package marketdata
 import (
 	"context"
 	"errors"
+	"fmt"
+	"net/url"
 	"strings"
 )
 
@@ -174,4 +176,120 @@ func PlanBootstrap(scope string, force bool, feeds []FeedSetting) BootstrapFeeds
 // must still tell the client why fresh trades are unavailable.
 func SolanaRateLimited(venue string, err error) bool {
 	return err != nil && venue == VenueSolana && strings.Contains(strings.ToLower(err.Error()), "rate-limited")
+}
+
+// ProviderSnapshot serves current observations only. A disabled discovery
+// source yields an empty catalog, while data reads retain ErrDisabled.
+func (s *Service) ProviderSnapshot(ctx context.Context, rel string, q url.Values) (any, error) {
+	if err := ValidateLiveQuery(q); err != nil {
+		return nil, err
+	}
+	venue := EffectiveVenue(q.Get("venue"), q.Get("network"))
+	switch rel {
+	case "instruments":
+		items, err := s.ListInstruments(ctx, venue)
+		if errors.Is(err, ErrDisabled) {
+			return map[string]any{"instruments": []Instrument{}, "count": 0, "disabled": true}, nil
+		}
+		return map[string]any{"instruments": items, "count": len(items)}, err
+	case "mids":
+		if venue == "" {
+			venue = EffectiveVenue(VenueHyperliquid, q.Get("network"))
+		}
+		snap, err := s.GetAllMids(ctx, venue)
+		if errors.Is(err, ErrDisabled) {
+			return AllMidsPayload{Venue: venue, Full: true, Mids: map[string]float64{}, Timestamp: s.now().UnixMilli()}, nil
+		}
+		return snap, err
+	case "macro", "sec":
+		def, maxLimit := 120, 500
+		if rel == "sec" {
+			def, maxLimit = 20, 100
+		}
+		limit, err := queryCount(q, "limit", def, maxLimit)
+		if err != nil {
+			return nil, err
+		}
+		return s.referenceSeries(ctx, rel, q.Get("seriesId"), strings.TrimSpace(q.Get("cik")), limit)
+	case "cohorts":
+		return s.GetCohorts(ctx, q.Get("window"))
+	case "intel/hyperliquid":
+		return s.GetHyperliquidIntel(ctx, q.Get("window"))
+	case "intel/defillama":
+		return s.GetDeFiLlamaIntel(ctx)
+	case "intel/calendar":
+		days, err := queryCount(q, "days", 14, 30)
+		if err != nil {
+			return nil, err
+		}
+		return s.GetEconomicCalendar(ctx, days)
+	case "intel/perps-matrix":
+		limit, err := queryCount(q, "limit", 25, 50)
+		if err != nil {
+			return nil, err
+		}
+		return s.GetPerpsMatrix(ctx, limit)
+	case "intel/screener":
+		return s.GetScreenerHeatmap(ctx)
+	case "intel/liqmap":
+		return s.GetEstimatedLiqMap(ctx, venue, q.Get("symbol"))
+	case "intel/seasonality":
+		return s.GetSeasonality(ctx, venue, q.Get("symbol"))
+	case "intel/cot":
+		return s.GetCFTCCOT(ctx)
+	case "intel/treasury-yields":
+		days, err := queryCount(q, "days", 30, 90)
+		if err != nil {
+			return nil, err
+		}
+		return s.GetTreasuryYieldCurve(ctx, days)
+	case "intel/etf-flows":
+		return s.GetSpotETFFlows(ctx)
+	case "intel/btc-onchain":
+		return s.GetBTCOnchainStats(ctx)
+	default:
+		return nil, nil
+	}
+}
+
+func (s *Service) referenceSeries(ctx context.Context, kind, id, cik string, limit int) (map[string]any, error) {
+	if kind == "sec" {
+		filings, err := s.GetSECFilings(ctx, cik, limit)
+		return map[string]any{"cik": cik, "filings": filings, "count": len(filings)}, err
+	}
+	pts, err := s.GetMacroSeries(ctx, id, limit)
+	return map[string]any{"seriesId": strings.ToUpper(strings.TrimSpace(id)), "points": pts, "count": len(pts)}, err
+}
+
+type ReferenceQuery struct {
+	Kind     string `json:"kind"`
+	SeriesID string `json:"seriesId"`
+	CIK      string `json:"cik"`
+	Window   string `json:"window"`
+	Limit    int    `json:"limit"`
+}
+
+func (s *Service) ReadReference(ctx context.Context, args ReferenceQuery) (any, error) {
+	kind := strings.ToLower(strings.TrimSpace(args.Kind))
+	if (kind == "" || kind == "fred" || kind == "macro") && strings.TrimSpace(args.SeriesID) == "" && strings.TrimSpace(args.CIK) != "" {
+		kind = "sec"
+	}
+	switch kind {
+	case "macro", "fred", "", "sec", "edgar":
+		if kind == "edgar" {
+			kind = "sec"
+		} else if kind != "sec" {
+			kind = "macro"
+		}
+		result, err := s.referenceSeries(ctx, kind, args.SeriesID, args.CIK, args.Limit)
+		if err != nil {
+			return nil, err
+		}
+		result["kind"] = kind
+		return result, nil
+	case "cohorts", "leaderboard":
+		return s.GetCohorts(ctx, args.Window)
+	default:
+		return nil, fmt.Errorf("unsupported kind %q (expected macro, sec, or cohorts)", args.Kind)
+	}
 }
