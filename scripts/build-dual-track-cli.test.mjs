@@ -17,6 +17,61 @@ import {
 
 const sha256 = (buf) => createHash("sha256").update(buf).digest("hex");
 
+// This CI job runs before Go setup. Read both forms of go.mod require.
+function directGoPins(text) {
+  const pins = [];
+  let block = false;
+  for (const line of text.split("\n")) {
+    const [directive, comment] = line.split("//");
+    const fields = directive.trim().split(/\s+/);
+    if (fields[0] === ")") block = false;
+    if (!block && fields.shift() !== "require") continue;
+    if (fields[0] === "(") block = true;
+    else if (fields.length === 2 && !/^indirect\b/.test(comment?.trim() ?? ""))
+      pins.push(fields);
+  }
+  return pins;
+}
+
+test("notice inventory reads standalone and grouped direct Go pins", () => {
+  const mod = `require example.org/one v1.0.0
+require (
+  example.org/two v2.0.0 // pinned
+  example.org/three v1.0.0 // indirect
+)
+exclude example.org/four v1.0.0`;
+  assert.deepEqual(directGoPins(mod), [
+    ["example.org/one", "v1.0.0"],
+    ["example.org/two", "v2.0.0"],
+  ]);
+});
+
+test("bundled NOTICE includes runtime license texts for the locked dependencies", () => {
+  const notice = readFileSync("NOTICE", "utf8");
+  const { packages } = JSON.parse(readFileSync("package-lock.json", "utf8"));
+  for (const [path, pkg] of Object.entries(packages)) {
+    if (
+      !path ||
+      pkg.dev ||
+      ["node_modules/@types/react", "node_modules/csstype"].includes(path)
+    )
+      continue;
+    const name = path.split("node_modules/").at(-1);
+    const label = `npm ${name} ${pkg.version} LICENSE`;
+    assert.ok(notice.includes(label), `Missing ${label}`);
+  }
+  for (const mod of ["go.mod", "desktop/go.mod"]) {
+    for (const [name, version] of directGoPins(readFileSync(mod, "utf8"))) {
+      if (name === "github.com/fased-ai/fased-app") continue;
+      const label = `Go ${name} ${version} LICENSE`;
+      assert.ok(notice.includes(label), `Missing ${label}`);
+    }
+  }
+  assert.match(notice, /Copyright \(c\) 2019 TradingView/);
+  assert.match(notice, /Copyright \(c\) Meta Platforms/);
+  assert.match(notice, /END OF TERMS AND CONDITIONS/);
+});
+
 test("Linux AppArmor attribution separates the policy and application licenses", () => {
   const source = readFileSync(
     LINUX_PLATFORM_FILES["APPARMOR-SOURCE.md"],
