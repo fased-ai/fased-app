@@ -63,6 +63,47 @@ func remoteDeviceAllowed(owner remoteOwner, id tailnet.Identity) bool {
 	return false
 }
 
+func createRemoteOwner(ctx context.Context, tx *sql.Tx, id tailnet.Identity) error {
+	document, err := json.Marshal(remoteOwner{UserID: id.UserID, Devices: []tailnet.Identity{id}})
+	if err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, `CREATE TABLE remote_owner(id INTEGER PRIMARY KEY CHECK(id=1),document TEXT NOT NULL); CREATE TABLE remote_sessions(token_hash TEXT PRIMARY KEY REFERENCES sessions(token_hash) ON DELETE CASCADE,node_id TEXT NOT NULL); PRAGMA user_version=38;`); err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, "INSERT INTO remote_owner VALUES(1,?)", string(document)); err != nil {
+		return err
+	}
+	return nil
+}
+
+// Called under authMu in the password transaction. Only the verified, paired
+// node keeping its own active session may initialize an empty device registry.
+func (s *Store) enrollPairedOwnerLocked(ctx context.Context, tx *sql.Tx, hash string) error {
+	id, ok := ctx.Value(remoteIdentityKey{}).(tailnet.Identity)
+	if !ok {
+		return nil
+	}
+	owner, err := readRemoteOwner(ctx, tx)
+	if err != nil || owner.UserID != 0 {
+		return err
+	}
+	if id.UserID <= 0 || id.Login == "" || len(id.NodeID) > 128 || !s.matchPairedSessionNodeLocked(hash, id.NodeID) {
+		return ErrUnauthorized
+	}
+	if err = createRemoteOwner(ctx, tx, id); err != nil {
+		return err
+	}
+	result, err := tx.ExecContext(ctx, "INSERT INTO remote_sessions(token_hash,node_id) SELECT token_hash,? FROM sessions WHERE token_hash=? AND expires>?", id.NodeID, hash, s.now().Unix())
+	if err != nil {
+		return err
+	}
+	if n, err := result.RowsAffected(); err != nil || n != 1 {
+		return ErrUnauthorized
+	}
+	return nil
+}
+
 // First enrollment requires the protected initial handoff or the existing
 // owner's authenticated session. A tailnet login alone cannot claim an instance.
 // Old password hashes and session rows are never rewritten or deleted.
@@ -110,12 +151,7 @@ func (s *Store) remoteSession(ctx context.Context, id tailnet.Identity, code, ex
 				return "", ErrUnauthorized
 			}
 		}
-		owner = remoteOwner{UserID: id.UserID, Devices: []tailnet.Identity{id}}
-		document, _ := json.Marshal(owner)
-		if _, err = tx.ExecContext(ctx, `CREATE TABLE remote_owner(id INTEGER PRIMARY KEY CHECK(id=1),document TEXT NOT NULL); CREATE TABLE remote_sessions(token_hash TEXT PRIMARY KEY REFERENCES sessions(token_hash) ON DELETE CASCADE,node_id TEXT NOT NULL); PRAGMA user_version=38;`); err != nil {
-			return "", err
-		}
-		if _, err = tx.ExecContext(ctx, "INSERT INTO remote_owner VALUES(1,?)", string(document)); err != nil {
+		if err = createRemoteOwner(ctx, tx, id); err != nil {
 			return "", err
 		}
 		if password == nil {
@@ -371,6 +407,9 @@ func (h *HTTPHandler) remoteDevicesAPI(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			writeError(w, 500, "Device list unavailable")
 			return
+		}
+		if owner.Devices == nil {
+			owner.Devices = []tailnet.Identity{}
 		}
 		writeJSON(w, 200, map[string]any{"devices": owner.Devices, "current": id.NodeID})
 		return

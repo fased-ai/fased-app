@@ -1,6 +1,7 @@
 package core
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/subtle"
@@ -254,6 +255,11 @@ func (s *Store) setLocalOwnerPasswordKeeping(ctx context.Context, password, keep
 	defer func() { _ = tx.Rollback() }()
 	if _, err := tx.ExecContext(ctx, "UPDATE instance SET password_salt=?,password_hash=?,password_kdf_time=?,password_kdf_memory=?,password_kdf_threads=?,claim_hash=NULL,claim_expires=NULL WHERE id=1", newSalt, derived, kdfTime, kdfMemory, kdfThreads); err != nil {
 		return metadataWriteError(err)
+	}
+	if bytes.Equal(salt, pairedOwnerSalt) {
+		if err := s.enrollPairedOwnerLocked(ctx, tx, keepTokenHash); err != nil {
+			return err
+		}
 	}
 	// Revoke all other pre-existing passwordless sessions immediately upon setting owner password.
 	if strings.TrimSpace(keepTokenHash) != "" {

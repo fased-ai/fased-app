@@ -446,3 +446,56 @@ func TestConfigureConnectionWithTransportModes(t *testing.T) {
 		t.Fatalf("ssh transport failed: %v", err)
 	}
 }
+
+func TestFirstTailscalePairDevices(t *testing.T) {
+	ctx := t.Context()
+	s, err := OpenStore(fixtureDir(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	id := tailnet.Identity{UserID: 99, NodeID: "first", Login: "owner@test"}
+	ctx = context.WithValue(ctx, remoteIdentityKey{}, id)
+	code, err := s.IssuePairingCode(ctx, "Browser", DefaultPairingLifetime)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tok, _, err := s.ExchangePairingCode(ctx, code.Code, "Browser", "", "tailscale", id.NodeID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := NewHTTPHandler(s, "http://127.0.0.1:7331", "https://vps.tail-test.ts.net", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.instanceLocation = "remote"
+	h.remoteIngress = true
+	h.remoteTransport = "tailscale"
+	devices := func(want int) {
+		req := httptest.NewRequestWithContext(ctx, "GET", "https://vps.tail-test.ts.net/api/v1/auth/devices", nil)
+		req.AddCookie(&http.Cookie{Name: hostSessionCookie, Value: tok})
+		w := httptest.NewRecorder()
+		h.remoteDevicesAPI(w, req)
+		var out struct {
+			Devices []tailnet.Identity
+			Current string
+		}
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &out) != nil || out.Devices == nil || len(out.Devices) != want || out.Current != id.NodeID || (want == 1 && out.Devices[0].NodeID != id.NodeID) {
+			t.Errorf("expected array with %d current devices, status %d, got %s", want, w.Code, w.Body)
+		}
+	}
+	devices(0)
+	other := id
+	other.NodeID = "different"
+	if err = s.setLocalOwnerPasswordKeeping(context.WithValue(ctx, remoteIdentityKey{}, other), "first-password-123", tokenHash(tok)); err != ErrUnauthorized {
+		t.Fatal("unpaired node must not enroll")
+	}
+	devices(0)
+	if err = s.setLocalOwnerPasswordKeeping(ctx, "first-password-123", tokenHash(tok)); err != nil {
+		t.Fatal(err)
+	}
+	devices(1)
+	if _, _, err = s.changeRemoteDevicesWithRevoked(ctx, id, "invite", ""); err != nil {
+		t.Fatalf("manage first device: %v", err)
+	}
+}
