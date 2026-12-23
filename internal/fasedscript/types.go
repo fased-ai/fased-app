@@ -99,6 +99,25 @@ type StrategySpec struct {
 	PartialTPs      []PartialTPSpec `json:"partialTPs,omitempty"`
 }
 
+// SignalAt provides one precedence for strategy consumers. Bots use
+// entries only. Workflows and alerts may also interpret exits and markers.
+func (s StrategySpec) SignalAt(i int) string {
+	if i < 0 {
+		return ""
+	}
+	switch {
+	case i < len(s.Long) && s.Long[i]:
+		return "long"
+	case i < len(s.Short) && s.Short[i]:
+		return "short"
+	case i < len(s.ExitLong) && s.ExitLong[i]:
+		return "exit_long"
+	case i < len(s.ExitShort) && s.ExitShort[i]:
+		return "exit_short"
+	}
+	return ""
+}
+
 // EvalResult holds all plotted series, parameter resolution, and strategy signals
 // produced by running a compiled Program over causal OHLCV bars.
 type EvalResult struct {

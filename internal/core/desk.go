@@ -52,7 +52,7 @@ func (h *HTTPHandler) deskAPI(w http.ResponseWriter, r *http.Request, token stri
 				writeError(w, 400, err.Error())
 				return
 			}
-			items, err := svc.ListJournalFiltered(ctx, desk.JournalFilter{
+			page, err := svc.JournalPage(ctx, desk.JournalFilter{
 				Symbol:  q.Get("symbol"),
 				Outcome: q.Get("outcome"),
 				Source:  q.Get("source"), Mode: q.Get("mode"),
@@ -63,7 +63,7 @@ func (h *HTTPHandler) deskAPI(w http.ResponseWriter, r *http.Request, token stri
 				writeError(w, 500, "trade journal unavailable")
 				return
 			}
-			writeJSON(w, 200, map[string]any{"journal": items, "count": len(items)})
+			writeJSON(w, 200, page)
 		case http.MethodPost:
 			if !h.v2Mutation(w, r, token, true) {
 				return
@@ -264,11 +264,7 @@ func (h *HTTPHandler) deskAPI(w http.ResponseWriter, r *http.Request, token stri
 }
 
 func toolListDeskJournal(ctx context.Context, s *Store, _ string, rawArgs json.RawMessage) (any, error) {
-	var args struct {
-		Symbol  string `json:"symbol"`
-		Outcome string `json:"outcome"`
-		Limit   int    `json:"limit"`
-	}
+	var args desk.JournalFilter
 	if err := decodeToolArgs(rawArgs, &args); err != nil {
 		return nil, err
 	}
@@ -276,11 +272,7 @@ func toolListDeskJournal(ctx context.Context, s *Store, _ string, rawArgs json.R
 	if err != nil {
 		return nil, err
 	}
-	items, err := svc.ListJournal(ctx, args.Symbol, args.Outcome, args.Limit)
-	if err != nil {
-		return nil, err
-	}
-	return map[string]any{"journal": items, "count": len(items)}, nil
+	return svc.JournalPage(ctx, args)
 }
 
 func toolListDeskLessons(ctx context.Context, s *Store, _ string, rawArgs json.RawMessage) (any, error) {

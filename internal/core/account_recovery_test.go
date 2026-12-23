@@ -2,7 +2,9 @@ package core
 
 import (
 	"context"
+	"errors"
 	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/fased-ai/fased-app/internal/custody"
@@ -79,7 +81,7 @@ func TestAccountSignerCommitFailure(t *testing.T) {
 					pol.AllowedPairs = []string{"BTC-PERP", "SOL"}
 					_, err = st.UpdateVenueAccountPolicy(ctx, r, pol, new(true), new("after"))
 				} else {
-					err = st.DeleteVenueAccount(ctx, a.ID)
+					err = st.deleteVenueAccount(ctx, r)
 				}
 				if e := os.Chmod(st.dir, 0700); e != nil {
 					t.Fatal(e)
@@ -186,11 +188,31 @@ func TestAccountSignerReplacementBeforeMutation(t *testing.T) {
 	if _, err := st.UpdateVenueAccountPolicy(ctx, r, pol, nil, nil); err == nil {
 		t.Error("policy sent to replacement")
 	}
-	if err := st.DeleteVenueAccount(ctx, a.ID); err == nil {
+	if err := st.deleteVenueAccount(ctx, r); err == nil {
 		t.Error("replacement key deleted")
 	}
 	keys, err := cs.ListLighterAPIKeys(ctx)
 	if err != nil || len(keys) != 1 || keys[0].PublicKeyHex != key.PublicKeyHex || keys[0].Frozen {
 		t.Fatal("replacement changed", err)
+	}
+}
+
+func TestAccountSignerMissingRecovery(t *testing.T) {
+	st := fixtureStore(t)
+	rec := tradeaccounts.Record{VenueAccountPublic: tradeaccounts.VenueAccountPublic{ID: "offline", Venue: "lighter", AccountType: "lighter_api", Network: "testnet", CustodyV2Managed: true, LighterPublicKeyHex: "key"}}
+	if err := st.accounts.Add(rec); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.accounts.Remove(rec, func() error { return context.DeadlineExceeded }); !errors.Is(err, tradeaccounts.ErrPending) {
+		t.Fatal(err)
+	}
+	if err := st.recoverVenueAccounts(t.Context(), ""); !errors.Is(err, tradeaccounts.ErrPending) {
+		t.Error("missing signer is not proof of deletion", err)
+	}
+	if _, err := st.accounts.Lookup(rec.ID); !errors.Is(err, tradeaccounts.ErrPending) {
+		t.Error("missing pending account", err)
+	}
+	if _, err := os.Stat(filepath.Join(st.dir, "signer-vault", "custody.sqlite")); !os.IsNotExist(err) || st.custodySvc != nil {
+		t.Error("provisioned signer during recovery")
 	}
 }

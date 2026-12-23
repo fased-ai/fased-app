@@ -247,3 +247,35 @@ func TestPortfolioInvalidDeltaAndSlotOrder(t *testing.T) {
 		t.Error("malformed sale omitted from markers")
 	}
 }
+
+func TestPortfolioDuplicateTransfer(t *testing.T) {
+	d := custody.OnchainTokenDelta{Mint: "asset", DeltaHuman: "2", Opening: "0", Closing: "2"}
+	tx := custody.OnchainTxRecord{Status: "confirmed", Cluster: "devnet", Direction: "in", Signature: "fund", BlockTime: 1700000000, TokenDeltas: []custody.OnchainTokenDelta{d, d}}
+	w := walletHistory{rows: []custody.OnchainTxRecord{tx}}
+	s := Source{Now: time.Now, Custody: func() (custody.Backend, error) { return w, nil }}
+	if r, err := s.BuildWalletSolanaPnL(t.Context(), "w"); err == nil {
+		t.Errorf("duplicate per-mint delta admitted: %+v", r.Accounting)
+	}
+	tx.TokenDeltas = tx.TokenDeltas[:1]
+	w.rows = []custody.OnchainTxRecord{tx, tx}
+	r, err := s.BuildWalletSolanaPnL(t.Context(), "w")
+	if err != nil || len(r.Accounting) != 1 || r.Accounting[0].TransferIn != "2" || r.ByMint["asset"].NetPosition != 2 {
+		t.Fatal("retry", r, err)
+	}
+}
+func TestPortfolioMissingClosedBasis(t *testing.T) {
+	tx := custody.OnchainTxRecord{Signature: "close", Status: "confirmed", Cluster: "devnet", Direction: "swap", BlockTime: 1700000000, TokenDeltas: []custody.OnchainTokenDelta{{Mint: "asset", DeltaHuman: "-1", Opening: "1", Closing: "0"}, {Mint: onchain.USDC, DeltaHuman: "2", Opening: "0", Closing: "2"}}}
+	tx2 := custody.OnchainTxRecord{Signature: "spend", Status: "confirmed", Cluster: "devnet", Direction: "out", BlockTime: 1700000001, TokenDeltas: []custody.OnchainTokenDelta{{Mint: onchain.USDC, DeltaHuman: "-2", Opening: "2", Closing: "0"}}}
+	s := Source{Now: time.Now, Custody: func() (custody.Backend, error) { return walletHistory{rows: []custody.OnchainTxRecord{tx, tx2}}, nil }}
+	if p, err := s.BuildWalletSolanaPnL(t.Context(), "w"); err != nil || !p.Partial || p.RealizedPnLUSD != 0 {
+		t.Errorf("missing opening cost hidden after close: %+v %v", p, err)
+	}
+}
+
+func TestPortfolioWorkspaceCoverage(t *testing.T) {
+	s := Source{Now: time.Now, ActiveTasks: func(context.Context) (int, error) { return 3, nil }, PendingApprovals: func(context.Context) (int, error) { return 0, context.DeadlineExceeded }}
+	v, err := s.Summary(t.Context(), "devnet", summaryRows{}, false, nil)
+	if err != nil || v["activeTasks"] != 3 || v["pendingApprovals"] != nil || v["partial"] != true || v["signingEnabled"] != false {
+		t.Fatal("unavailable approvals reported as zero", v, err)
+	}
+}

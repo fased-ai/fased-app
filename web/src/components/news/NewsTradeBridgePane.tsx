@@ -13,9 +13,8 @@ import { useUI } from "../../ui-preferences";
 import { useWorkspace } from "../../workspace";
 import { ExternalLink } from "../../icons";
 import { useLivePrice } from "../../live-price-store";
-import { useMarketMids } from "../../use-market-mids";
+import { useBridgeCandles } from "./useBridgeCandles";
 import {
-  fetchCandles,
   fetchInstruments,
   formatMarketPrice,
   matchInstrumentSymbol,
@@ -154,6 +153,7 @@ const NewsTradeBridgeContext =
   createContext<NewsTradeBridgeContextValue | null>(null);
 
 export interface NewsTradeBridgeProviderProps {
+  displayActive?: boolean;
   initialVenue?: string;
   initialSymbol?: string;
   externalSymbolRequest?: {
@@ -171,6 +171,7 @@ export interface NewsTradeBridgeProviderProps {
 }
 
 export function NewsTradeBridgeProvider({
+  displayActive = true,
   initialVenue = "hyperliquid",
   initialSymbol = "BTC",
   externalSymbolRequest = null,
@@ -180,7 +181,7 @@ export function NewsTradeBridgeProvider({
 }: NewsTradeBridgeProviderProps) {
   const core = useCore();
   const { t } = useUI();
-  const { navigate, streamClient } = useWorkspace();
+  const { navigate } = useWorkspace();
 
   const [venue, setVenue] = useState(initialVenue);
   const [symbol, setSymbolState] = useState(initialSymbol);
@@ -188,7 +189,6 @@ export function NewsTradeBridgeProvider({
   const [fetchedInstruments, setFetchedInstruments] = useState<Instrument[]>(
     [],
   );
-  const [candles, setCandles] = useState<Candle[]>([]);
   const [tradeSnap, setTradeSnap] = useState<TradeSnapshot | null>(null);
   const [accounts, setAccounts] = useState<TradeAccountOption[]>([]);
   const [venueAccounts, setVenueAccounts] = useState<VenueAccountPublic[]>([]);
@@ -272,14 +272,14 @@ export function NewsTradeBridgeProvider({
     try {
       const [snap, accts, venues, tasks] = await Promise.all([
         getTradeState(core).catch(() => null),
-        getTradeAccounts(core).catch(() => []),
+        getTradeAccounts(core),
         listVenueAccounts(core).catch(() => []),
         listUniversalTasks(core, { goal: "trading", limit: 30 }).catch(
           () => [],
         ),
       ]);
       if (snap) setTradeSnap(snap);
-      if (Array.isArray(accts)) setAccounts(accts);
+      setAccounts(accts.accounts);
       if (Array.isArray(venues)) setVenueAccounts(venues);
       if (Array.isArray(tasks)) setTradingTasks(tasks);
       if (propInstruments.length === 0) {
@@ -330,59 +330,13 @@ export function NewsTradeBridgeProvider({
     void loadVenueState();
   }, [loadVenueState]);
 
-  useMarketMids(core, streamClient, { hyperliquid: hlNetwork });
-  useEffect(() => {
-    if (core.mode !== "ready" || !symbol) return;
-    const ac = new AbortController();
-    void fetchCandles(
-      core,
-      venue,
-      symbol,
-      interval,
-      "standard",
-      240,
-      ac.signal,
-      {
-        network: venue === "hyperliquid" ? hlNetwork : undefined,
-      },
-    )
-      .then((res) => {
-        if (!ac.signal.aborted && Array.isArray(res.candles)) {
-          setCandles(res.candles);
-        }
-      })
-      .catch(() => {});
-    return () => ac.abort();
-  }, [core, venue, symbol, interval, hlNetwork]);
-
-  // Subscribe to live candle updates when streamClient is active.
-  useEffect(() => {
-    if (!streamClient || core.mode !== "ready" || !symbol) return;
-    const topicVenue =
-      venue === "hyperliquid" && hlNetwork === "testnet"
-        ? "hyperliquid_testnet"
-        : venue;
-    const topic = `candles:${topicVenue}:${symbol}:${interval}`;
-    return streamClient.subscribe(topic, (msg) => {
-      const p = msg.payload as { candle?: Candle } | Candle | undefined;
-      const raw =
-        p && "candle" in p && p.candle ? p.candle : (p as Candle | undefined);
-      if (!raw || typeof raw.time !== "number") return;
-      setCandles((prev) => {
-        if (prev.length === 0) return [raw];
-        const last = prev[prev.length - 1];
-        if (last.time === raw.time) {
-          const next = prev.slice();
-          next[next.length - 1] = raw;
-          return next;
-        }
-        if (raw.time > last.time) {
-          return [...prev.slice(-299), raw];
-        }
-        return prev;
-      });
-    });
-  }, [streamClient, core.mode, venue, hlNetwork, symbol, interval]);
+  const candles = useBridgeCandles(
+    displayActive,
+    venue,
+    symbol,
+    interval,
+    hlNetwork,
+  );
 
   const stepUp = useWalletStepUp({
     core,

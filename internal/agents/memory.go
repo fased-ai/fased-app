@@ -108,7 +108,7 @@ func (s *Memory) CreateMemory(ctx context.Context, in MemoryInput) (AgentV2Memor
 	if content == "" || len(content) > 16384 || !utf8.ValidString(content) {
 		return AgentV2Memory{}, errors.New("memory content must be 1 to 16384 UTF-8 bytes")
 	}
-	if credential.MatchString(in.Title + " " + content + " " + in.Tags) {
+	if ContainsCredential(in.Title, content, in.Tags) {
 		return AgentV2Memory{}, errors.New("credentials cannot be saved as memory")
 	}
 	title := SanitizeTitle(in.Title, SanitizeTitle(content, "Memory"))
@@ -127,7 +127,7 @@ func (s *Memory) CreateMemory(ctx context.Context, in MemoryInput) (AgentV2Memor
 	if source == "" {
 		source = "user"
 	}
-	if !slices.Contains([]string{"user", "agent", "system", "legacy", "hub_untrusted"}, source) {
+	if !slices.Contains([]string{"user", "agent", "system", "legacy", "hub_untrusted", "agent_untrusted"}, source) {
 		source = "user"
 	}
 	profileID := strings.TrimSpace(in.ProfileID)
@@ -264,7 +264,7 @@ func (s *Memory) UpdateMemory(ctx context.Context, id string, patch MemoryUpdate
 	if patch.Pinned != nil {
 		m.Pinned = *patch.Pinned
 	}
-	if credential.MatchString(m.Title + " " + m.Content + " " + m.Tags) {
+	if ContainsCredential(m.Title, m.Content, m.Tags) {
 		return AgentV2Memory{}, errors.New("credentials cannot be saved as memory")
 	}
 	m.UpdatedAt = s.Now().Unix()
@@ -373,7 +373,7 @@ func (s *Memory) search(ctx context.Context, q memoryQuery) ([]AgentV2Memory, er
 		where += " AND lower(substr(trim(m.scope),-6)) <> '_draft'"
 	}
 	if q.model {
-		where += " AND lower(trim(m.source)) <> 'hub_untrusted'"
+		where += " AND lower(trim(m.source)) NOT IN ('hub_untrusted','agent_untrusted')"
 	}
 	if fts := sanitizeFTSQuery(query); fts != "" {
 		stmt += " JOIN memories_fts f ON m.id=f.memory_id"
@@ -385,24 +385,29 @@ func (s *Memory) search(ctx context.Context, q memoryQuery) ([]AgentV2Memory, er
 		where += " AND (m.title LIKE ? OR m.content LIKE ? OR m.tags LIKE ?)"
 		args = append(args, like, like, like)
 	}
-	rows, err := db.QueryContext(ctx, stmt+where+order+"m.updated_at DESC,m.id LIMIT ?", append(args, min(q.limit, 100))...)
+	stmt += where + order + "m.updated_at DESC,m.id"
+	q.limit = min(q.limit, 100)
+	if !q.model {
+		stmt += " LIMIT ?"
+		args = append(args, q.limit)
+	}
+	rows, err := db.QueryContext(ctx, stmt, args...)
 	if err != nil {
 		return nil, err
 	}
-	return scanMemories(rows)
-}
-
-func scanMemories(rows *sql.Rows) ([]AgentV2Memory, error) {
 	defer rows.Close()
 
 	out := []AgentV2Memory{}
-	for rows.Next() {
+	for len(out) < q.limit && rows.Next() {
 		var m AgentV2Memory
 		var p int
 		if err := rows.Scan(&m.ID, &m.ProfileID, &m.Scope, &m.Title, &m.Content, &m.Tags, &p, &m.Source, &m.CreatedAt, &m.UpdatedAt, &m.ExpiresAt); err != nil {
 			return nil, err
 		}
 		m.Pinned = p != 0
+		if q.model && !m.VisibleTo(profile) {
+			continue
+		}
 		out = append(out, m)
 	}
 	if err := rows.Err(); err != nil {
@@ -413,11 +418,7 @@ func scanMemories(rows *sql.Rows) ([]AgentV2Memory, error) {
 
 // SharedSearch is the model-facing projection. Owner inspection uses SearchMemories.
 func (s *Memory) SharedSearch(ctx context.Context, profile, query string, limit int) ([]AgentV2Memory, error) {
-	rows, err := s.search(ctx, memoryQuery{profile: profile, query: query, limit: limit, model: true})
-	if err != nil {
-		return nil, err
-	}
-	return slices.DeleteFunc(rows, func(m AgentV2Memory) bool { return !m.VisibleTo(profile) }), nil
+	return s.search(ctx, memoryQuery{profile: profile, query: query, limit: limit, model: true})
 }
 func (s *Memory) Recall(ctx context.Context, profileID, query string) []AgentV2Memory {
 	if s == nil || ctx.Err() != nil {
@@ -429,7 +430,7 @@ func (s *Memory) Recall(ctx context.Context, profileID, query string) []AgentV2M
 	seen := map[string]bool{}
 	var out []AgentV2Memory
 	for _, m := range append(pinned, hits...) {
-		if seen[m.ID] || !m.VisibleTo(profileID) {
+		if seen[m.ID] {
 			continue
 		}
 		seen[m.ID] = true
@@ -443,5 +444,9 @@ func (s *Memory) Recall(ctx context.Context, profileID, query string) []AgentV2M
 
 func (m AgentV2Memory) VisibleTo(profile string) bool {
 	return (m.ProfileID == "" || m.ProfileID == strings.TrimSpace(profile)) && !IsDraftScope(m.Scope) &&
-		!strings.EqualFold(strings.TrimSpace(m.Source), "hub_untrusted") && !credential.MatchString(m.Title+" "+m.Content+" "+m.Tags)
+		!slices.Contains([]string{"hub_untrusted", "agent_untrusted"}, strings.ToLower(strings.TrimSpace(m.Source))) && !ContainsCredential(m.Title, m.Content, m.Tags)
+}
+
+func ContainsCredential(fields ...string) bool {
+	return credential.MatchString(strings.Join(fields, " "))
 }

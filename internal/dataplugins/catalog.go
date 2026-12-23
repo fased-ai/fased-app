@@ -972,27 +972,42 @@ func (s *Catalog) syncPluginToWorldIntel(ctx context.Context, rec Record) {
 	})
 }
 
-func (s *Catalog) SyncWorldIntelSourceState(id string, src worldintel.SourceConfig) {
-	if s == nil || s.Dir == "" {
-		return
+// ProjectSources mirrors a committed news batch once. A matching string ID
+// cannot confer authority over a venue, RPC, or an unrelated provider.
+func (s *Catalog) ProjectSources(rows []worldintel.SourceConfig) error {
+	if s == nil || s.Dir == "" || len(rows) == 0 {
+		return nil
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	doc, err := s.editLocked()
 	if err != nil {
-		return
+		return err
 	}
+	changes := make(map[string]worldintel.SourceConfig, len(rows))
+	for _, src := range rows {
+		changes[src.ID] = src
+	}
+	dirty := false
 	for i := range doc.Plugins {
-		if doc.Plugins[i].ID == id {
-			doc.Plugins[i].Enabled = src.Enabled
-			doc.Plugins[i].DataFeedEnabled = src.Enabled
-			if src.Endpoint != "" {
-				doc.Plugins[i].Endpoint = src.Endpoint
-			}
-			_ = s.saveDataPluginsLocked(doc)
-			return
+		p := &doc.Plugins[i]
+		src, ok := changes[p.ID]
+		if !ok || (p.Category != PluginCatNews && p.Category != PluginCatPredictions) {
+			continue
+		}
+		if p.Enabled != src.Enabled || p.DataFeedEnabled != src.Enabled {
+			p.Enabled, p.DataFeedEnabled = src.Enabled, src.Enabled
+			dirty = true
+		}
+		if !p.BuiltIn && src.Endpoint != "" && src.Endpoint != p.Endpoint {
+			p.Endpoint = src.Endpoint
+			dirty = true
 		}
 	}
+	if dirty {
+		return s.saveDataPluginsLocked(doc)
+	}
+	return nil
 }
 
 // lookup returns a snapshot. Editors replace records and sealed values on save.

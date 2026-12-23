@@ -342,40 +342,6 @@ func (h *HTTPHandler) marketDataAPI(w http.ResponseWriter, r *http.Request, toke
 		}
 		writeJSON(w, 200, map[string]any{"status": status, "queued": queued})
 
-	case rel == "instruments":
-		if r.Method != http.MethodGet {
-			writeError(w, 405, "method not allowed")
-			return
-		}
-		venueFilter := marketdata.EffectiveVenue(q.Get("venue"), q.Get("network"))
-		items, err := svc.ListInstruments(ctx, venueFilter)
-		if errors.Is(err, marketdata.ErrDisabled) {
-			writeJSON(w, 200, map[string]any{"instruments": []marketdata.Instrument{}, "count": 0, "disabled": true})
-			return
-		}
-		if err != nil {
-			writeError(w, 400, err.Error())
-			return
-		}
-		writeJSON(w, 200, map[string]any{"instruments": items, "count": len(items)})
-
-	case rel == "mids":
-		if r.Method != http.MethodGet {
-			writeError(w, 405, "method not allowed")
-			return
-		}
-		venueParam := marketdata.EffectiveVenue(nonEmpty(q.Get("venue"), marketdata.VenueHyperliquid), q.Get("network"))
-		snap, mErr := svc.GetAllMids(ctx, venueParam)
-		if errors.Is(mErr, marketdata.ErrDisabled) {
-			writeJSON(w, 200, marketdata.AllMidsPayload{Venue: venueParam, Full: true, Mids: map[string]float64{}, Timestamp: h.store.now().UTC().UnixMilli()})
-			return
-		}
-		if mErr != nil {
-			writeError(w, 400, mErr.Error())
-			return
-		}
-		writeJSON(w, 200, snap)
-
 	case rel == "icon":
 		if r.Method != http.MethodGet {
 			writeError(w, 405, "method not allowed")
@@ -412,57 +378,24 @@ func (h *HTTPHandler) marketDataAPI(w http.ResponseWriter, r *http.Request, toke
 		})
 
 	case rel == "candles", rel == "footprint", rel == "orderbook", rel == "trades":
-		serveChartRead(ctx, w, r, svc, rel, q)
-
-	case rel == "macro":
 		if r.Method != http.MethodGet {
 			writeError(w, 405, "method not allowed")
 			return
 		}
-		limit, err := queryPositiveInt(q.Get("limit"), 120, 500)
-		if err != nil {
-			writeError(w, 400, err.Error())
-			return
-		}
-		pts, err := svc.GetMacroSeries(ctx, q.Get("seriesId"), limit)
-		if err != nil {
-			writeMarketError(w, err)
-			return
-		}
-		writeJSON(w, 200, map[string]any{"seriesId": strings.ToUpper(strings.TrimSpace(q.Get("seriesId"))), "points": pts, "count": len(pts)})
+		data, err := svc.ChartRead(ctx, rel, q)
+		writeMarketRead(w, data, err)
 
-	case rel == "sec":
+	case rel == "mids", rel == "instruments", rel == "macro", rel == "sec", rel == "cohorts", strings.HasPrefix(rel, "intel/"):
 		if r.Method != http.MethodGet {
 			writeError(w, 405, "method not allowed")
 			return
 		}
-		limit, err := queryPositiveInt(q.Get("limit"), 20, 100)
-		if err != nil {
-			writeError(w, 400, err.Error())
+		snap, err := svc.ProviderSnapshot(ctx, rel, q)
+		if err == nil && snap == nil {
+			writeError(w, 404, "unknown market operation")
 			return
 		}
-		filings, err := svc.GetSECFilings(ctx, q.Get("cik"), limit)
-		if err != nil {
-			writeMarketError(w, err)
-			return
-		}
-		writeJSON(w, 200, map[string]any{"cik": strings.TrimSpace(q.Get("cik")), "filings": filings, "count": len(filings)})
-
-	case rel == "cohorts", strings.HasPrefix(rel, "intel/"):
-		if r.Method != http.MethodGet {
-			writeError(w, 405, "method not allowed")
-			return
-		}
-		snap, err := marketSnapshot(ctx, svc, rel, q)
-		if err != nil {
-			writeError(w, 400, err.Error())
-			return
-		}
-		if snap == nil {
-			writeError(w, http.StatusNotFound, "unknown market operation")
-			return
-		}
-		writeJSON(w, 200, snap)
+		writeMarketRead(w, snap, err)
 
 	case rel == "dex/pools":
 		if r.Method != http.MethodGet {
@@ -708,118 +641,12 @@ func (h *HTTPHandler) marketDataAPI(w http.ResponseWriter, r *http.Request, toke
 	}
 }
 
-func marketSnapshot(ctx context.Context, svc *marketdata.Service, rel string, q url.Values) (any, error) {
-	switch rel {
-	case "cohorts":
-		return svc.GetCohorts(ctx, q.Get("window"))
-	case "intel/hyperliquid":
-		return svc.GetHyperliquidIntel(ctx, q.Get("window"))
-	case "intel/defillama":
-		return svc.GetDeFiLlamaIntel(ctx)
-	case "intel/calendar":
-		days, err := queryPositiveInt(q.Get("days"), 14, 30)
-		if err != nil {
-			return nil, err
-		}
-		return svc.GetEconomicCalendar(ctx, days)
-	case "intel/perps-matrix":
-		limit, err := queryPositiveInt(q.Get("limit"), 25, 50)
-		if err != nil {
-			return nil, err
-		}
-		return svc.GetPerpsMatrix(ctx, limit)
-	case "intel/screener":
-		return svc.GetScreenerHeatmap(ctx)
-	case "intel/liqmap":
-		return svc.GetEstimatedLiqMap(ctx, q.Get("venue"), q.Get("symbol"))
-	case "intel/seasonality":
-		return svc.GetSeasonality(ctx, q.Get("venue"), q.Get("symbol"))
-	case "intel/cot":
-		return svc.GetCFTCCOT(ctx)
-	case "intel/treasury-yields":
-		days, err := queryPositiveInt(q.Get("days"), 30, 90)
-		if err != nil {
-			return nil, err
-		}
-		return svc.GetTreasuryYieldCurve(ctx, days)
-	case "intel/etf-flows":
-		return svc.GetSpotETFFlows(ctx)
-	case "intel/btc-onchain":
-		return svc.GetBTCOnchainStats(ctx)
-	default:
-		return nil, nil
-	}
-}
-
 func writeMarketRead(w http.ResponseWriter, value any, err error) {
 	if err != nil {
 		writeMarketError(w, err)
 		return
 	}
 	writeJSON(w, 200, value)
-}
-
-func serveChartRead(ctx context.Context, w http.ResponseWriter, r *http.Request, svc *marketdata.Service, rel string, q url.Values) {
-	if r.Method != http.MethodGet {
-		writeError(w, 405, "method not allowed")
-		return
-	}
-	if q.Has("to") && (rel == "orderbook" || rel == "trades") {
-		writeError(w, 400, "use recorded market points for historical trades or depth")
-		return
-	}
-	venue := marketdata.EffectiveVenue(q.Get("venue"), q.Get("network"))
-	switch rel {
-	case "footprint":
-		series, err := svc.QueryFootprint(ctx, venue, q)
-		writeMarketRead(w, series, err)
-	case "candles":
-		query, err := marketdata.ParseHistoryQuery(venue, q)
-		if err != nil {
-			writeError(w, 400, err.Error())
-			return
-		}
-		series, err := svc.GetCandlesWithOptions(ctx, query)
-		writeMarketRead(w, series, err)
-
-	case "orderbook":
-		limit, err := queryPositiveInt(q.Get("limit"), 20, 100)
-		if err != nil {
-			writeError(w, 400, err.Error())
-			return
-		}
-		book, err := svc.GetOrderBook(ctx, venue, q.Get("symbol"), limit)
-		writeMarketRead(w, book, err)
-
-	case "trades":
-		limit, err := queryPositiveInt(q.Get("limit"), 60, 200)
-		if err != nil {
-			writeError(w, 400, err.Error())
-			return
-		}
-		trades, err := svc.GetTradesWithPool(ctx, venue, q.Get("symbol"), q.Get("pool"), limit)
-		if err != nil {
-			if marketdata.SolanaRateLimited(venue, err) {
-				writeJSON(w, 200, map[string]any{
-					"venue":       marketdata.VenueSolana,
-					"symbol":      strings.TrimSpace(q.Get("symbol")),
-					"trades":      []marketdata.TradeTick{},
-					"count":       0,
-					"rateLimited": true,
-				})
-				return
-			}
-			writeMarketError(w, err)
-			return
-		}
-		writeJSON(w, 200, map[string]any{
-			"venue":  strings.ToLower(strings.TrimSpace(venue)),
-			"symbol": strings.TrimSpace(q.Get("symbol")),
-			"trades": trades,
-			"count":  len(trades),
-		})
-
-	}
 }
 
 func (h *HTTPHandler) marketDataStreamSSE(w http.ResponseWriter, r *http.Request, token string, svc *marketdata.Service, q url.Values) {
@@ -854,114 +681,32 @@ func writeMarketError(w http.ResponseWriter, err error) {
 	writeError(w, status, err.Error())
 }
 
-func toolGetMarketCandles(ctx context.Context, s *Store, _ string, rawArgs json.RawMessage) (any, error) {
-	var args struct {
-		Venue    string `json:"venue"`
-		Symbol   string `json:"symbol"`
-		Interval string `json:"interval"`
-		Style    string `json:"style"`
-		Limit    int    `json:"limit"`
-	}
-	if err := decodeToolArgs(rawArgs, &args); err != nil {
-		return nil, err
-	}
-	if strings.TrimSpace(args.Venue) == "" {
-		args.Venue = marketdata.VenueHyperliquid
-	}
-	if strings.TrimSpace(args.Symbol) == "" {
-		return nil, errors.New("get_market_candles requires symbol")
-	}
-	svc, err := s.marketDataService()
-	if err != nil {
-		return nil, err
-	}
-	return svc.GetCandles(ctx, args.Venue, args.Symbol, args.Interval, marketdata.TransformOptions{Style: args.Style}, args.Limit)
-}
-
-func toolGetOrderBook(ctx context.Context, s *Store, _ string, rawArgs json.RawMessage) (any, error) {
-	var args struct {
-		Venue  string `json:"venue"`
-		Symbol string `json:"symbol"`
-		Limit  int    `json:"limit"`
-	}
-	if err := decodeToolArgs(rawArgs, &args); err != nil {
-		return nil, err
-	}
-	if strings.TrimSpace(args.Venue) == "" {
-		args.Venue = marketdata.VenueHyperliquid
-	}
-	if strings.TrimSpace(args.Symbol) == "" {
-		return nil, errors.New("get_orderbook requires symbol")
-	}
-	svc, err := s.marketDataService()
-	if err != nil {
-		return nil, err
-	}
-	return svc.GetOrderBook(ctx, args.Venue, args.Symbol, args.Limit)
-}
-
-func toolGetFootprint(ctx context.Context, s *Store, _ string, rawArgs json.RawMessage) (any, error) {
-	var args struct {
-		Venue    string  `json:"venue"`
-		Symbol   string  `json:"symbol"`
-		Interval string  `json:"interval"`
-		StepSize float64 `json:"stepSize"`
-		Limit    int     `json:"limit"`
-	}
-	if err := decodeToolArgs(rawArgs, &args); err != nil {
-		return nil, err
-	}
-	if strings.TrimSpace(args.Venue) == "" {
-		args.Venue = marketdata.VenueHyperliquid
-	}
-	if strings.TrimSpace(args.Symbol) == "" {
-		return nil, errors.New("get_footprint requires symbol")
-	}
-	svc, err := s.marketDataService()
-	if err != nil {
-		return nil, err
-	}
-	return svc.GetFootprint(ctx, args.Venue, args.Symbol, args.Interval, args.StepSize, args.Limit)
-}
-
-func toolGetMacroOrSEC(ctx context.Context, s *Store, _ string, rawArgs json.RawMessage) (any, error) {
-	var args struct {
-		Kind     string `json:"kind"`
-		SeriesID string `json:"seriesId"`
-		CIK      string `json:"cik"`
-		Window   string `json:"window"`
-		Limit    int    `json:"limit"`
-	}
-	if err := decodeToolArgs(rawArgs, &args); err != nil {
-		return nil, err
-	}
-	svc, err := s.marketDataService()
-	if err != nil {
-		return nil, err
-	}
-	kind := strings.ToLower(strings.TrimSpace(args.Kind))
-	if (kind == "" || kind == "fred" || kind == "macro") && strings.TrimSpace(args.SeriesID) == "" && strings.TrimSpace(args.CIK) != "" {
-		kind = "sec"
-	}
-	switch kind {
-	case "macro", "fred", "":
-		pts, err := svc.GetMacroSeries(ctx, args.SeriesID, args.Limit)
+// Preserve strict per-tool argument shapes. Resolve the current workspace
+// only after decoding, then leave market selection to Market Data.
+func marketTool[Q, R any](read func(*marketdata.Service, context.Context, Q) (R, error)) func(context.Context, *Store, string, json.RawMessage) (any, error) {
+	return func(ctx context.Context, s *Store, _ string, raw json.RawMessage) (any, error) {
+		var q Q
+		if err := decodeToolArgs(raw, &q); err != nil {
+			return nil, err
+		}
+		svc, err := s.marketDataService()
 		if err != nil {
 			return nil, err
 		}
-		return map[string]any{"kind": "macro", "seriesId": strings.ToUpper(strings.TrimSpace(args.SeriesID)), "points": pts, "count": len(pts)}, nil
-	case "sec", "edgar":
-		filings, err := svc.GetSECFilings(ctx, args.CIK, args.Limit)
-		if err != nil {
-			return nil, err
-		}
-		return map[string]any{"kind": "sec", "cik": args.CIK, "filings": filings, "count": len(filings)}, nil
-	case "cohorts", "leaderboard":
-		return svc.GetCohorts(ctx, args.Window)
-	default:
-		return nil, fmt.Errorf("unsupported kind %q (expected macro, sec, or cohorts)", args.Kind)
+		return read(svc, ctx, q)
 	}
 }
+
+var (
+	toolGetMarketCandles          = marketTool((*marketdata.Service).ReadCandle)
+	toolGetOrderBook              = marketTool((*marketdata.Service).ReadBook)
+	toolGetFootprint              = marketTool((*marketdata.Service).ReadFootprint)
+	toolGetMacroOrSEC             = marketTool((*marketdata.Service).ReadReference)
+	toolGetCrossExchangeComposite = marketTool((*marketdata.Service).ReadComposite)
+	toolGetOrderbookHeatmap       = marketTool((*marketdata.Service).ReadHeatmap)
+	toolGetTPOProfile             = marketTool((*marketdata.Service).ReadTPO)
+	toolGetMarketPoints           = marketTool((*marketdata.Service).QueryMarketPoints)
+)
 
 func sanitizeExportFilenamePart(raw string) string {
 	var b strings.Builder

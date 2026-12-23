@@ -66,6 +66,32 @@ func TestBrowserInstallEntryDoesNotRequireWalletWindowRuntime(t *testing.T) {
 	if os.Getenv("FASED_TEST_BROWSER_INSTALL") == "1" {
 		dir, pin := os.Getenv("FASED_TEST_BUNDLE"), os.Getenv("FASED_TEST_PIN")
 		root, data := os.Getenv("FASED_TEST_ROOT"), os.Getenv("FASED_TEST_DATA")
+		// A desktop user's existing ~/.local may allow group writes. Refuse
+		// before copying the engine or changing the managed service.
+		home := t.TempDir()
+		t.Setenv("HOME", home)
+		t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+		local := filepath.Join(home, ".local")
+		if err := os.MkdirAll(local, 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(local, 0775); err != nil {
+			t.Fatal(err)
+		}
+		defaults, err := localinstall.DefaultPaths()
+		if err != nil {
+			t.Fatal(err)
+		}
+		args := []string{"install", "--bundle", dir, "--bundle-sha256", pin, "--start=false", "--autostart=false"}
+		for _, opts := range [][]string{nil, {"--prefix", defaults.Root + "/."}} {
+			err = hostCommand(append(args, opts...), io.Discard, io.Discard)
+			if err == nil || !strings.Contains(err.Error(), "owner-controlled") {
+				t.Fatalf("unsafe command directory: %v", err)
+			}
+			if _, err := os.Stat(filepath.Join(defaults.Root, localinstall.EngineName())); !os.IsNotExist(err) {
+				t.Fatalf("engine installed before launcher check: %v", err)
+			}
+		}
 		if err := hostCommand([]string{"install", "--bundle", dir, "--bundle-sha256", pin, "--prefix", root, "--data-dir", data, "--start=false"}, io.Discard, io.Discard); err != nil {
 			t.Fatal("browser installation failed before Wallets was opened:", err)
 		}

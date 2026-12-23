@@ -131,10 +131,22 @@ func Resolve(ctx context.Context, s *Connections, explicitRef, threadRef, explic
 		}
 		// Brand name fallback (e.g. "xai", "openai") when ref is not an explicit saved connection ID.
 		if all, aErr := s.AIConnection(); aErr == nil {
-			for _, c := range all.Connections {
-				if strings.EqualFold(c.Provider, ref) && !c.Locked && !c.Disabled && !c.PlanPaused {
-					return buildResolved(c)
+			var match *AIConnectionView
+			for i := range all.Connections {
+				c := &all.Connections[i]
+				if !strings.EqualFold(c.Provider, ref) {
+					continue
 				}
+				if match != nil {
+					return Route{}, errors.New("multiple accounts for this AI provider, choose a specific connection")
+				}
+				match = c
+			}
+			if match != nil {
+				if match.Locked || match.Disabled || match.PlanPaused {
+					return Route{}, errors.New("selected AI provider is locked or unavailable; unlock or reconnect it in Providers")
+				}
+				return buildResolved(*match)
 			}
 		}
 		if s.ProviderFixture() && s.AgentV2TransportOverride() == nil && !strings.Contains(ref, ":") {

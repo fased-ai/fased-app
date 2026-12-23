@@ -216,8 +216,8 @@ func TestMiningGroupSchedulerBeyondDashboardWindow(t *testing.T) {
 	for _, r := range rows {
 		seen[r.ID] = true
 	}
-	if len(rows) != 202 || len(seen) != 202 || !seen[members[0].ID] || !seen[members[1].ID] {
-		t.Fatalf("scheduler returned %d unique tasks, expected 200 ordinary tasks and both members", len(seen))
+	if len(rows) != 203 || len(seen) != 203 || !seen[members[0].ID] || !seen[members[1].ID] {
+		t.Fatalf("scheduler returned %d unique tasks, expected 201 ordinary tasks and both members", len(seen))
 	}
 }
 

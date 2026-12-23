@@ -559,6 +559,10 @@ func (s *History) AppendMessage(ctx context.Context, m AgentV2Message) (AgentV2M
 	if err != nil {
 		return AgentV2Message{}, err
 	}
+	return historyWrite(ctx, v2, func(tx *sql.Tx) (AgentV2Message, error) { return s.appendMessage(ctx, tx, m) })
+}
+
+func (s *History) appendMessage(ctx context.Context, tx *sql.Tx, m AgentV2Message) (AgentV2Message, error) {
 	if m.ID == "" {
 		id, err := auth.RandomToken()
 		if err != nil {
@@ -572,11 +576,6 @@ func (s *History) AppendMessage(ctx context.Context, m AgentV2Message) (AgentV2M
 	if m.CreatedAt == 0 {
 		m.CreatedAt = s.Now().Unix()
 	}
-	tx, err := v2.DB.BeginTx(ctx, nil)
-	if err != nil {
-		return AgentV2Message{}, err
-	}
-	defer tx.Rollback()
 	var exists int
 	if err := tx.QueryRowContext(ctx, `SELECT 1 FROM threads WHERE id=?`, m.ThreadID).Scan(&exists); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -589,7 +588,7 @@ func (s *History) AppendMessage(ctx context.Context, m AgentV2Message) (AgentV2M
 		return AgentV2Message{}, err
 	}
 	m.Seq = maxSeq + 1
-	_, err = tx.ExecContext(ctx,
+	_, err := tx.ExecContext(ctx,
 		`INSERT INTO messages(id,thread_id,seq,role,content,reasoning,status,model,provider,call_id,tool_name,input_tokens,output_tokens,cached_tokens,error_text,created_at)
 		 VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		m.ID, m.ThreadID, m.Seq, m.Role, m.Content, m.Reasoning, m.Status, m.Model, m.Provider, m.CallID, m.ToolName, m.InputTokens, m.OutputTokens, m.CachedTokens, m.ErrorText, m.CreatedAt,
@@ -598,9 +597,6 @@ func (s *History) AppendMessage(ctx context.Context, m AgentV2Message) (AgentV2M
 		return AgentV2Message{}, err
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE threads SET updated_at=? WHERE id=?`, m.CreatedAt, m.ThreadID); err != nil {
-		return AgentV2Message{}, err
-	}
-	if err := tx.Commit(); err != nil {
 		return AgentV2Message{}, err
 	}
 	return m, nil

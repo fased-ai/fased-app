@@ -42,9 +42,25 @@ test("Updates keeps manual and automatic preferences without activating releases
   const login = spawn(binary, ["login", "--data-dir", dir, "--password-stdin"]);
   login.stdin!.end(fixturePassword + "\n");
   expect((await once(login, "exit"))[0]).toBe(0);
-  await page.goto(url + "/#settings/updates");
+  // Local preferences must stay usable while the external release feed stalls.
+  let resume!: () => void;
+  const held = new Promise<void>((resolve) => {
+    resume = resolve;
+  });
+  const feed = "**/api/v1/updates/desktop-release";
+  await page.route(feed, async (route) => {
+    await held;
+    await route.fulfill({ status: 502, json: { error: "Feed offline" } });
+  });
+  const pending = page.waitForRequest(feed);
   const panel = page.getByRole("region", { name: "Updates", exact: true });
-  await expect(panel.getByLabel("Update mode")).toHaveValue("automatic");
+  try {
+    await page.goto(url + "/#settings/updates");
+    await pending;
+    await expect(panel.getByLabel("Update mode")).toHaveValue("automatic");
+  } finally {
+    resume();
+  }
   await expect(
     panel.getByRole("button", { name: "Check for updates", exact: true }),
   ).toBeVisible();

@@ -1,6 +1,7 @@
 package tasks
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -214,12 +215,22 @@ func NewEngine(cfg Config) (*Engine, error) {
 }
 
 func (e *Engine) ensureActiveCounts(ctx context.Context) (int32, int32) {
-	if e == nil || e.store == nil {
+	if e == nil || e.store == nil || ctx.Err() != nil {
 		return 0, 0
 	}
 	if !e.activeCacheDirty.Load() {
+		e.loopMu.Lock()
+		defer e.loopMu.Unlock()
+		if e.stoppedLocked() {
+			return 0, 0
+		}
 		return e.activeCount.Load(), e.activeEventCount.Load()
 	}
+	ctx, done, err := e.workContext(ctx)
+	if err != nil {
+		return 0, 0
+	}
+	defer done()
 	e.activeCacheMu.Lock()
 	defer e.activeCacheMu.Unlock()
 	if !e.activeCacheDirty.Load() {
@@ -447,6 +458,11 @@ func (e *Engine) killBlocked(ctx context.Context) bool {
 
 // CreateTask creates a validated task (always Draft if createdVia is chat or mcp).
 func (e *Engine) CreateTask(ctx context.Context, in Task) (Task, error) {
+	ctx, done, err := e.workContext(ctx)
+	if err != nil {
+		return Task{}, err
+	}
+	defer done()
 	if (in.CreatedVia == "chat" || in.CreatedVia == "mcp") && in.GoalDomain != GoalMining {
 		in.ApprovalPolicy = ApprovalManual
 		in.ExecutionBinding.AccountID = ""
@@ -475,6 +491,11 @@ func (e *Engine) InstantiateTemplate(ctx context.Context, templateID string, ove
 
 // PrepareTemplate produces the exact definition used for owner authentication and creation.
 func (e *Engine) PrepareTemplate(ctx context.Context, templateID string, overrides Task) (Task, error) {
+	ctx, done, err := e.workContext(ctx)
+	if err != nil {
+		return Task{}, err
+	}
+	defer done()
 	tpl, err := e.store.GetTemplate(ctx, templateID)
 	if err != nil {
 		return Task{}, err
@@ -549,6 +570,11 @@ func (e *Engine) Pause(ctx context.Context, id, reason string) (Task, error) {
 // PauseTrading applies a breaker to every active trading task, independent
 // of dashboard pagination. A replaced or stopped task must not be overwritten.
 func (e *Engine) PauseTrading(ctx context.Context, reason string) error {
+	ctx, done, err := e.workContext(ctx)
+	if err != nil {
+		return err
+	}
+	defer done()
 	active, err := e.store.listMatchingTasks(ctx, TaskFilter{GoalDomain: GoalTrading, Status: StatusActive})
 	if err != nil {
 		return err
@@ -577,6 +603,11 @@ func (e *Engine) StopTask(ctx context.Context, id, reason string) (Task, error) 
 // Persist the checked transition before cancellation so a stale review
 // cannot interrupt a replacement deployment.
 func (e *Engine) transition(ctx context.Context, id string, status TaskStatus, reason string, reviewed *Control) (Task, error) {
+	ctx, done, err := e.workContext(ctx)
+	if err != nil {
+		return Task{}, err
+	}
+	defer done()
 	if status == StatusActive && e.killBlocked(ctx) {
 		return Task{}, errors.New("kill switch active; cannot activate task")
 	}
@@ -677,7 +708,7 @@ func (e *Engine) Tick(ctx context.Context) {
 	nowUnix := e.now().Unix()
 	for _, t := range tasks {
 		if t.Constraints.ExpiresAt > 0 && nowUnix >= t.Constraints.ExpiresAt {
-			_, _ = e.StopTask(ctx, t.ID, "task expired")
+			_, _ = e.transition(ctx, t.ID, StatusStopped, "task expired", &Control{Status: t.Status, Policy: ComputeTaskPolicyHash(t)})
 			continue
 		}
 		if t.NextRunAt > 0 && nowUnix >= t.NextRunAt {
@@ -724,7 +755,7 @@ func (e *Engine) EmitEvent(ctx context.Context, topic, payloadJSON string) int {
 	// Only these local adapters accept raw payloads. Market and Intel use
 	// Observe, while execution evidence must enter through the fill receiver.
 	topic = strings.TrimSpace(topic)
-	if topic != "wallet.watch.activity" && topic != "webhook.tradingview" && !strings.HasPrefix(topic, "mining.") {
+	if topic != "webhook.tradingview" && !strings.HasPrefix(topic, "mining.") {
 		return 0
 	}
 	if topic == "mining.round.opened" {
@@ -751,9 +782,19 @@ type Observation struct {
 }
 
 func (e *Engine) Observe(ctx context.Context, ev Observation) int {
-	market := strings.HasPrefix(ev.Topic, "market.") && strings.HasPrefix(ev.Source, "market:")
-	intel := (ev.Topic == "prediction.odds_shift" || ev.Topic == "world.prediction" || ev.Topic == "world.urgent" || ev.Topic == "news.fast") && strings.HasPrefix(ev.Source, "intel:")
-	if (!market && !intel) || ev.Timestamp <= 0 || strings.HasSuffix(ev.Source, ":") || !json.Valid(ev.Payload) {
+	var prefix string
+	switch ev.Topic {
+	case "market.candle", "market.trade", "market.drawing", "market.liquidation", "market.funding_spike", "market.composite", "market.tick":
+		prefix = "market:"
+	case "prediction.odds_shift", "world.prediction", "world.urgent", "news.fast":
+		prefix = "intel:"
+	case "wallet.watch.activity":
+		prefix = "watch:"
+	default:
+		return 0
+	}
+	payload := bytes.TrimSpace(ev.Payload)
+	if ev.Timestamp <= 0 || !strings.HasPrefix(ev.Source, prefix) || strings.HasSuffix(ev.Source, ":") || len(payload) == 0 || payload[0] != '{' || !json.Valid(payload) {
 		return 0
 	}
 	return e.emit(ctx, ev.Topic, string(ev.Payload), ev.Source, ev.Timestamp)
@@ -845,6 +886,9 @@ func (e *Engine) emit(ctx context.Context, topic, payloadJSON, source string, st
 
 // Bind synchronous work to both caller cancellation and the current engine generation.
 func (e *Engine) workContext(ctx context.Context) (context.Context, func(), error) {
+	if err := ctx.Err(); err != nil {
+		return nil, nil, err
+	}
 	parent, ok := e.beginWork()
 	if !ok {
 		return nil, nil, errors.New("tasks stopped")
@@ -872,7 +916,7 @@ func (e *Engine) RunTaskNow(ctx context.Context, id string, input RunInput) (Tas
 		return TaskRun{}, err
 	}
 	if t.GoalDomain != GoalMining {
-		if t.Status == StatusActive && t.runLimitReached() {
+		if (t.Status == StatusActive || t.Imported()) && t.runLimitReached() {
 			return TaskRun{}, errors.New("task run limit reached")
 		}
 		if t.HasLiveWalletBinding() && (t.Status != StatusActive || t.Attachments.GrantID == "") {
@@ -894,7 +938,7 @@ func (e *Engine) RunTaskNow(ctx context.Context, id string, input RunInput) (Tas
 	if input.TriggerSource == "agent_approved" && (t.Status != StatusActive || t.HasLiveWalletBinding() || t.NeedsOwnerStepUpToActivate() || input.queuedPolicy == "" || input.queuedPolicy != ComputeTaskPolicyHash(t)) {
 		return TaskRun{}, errors.New("task changed or requires owner step-up in the Tasks panel")
 	}
-	if t.Imported() && (input.reviewedPolicy == "" || input.reviewedPolicy != ComputeTaskPolicyHash(t) || t.Status != StatusDraft || t.HasLiveWalletBinding() || t.ApprovalPolicy != ApprovalManual) {
+	if (t.Imported() || input.reviewedPolicy != "") && (!t.Imported() || input.reviewedPolicy == "" || input.reviewedPolicy != ComputeTaskPolicyHash(t) || t.Status != StatusDraft || t.HasLiveWalletBinding() || t.ApprovalPolicy != ApprovalManual) {
 		return TaskRun{}, errors.New("review and replay the current imported draft before running Paper")
 	}
 	if strings.HasPrefix(input.TriggerSource, "dag:") {
@@ -1067,7 +1111,7 @@ func (e *Engine) RunTaskNow(ctx context.Context, id string, input RunInput) (Tas
 						Message: summary,
 					})
 					e.publish(TaskEvent{Event: "task.log", TaskID: t.ID, Log: &logEntry})
-					if e.notifyHook != nil {
+					if !t.Imported() && e.notifyHook != nil {
 						e.notifyHook(context.Background(), t, run)
 					}
 					return run, nil
@@ -1089,7 +1133,15 @@ func (e *Engine) RunTaskNow(ctx context.Context, id string, input RunInput) (Tas
 	}()
 
 	// Risk and macro reads may have blocked while the owner revoked the task.
-	if t.GoalDomain != GoalMining && t.Status == StatusActive {
+	if t.Imported() {
+		if e.killBlocked(runCtx) {
+			return TaskRun{}, errors.New("kill switch active; execution refused")
+		}
+		if err = e.store.admitPaper(runCtx, t, runID, input.ParentRunID); err != nil {
+			return TaskRun{}, err
+		}
+		admitted = true
+	} else if t.GoalDomain != GoalMining && t.Status == StatusActive {
 		if _, err = e.ActiveGrant(runCtx, t.ID, ComputeTaskPolicyHash(t)); err != nil {
 			if !admitted {
 				return TaskRun{}, err
@@ -1499,9 +1551,11 @@ func (e *Engine) CreateWorkflow(ctx context.Context, req WorkflowRequest) (Workf
 
 // ActiveGrant reloads authority at the point of use, including after a wait.
 func (e *Engine) ActiveGrant(ctx context.Context, id, policy string) (Task, error) {
-	if err := ctx.Err(); err != nil {
+	ctx, done, err := e.workContext(ctx)
+	if err != nil {
 		return Task{}, err
 	}
+	defer done()
 	t, err := e.store.GetTask(ctx, id)
 	if err != nil {
 		return Task{}, err
@@ -1538,7 +1592,7 @@ func (e *Engine) DispatchWebhook(ctx context.Context, id, payload string) (TaskR
 	if id == "" {
 		return TaskRun{}, e.EmitEvent(ctx, "webhook.tradingview", payload), nil
 	}
-	t, err := e.store.GetTask(ctx, id)
+	t, err := e.GetTask(ctx, id)
 	if err != nil {
 		return TaskRun{}, 0, err
 	}

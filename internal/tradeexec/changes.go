@@ -10,7 +10,6 @@ import (
 	"github.com/fased-ai/fased-app/internal/marketdata"
 	"github.com/fased-ai/fased-app/internal/trade"
 	"github.com/fased-ai/fased-app/internal/tradeaccounts"
-	"github.com/fased-ai/fased-app/internal/venuecrypto"
 )
 
 // Changes runs against the saved execution identity. Only a replacement
@@ -36,29 +35,14 @@ func OrderTarget(plan trade.OrderPlan) (Target, error) {
 	if plan.Simulated || plan.ExecutionMode != trade.ExecutionModeLive || t.Symbol == "" || t.AccountID == plan.AccountID || strings.TrimSpace(t.AccountID) == "" || strings.TrimSpace(t.AccountID) != t.AccountID || strings.Contains(t.AccountID, ":") || (t.Network != "mainnet" && t.Network != "testnet") {
 		return Target{}, errors.New("live order change requires a bound venue, account, market and network")
 	}
-	bits := 64
 	switch t.Venue {
 	case marketdata.VenueHyperliquid:
-		if t.AccountIndex != 0 {
-			return Target{}, errors.New("unexpected Hyperliquid account index")
-		}
+		return t.hyperliquidTarget(plan)
 	case marketdata.VenueLighter:
-		if t.AccountIndex <= 0 || t.Vault != "" {
-			return Target{}, errors.New("invalid Lighter account binding")
-		}
-		bits = 63
+		return t.lighterTarget(plan)
 	default:
 		return Target{}, errors.New("unsupported live order change venue")
 	}
-	if t.Venue == marketdata.VenueLighter && plan.ClientOrderID != "" && plan.ClientOrderID == plan.VenueOrderID {
-		return Target{}, ErrCancelPending
-	}
-	oid, err := strconv.ParseUint(strings.TrimSpace(plan.VenueOrderID), 10, bits)
-	if err != nil || oid == 0 {
-		return Target{}, errors.New("positive numeric venue order ID required")
-	}
-	t.OrderID = oid
-	return t, nil
 }
 
 func (t Target) VerifyAccount(a tradeaccounts.VenueAccountPublic, vault string) error {
@@ -68,21 +52,18 @@ func (t Target) VerifyAccount(a tradeaccounts.VenueAccountPublic, vault string) 
 	return nil
 }
 
-var ErrCancelPending = errors.New("Lighter cancellation awaiting venue confirmation")
-
 func (c Changes) Cancel(ctx context.Context, p trade.OrderPlan) error {
 	if p.Simulated || (strings.TrimSpace(p.VenueOrderID) == "" && len(p.VenueOrderIDs) == 0 && !p.ExchangeManaged) {
 		return nil
 	}
-	twap := p.Venue == marketdata.VenueHyperliquid && p.Source == "native" && strings.HasPrefix(p.VenueOrderID, "twap:")
-	if twap {
-		p.VenueOrderID = strings.TrimPrefix(p.VenueOrderID, "twap:")
-	}
 	t, err := OrderTarget(p)
-	t.NativeTWAP = twap
 	if err != nil {
 		return err
 	}
+	return c.cancelTarget(ctx, t)
+}
+
+func (c Changes) cancelTarget(ctx context.Context, t Target) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -99,41 +80,14 @@ func (c Changes) Cancel(ctx context.Context, p trade.OrderPlan) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := send(ctx, t); err != nil {
-		return err
-	}
-	if t.Venue == marketdata.VenueLighter {
-		return ErrCancelPending
-	}
-	return nil
+	return send(ctx, t)
 }
 
 type Modification struct {
 	Target
 	Account tradeaccounts.VenueAccountPublic
-	Terms   OrderTerms
-	Price   float64
+	Terms   ModifyTerms
 	recheck func(context.Context) error
-}
-
-func (m Modification) LighterTerms() ModifyTerms {
-	q := m.Terms
-	return ModifyTerms{Symbol: q.Symbol, Side: q.Side, Size: q.Quantity, Price: m.Price, Leverage: q.Leverage, ReduceOnly: q.ReduceOnly, TimeInForce: q.TimeInForce, TriggerPrice: q.TriggerPrice, TriggerIsMarket: q.TriggerIsMarket, TPSL: q.TPSL}
-}
-
-// Verify the actual prepared intent after all blocking lookups, before signing.
-func (m Modification) VerifyHyperliquid(ctx context.Context, id string, p venuecrypto.HyperliquidPolicy, i venuecrypto.HyperliquidModifyIntent) error {
-	if m.Venue != marketdata.VenueHyperliquid || id != m.AccountID || p.Network != m.Network || i.Order.Network != m.Network || !strings.EqualFold(m.Vault, p.VaultAddress) || i.OrderID != m.OrderID {
-		return errors.New("Hyperliquid modify binding changed")
-	}
-	return m.recheck(ctx)
-}
-
-func (m Modification) VerifyLighter(ctx context.Context, id string, p venuecrypto.LighterPolicy, i *venuecrypto.LighterModifyIntent) error {
-	if m.Venue != marketdata.VenueLighter || id != m.AccountID || p.Network != m.Network || i == nil || i.Network != m.Network || i.AccountIndex != m.AccountIndex || i.ApiKeyIndex != m.Account.LighterApiKeyIndex || i.OrderIndex != int64(m.OrderID) {
-		return errors.New("Lighter modify binding changed")
-	}
-	return m.recheck(ctx)
 }
 
 func (c Changes) Modify(ctx context.Context, plan trade.OrderPlan, newPrice, newQty float64) (trade.LiveExecReceipt, error) {
@@ -141,6 +95,9 @@ func (c Changes) Modify(ctx context.Context, plan trade.OrderPlan, newPrice, new
 	t, err := OrderTarget(plan)
 	if err != nil {
 		return zero, err
+	}
+	if t.NativeTWAP {
+		return zero, errors.New("native TWAP cannot be modified as a resting order")
 	}
 	if !(newPrice > 0 && newQty > 0) || math.IsInf(newPrice*newQty, 0) {
 		return zero, errors.New("positive finite modify price and quantity required")
@@ -166,35 +123,11 @@ func (c Changes) Modify(ctx context.Context, plan trade.OrderPlan, newPrice, new
 	if err := c.CheckRisk(ctx, binding.Account, req, newPrice*newQty); err != nil {
 		return zero, errors.Join(trade.ErrRiskRejected, err)
 	}
-	ordType := "limit"
-	tif := strings.TrimSpace(plan.TimeInForce)
-	if tif == "" {
-		tif = "Alo"
+	terms := ModifyTerms{
+		Symbol: t.Symbol, Side: plan.Side, Size: newQty, Price: newPrice, Leverage: plan.Leverage, ReduceOnly: plan.ReduceOnly,
+		TimeInForce: plan.TimeInForce, TriggerPrice: plan.TriggerPrice, TriggerIsMarket: plan.TriggerIsMarket, TPSL: plan.TPSL, VaultAddress: t.Vault,
 	}
-	if plan.TriggerPrice > 0 && plan.TPSL != "" {
-		ordType = "trigger"
-		tif = "Gtc"
-	}
-	modReq := OrderTerms{
-		Symbol:          plan.Symbol,
-		Side:            plan.Side,
-		Quantity:        newQty,
-		Price:           newPrice,
-		OrderType:       ordType,
-		Leverage:        plan.Leverage,
-		MarginMode:      plan.MarginMode,
-		ReduceOnly:      plan.ReduceOnly,
-		TimeInForce:     tif,
-		TriggerPrice:    plan.TriggerPrice,
-		TriggerIsMarket: plan.TriggerIsMarket,
-		TPSL:            plan.TPSL,
-		VaultAddress:    plan.VaultAddress,
-	}
-	if t.Venue == marketdata.VenueHyperliquid && ordType == "trigger" && plan.TriggerIsMarket {
-		modReq.Price = 0
-	}
-
-	return send(ctx, Modification{Target: t, Account: binding.Account, Terms: modReq, Price: newPrice, recheck: func(ctx context.Context) error {
+	return send(ctx, Modification{Target: t, Account: binding.Account, Terms: terms, recheck: func(ctx context.Context) error {
 		if err := c.Accounts.Recheck(ctx, req, binding); err != nil {
 			return err
 		}
@@ -241,7 +174,8 @@ func (c Changes) CancelAccount(ctx context.Context, hl *HyperliquidAdapter, lt *
 		}
 	}
 	order.VenueOrderID = strconv.FormatUint(target.OrderID, 10)
-	if err := c.Cancel(ctx, order); err != nil {
+	target.Vault = order.VaultAddress
+	if err := c.cancelTarget(ctx, target); err != nil {
 		return err
 	}
 	if ts, tErr := hl.TradeService(); tErr == nil && ts != nil {

@@ -1,7 +1,7 @@
 import type { TradeSession } from "./useTradeSession";
 import type { TradeLayout } from "./useTradeLayout";
 import { useMarketMids } from "../../use-market-mids";
-import { useCallback, useEffect } from "react";
+import { useCallback, useEffect, useRef } from "react";
 import { fetchDataPlugins } from "../../data-plugins";
 import { notifyPortfolioSummaryChanged } from "../../quantlab-desk";
 import {
@@ -181,6 +181,7 @@ export function useTradeCatalogs(
     } catch {}
   }, [session.core]);
 
+  const incompleteAccounts = useRef(false);
   const refreshTrade = useCallback(async () => {
     if (session.core.mode !== "ready") return;
     const epoch = ++session.tradeReqRef.current;
@@ -193,29 +194,15 @@ export function useTradeCatalogs(
       ]);
       if (!session.mountedRef.current || epoch !== session.tradeReqRef.current)
         return;
-      const filteredAccounts = accs.filter(
-        (a) =>
-          a.id === "paper" ||
-          a.kind === "paper" ||
-          a.kind === "solana" ||
-          a.kind === "hardware" ||
-          a.id.startsWith("@wallet:") ||
-          a.venue?.toLowerCase() === "hyperliquid" ||
-          a.venue?.toLowerCase() === "lighter",
-      );
-      const visibleAccounts = filteredAccounts.some((a) => a.id === "paper")
-        ? filteredAccounts
-        : [
-            {
-              id: "paper",
-              label: "Paper",
-              kind: "paper" as const,
-              executionMode: "paper" as const,
-            },
-            ...filteredAccounts,
-          ];
+      if (accs.incomplete && !incompleteAccounts.current)
+        session.setTradeError(
+          session.t(
+            "Some trading accounts could not be loaded. Refresh to retry.",
+          ),
+        );
+      incompleteAccounts.current = accs.incomplete;
       session.setTrade(snap);
-      session.setAccounts(visibleAccounts);
+      session.setAccounts(accs.accounts);
       session.setBots(bts);
       session.setSolanaTriggers(trigs);
       if (epoch > 1) {

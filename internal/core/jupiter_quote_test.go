@@ -1,8 +1,6 @@
 package core
 
 import (
-	"github.com/fased-ai/fased-app/internal/dataplugins"
-
 	"bytes"
 	"encoding/json"
 	"net/http"
@@ -13,7 +11,9 @@ import (
 	"testing"
 
 	"github.com/fased-ai/fased-app/internal/custody"
+	"github.com/fased-ai/fased-app/internal/dataplugins"
 	"github.com/fased-ai/fased-app/internal/onchain"
+	"github.com/fased-ai/fased-app/internal/trade"
 )
 
 func TestJupiterQuoteEndpointAndDataPluginQueryRedaction(t *testing.T) {
@@ -160,17 +160,22 @@ func TestJupiterQuoteEndpointAndDataPluginQueryRedaction(t *testing.T) {
 		"amountHuman":    "50",
 		"targetPriceUsd": 125.0,
 	})
-	ocTrig := doReq(http.MethodPost, "/api/v1/trade/solana/triggers", string(ocBody))
-	if ocTrig.Code != 200 || !strings.Contains(ocTrig.Body.String(), `"onchainOrderPubkey":"JupTrigV1FixtureOrder`) {
-		t.Fatalf("create onchain Trigger V1 failed: %d %s", ocTrig.Code, ocTrig.Body.String())
+	checkFixtureOrder := func(body []byte, prefix string) {
+		t.Helper()
+		got := doReq(http.MethodPost, "/api/v1/trade/solana/triggers", string(body))
+		var tr trade.SolanaTrigger
+		if got.Code != http.StatusOK || json.Unmarshal(got.Body.Bytes(), &tr) != nil ||
+			!strings.HasPrefix(tr.OnchainOrderPubkey, prefix) || len(tr.OnchainOrderPubkey) == len(prefix) ||
+			tr.LastTxSignature != "fixture:"+tr.OnchainOrderPubkey {
+			t.Fatalf("unexpected %s order: %d %s", prefix, got.Code, got.Body.String())
+		}
 	}
+	checkFixtureOrder(ocBody, "JupTrigFixture")
 	recurring, err := json.Marshal(map[string]any{"walletId": wid, "kind": "dca", "engine": "onchain_jupiter_recurring", "inputMint": onchain.USDC, "outputMint": onchain.SOL, "amountHuman": "50", "totalSlices": 3, "intervalSeconds": 3600})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := doReq(http.MethodPost, "/api/v1/trade/solana/triggers", string(recurring)); got.Code != 200 || !strings.Contains(got.Body.String(), `"onchainOrderPubkey":"JupRecV1FixtureOrder`) {
-		t.Fatalf("recurring trigger: %d %s", got.Code, got.Body.String())
-	}
+	checkFixtureOrder(recurring, "JupRecFixture")
 	// An alias must never create an on-chain record without a bound order.
 	alias := strings.Replace(string(ocBody), "onchain_jupiter_v1", "jupiter_v1", 1)
 	if got := doReq(http.MethodPost, "/api/v1/trade/solana/triggers", alias); got.Code != 400 {

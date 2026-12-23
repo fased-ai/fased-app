@@ -318,7 +318,8 @@ func simulateRaw(candles []marketdata.Candle, strat fasedscript.StrategySpec, cf
 		if i > 0 && pos != nil && fundingRate8h != 0 {
 			dtSec := normalizeSimTimestampSec(c.Time) - normalizeSimTimestampSec(candles[i-1].Time)
 			if dtSec > 0 && pos.entryBar < i {
-				barNotional := pos.qty * c.Close
+				// Carry settles before the next open. Its close is still unknown.
+				barNotional := pos.qty * candles[i-1].Close
 				signedFunding := barNotional * fundingRate8h * (float64(dtSec) / 28800.0)
 				if pos.side == "short" {
 					signedFunding = -signedFunding

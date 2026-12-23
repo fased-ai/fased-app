@@ -167,9 +167,18 @@ func newFeedCache(nowFn func() time.Time) *FeedCache {
 	}
 }
 
+// Market tickers have aliases, while mint and pool addresses can be case-sensitive.
+func feedSymbol(v, symbol string) string {
+	key := venueQuerySymbol(v, symbol)
+	if v == VenueSolana || v == VenueDEX {
+		return key
+	}
+	return strings.ToUpper(key)
+}
+
 func canonicalShardKey(venue, symbol string) shardKey {
 	v := strings.ToLower(strings.TrimSpace(venue))
-	return shardKey{venue: v, symbol: strings.ToUpper(venueQuerySymbol(v, symbol))}
+	return shardKey{venue: v, symbol: feedSymbol(v, symbol)}
 }
 
 func (fc *FeedCache) shard(venue, symbol string, create bool) *symbolBuffer {
@@ -313,10 +322,12 @@ func isDuplicateTailTrade(trades *ringBuf[TradeTick], t TradeTick) bool {
 	return false
 }
 
-func applyTradeToCandleRing(bars *ringBuf[Candle], stepSec int64, t TradeTick) (*ringBuf[Candle], Candle) {
+func applyTradeToCandleRing(bars *ringBuf[Candle], stepSec int64, t TradeTick, receivedMs int64) (*ringBuf[Candle], Candle) {
 	if bars == nil {
 		bars = newRingBuf[Candle](maxCandlesLimit)
 	}
+	// Late trades may revise a wick, but never before their receipt.
+	observed := max(t.Time, receivedMs) / 1000
 	tsSec := (t.Time / 1000 / stepSec) * stepSec
 	if tsSec <= 0 {
 		tsSec = stepSec
@@ -326,6 +337,7 @@ func applyTradeToCandleRing(bars *ringBuf[Candle], stepSec int64, t TradeTick) (
 		last := bars.at(n - 1)
 		if last.Time == tsSec {
 			c := last
+			c.AvailableAt = max(c.AvailableAt, observed)
 			c.High = math.Max(c.High, t.Price)
 			c.Low = math.Min(c.Low, t.Price)
 			c.Close = t.Price
@@ -344,6 +356,7 @@ func applyTradeToCandleRing(bars *ringBuf[Candle], stepSec int64, t TradeTick) (
 				cand := bars.at(i)
 				if cand.Time == tsSec {
 					c := cand
+					c.AvailableAt = max(c.AvailableAt, observed)
 					c.High = math.Max(c.High, t.Price)
 					c.Low = math.Min(c.Low, t.Price)
 					c.Volume += t.Size
@@ -361,13 +374,14 @@ func applyTradeToCandleRing(bars *ringBuf[Candle], stepSec int64, t TradeTick) (
 		}
 	}
 	c := Candle{
-		Time:   tsSec,
-		Open:   t.Price,
-		High:   t.Price,
-		Low:    t.Price,
-		Close:  t.Price,
-		Volume: t.Size,
-		Trades: 1,
+		Time:        tsSec,
+		AvailableAt: observed,
+		Open:        t.Price,
+		High:        t.Price,
+		Low:         t.Price,
+		Close:       t.Price,
+		Volume:      t.Size,
+		Trades:      1,
 	}
 	if t.Side == "buy" {
 		c.BuyVolume = t.Size
@@ -409,7 +423,7 @@ func (fc *FeedCache) AppendPriceTick(venue, symbol string, priceUSD float64, now
 			prevTrades = last.Trades
 			hadBucket = true
 		}
-		bars, bar := applyTradeToCandleRing(prevBars, stepSec, tick)
+		bars, bar := applyTradeToCandleRing(prevBars, stepSec, tick, nowMs)
 		if last, ok := bars.last(); ok && last.Time == bar.Time {
 			if hadBucket {
 				bar.Trades = prevTrades
@@ -457,7 +471,7 @@ func (fc *FeedCache) AppendTradeInto(venue, symbol string, t TradeTick, dst *[ma
 	}
 	count := 0
 	for iv, stepSec := range sb.activeIntervals {
-		bars, bar := applyTradeToCandleRing(sb.candles[iv], stepSec, t)
+		bars, bar := applyTradeToCandleRing(sb.candles[iv], stepSec, t, nowMs)
 		sb.candles[iv] = bars
 		sb.candlesUpdatedMs[iv] = nowMs
 		if dst != nil && count < len(dst) {
@@ -657,7 +671,9 @@ func (fc *FeedCache) UpsertCandles(venue, symbol, interval string, bars []Candle
 		byTime[c.Time] = c
 	}
 	for _, c := range bars {
-		if prev, ok := byTime[c.Time]; ok && existingLen > 0 && prev.Volume > c.Volume && c.Time == lastExistingTime {
+		prev := byTime[c.Time]
+		c.AvailableAt = max(prev.AvailableAt, c.AvailableAt)
+		if existingLen > 0 && prev.Volume > c.Volume && c.Time == lastExistingTime {
 			merged := c
 			merged.High = math.Max(c.High, prev.High)
 			merged.Low = math.Min(c.Low, prev.Low)

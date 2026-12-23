@@ -490,7 +490,7 @@ async function checkTradeBinding(
   req: Pick<TradeOrderRequest, "accountId" | "executionMode" | "venue">,
 ) {
   const selected = selectedTradeAccount(
-    await getTradeAccounts(core),
+    (await getTradeAccounts(core)).accounts,
     req.accountId ?? "",
     req.venue,
   );
@@ -651,17 +651,43 @@ export interface TradeBot {
 
 export async function getTradeAccounts(
   core: CoreRequestOnly,
-): Promise<TradeAccountOption[]> {
-  try {
-    const res = await core.request<{ accounts?: TradeAccountOption[] }>(
-      "trade/accounts",
-    );
-    return res.accounts ?? [];
-  } catch {
-    return [
-      { id: "paper", label: "Paper", kind: "paper", executionMode: "paper" },
-    ];
+): Promise<{ accounts: TradeAccountOption[]; incomplete: boolean }> {
+  const paper: TradeAccountOption = {
+    id: "paper",
+    label: "Paper",
+    kind: "paper",
+    executionMode: "paper",
+  };
+  const result = await core
+    .request<{
+      accounts?: TradeAccountOption[];
+      incomplete?: boolean;
+    }>("trade/accounts")
+    .catch(() => null);
+  const rows = result?.accounts;
+  if (!Array.isArray(rows) || !rows.length)
+    return { accounts: [paper], incomplete: true };
+
+  // A stale or ambiguous live selection must never resolve to another row.
+  const seen = new Set<string>();
+  const accounts = [paper];
+  for (const row of rows) {
+    if (typeof row?.id !== "string" || !row.id || seen.has(row.id))
+      return { accounts: [paper], incomplete: true };
+    seen.add(row.id);
+    if (row.id === "paper") continue;
+    if (typeof row.venue !== "string")
+      return { accounts: [paper], incomplete: true };
+    const venue = row.venue.toLowerCase();
+    if (
+      row.executionMode === "live" &&
+      ((row.id.startsWith("@wallet:") && venue === "solana") ||
+        (row.id.startsWith("venue:") &&
+          (venue === "hyperliquid" || venue === "lighter")))
+    )
+      accounts.push(row);
   }
+  return { accounts, incomplete: result?.incomplete === true };
 }
 
 export async function listTradeBots(

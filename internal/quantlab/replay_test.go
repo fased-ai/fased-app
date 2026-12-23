@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/fased-ai/fased-app/internal/fasedscript"
 	"github.com/fased-ai/fased-app/internal/marketdata"
 )
 
@@ -151,5 +152,29 @@ func TestReplayChartObservationClock(t *testing.T) {
 	last.Time, last.AvailableAt = now+1, 0
 	if _, err := s.EvaluateIndicator(t.Context(), req); err == nil {
 		t.Error("accepted future chart bar")
+	}
+}
+
+func TestReplayFundingUsesLastClosedMark(t *testing.T) {
+	const start = 1800000000
+	bars := []marketdata.Candle{
+		{Time: start, Open: 100, Low: 100, High: 100, Close: 100},
+		{Time: start + 28800, Open: 100, Low: 100, High: 110, Close: 110},
+		{Time: start + 57600, Open: 120, Low: 100, High: 200, Close: 120},
+	}
+	cfg := BacktestConfig{InitialCapital: 1000, FundingBps8h: 10}
+	for _, short := range []bool{false, true} {
+		strategy := fasedscript.StrategySpec{Long: []bool{!short}, Short: []bool{short}, ExitLong: []bool{false, true}, ExitShort: []bool{false, true}}
+		want := 1.1 // 10 units at the last known close, 10 bps for eight hours
+		if short {
+			want = -want
+		}
+		for _, closePrice := range []float64{120, 200} {
+			bars[2].Close = closePrice
+			m, fills, _ := Simulate(bars, strategy, cfg)
+			if len(fills) != 1 || fills[0].ExitReason != "signal" || fills[0].ExitPrice != 120 || fills[0].FundingUSD != want || m.TotalFundingUSD != want {
+				t.Errorf("short=%v future close=%v: funding %v, want %v at exit open", short, closePrice, m.TotalFundingUSD, want)
+			}
+		}
 	}
 }

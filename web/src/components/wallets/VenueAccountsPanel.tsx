@@ -1,3 +1,10 @@
+import {
+  isLighterAccount,
+  keyStepUpAction,
+  useVenueSigning,
+  type VenuePanelProps,
+  type DesktopSignAction,
+} from "./useVenueSigning";
 import { portfolioHoldings } from "./wallet-helpers";
 import {
   useCallback,
@@ -25,29 +32,14 @@ import {
   X,
   Zap,
 } from "../../icons";
-import { listEVMWallets } from "../../evm-wallets";
-import {
-  openExternalBrowserURL,
-  resolveDesktopBrowserOrigin,
-} from "../../desktop-runtime";
+
+import { openExternalBrowserURL } from "../../desktop-runtime";
 import { handoffTaskDraftToTasks } from "../../tasks";
+
 import {
-  discoverBrowserEvmProviders,
-  extractWalletErrorMessage,
-  NoBrowserWalletError,
-  signEip712WithBrowserWallet,
-  signPersonalMessageWithBrowserWallet,
-  type DiscoveredEvmProvider,
-} from "./browser-evm-signer";
-import { useBrowserWalletPicker } from "./BrowserWalletPickerModal";
-import {
-  approveLighterIntegrator,
-  approveVenueBuilderFee,
   cancelVenueAccountOrder,
-  changeLighterAccountTier,
   createVenueAccount,
   deleteVenueAccount,
-  executeHyperliquidApproveAgent,
   fetchLighterNonceStatus,
   fetchMainnetLiveStatus,
   fetchVenueAccountBalance,
@@ -57,16 +49,13 @@ import {
   fetchVenueAccountPortfolio,
   fetchVenueAccountPositions,
   fetchVenueAccountSubAccounts,
-  generateVenueAccountAgentKey,
   isLighterIntegratorTierEligible,
   lookupLighterAccountsByL1,
   normalizeLighterUserTier,
-  registerLighterAccountKey,
   renameVenueAccount,
   setVenueAccountLiveTrading,
   testVenueAccountConnection,
   updateVenueAccountPolicy,
-  type CoreRequestOnly,
   type HyperliquidSubAccountSummary,
   type LighterNonceStatus,
   type LighterSubAccountSummary,
@@ -83,7 +72,7 @@ import {
   HyperliquidFundingModal,
   type HyperliquidFundingTab,
 } from "./HyperliquidFundingModal";
-import type { RunWithStepUpFn } from "./useWalletActions";
+
 import { DONUT_PALETTE, WalletDonutChart } from "./WalletDonutChart";
 import {
   formatReadableAmount,
@@ -93,25 +82,7 @@ import {
 
 type HLTab = "positions" | "orders" | "portfolio" | "journal" | "safety";
 type PortfolioWindow = "day" | "week" | "month" | "allTime";
-type DesktopSignAction =
-  | "approve-agent"
-  | "approve-builder"
-  | "lighter-register"
-  | "lighter-integrator";
-
 const ALL_HL_ID = "__all_hl__";
-
-function isLighterAccount(
-  acct: VenueAccountPublic | null | undefined,
-): boolean {
-  return Boolean(
-    acct && (acct.venue === "lighter" || acct.accountType === "lighter_api"),
-  );
-}
-
-function keyStepUpAction(acct: VenueAccountPublic | null | undefined): string {
-  return isLighterAccount(acct) ? "lighter-key" : "hyperliquid-key";
-}
 
 function lighterExplorerUrl(addr: string, network?: string): string {
   if ((network || "").toLowerCase() === "testnet") {
@@ -149,16 +120,7 @@ export function VenueAccountsPanel({
   onOpenBridge,
   onError,
   onNotice,
-}: {
-  core: CoreRequestOnly;
-  accounts: VenueAccountPublic[];
-  t: (key: string) => string;
-  runWithStepUp?: RunWithStepUpFn;
-  onChanged: (next: VenueAccountPublic[]) => void;
-  onOpenBridge: (acct?: VenueAccountPublic) => void;
-  onError?: (msg: string) => void;
-  onNotice?: (msg: string) => void;
-}) {
+}: VenuePanelProps) {
   const inspectorRef = useRef<HTMLElement>(null);
   const hlAccounts = useMemo(
     () =>
@@ -253,8 +215,18 @@ export function VenueAccountsPanel({
   } | null>(null);
   const accountsRef = useRef(accounts);
   accountsRef.current = accounts;
-  const { resolveBrowserProvider, walletPickerModal } =
-    useBrowserWalletPicker(t);
+  const {
+    walletPickerModal,
+    handleGenerateAgentKey,
+    handleRegisterLighterKey,
+    handleChangeLighterTier,
+    handleApproveLighterIntegrator,
+    handleApproveBuilderFee,
+    handleApproveAgent,
+  } = useVenueSigning(
+    { core, accounts, t, runWithStepUp, onChanged },
+    { setDesktopSignModal, setBusy, setError, setNotice, loadLighterNonce },
+  );
 
   // Per-account live HL analytics cache
   const [detailCache, setDetailCache] = useState<
@@ -487,15 +459,6 @@ export function VenueAccountsPanel({
     return false;
   }
 
-  async function openDesktopBrowserSignModal(
-    acct: VenueAccountPublic,
-    action: DesktopSignAction,
-  ) {
-    const origin = await resolveDesktopBrowserOrigin();
-    const url = `${origin}/#wallets/api?hlAction=${encodeURIComponent(action)}&accountId=${encodeURIComponent(acct.id)}`;
-    setDesktopSignModal({ account: acct, action, url });
-  }
-
   async function checkDesktopSignCompletion(
     acctId: string,
     action: DesktopSignAction,
@@ -535,21 +498,6 @@ export function VenueAccountsPanel({
     }, 2500);
     return () => window.clearInterval(timer);
   }, [desktopSignModal?.account.id, desktopSignModal?.action]);
-
-  async function hasMatchingLocalEvmWallet(
-    mainAddr?: string,
-  ): Promise<boolean> {
-    const want = (mainAddr || "").trim().toLowerCase();
-    if (!want) return false;
-    try {
-      const evmRes = await listEVMWallets(core);
-      return (evmRes.wallets ?? []).some(
-        (w) => w.address.trim().toLowerCase() === want,
-      );
-    } catch {
-      return false;
-    }
-  }
 
   async function loadLighterNonce(acct: VenueAccountPublic) {
     if (!isLighterAccount(acct) || !acct.lighterAccountIndex) return;
@@ -833,284 +781,6 @@ export function VenueAccountsPanel({
     }
   }
 
-  async function handleGenerateAgentKey(acct: VenueAccountPublic) {
-    setBusy(true);
-    setError("");
-    setNotice("");
-    try {
-      const runRotate = async (tok?: string) => {
-        const res = await generateVenueAccountAgentKey(core, acct.id, tok);
-        const nextFinal = res.account;
-        onChanged(accounts.map((a) => (a.id === nextFinal.id ? nextFinal : a)));
-        if (isLighterAccount(nextFinal)) {
-          setNotice(
-            `${t("Rotated Lighter L2 key")}: ${shortAddress(nextFinal.lighterPublicKeyHex || "", 8, 6)} — ${t("click Register API Key")}`,
-          );
-          void loadLighterNonce(nextFinal);
-        } else {
-          setNotice(
-            `${t("Generated vault agent key")}: ${shortAddress(nextFinal.agentAddress || "")} — ${t("click Approve Agent to authorize on Hyperliquid")}`,
-          );
-        }
-      };
-      if (runWithStepUp) {
-        await runWithStepUp(keyStepUpAction(acct), acct.id, runRotate);
-      } else {
-        await runRotate();
-      }
-    } catch (err) {
-      setError(
-        err instanceof Error ? err.message : t("Could not generate agent key"),
-      );
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function handleRegisterLighterKey(acct: VenueAccountPublic) {
-    setBusy(true);
-    setError("");
-    setNotice("");
-    const applyRegDone = async (
-      done: Awaited<ReturnType<typeof registerLighterAccountKey>>,
-    ) => {
-      onChanged(accounts.map((a) => (a.id === acct.id ? done.account : a)));
-      setNotice(done.message || t("Lighter API key registered"));
-      await loadLighterNonce(done.account);
-    };
-    const signWithBrowser = async (
-      browserProviders?: DiscoveredEvmProvider[],
-    ) => {
-      const picked = await resolveBrowserProvider(
-        acct.mainAddress,
-        browserProviders,
-      );
-      if (!picked) throw new NoBrowserWalletError();
-      const runBrowser = async (tok?: string) => {
-        const prepFinal = await registerLighterAccountKey(
-          core,
-          acct.id,
-          { useLocalWallet: false },
-          tok,
-        );
-        if (prepFinal.submitted) {
-          await applyRegDone(prepFinal);
-          return;
-        }
-        if (!prepFinal.prepareId || !prepFinal.messageToSign) {
-          throw new Error(
-            t("Could not prepare Lighter registration challenge"),
-          );
-        }
-        const { signature: l1Sig } = await signPersonalMessageWithBrowserWallet(
-          {
-            expectedAddress: acct.mainAddress,
-            message: prepFinal.messageToSign,
-            provider: picked.provider,
-            providerName: picked.name,
-          },
-        );
-        const done = await registerLighterAccountKey(core, acct.id, {
-          prepareId: prepFinal.prepareId,
-          l1Sig,
-        });
-        await applyRegDone(done);
-      };
-      if (runWithStepUp) {
-        await runWithStepUp("lighter-sign", acct.id, runBrowser);
-      } else {
-        await runBrowser();
-      }
-    };
-    try {
-      const hasLocal = await hasMatchingLocalEvmWallet(acct.mainAddress);
-      const browserProviders = await discoverBrowserEvmProviders();
-      if (!hasLocal) {
-        if (browserProviders.length > 0) {
-          await signWithBrowser(browserProviders);
-          return;
-        }
-        await openDesktopBrowserSignModal(acct, "lighter-register");
-        return;
-      }
-      const runLocal = async (tok?: string) => {
-        const done = await registerLighterAccountKey(
-          core,
-          acct.id,
-          { useLocalWallet: true },
-          tok,
-        );
-        await applyRegDone(done);
-      };
-      try {
-        if (runWithStepUp) {
-          await runWithStepUp("lighter-sign", acct.id, runLocal);
-        } else {
-          await runLocal();
-        }
-      } catch (localErr) {
-        const msg = localErr instanceof Error ? localErr.message : "";
-        if (
-          msg.toLowerCase().includes("no custody v2 evm") ||
-          msg.toLowerCase().includes("matching")
-        ) {
-          if (browserProviders.length > 0) {
-            await signWithBrowser();
-          } else {
-            await openDesktopBrowserSignModal(acct, "lighter-register");
-          }
-        } else {
-          throw localErr;
-        }
-      }
-    } catch (err) {
-      if (err instanceof NoBrowserWalletError) {
-        await openDesktopBrowserSignModal(acct, "lighter-register");
-      } else {
-        setError(
-          extractWalletErrorMessage(
-            err,
-            t("Could not register Lighter API key"),
-          ),
-        );
-      }
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function handleChangeLighterTier(
-    acct: VenueAccountPublic,
-    tier: "plus" | "advanced",
-  ) {
-    setBusy(true);
-    setError("");
-    setNotice("");
-    try {
-      const res = await changeLighterAccountTier(core, acct.id, tier);
-      onChanged(accounts.map((a) => (a.id === acct.id ? res.account : a)));
-      setNotice(
-        res.message ||
-          `${t("Account tier")}: ${tier === "advanced" ? "Advanced" : "Plus"}`,
-      );
-    } catch (err) {
-      setError(
-        extractWalletErrorMessage(err, t("Could not switch Lighter tier")),
-      );
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function handleApproveLighterIntegrator(acct: VenueAccountPublic) {
-    setBusy(true);
-    setError("");
-    setNotice("");
-    const applyApproveDone = (
-      done: Awaited<ReturnType<typeof approveLighterIntegrator>>,
-    ) => {
-      onChanged(accounts.map((a) => (a.id === acct.id ? done.account : a)));
-      setNotice(done.message || t("Lighter integrator approved"));
-    };
-    const signWithBrowser = async (
-      browserProviders?: DiscoveredEvmProvider[],
-    ) => {
-      const picked = await resolveBrowserProvider(
-        acct.mainAddress,
-        browserProviders,
-      );
-      if (!picked) throw new NoBrowserWalletError();
-      const runBrowser = async (tok?: string) => {
-        const prepFinal = await approveLighterIntegrator(
-          core,
-          acct.id,
-          { useLocalWallet: false },
-          tok,
-        );
-        if (prepFinal.submitted) {
-          applyApproveDone(prepFinal);
-          return;
-        }
-        if (!prepFinal.prepareId || !prepFinal.messageToSign) {
-          throw new Error(t("Could not prepare Lighter integrator challenge"));
-        }
-        const { signature: l1Sig } = await signPersonalMessageWithBrowserWallet(
-          {
-            expectedAddress: acct.mainAddress,
-            message: prepFinal.messageToSign,
-            provider: picked.provider,
-            providerName: picked.name,
-          },
-        );
-        const done = await approveLighterIntegrator(core, acct.id, {
-          prepareId: prepFinal.prepareId,
-          l1Sig,
-        });
-        applyApproveDone(done);
-      };
-      if (runWithStepUp) {
-        await runWithStepUp("lighter-sign", acct.id, runBrowser);
-      } else {
-        await runBrowser();
-      }
-    };
-    try {
-      const hasLocal = await hasMatchingLocalEvmWallet(acct.mainAddress);
-      const browserProviders = await discoverBrowserEvmProviders();
-      if (!hasLocal) {
-        if (browserProviders.length > 0) {
-          await signWithBrowser(browserProviders);
-          return;
-        }
-        await openDesktopBrowserSignModal(acct, "lighter-integrator");
-        return;
-      }
-      const runLocal = async (tok?: string) => {
-        const done = await approveLighterIntegrator(
-          core,
-          acct.id,
-          { useLocalWallet: true },
-          tok,
-        );
-        applyApproveDone(done);
-      };
-      try {
-        if (runWithStepUp) {
-          await runWithStepUp("lighter-sign", acct.id, runLocal);
-        } else {
-          await runLocal();
-        }
-      } catch (localErr) {
-        const msg = localErr instanceof Error ? localErr.message : "";
-        if (
-          msg.toLowerCase().includes("no custody v2 evm") ||
-          msg.toLowerCase().includes("matching")
-        ) {
-          if (browserProviders.length > 0) {
-            await signWithBrowser();
-          } else {
-            await openDesktopBrowserSignModal(acct, "lighter-integrator");
-          }
-        } else {
-          throw localErr;
-        }
-      }
-    } catch (err) {
-      if (err instanceof NoBrowserWalletError) {
-        await openDesktopBrowserSignModal(acct, "lighter-integrator");
-      } else {
-        setError(
-          extractWalletErrorMessage(
-            err,
-            t("Could not approve Lighter integrator"),
-          ),
-        );
-      }
-    } finally {
-      setBusy(false);
-    }
-  }
-
   async function handleRefreshAll() {
     setBusy(true);
     setError("");
@@ -1288,207 +958,6 @@ export function VenueAccountsPanel({
       setError(
         err instanceof Error ? err.message : t("Could not cancel order"),
       );
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function handleApproveBuilderFee(acct: VenueAccountPublic) {
-    setBusy(true);
-    setError("");
-    setNotice("");
-    try {
-      const hasLocal = await hasMatchingLocalEvmWallet(acct.mainAddress);
-      const browserProviders = await discoverBrowserEvmProviders();
-
-      if (!hasLocal && browserProviders.length > 0 && acct.mainAddress) {
-        const picked = await resolveBrowserProvider(
-          acct.mainAddress,
-          browserProviders,
-        );
-        if (!picked) throw new NoBrowserWalletError();
-        const prep = await approveVenueBuilderFee(core, acct.id, {});
-        if (prep.typedData && prep.nonce) {
-          const { r, s, v } = await signEip712WithBrowserWallet({
-            expectedAddress: acct.mainAddress,
-            network: acct.network,
-            typedData: prep.typedData,
-            provider: picked.provider,
-            providerName: picked.name,
-          });
-          const sub = await approveVenueBuilderFee(core, acct.id, {
-            nonce: prep.nonce,
-            r,
-            s,
-            v,
-          });
-          onChanged(accounts.map((a) => (a.id === acct.id ? sub.account : a)));
-          if (sub.message) setNotice(sub.message);
-          return;
-        }
-      }
-      if (hasLocal) {
-        let localRes: Awaited<
-          ReturnType<typeof approveVenueBuilderFee>
-        > | null = null;
-        if (runWithStepUp) {
-          const ran = await runWithStepUp("evm-sign", acct.id, async (tok) => {
-            localRes = await approveVenueBuilderFee(
-              core,
-              acct.id,
-              { useLocalWallet: true },
-              tok,
-            );
-          });
-          if (!ran) return;
-        } else {
-          localRes = await approveVenueBuilderFee(core, acct.id, {
-            useLocalWallet: true,
-          });
-        }
-        if (localRes) {
-          onChanged(
-            accounts.map((a) => (a.id === acct.id ? localRes!.account : a)),
-          );
-          if (localRes.message) setNotice(localRes.message);
-          return;
-        }
-      }
-      // Verify on-chain first; if still unapproved and no local/browser wallet is available, hand off to Desktop browser sign modal.
-      const res = await approveVenueBuilderFee(core, acct.id, {
-        verifyOnchainOnly: true,
-      });
-      onChanged(accounts.map((a) => (a.id === acct.id ? res.account : a)));
-      if (res.approved) {
-        if (res.message) setNotice(res.message);
-        return;
-      }
-      if (!hasLocal && browserProviders.length === 0 && acct.mainAddress) {
-        await openDesktopBrowserSignModal(acct, "approve-builder");
-        return;
-      }
-      if (res.message) setNotice(res.message);
-    } catch (err) {
-      if (err instanceof NoBrowserWalletError) {
-        await openDesktopBrowserSignModal(acct, "approve-builder");
-      } else {
-        setError(
-          extractWalletErrorMessage(err, t("Could not verify builder fee")),
-        );
-      }
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function handleApproveAgent(acct: VenueAccountPublic) {
-    setBusy(true);
-    setError("");
-    setNotice("");
-    const markApproved = (agentName?: string) => {
-      onChanged(
-        accounts.map((a) =>
-          a.id === acct.id ? { ...a, agentApproved: true } : a,
-        ),
-      );
-      setNotice(
-        `${t("Agent approved on Hyperliquid")}: ${agentName || acct.name}`,
-      );
-    };
-    const signApproveWithBrowserWallet = async (
-      browserProviders?: DiscoveredEvmProvider[],
-    ) => {
-      const picked = await resolveBrowserProvider(
-        acct.mainAddress,
-        browserProviders,
-      );
-      if (!picked) throw new NoBrowserWalletError();
-      const prep = await executeHyperliquidApproveAgent(core, acct.id, {
-        agentAddress: acct.agentAddress,
-        agentName: acct.name,
-        useLocalWallet: false,
-      });
-      if (prep.submitted) {
-        markApproved(prep.agentName);
-        return;
-      }
-      if (!acct.mainAddress || !prep.typedData) {
-        throw new Error(
-          t("Could not prepare Hyperliquid ApproveAgent payload"),
-        );
-      }
-      const { r, s, v } = await signEip712WithBrowserWallet({
-        expectedAddress: acct.mainAddress,
-        network: acct.network,
-        typedData: prep.typedData,
-        provider: picked.provider,
-        providerName: picked.name,
-      });
-      const sub = await executeHyperliquidApproveAgent(core, acct.id, {
-        agentAddress: prep.agentAddress || acct.agentAddress,
-        agentName: prep.agentName || acct.name,
-        nonce: prep.nonce,
-        r,
-        s,
-        v,
-      });
-      if (sub.submitted) {
-        markApproved(sub.agentName);
-      }
-    };
-    try {
-      const hasLocal = await hasMatchingLocalEvmWallet(acct.mainAddress);
-      const browserProviders = await discoverBrowserEvmProviders();
-      if (!hasLocal) {
-        if (browserProviders.length > 0) {
-          await signApproveWithBrowserWallet(browserProviders);
-          return;
-        }
-        await openDesktopBrowserSignModal(acct, "approve-agent");
-        return;
-      }
-      const runLocal = async (stepUpToken?: string) => {
-        const res = await executeHyperliquidApproveAgent(
-          core,
-          acct.id,
-          {
-            agentAddress: acct.agentAddress,
-            agentName: acct.name,
-            useLocalWallet: true,
-          },
-          stepUpToken,
-        );
-        if (res.submitted) {
-          markApproved(res.agentName);
-        }
-      };
-      try {
-        if (runWithStepUp) {
-          await runWithStepUp("evm-sign", acct.id, runLocal);
-        } else {
-          await runLocal();
-        }
-      } catch (localErr) {
-        const msg = localErr instanceof Error ? localErr.message : "";
-        if (
-          msg.toLowerCase().includes("no custody v2 evm wallet") ||
-          msg.toLowerCase().includes("custody")
-        ) {
-          if (browserProviders.length > 0) {
-            await signApproveWithBrowserWallet();
-          } else {
-            await openDesktopBrowserSignModal(acct, "approve-agent");
-          }
-        } else {
-          throw localErr;
-        }
-      }
-    } catch (err) {
-      if (err instanceof NoBrowserWalletError) {
-        await openDesktopBrowserSignModal(acct, "approve-agent");
-      } else {
-        setError(extractWalletErrorMessage(err, t("Approve Agent failed")));
-      }
     } finally {
       setBusy(false);
     }
@@ -1919,6 +1388,157 @@ export function VenueAccountsPanel({
     </div>
   ) : null;
 
+  function accountHeader(
+    selected: VenueAccountPublic,
+    loading: boolean | undefined,
+    approval: React.ReactNode,
+  ) {
+    const lighter = isLighterAccount(selected);
+    const venue = lighter ? "Lighter" : "Hyperliquid";
+    return (
+      <div className="wt-whero-top">
+        <div className="wt-whero-id">
+          {editingName ? (
+            <div className="wt-rename-inline">
+              <input
+                className="wt-rename-input"
+                data-testid="api-wallet-rename-input"
+                aria-label={t("Wallet name")}
+                value={nameDraft}
+                disabled={renaming}
+                autoFocus
+                maxLength={64}
+                onChange={(e) => setNameDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    void handleSaveRename();
+                  } else if (e.key === "Escape") {
+                    setNameDraft(selected.name);
+                    setEditingName(false);
+                  }
+                }}
+              />
+              <button
+                type="button"
+                className="f-icon-btn"
+                data-testid="api-wallet-rename-save"
+                aria-label={t("Save name")}
+                data-tooltip={t("Save")}
+                disabled={renaming || !nameDraft.trim()}
+                onClick={() => void handleSaveRename()}
+              >
+                <Check size={13} aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                className="f-icon-btn"
+                aria-label={t("Cancel")}
+                data-tooltip={t("Cancel")}
+                disabled={renaming}
+                onClick={() => {
+                  setNameDraft(selected.name);
+                  setEditingName(false);
+                }}
+              >
+                <X size={13} aria-hidden="true" />
+              </button>
+            </div>
+          ) : (
+            <>
+              <h2>{selected.name}</h2>
+              <button
+                type="button"
+                className="f-icon-btn"
+                data-testid="api-wallet-rename-btn"
+                aria-label={t("Rename wallet")}
+                data-tooltip={t("Rename wallet")}
+                disabled={busy}
+                onClick={() => {
+                  setNameDraft(selected.name);
+                  setEditingName(true);
+                }}
+              >
+                <Pencil size={12} aria-hidden="true" />
+              </button>
+            </>
+          )}
+          <span className="f-pill">{venue}</span>
+          <span className="f-pill f-mono">
+            {lighter
+              ? selected.network === "testnet"
+                ? t("Testnet (300)")
+                : t("Mainnet (304)")
+              : selected.network === "testnet"
+                ? t("Testnet")
+                : t("Mainnet")}
+          </span>
+          <span
+            className={`wt-wstatus-pill is-${selected.policy.frozen ? "danger" : "ok"}`}
+          >
+            {selected.policy.frozen ? t("Frozen") : t("Active")}
+          </span>
+          {approval}
+        </div>
+        <div className="wt-whero-actions">
+          <button
+            type="button"
+            className="f-icon-btn"
+            data-tooltip={t("Refresh balance")}
+            aria-label={t("Refresh balance")}
+            disabled={busy}
+            onClick={() => void handleRefreshAccount(selected)}
+          >
+            <RefreshCw
+              size={14}
+              className={loading ? "is-spin" : undefined}
+              aria-hidden="true"
+            />
+          </button>
+          <button
+            type="button"
+            className="f-icon-btn"
+            data-tooltip={t("Test connection")}
+            aria-label={t("Test connection")}
+            disabled={busy}
+            onClick={() => void handleTestConnection(selected)}
+          >
+            <Activity size={14} aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            className="f-icon-btn"
+            data-tooltip={t("Automate in Tasks")}
+            aria-label={t("Automate in Tasks")}
+            onClick={() =>
+              handoffTaskDraftToTasks({
+                name: `${selected.name} ${t("Perps Task")}`,
+                goalDomain: "trading",
+                goalObjective: `Manage ${venue} perp automation using ${selected.name}`,
+                scheduleKind: "interval",
+                intervalSec: 60,
+                venue: selected.venue,
+                walletHandle: `@venue:${selected.id}`,
+              })
+            }
+          >
+            <Zap size={14} aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            className="f-icon-btn"
+            data-tooltip={selected.policy.frozen ? t("Unfreeze") : t("Freeze")}
+            data-tooltip-align="right"
+            aria-label={selected.policy.frozen ? t("Unfreeze") : t("Freeze")}
+            disabled={busy}
+            onClick={() => void handleToggleFreeze(selected)}
+          >
+            <LockKeyhole size={14} aria-hidden="true" />
+          </button>
+        </div>
+      </div>
+    );
+  }
   return (
     <>
       <div
@@ -2211,160 +1831,18 @@ export function VenueAccountsPanel({
                 return (
                   <>
                     <div className="wt-wpanel wt-whero">
-                      <div className="wt-whero-top">
-                        <div className="wt-whero-id">
-                          {editingName ? (
-                            <div className="wt-rename-inline">
-                              <input
-                                className="wt-rename-input"
-                                data-testid="api-wallet-rename-input"
-                                aria-label={t("Wallet name")}
-                                value={nameDraft}
-                                disabled={renaming}
-                                autoFocus
-                                maxLength={64}
-                                onChange={(e) => setNameDraft(e.target.value)}
-                                onKeyDown={(e) => {
-                                  if (e.key === "Enter") {
-                                    e.preventDefault();
-                                    void handleSaveRename();
-                                  } else if (e.key === "Escape") {
-                                    setNameDraft(selected.name);
-                                    setEditingName(false);
-                                  }
-                                }}
-                              />
-                              <button
-                                type="button"
-                                className="f-icon-btn"
-                                data-testid="api-wallet-rename-save"
-                                aria-label={t("Save name")}
-                                data-tooltip={t("Save")}
-                                disabled={renaming || !nameDraft.trim()}
-                                onClick={() => void handleSaveRename()}
-                              >
-                                <Check size={13} aria-hidden="true" />
-                              </button>
-                              <button
-                                type="button"
-                                className="f-icon-btn"
-                                aria-label={t("Cancel")}
-                                data-tooltip={t("Cancel")}
-                                disabled={renaming}
-                                onClick={() => {
-                                  setNameDraft(selected.name);
-                                  setEditingName(false);
-                                }}
-                              >
-                                <X size={13} aria-hidden="true" />
-                              </button>
-                            </div>
-                          ) : (
-                            <>
-                              <h2>{selected.name}</h2>
-                              <button
-                                type="button"
-                                className="f-icon-btn"
-                                data-testid="api-wallet-rename-btn"
-                                aria-label={t("Rename wallet")}
-                                data-tooltip={t("Rename wallet")}
-                                disabled={busy}
-                                onClick={() => {
-                                  setNameDraft(selected.name);
-                                  setEditingName(true);
-                                }}
-                              >
-                                <Pencil size={12} aria-hidden="true" />
-                              </button>
-                            </>
-                          )}
-                          <span className="f-pill">Lighter</span>
-                          <span className="f-pill f-mono">
-                            {selected.network === "testnet"
-                              ? t("Testnet (300)")
-                              : t("Mainnet (304)")}
-                          </span>
-                          <span
-                            className={`wt-wstatus-pill is-${selected.policy.frozen ? "danger" : "ok"}`}
-                          >
-                            {selected.policy.frozen ? t("Frozen") : t("Active")}
-                          </span>
-                          <span
-                            className={`f-pill ${keyRegistered ? "is-ok" : "is-warn"}`}
-                            data-testid="lighter-reg-status"
-                          >
-                            {keyRegistered
-                              ? `${t("Key")} #${keyIdx} ${t("Registered")}`
-                              : t("Unregistered")}
-                          </span>
-                        </div>
-                        <div className="wt-whero-actions">
-                          <button
-                            type="button"
-                            className="f-icon-btn"
-                            data-tooltip={t("Refresh balance")}
-                            aria-label={t("Refresh balance")}
-                            disabled={busy}
-                            onClick={() => void handleRefreshAccount(selected)}
-                          >
-                            <RefreshCw
-                              size={14}
-                              className={
-                                ltrNonceEntry?.loading ? "is-spin" : undefined
-                              }
-                              aria-hidden="true"
-                            />
-                          </button>
-                          <button
-                            type="button"
-                            className="f-icon-btn"
-                            data-tooltip={t("Test connection")}
-                            aria-label={t("Test connection")}
-                            disabled={busy}
-                            onClick={() => void handleTestConnection(selected)}
-                          >
-                            <Activity size={14} aria-hidden="true" />
-                          </button>
-                          <button
-                            type="button"
-                            className="f-icon-btn"
-                            data-tooltip={t("Automate in Tasks")}
-                            aria-label={t("Automate in Tasks")}
-                            onClick={() =>
-                              handoffTaskDraftToTasks({
-                                name: `${selected.name} ${t("Perps Task")}`,
-                                goalDomain: "trading",
-                                goalObjective: `Manage Lighter perp automation using ${selected.name}`,
-                                scheduleKind: "interval",
-                                intervalSec: 60,
-                                venue: selected.venue,
-                                walletHandle: `@venue:${selected.id}`,
-                              })
-                            }
-                          >
-                            <Zap size={14} aria-hidden="true" />
-                          </button>
-                          <button
-                            type="button"
-                            className="f-icon-btn"
-                            data-tooltip={
-                              selected.policy.frozen
-                                ? t("Unfreeze")
-                                : t("Freeze")
-                            }
-                            data-tooltip-align="right"
-                            aria-label={
-                              selected.policy.frozen
-                                ? t("Unfreeze")
-                                : t("Freeze")
-                            }
-                            disabled={busy}
-                            onClick={() => void handleToggleFreeze(selected)}
-                          >
-                            <LockKeyhole size={14} aria-hidden="true" />
-                          </button>
-                        </div>
-                      </div>
+                      {accountHeader(
+                        selected,
+                        ltrNonceEntry?.loading,
+                        <span
+                          className={`f-pill ${keyRegistered ? "is-ok" : "is-warn"}`}
+                          data-testid="lighter-reg-status"
+                        >
+                          {keyRegistered
+                            ? `${t("Key")} #${keyIdx} ${t("Registered")}`
+                            : t("Unregistered")}
+                        </span>,
+                      )}
 
                       <div className="wt-whero-mid">
                         <div className="wt-whero-bal">
@@ -2824,158 +2302,20 @@ export function VenueAccountsPanel({
           <>
             <section className="wt-wmain" aria-label={selected.name}>
               <div className="wt-wpanel wt-whero">
-                <div className="wt-whero-top">
-                  <div className="wt-whero-id">
-                    {editingName ? (
-                      <div className="wt-rename-inline">
-                        <input
-                          className="wt-rename-input"
-                          data-testid="api-wallet-rename-input"
-                          aria-label={t("Wallet name")}
-                          value={nameDraft}
-                          disabled={renaming}
-                          autoFocus
-                          maxLength={64}
-                          onChange={(e) => setNameDraft(e.target.value)}
-                          onKeyDown={(e) => {
-                            if (e.key === "Enter") {
-                              e.preventDefault();
-                              void handleSaveRename();
-                            } else if (e.key === "Escape") {
-                              setNameDraft(selected.name);
-                              setEditingName(false);
-                            }
-                          }}
-                        />
-                        <button
-                          type="button"
-                          className="f-icon-btn"
-                          data-testid="api-wallet-rename-save"
-                          aria-label={t("Save name")}
-                          data-tooltip={t("Save")}
-                          disabled={renaming || !nameDraft.trim()}
-                          onClick={() => void handleSaveRename()}
-                        >
-                          <Check size={13} aria-hidden="true" />
-                        </button>
-                        <button
-                          type="button"
-                          className="f-icon-btn"
-                          aria-label={t("Cancel")}
-                          data-tooltip={t("Cancel")}
-                          disabled={renaming}
-                          onClick={() => {
-                            setNameDraft(selected.name);
-                            setEditingName(false);
-                          }}
-                        >
-                          <X size={13} aria-hidden="true" />
-                        </button>
-                      </div>
-                    ) : (
-                      <>
-                        <h2>{selected.name}</h2>
-                        <button
-                          type="button"
-                          className="f-icon-btn"
-                          data-testid="api-wallet-rename-btn"
-                          aria-label={t("Rename wallet")}
-                          data-tooltip={t("Rename wallet")}
-                          disabled={busy}
-                          onClick={() => {
-                            setNameDraft(selected.name);
-                            setEditingName(true);
-                          }}
-                        >
-                          <Pencil size={12} aria-hidden="true" />
-                        </button>
-                      </>
-                    )}
-                    <span className="f-pill">Hyperliquid</span>
-                    <span className="f-pill f-mono">
-                      {selected.network === "testnet"
-                        ? t("Testnet")
-                        : t("Mainnet")}
-                    </span>
+                {accountHeader(
+                  selected,
+                  curAnalytics?.loading,
+                  selected.agentAddress && (
                     <span
-                      className={`wt-wstatus-pill is-${selected.policy.frozen ? "danger" : "ok"}`}
+                      className={`f-pill ${selected.agentApproved ? "is-ok" : "is-warn"}`}
+                      data-testid="hl-agent-approval-status"
                     >
-                      {selected.policy.frozen ? t("Frozen") : t("Active")}
+                      {selected.agentApproved
+                        ? t("Agent Approved")
+                        : t("Agent Unapproved")}
                     </span>
-                    {selected.agentAddress && (
-                      <span
-                        className={`f-pill ${selected.agentApproved ? "is-ok" : "is-warn"}`}
-                        data-testid="hl-agent-approval-status"
-                      >
-                        {selected.agentApproved
-                          ? t("Agent Approved")
-                          : t("Agent Unapproved")}
-                      </span>
-                    )}
-                  </div>
-                  <div className="wt-whero-actions">
-                    <button
-                      type="button"
-                      className="f-icon-btn"
-                      data-tooltip={t("Refresh balance")}
-                      aria-label={t("Refresh balance")}
-                      disabled={busy}
-                      onClick={() => void handleRefreshAccount(selected)}
-                    >
-                      <RefreshCw
-                        size={14}
-                        className={
-                          curAnalytics?.loading ? "is-spin" : undefined
-                        }
-                        aria-hidden="true"
-                      />
-                    </button>
-                    <button
-                      type="button"
-                      className="f-icon-btn"
-                      data-tooltip={t("Test connection")}
-                      aria-label={t("Test connection")}
-                      disabled={busy}
-                      onClick={() => void handleTestConnection(selected)}
-                    >
-                      <Activity size={14} aria-hidden="true" />
-                    </button>
-                    <button
-                      type="button"
-                      className="f-icon-btn"
-                      data-tooltip={t("Automate in Tasks")}
-                      aria-label={t("Automate in Tasks")}
-                      onClick={() =>
-                        handoffTaskDraftToTasks({
-                          name: `${selected.name} ${t("Perps Task")}`,
-                          goalDomain: "trading",
-                          goalObjective: `Manage Hyperliquid perp automation using ${selected.name}`,
-                          scheduleKind: "interval",
-                          intervalSec: 60,
-                          venue: selected.venue,
-                          walletHandle: `@venue:${selected.id}`,
-                        })
-                      }
-                    >
-                      <Zap size={14} aria-hidden="true" />
-                    </button>
-                    <button
-                      type="button"
-                      className="f-icon-btn"
-                      data-tooltip={
-                        selected.policy.frozen ? t("Unfreeze") : t("Freeze")
-                      }
-                      data-tooltip-align="right"
-                      aria-label={
-                        selected.policy.frozen ? t("Unfreeze") : t("Freeze")
-                      }
-                      disabled={busy}
-                      onClick={() => void handleToggleFreeze(selected)}
-                    >
-                      <LockKeyhole size={14} aria-hidden="true" />
-                    </button>
-                  </div>
-                </div>
+                  ),
+                )}
 
                 <div className="wt-whero-mid">
                   <div className="wt-whero-bal">

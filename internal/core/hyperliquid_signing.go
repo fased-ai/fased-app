@@ -26,7 +26,7 @@ func writeVenueStepUpRequired(w http.ResponseWriter, action, accountID, bindingD
 	writeJSON(w, 403, resp)
 }
 
-func writeHyperliquidExecError(w http.ResponseWriter, err error) {
+func writeVenueError(w http.ResponseWriter, err error) {
 	if errors.Is(err, custody.ErrOwnerAuthRequired) || errors.Is(err, custody.ErrVaultLocked) || errors.Is(err, custody.ErrProtectedKEKUnavailable) || errors.Is(err, custody.ErrWrongPassword) {
 		writeCustodyError(w, err)
 		return

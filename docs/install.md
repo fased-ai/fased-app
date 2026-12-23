@@ -4,6 +4,12 @@ Use [GitHub Releases](https://github.com/fased-ai/fased-app/releases/latest) to 
 
 Mainnet custody is off by default for native transfers. The app and signer each require explicit authorization. Check both service configurations after an upgrade. Pairing a signer or selecting a wallet does not grant permission to move funds. Paper works without a signer.
 
+## Linux package notices
+
+Keep the original archive for your version. Its `LICENSE` and `NOTICE` files cover Fased and third-party attribution. The separately bundled AppArmor policy has its own `APPARMOR-COPYING`, `APPARMOR-COPYRIGHT` and `APPARMOR-SOURCE.md` files.
+
+For DEB and RPM packages, look in `/opt/fased-app`. In the AppImage, look under `usr/lib/fased-app` inside the mounted image. The per-user Local installation directory contains runtime files and the installation receipt. It does not retain a copy of these notices.
+
 ## Choose your install
 
 | Method               | Best for                               | Platforms                                                                   |

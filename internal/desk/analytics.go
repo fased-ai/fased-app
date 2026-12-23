@@ -152,10 +152,10 @@ func (s *Service) AnalyzeJournal(ctx context.Context, filter JournalFilter) (Jou
 		return JournalAnalysis{}, err
 	}
 	if filter.Mode == "" && len(entries) > 0 {
-		mode := journalMode(entries[0].Mode)
+		mode := entries[0].scope()
 		for _, e := range entries[1:] {
-			if journalMode(e.Mode) != mode {
-				return JournalAnalysis{}, errors.New("choose one journal mode: live, testnet or paper")
+			if mode != e.scope() {
+				return JournalAnalysis{}, errors.New("choose one journal mode: live, testnet, paper, replay or observed")
 			}
 		}
 	}
@@ -341,4 +341,42 @@ func (s *Service) AnalyzeJournal(ctx context.Context, filter JournalFilter) (Jou
 		ByHourUTC:         finalizeBuckets(byHour, true),
 		ActiveLessons:     lessons,
 	}, nil
+}
+
+func sameJournalMode(a, b string) bool {
+	if strings.EqualFold(strings.TrimSpace(a), strings.TrimSpace(b)) {
+		return true
+	}
+	mode := journalMode(a)
+	return mode != "unknown" && mode == journalMode(b)
+}
+
+// scope matches Journal's view selection. An imported Live label describes
+// the file, not an authenticated result in the owner's Live portfolio.
+func (e JournalEntry) scope() string {
+	src := strings.ToLower(strings.TrimSpace(e.Source))
+	mode := strings.ToLower(strings.TrimSpace(e.Mode))
+	venue := strings.ToLower(strings.TrimSpace(e.Venue))
+	if src == "replay" || src == "backtest" || mode == "replay" || mode == "backtest" {
+		return "replay"
+	}
+	if src == "paper" || mode == "paper" || mode == "simulated" || venue == "paper" {
+		return "paper"
+	}
+	for _, v := range []string{mode, venue, src} {
+		if i := strings.LastIndexAny(v, "-_: "); i >= 0 {
+			v = v[i+1:]
+		}
+		if v == "devnet" || v == "testnet" || v == "amoy" {
+			return "testnet"
+		}
+	}
+	switch src {
+	case "desk", "manual", "csv", "watch", "import", "observed":
+		return "observed"
+	}
+	if journalMode(mode) == "live" {
+		return "live"
+	}
+	return "observed"
 }

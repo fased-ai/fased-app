@@ -410,6 +410,26 @@ func (s *Service) RecordTestNotification(ctx context.Context, n Notification) (N
 	if strings.TrimSpace(n.Category) == "" {
 		n.Category = "test"
 	}
+	n.Title, n.Body = strings.TrimSpace(n.Title), strings.TrimSpace(n.Body)
+	if n.Title == "" {
+		n.Title = fmt.Sprintf("Test notification (%s)", n.Source)
+	}
+	if n.Body == "" {
+		n.Body = "Live delivery check via notification stream, audio, and inbox."
+	}
+	n.Ticker, n.Venue = strings.TrimSpace(n.Ticker), strings.TrimSpace(n.Venue)
+	n.ActionRoute, n.ActionLabel = strings.TrimSpace(n.ActionRoute), strings.TrimSpace(n.ActionLabel)
+	if n.ActionRoute == "" {
+		switch n.Source {
+		case SourceTrade, SourceMine, SourceTasks, SourceNews, SourceWallets, SourceChat:
+			n.ActionRoute = n.Source
+		default:
+			n.ActionRoute = "notifications/inbox"
+		}
+	}
+	if n.Urgency == 0 {
+		n.Urgency = 0.8
+	}
 	if strings.TrimSpace(n.Severity) == "" {
 		n.Severity = SeverityInfo
 	}
@@ -1061,15 +1081,13 @@ func (s *Service) buildAgentPrompt(tr Trigger, ntf Notification) string {
 }
 
 func latestScriptSignal(ev fasedscript.EvalResult, idx int) string {
-	switch {
-	case idx < len(ev.Strategy.Long) && ev.Strategy.Long[idx]:
-		return "LONG"
-	case idx < len(ev.Strategy.Short) && ev.Strategy.Short[idx]:
-		return "SHORT"
-	case idx < len(ev.Strategy.ExitLong) && ev.Strategy.ExitLong[idx]:
-		return "EXIT_LONG"
-	case idx < len(ev.Strategy.ExitShort) && ev.Strategy.ExitShort[idx]:
-		return "EXIT_SHORT"
+	if signal := ev.Strategy.SignalAt(idx); signal != "" {
+		return strings.ToUpper(signal)
+	}
+	for _, marker := range ev.Signals {
+		if idx >= 0 && idx < len(marker.Bars) && marker.Bars[idx] {
+			return strings.ToUpper(strings.TrimSpace(marker.Kind))
+		}
 	}
 	if len(ev.Strategy.Long) == 0 && len(ev.Strategy.Short) == 0 && len(ev.Strategy.ExitLong) == 0 && len(ev.Strategy.ExitShort) == 0 {
 		if len(ev.Plots) > 0 && idx < len(ev.Plots[0].Values) {
@@ -1387,7 +1405,12 @@ func (s *Service) evaluateCondition(ctx context.Context, tr Trigger, dryRun, ign
 		if s.cfg.ScriptReader == nil {
 			return conditionEval{}, errors.New("script reader unavailable")
 		}
+		asOf := s.now().Unix()
 		candles, err := s.cfg.MarketReader(ctx, cond.Venue, cond.Symbol, cond.Interval, 160)
+		if err != nil {
+			return conditionEval{}, err
+		}
+		candles, err = marketdata.DecisionCandles(candles, cond.Interval, 0, asOf, 160, true)
 		if err != nil {
 			return conditionEval{}, err
 		}

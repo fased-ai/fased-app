@@ -9,6 +9,7 @@ import (
 
 	"github.com/fased-ai/fased-app/internal/automation"
 	"github.com/fased-ai/fased-app/internal/httpapi"
+	"github.com/fased-ai/fased-app/internal/tasks"
 	walletsvc "github.com/fased-ai/fased-app/internal/wallets"
 )
 
@@ -48,7 +49,7 @@ func (s *Store) publishWatch(ctx context.Context, list []walletsvc.WatchedWallet
 		if taskEng := s.loadedTasksEngine(); taskEng != nil {
 			for _, ev := range events {
 				if rawEv, mErr := json.Marshal(ev); mErr == nil {
-					taskEng.EmitEvent(ctx, "wallet.watch.activity", string(rawEv))
+					taskEng.Observe(ctx, tasks.Observation{Topic: "wallet.watch.activity", Source: "watch:" + ev.WalletID + ":" + ev.Direction + ":" + nonEmpty(ev.TxHash, "balance"), Timestamp: ev.CheckedAt, Payload: rawEv})
 				}
 			}
 		}

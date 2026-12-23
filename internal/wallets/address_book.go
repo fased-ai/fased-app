@@ -221,7 +221,7 @@ func (s *Service) CheckAddressPoisoning(ctx context.Context, candidateAddr strin
 	}
 	var known []namedAddr
 	if svc, err := s.Backend(); err == nil && svc != nil {
-		if ws, wErr := svc.ListWallets(ctx); wErr == nil {
+		if ws, wErr := listWallets(ctx, svc); wErr == nil {
 			for _, w := range ws {
 				known = append(known, namedAddr{label: w.Name, addr: w.PublicKey})
 			}

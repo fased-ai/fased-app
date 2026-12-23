@@ -1,10 +1,8 @@
 package core
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"strings"
 
@@ -12,12 +10,25 @@ import (
 	"github.com/fased-ai/fased-app/internal/automation"
 	"github.com/fased-ai/fased-app/internal/desk"
 	"github.com/fased-ai/fased-app/internal/quantlab"
+	"github.com/fased-ai/fased-app/internal/worldintel"
 )
 
 type agentToolEntry struct {
 	spec    AgentToolSpec
 	preview func(ctx context.Context, s *Store, profileID string, rawArgs json.RawMessage) (agents.Draft, error)
 	execute func(ctx context.Context, s *Store, profileID string, rawArgs json.RawMessage) (any, error)
+}
+
+func memoryTool(run func(*agents.Memory, context.Context, string, json.RawMessage) (any, error)) func(context.Context, *Store, string, json.RawMessage) (any, error) {
+	return func(ctx context.Context, s *Store, id string, raw json.RawMessage) (any, error) {
+		return run(&s.Memory, ctx, id, raw)
+	}
+}
+
+func draftPreview(build func(json.RawMessage) (agents.Draft, error)) func(context.Context, *Store, string, json.RawMessage) (agents.Draft, error) {
+	return func(_ context.Context, _ *Store, _ string, raw json.RawMessage) (agents.Draft, error) {
+		return build(raw)
+	}
 }
 
 func agentV2ToolRegistry() []agentToolEntry {
@@ -31,7 +42,7 @@ func agentV2ToolRegistry() []agentToolEntry {
 		"get_token_price":              {execute: publicRead(agents.PublicTools.GetTokenPrice)},
 		"get_swap_quote":               {execute: publicRead(agents.PublicTools.GetSwapQuote)},
 		"list_tasks":                   {execute: toolListTasks},
-		"search_memories":              {execute: toolSearchMemories},
+		"search_memories":              {execute: memoryTool((*agents.Memory).SearchTool)},
 		"search_news":                  {execute: toolSearchNews},
 		"list_strategies":              {execute: toolListStrategies},
 		"get_market_candles":           {execute: toolGetMarketCandles},
@@ -57,17 +68,17 @@ func agentV2ToolRegistry() []agentToolEntry {
 		"list_desk_lessons":            {execute: toolListDeskLessons},
 		"get_execution_status":         {execute: toolGetExecutionStatus},
 		"list_agent_vaults":            {execute: toolListAgentVaults},
-		"save_memory": {preview: previewSaveMemory,
-			execute: executeSaveMemory,
+		"save_memory": {preview: draftPreview(agents.PreviewSaveMemory),
+			execute: memoryTool((*agents.Memory).SaveMemory),
 		},
-		"draft_task": {preview: previewDraftTask,
-			execute: executeDraftTask,
+		"draft_task": {preview: draftPreview(agents.PreviewDraftTask),
+			execute: memoryTool((*agents.Memory).DraftTask),
 		},
-		"draft_swap": {preview: previewDraftSwap,
-			execute: executeDraftSwap,
+		"draft_swap": {preview: draftPreview(agents.PreviewDraftSwap),
+			execute: memoryTool((*agents.Memory).DraftSwap),
 		},
-		"draft_strategy": {preview: previewDraftStrategy,
-			execute: executeDraftStrategy,
+		"draft_strategy": {preview: draftPreview(agents.PreviewDraftStrategy),
+			execute: memoryTool((*agents.Memory).DraftStrategy),
 		},
 		"request_secret": {preview: previewRequestSecret,
 			execute: executeRequestSecretMissingInput,
@@ -142,22 +153,7 @@ func lookupAgentV2Tool(name string) (agentToolEntry, bool) {
 }
 
 func decodeToolArgs(raw json.RawMessage, dst any) error {
-	trimmed := bytes.TrimSpace(raw)
-	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
-		trimmed = []byte("{}")
-	}
-	if len(trimmed) > 32*1024 {
-		return errors.New("tool arguments exceed size limit")
-	}
-	dec := json.NewDecoder(bytes.NewReader(trimmed))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(dst); err != nil {
-		return fmt.Errorf("invalid tool arguments: %w", err)
-	}
-	if err := dec.Decode(&struct{}{}); err == nil {
-		return errors.New("expected single JSON object for tool arguments")
-	}
-	return nil
+	return agents.DecodeToolArgs(raw, dst)
 }
 
 func toolWorkspaceStatus(ctx context.Context, s *Store, _ string, rawArgs json.RawMessage) (any, error) {
@@ -229,31 +225,6 @@ func toolListTasks(ctx context.Context, s *Store, _ string, rawArgs json.RawMess
 	return eng.ReadOverview(ctx)
 }
 
-func toolSearchMemories(ctx context.Context, s *Store, profileID string, rawArgs json.RawMessage) (any, error) {
-	var args struct {
-		Query string `json:"query"`
-		Limit int    `json:"limit"`
-	}
-	if err := decodeToolArgs(rawArgs, &args); err != nil {
-		return nil, err
-	}
-	limit := args.Limit
-	if limit <= 0 {
-		limit = 10
-	}
-	if limit > 20 {
-		limit = 20
-	}
-	rows, err := s.Memory.SharedSearch(ctx, profileID, args.Query, limit)
-	if err != nil {
-		return nil, err
-	}
-	return map[string]any{
-		"memories": rows,
-		"count":    len(rows),
-	}, nil
-}
-
 func toolSearchNews(ctx context.Context, s *Store, _ string, rawArgs json.RawMessage) (any, error) {
 	var args struct {
 		Query string `json:"query"`
@@ -264,7 +235,7 @@ func toolSearchNews(ctx context.Context, s *Store, _ string, rawArgs json.RawMes
 	}
 	svc, err := s.worldIntelService()
 	if err != nil {
-		svc = nil
+		return nil, err
 	}
 	return svc.Headlines(ctx, args.Query, args.Limit)
 }
@@ -294,202 +265,6 @@ func toolListStrategies(ctx context.Context, s *Store, _ string, rawArgs json.Ra
 		"paperBots":        []map[string]any{},
 		"liveTradingReady": false,
 	}, nil
-}
-
-func previewSaveMemory(_ context.Context, _ *Store, _ string, rawArgs json.RawMessage) (agents.Draft, error) {
-	a, err := agents.ParseMemoryDraft(rawArgs, decodeToolArgs)
-	if err != nil {
-		return agents.Draft{}, err
-	}
-	payload, _ := json.Marshal(a)
-	preview := strings.TrimSpace(a.Content)
-	if len(preview) > 240 {
-		preview = preview[:240] + "…"
-	}
-	pinLabel := "unpinned"
-	if a.Pinned {
-		pinLabel = "PINNED (injected into future prompts)"
-	}
-	return agents.Draft{
-		Title:       "Save memory: " + agents.SanitizeTitle(a.Title, "Memory"),
-		Summary:     fmt.Sprintf("[%s] %s", pinLabel, preview),
-		PayloadJSON: string(payload),
-	}, nil
-}
-
-func executeSaveMemory(ctx context.Context, s *Store, profileID string, rawArgs json.RawMessage) (any, error) {
-	a, err := agents.ParseMemoryDraft(rawArgs, decodeToolArgs)
-	if err != nil {
-		return nil, err
-	}
-	mem, err := s.Memory.CreateMemory(ctx, MemoryInput{
-		ProfileID: profileID,
-		Scope:     "workspace",
-		Title:     a.Title,
-		Content:   a.Content,
-		Tags:      a.Tags,
-		Pinned:    a.Pinned,
-		Source:    "agent",
-	})
-	if err != nil {
-		return nil, err
-	}
-	return map[string]any{
-		"status": "saved",
-		"memory": mem,
-	}, nil
-}
-
-func previewDraftTask(_ context.Context, _ *Store, _ string, rawArgs json.RawMessage) (agents.Draft, error) {
-	a, err := agents.ParseTaskDraft(rawArgs, decodeToolArgs)
-	if err != nil {
-		return agents.Draft{}, err
-	}
-	payload, _ := json.Marshal(a)
-	return agents.Draft{
-		Title:       "Draft task: " + agents.SanitizeTitle(a.Name, "Task draft"),
-		Summary:     fmt.Sprintf("%s (every %ds, non-custodial draft)", agents.SanitizeTitle(a.Description, a.Name), a.IntervalSeconds),
-		PayloadJSON: string(payload),
-	}, nil
-}
-
-func executeDraftTask(ctx context.Context, s *Store, profileID string, rawArgs json.RawMessage) (any, error) {
-	a, err := agents.ParseTaskDraft(rawArgs, decodeToolArgs)
-	if err != nil {
-		return nil, err
-	}
-	targetProfile := profileID
-	if a.ProfileID != "" && agents.ValidID(a.ProfileID) {
-		targetProfile = a.ProfileID
-	}
-	payload, _ := json.Marshal(map[string]any{
-		"name":            a.Name,
-		"description":     a.Description,
-		"intervalSeconds": a.IntervalSeconds,
-		"profileId":       targetProfile,
-		"liveExecution":   false,
-	})
-	mem, err := s.Memory.CreateMemory(ctx, MemoryInput{
-		ProfileID: targetProfile,
-		Scope:     "task_draft",
-		Title:     "Task draft: " + a.Name,
-		Content:   string(payload),
-		Tags:      "task,draft",
-		Source:    "agent",
-	})
-	if err != nil {
-		return nil, err
-	}
-	return map[string]any{
-		"status":          "draft_saved",
-		"id":              mem.ID,
-		"name":            a.Name,
-		"description":     a.Description,
-		"intervalSeconds": a.IntervalSeconds,
-		"liveExecution":   false,
-	}, nil
-}
-
-func previewDraftSwap(_ context.Context, _ *Store, _ string, rawArgs json.RawMessage) (agents.Draft, error) {
-	a, err := agents.ParseSwapDraft(rawArgs, decodeToolArgs)
-	if err != nil {
-		return agents.Draft{}, err
-	}
-	payloadMap := map[string]any{
-		"fromToken":      a.FromToken,
-		"toToken":        a.ToToken,
-		"amount":         a.Amount,
-		"network":        a.Network,
-		"maxSlippageBps": a.MaxSlippageBps,
-		"venue":          a.Venue,
-		"rationale":      a.Rationale,
-		"liveExecution":  false,
-		"signed":         false,
-	}
-	payload, _ := json.Marshal(payloadMap)
-	return agents.Draft{
-		Title:       fmt.Sprintf("Swap draft: %s %s -> %s", a.Amount, a.FromToken, a.ToToken),
-		Summary:     fmt.Sprintf("%s | max slippage %d bps | review-only (no signing)", a.Network, a.MaxSlippageBps),
-		PayloadJSON: string(payload),
-	}, nil
-}
-
-func executeDraftSwap(ctx context.Context, s *Store, profileID string, rawArgs json.RawMessage) (any, error) {
-	a, err := agents.ParseSwapDraft(rawArgs, decodeToolArgs)
-	if err != nil {
-		return nil, err
-	}
-	record := map[string]any{
-		"status":         "draft_recorded",
-		"fromToken":      a.FromToken,
-		"toToken":        a.ToToken,
-		"amount":         a.Amount,
-		"network":        a.Network,
-		"maxSlippageBps": a.MaxSlippageBps,
-		"venue":          a.Venue,
-		"rationale":      a.Rationale,
-		"liveExecution":  false,
-		"signed":         false,
-	}
-	payload, _ := json.Marshal(record)
-	mem, err := s.Memory.CreateMemory(ctx, MemoryInput{
-		ProfileID: profileID,
-		Scope:     "swap_draft",
-		Title:     fmt.Sprintf("Swap draft: %s %s -> %s", a.Amount, a.FromToken, a.ToToken),
-		Content:   string(payload),
-		Tags:      strings.ToLower(a.FromToken + "," + a.ToToken + "," + a.Network),
-		Source:    "agent",
-	})
-	if err != nil {
-		return nil, err
-	}
-	record["id"] = mem.ID
-	return record, nil
-}
-
-func previewDraftStrategy(_ context.Context, _ *Store, _ string, rawArgs json.RawMessage) (agents.Draft, error) {
-	a, err := agents.ParseStrategyDraft(rawArgs, decodeToolArgs)
-	if err != nil {
-		return agents.Draft{}, err
-	}
-	payload, _ := json.Marshal(a)
-	return agents.Draft{
-		Title:       fmt.Sprintf("Strategy draft: %s (%s)", agents.SanitizeTitle(a.Name, "Strategy"), a.AssetPair),
-		Summary:     agents.SanitizeTitle(a.Thesis, a.EntryRule),
-		PayloadJSON: string(payload),
-	}, nil
-}
-
-func executeDraftStrategy(ctx context.Context, s *Store, profileID string, rawArgs json.RawMessage) (any, error) {
-	a, err := agents.ParseStrategyDraft(rawArgs, decodeToolArgs)
-	if err != nil {
-		return nil, err
-	}
-	record := map[string]any{
-		"status":         "draft_recorded",
-		"name":           a.Name,
-		"assetPair":      a.AssetPair,
-		"side":           a.Side,
-		"thesis":         a.Thesis,
-		"entryRule":      a.EntryRule,
-		"exitRule":       a.ExitRule,
-		"maxPositionUsd": a.MaxPositionUsd,
-		"liveExecution":  false,
-	}
-	payload, _ := json.Marshal(record)
-	mem, err := s.Memory.CreateMemory(ctx, MemoryInput{
-		ProfileID: profileID,
-		Scope:     "strategy_draft",
-		Title:     fmt.Sprintf("Strategy draft: %s (%s)", a.Name, a.AssetPair),
-		Content:   string(payload),
-		Tags:      strings.ToLower(a.AssetPair + ",strategy"),
-		Source:    "agent",
-	})
-	if err != nil {
-		return nil, err
-	}
-	record["id"] = mem.ID
-	return record, nil
 }
 
 func previewDraftLabScript(_ context.Context, _ *Store, _ string, rawArgs json.RawMessage) (agents.Draft, error) {
@@ -634,24 +409,13 @@ func executeSaveDeskLesson(ctx context.Context, s *Store, _ string, rawArgs json
 	}, nil
 }
 
-type syncWorldIntelArgs struct {
-	SourceID string `json:"sourceId"`
-}
-
-func parseSyncWorldIntelArgs(raw json.RawMessage) (syncWorldIntelArgs, error) {
-	var a syncWorldIntelArgs
+func parseSyncWorldIntelArgs(raw json.RawMessage) (worldintel.SyncRequest, error) {
+	var a worldintel.SyncRequest
 	if err := decodeToolArgs(raw, &a); err != nil {
-		return syncWorldIntelArgs{}, err
+		return a, err
 	}
-	a.SourceID = strings.TrimSpace(a.SourceID)
-	if a.SourceID != "" {
-		clean, err := automation.ValidateSafeID(a.SourceID)
-		if err != nil {
-			return syncWorldIntelArgs{}, err
-		}
-		a.SourceID = clean
-	}
-	return a, nil
+	err := a.Validate()
+	return a, err
 }
 
 func previewSyncWorldIntel(_ context.Context, _ *Store, _ string, rawArgs json.RawMessage) (agents.Draft, error) {
@@ -684,13 +448,5 @@ func executeSyncWorldIntel(ctx context.Context, s *Store, _ string, rawArgs json
 	if err != nil {
 		return nil, err
 	}
-	return map[string]any{
-		"status":          "synced",
-		"syncedSources":   res.SyncedSources,
-		"eventCount":      res.EventCount,
-		"predictionCount": res.PredictionCount,
-		"errorCount":      len(res.Errors),
-		"syncedAt":        res.SyncedAt,
-		"liveExecution":   false,
-	}, nil
+	return res.ToolReport(), nil
 }

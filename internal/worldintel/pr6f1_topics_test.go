@@ -144,3 +144,76 @@ func TestPR6G1ExpiredAndResolvedPredictionsFiltered(t *testing.T) {
 		t.Fatal("expected live unresolved future prediction to remain active")
 	}
 }
+
+func TestPackAtomicRecovery(t *testing.T) {
+	ctx := t.Context()
+	cfg := Config{DataDir: t.TempDir(), FixtureMode: true}
+	s, err := NewService(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { s.Close() }()
+	const id = "core-macro"
+	sources, err := s.ToggleSourcePack(ctx, id, false)
+	if err != nil || len(sources) < 2 {
+		t.Fatal(err, len(sources))
+	}
+	check := func() {
+		for _, src := range sources {
+			got, err := s.store.getSource(ctx, src.ID)
+			if err != nil || got.Enabled {
+				t.Fatalf("partial pack visible for %s: %v", src.ID, err)
+			}
+		}
+	}
+	if _, _, _, err = s.ActivateSourcePacks(ctx, []string{id, "absent"}); err == nil {
+		t.Fatal("accepted unknown pack")
+	}
+	check()
+	if _, err = s.store.db.ExecContext(ctx, `CREATE TRIGGER stop_pack BEFORE UPDATE OF enabled ON intel_sources WHEN OLD.id='`+sources[1].ID+`' BEGIN SELECT RAISE(ABORT,'interrupted'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err = s.ActivateSourcePacks(ctx, []string{id}); err == nil {
+		t.Fatal("missed write failure")
+	}
+	s.Close()
+	s, err = NewService(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check()
+	if _, err = s.store.db.ExecContext(ctx, "DROP TRIGGER stop_pack"); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []int{len(sources), 0} {
+		got, _, _, err := s.ActivateSourcePacks(ctx, []string{id, id})
+		if err != nil || len(got) != want {
+			t.Fatalf("retry %d, want %d: %v", len(got), want, err)
+		}
+	}
+}
+
+func TestPackProjectionAfterRestart(t *testing.T) {
+	ctx := t.Context()
+	cfg := Config{DataDir: t.TempDir(), FixtureMode: true}
+	s, err := NewService(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, _, _, err := s.ActivateSourcePacks(ctx, []string{"core-macro"})
+	s.Close()
+	if err != nil || len(first) == 0 {
+		t.Fatal("initial pack", err)
+	}
+	var projected int
+	cfg.SourcesChanged = func(rows []SourceConfig) error { projected += len(rows); return nil }
+	s, err = NewService(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	changed, _, active, err := s.ActivateSourcePacks(ctx, []string{"core-macro"})
+	if err != nil || len(changed) != 0 || active == 0 || projected != active {
+		t.Errorf("retry missed committed sources: changed=%d active=%d projected=%d err=%v", len(changed), active, projected, err)
+	}
+}

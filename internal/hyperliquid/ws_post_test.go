@@ -155,3 +155,34 @@ func TestWSPostLostReplyDoesNotReplayAction(t *testing.T) {
 		t.Fatalf("lost reply: ws=%d REST=%d err=%v", received.Load(), rt.restCalls.Load(), err)
 	}
 }
+
+func TestAdapterBoundaryCancelResponse(t *testing.T) {
+	for _, tc := range []struct{ name, kind, statuses, state string }{
+		{"success", "cancel", `"success"`, "cancelled"},
+		{"rejected", "cancel", `{"error":"not open"}`, "rejected"},
+		{"other operation", "order", `"success"`, "unknown"},
+		{"unexpected fill", "cancel", `{"filled":{"oid":42}}`, "unknown"},
+		{"empty object", "cancel", `{}`, "unknown"},
+		{"unknown object", "cancel", `{"future":true}`, "unknown"},
+		{"ambiguous", "cancel", `"success",{"error":"not open"}`, "unknown"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			calls := 0
+			cli, err := NewControlledClient("testnet", roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				calls++
+				body := `{"status":"ok","response":{"type":"` + tc.kind + `","data":{"statuses":[` + tc.statuses + `]}}}`
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body)), Request: r}, nil
+			}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer cli.Close()
+			intent := venuecrypto.HyperliquidCancelIntent{Network: "testnet", Asset: "BTC", OrderID: 42, Nonce: 1001}
+			signed := &venuecrypto.HyperliquidSignedAction{Nonce: 1001, SignatureR: "0x1", SignatureS: "0x2", SignatureV: 27}
+			got, err := cli.SubmitSignedCancel(t.Context(), intent, signed, "")
+			if calls != 1 || got.State != tc.state || tc.state == "cancelled" && err != nil {
+				t.Errorf("state=%q calls=%d err=%v", got.State, calls, err)
+			}
+		})
+	}
+}

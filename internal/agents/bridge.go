@@ -19,16 +19,11 @@ import (
 	"github.com/fased-ai/fased-app/internal/auth"
 )
 
-type BoundTool struct {
-	Tier    string
-	Preview func(context.Context, string, json.RawMessage) (Draft, error)
-	Execute func(context.Context, string, json.RawMessage) (any, error)
-}
 type BridgeHost struct {
 	Version           string
 	Now               func() time.Time
 	Specs             func() []AgentToolSpec
-	Lookup            func(string) (BoundTool, bool)
+	Lookup            func(string) (ToolBinding, bool)
 	DefaultProfile    func(context.Context) string
 	ReadResource      func(context.Context, string) (any, error)
 	Queue             func(context.Context, string, string, json.RawMessage, Draft) (AgentApproval, AgentThread, error)

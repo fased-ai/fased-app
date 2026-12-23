@@ -129,6 +129,7 @@ type SolanaTrigger struct {
 	CopyAction              string        `json:"copyAction,omitempty"`   // mirror_swap | alert_only
 	NextRunAt               int64         `json:"nextRunAt,omitempty"`
 	FilledOutputAmountHuman string        `json:"filledOutputAmountHuman,omitempty"`
+	PendingAction           string        `json:"pendingAction,omitempty"`
 	OnchainOrderPubkey      string        `json:"onchainOrderPubkey,omitempty"`
 	SkillGrantID            string        `json:"skillGrantId,omitempty"`
 	LastPriceUSD            float64       `json:"lastPriceUsd,omitempty"`
@@ -274,26 +275,45 @@ func normalizeTriggerEngine(raw string) (string, error) {
 }
 
 func (s *store) saveSolanaTrigger(ctx context.Context, tr SolanaTrigger) error {
+	return s.writeTrigger(ctx, tr, "")
+}
+
+// The existing trigger row is the durable escrow intent. Claim a new order
+// atomically, independent of the display page and before any signer I/O.
+func (s *store) writeTrigger(ctx context.Context, tr SolanaTrigger, action string) error {
 	raw, err := json.Marshal(tr)
 	if err != nil {
 		return err
 	}
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	if s.closed || s.db == nil {
-		return errors.New("trade store closed")
-	}
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
-	_, err = s.db.ExecContext(ctx, `
-INSERT INTO solana_triggers (id, wallet_id, kind, engine, status, payload_json, created_at, updated_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-ON CONFLICT(id) DO UPDATE SET
-	status = excluded.status,
-	payload_json = excluded.payload_json,
-	updated_at = excluded.updated_at
-`, tr.ID, tr.WalletID, tr.Kind, tr.Engine, tr.Status, string(raw), tr.CreatedAt, tr.UpdatedAt)
-	return err
+	return s.riskWrite(ctx, func(tx *sql.Tx) error {
+		if action == "cancel" {
+			result, e := tx.ExecContext(ctx, `UPDATE solana_triggers SET payload_json=? WHERE id=? AND status=? AND json_extract(payload_json,'$.pendingAction') IS NULL AND json_extract(payload_json,'$.onchainOrderPubkey')=?`, string(raw), tr.ID, TriggerStatusActive, tr.OnchainOrderPubkey)
+			if e != nil {
+				return e
+			}
+			if n, e := result.RowsAffected(); e != nil || n != 1 {
+				return errors.Join(ErrExecutionUncertain, e)
+			}
+			return nil
+		}
+		if action == "create" && tr.OnchainOrderPubkey != "" {
+			var conflict bool
+			err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM solana_triggers
+ WHERE COALESCE(json_extract(payload_json,'$.cluster'),'')=?
+ AND (json_extract(payload_json,'$.onchainOrderPubkey')=? OR
+ (wallet_id=? AND json_extract(payload_json,'$.pendingAction')='create')))`, tr.Cluster, tr.OnchainOrderPubkey, tr.WalletID).Scan(&conflict)
+			if err != nil {
+				return err
+			}
+			if conflict {
+				return ErrExecutionUncertain
+			}
+		}
+		_, err := tx.ExecContext(ctx, `INSERT INTO solana_triggers (id,wallet_id,kind,engine,status,payload_json,created_at,updated_at)
+ VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET
+ status=excluded.status,payload_json=excluded.payload_json,updated_at=excluded.updated_at`, tr.ID, tr.WalletID, tr.Kind, tr.Engine, tr.Status, string(raw), tr.CreatedAt, tr.UpdatedAt)
+		return err
+	})
 }
 
 func (s *store) getSolanaTrigger(ctx context.Context, id string) (SolanaTrigger, error) {
@@ -317,7 +337,7 @@ func (s *store) getSolanaTrigger(ctx context.Context, id string) (SolanaTrigger,
 	return tr, nil
 }
 
-func (s *store) listSolanaTriggers(ctx context.Context, walletID, status string) ([]SolanaTrigger, error) {
+func (s *store) listSolanaTriggers(ctx context.Context, walletID, status string, escrows bool) ([]SolanaTrigger, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	if s.closed || s.readerDB() == nil {
@@ -330,6 +350,8 @@ func (s *store) listSolanaTriggers(ctx context.Context, walletID, status string)
 		err  error
 	)
 	switch {
+	case escrows:
+		rows, err = s.readerDB().QueryContext(ctx, `SELECT payload_json FROM solana_triggers WHERE status=? AND engine IN (?,?) ORDER BY id`, st, TriggerEngineOnchainJupV1, TriggerEngineOnchainJupRecurring)
 	case wid != "" && st != "":
 		rows, err = s.readerDB().QueryContext(ctx,
 			`SELECT payload_json FROM solana_triggers WHERE wallet_id = ? AND status = ? ORDER BY updated_at DESC, id ASC LIMIT 200`,
@@ -361,9 +383,10 @@ func (s *store) listSolanaTriggers(ctx context.Context, walletID, status string)
 			return nil, scanErr
 		}
 		var tr SolanaTrigger
-		if json.Unmarshal([]byte(raw), &tr) == nil {
-			out = append(out, tr)
+		if e := json.Unmarshal([]byte(raw), &tr); e != nil {
+			return nil, e
 		}
+		out = append(out, tr)
 	}
 	return out, rows.Err()
 }
@@ -407,10 +430,76 @@ func (s *Service) CreateSolanaTrigger(ctx context.Context, req CreateSolanaTrigg
 	if (tr.Engine != TriggerEngineLocal) != (tr.OnchainOrderPubkey != "") {
 		return SolanaTrigger{}, errors.New("on-chain triggers require a bound order, local triggers cannot have one")
 	}
-	if err := s.store.saveSolanaTrigger(ctx, tr); err != nil {
+	if err := s.store.writeTrigger(ctx, tr, "create"); err != nil {
 		return SolanaTrigger{}, err
 	}
 	return tr, nil
+}
+
+// ExecuteEscrow records the provider order before dispatch. A missing result
+// leaves a visible pending action for readback, never a second submission.
+func (s *Service) ExecuteEscrow(ctx context.Context, req CreateSolanaTriggerRequest, cancelID string, send func(context.Context) (string, bool, error)) (SolanaTrigger, error) {
+	var tr SolanaTrigger
+	if send == nil || req.OnchainOrderPubkey == "" {
+		return tr, ErrRiskRejected
+	}
+	s.opMu.Lock()
+	var err error
+	create := cancelID == ""
+	if create {
+		tr, err = s.buildValidatedSolanaTriggerLocked(ctx, req)
+		if err == nil && (tr.Engine == TriggerEngineLocal || tr.OnchainOrderPubkey == "") {
+			err = ErrRiskRejected
+		}
+		tr.PendingAction = "create"
+	} else {
+		tr, err = s.store.mutableSolanaTrigger(ctx, cancelID)
+		if err == nil && (tr.Engine == TriggerEngineLocal || tr.WalletID != req.WalletID || tr.OnchainOrderPubkey != req.OnchainOrderPubkey || tr.Status != TriggerStatusActive || tr.PendingAction != "") {
+			err = ErrExecutionUncertain
+		}
+		tr.PendingAction = "cancel"
+	}
+	if err == nil {
+		err = s.store.writeTrigger(ctx, tr, tr.PendingAction)
+	}
+	s.opMu.Unlock()
+	if err != nil {
+		return SolanaTrigger{}, err
+	}
+	sig, confirmed, dispatchErr := send(ctx)
+	if errors.Is(dispatchErr, ErrExecutionUncertain) || dispatchErr != nil && sig != "" || dispatchErr == nil && strings.TrimSpace(sig) == "" {
+		return tr, errors.Join(ErrExecutionUncertain, dispatchErr)
+	}
+	finish, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer cancel()
+	s.opMu.Lock()
+	defer s.opMu.Unlock()
+	latest, err := s.store.getSolanaTrigger(finish, tr.ID)
+	if err != nil {
+		return tr, errors.Join(ErrExecutionUncertain, err)
+	}
+	if latest.PendingAction != tr.PendingAction || latest.Status != tr.Status {
+		return latest, ErrExecutionUncertain
+	}
+	tr.UpdatedAt = s.now().Unix()
+	if dispatchErr != nil {
+		tr.PendingAction = ""
+		if create {
+			tr.Status = TriggerStatusFailed
+		}
+	} else {
+		tr.LastTxSignature = sig
+		if confirmed {
+			tr.PendingAction = ""
+			if !create {
+				tr.Status = TriggerStatusCancelled
+			}
+		}
+	}
+	if err := s.store.saveSolanaTrigger(finish, tr); err != nil {
+		return tr, errors.Join(ErrExecutionUncertain, err)
+	}
+	return tr, dispatchErr
 }
 
 func (s *Service) buildValidatedSolanaTriggerLocked(ctx context.Context, req CreateSolanaTriggerRequest) (SolanaTrigger, error) {
@@ -681,7 +770,7 @@ func (s *Service) buildValidatedSolanaTriggerLocked(ctx context.Context, req Cre
 
 // ListSolanaTriggers returns persisted Solana triggers filtered optionally by walletId and status.
 func (s *Service) ListSolanaTriggers(ctx context.Context, walletID, status string) ([]SolanaTrigger, error) {
-	return s.store.listSolanaTriggers(ctx, walletID, status)
+	return s.store.listSolanaTriggers(ctx, walletID, status, false)
 }
 
 // GetSolanaTrigger retrieves one Solana trigger by ID.
@@ -758,6 +847,12 @@ func (s *Service) CancelSolanaTrigger(ctx context.Context, id string) (SolanaTri
 	if err != nil {
 		return SolanaTrigger{}, err
 	}
+	if tr.Engine != TriggerEngineLocal {
+		if tr.Status == TriggerStatusActive || tr.PendingAction != "" {
+			return tr, ErrExecutionUncertain
+		}
+		return tr, nil
+	}
 	if tr.Status == TriggerStatusFilled || tr.Status == TriggerStatusCancelled {
 		return tr, nil
 	}
@@ -790,48 +885,59 @@ func (s *Service) ReconcileOnchainSolanaTriggers(
 	ctx context.Context,
 	check func(ctx context.Context, tr SolanaTrigger) (status, fillSig, reason string, err error),
 ) (int, error) {
-	s.opMu.Lock()
-	defer s.opMu.Unlock()
-
-	all, err := s.store.listSolanaTriggers(ctx, "", "")
+	// Provider reads may block. Do not hold the global order/stop lock over I/O.
+	all, err := s.store.listSolanaTriggers(ctx, "", TriggerStatusActive, true)
 	if err != nil {
 		return 0, err
 	}
-	nowSec := s.now().UTC().Unix()
 	updated := 0
+	var failures error
 	for _, tr := range all {
-		if (tr.Engine != TriggerEngineOnchainJupV1 && tr.Engine != TriggerEngineOnchainJupRecurring) || tr.Status != TriggerStatusActive {
-			continue
+		if ctx.Err() != nil {
+			return updated, errors.Join(failures, ctx.Err())
 		}
-		var nextStatus, fillSig, reason string
+		var status, sig, reason string
 		if check != nil {
-			var cErr error
-			nextStatus, fillSig, reason, cErr = check(ctx, tr)
-			if cErr != nil {
+			status, sig, reason, err = check(ctx, tr)
+			if err != nil {
+				failures = errors.Join(failures, err)
 				continue
 			}
 		}
-		if nextStatus == "" && tr.ExpiresAt > 0 && nowSec >= tr.ExpiresAt {
-			nextStatus = TriggerStatusExpired
-			reason = "expired past expiresAt"
+		if status == "" && check == nil && tr.PendingAction == "" && tr.ExpiresAt > 0 && s.now().Unix() >= tr.ExpiresAt {
+			status, reason = TriggerStatusExpired, "expired past expiresAt"
 		}
-		switch nextStatus {
-		case TriggerStatusFilled, TriggerStatusCancelled, TriggerStatusExpired:
-			tr.Status = nextStatus
-			if strings.TrimSpace(fillSig) != "" {
-				tr.LastTxSignature = strings.TrimSpace(fillSig)
+		switch status {
+		case TriggerStatusActive:
+			if tr.PendingAction != "create" {
+				continue
 			}
-			if strings.TrimSpace(reason) != "" {
-				tr.LastError = strings.TrimSpace(reason)
+		case TriggerStatusFilled:
+			if strings.TrimSpace(sig) == "" {
+				failures = errors.Join(failures, ErrExecutionUncertain)
+				continue
 			}
-			tr.TriggeredLeg = "onchain_reconcile"
-			tr.UpdatedAt = nowSec
-			if sErr := s.store.saveSolanaTrigger(ctx, tr); sErr == nil {
+		case TriggerStatusCancelled, TriggerStatusExpired:
+		default:
+			continue
+		}
+		s.opMu.Lock()
+		latest, e := s.store.getSolanaTrigger(ctx, tr.ID)
+		if e == nil && latest.Status == TriggerStatusActive && latest.PendingAction == tr.PendingAction && latest.OnchainOrderPubkey == tr.OnchainOrderPubkey {
+			latest.Status, latest.PendingAction = status, ""
+			if sig = strings.TrimSpace(sig); sig != "" {
+				latest.LastTxSignature = sig
+			}
+			latest.TriggeredLeg, latest.LastError, latest.UpdatedAt = "onchain_reconcile", strings.TrimSpace(reason), s.now().Unix()
+			e = s.store.saveSolanaTrigger(ctx, latest)
+			if e == nil {
 				updated++
 			}
 		}
+		s.opMu.Unlock()
+		failures = errors.Join(failures, e)
 	}
-	return updated, nil
+	return updated, failures
 }
 
 // EvaluateSolanaTriggers runs one deterministic evaluation pass across all active Local Sovereign Triggers.
@@ -851,7 +957,7 @@ func (s *Service) EvaluateSolanaTriggers(
 		return sum, nil
 	}
 
-	all, err := s.store.listSolanaTriggers(ctx, "", "")
+	all, err := s.store.listSolanaTriggers(ctx, "", "", false)
 	if err != nil {
 		return sum, err
 	}

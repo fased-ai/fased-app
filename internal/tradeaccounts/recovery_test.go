@@ -73,7 +73,7 @@ func TestAccountRecoveryReadback(t *testing.T) {
 				}
 			}
 			opened := OpenBook(dir)
-			err = opened.Recover(t.Context(), "venue:"+r.ID, func() (PublicCustody, error) {
+			err = opened.Recover(t.Context(), "venue:"+r.ID, func(context.Context) (PublicCustody, error) {
 				if scenario == "replacement" || scenario == "already-committed" {
 					t.Fatal("unexpected custody read")
 				}
@@ -93,6 +93,45 @@ func TestAccountRecoveryReadback(t *testing.T) {
 				if err == nil || !errors.Is(e, ErrPending) {
 					t.Fatal("unproven outcome failed open", err, e)
 				}
+			}
+		})
+	}
+}
+
+func TestAccountRecoveryCancellation(t *testing.T) {
+	for _, when := range []string{"before", "during"} {
+		t.Run(when, func(t *testing.T) {
+			dir := t.TempDir()
+			b := OpenBook(dir)
+			r := fixtureRecord()
+			if err := b.Add(r); err != nil {
+				t.Fatal(err)
+			}
+			if err := b.Remove(r, func() error { return context.DeadlineExceeded }); !errors.Is(err, ErrPending) {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			if when == "before" {
+				cancel()
+			}
+			err := OpenBook(dir).Recover(ctx, r.ID, func(context.Context) (PublicCustody, error) {
+				if when == "before" {
+					t.Error("opened signer after cancellation")
+				}
+				return signerRead{onRead: cancel}, nil
+			})
+			if !errors.Is(err, context.Canceled) {
+				t.Error("lost cancellation", err)
+			}
+			if _, e := b.Lookup(r.ID); !errors.Is(e, ErrPending) {
+				t.Fatal("lost intent", e)
+			}
+			if e := OpenBook(dir).Recover(t.Context(), r.ID, func(context.Context) (PublicCustody, error) { return signerRead{}, nil }); e != nil {
+				t.Fatal(e)
+			}
+			if rows, e := b.List(); e != nil || len(rows) != 0 {
+				t.Fatal("restart failed", e)
 			}
 		})
 	}

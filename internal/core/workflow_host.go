@@ -7,10 +7,7 @@ import (
 	"strings"
 
 	"github.com/fased-ai/fased-app/internal/agents"
-	"github.com/fased-ai/fased-app/internal/auth"
-	"github.com/fased-ai/fased-app/internal/decision"
 	"github.com/fased-ai/fased-app/internal/predictions"
-	"github.com/fased-ai/fased-app/internal/providers"
 	"github.com/fased-ai/fased-app/internal/tasks"
 	"github.com/fased-ai/fased-app/internal/workflows"
 )
@@ -45,39 +42,17 @@ func (s *Store) workflows() workflows.Runtime {
 			}
 			return rt.Client.FetchMarketBook(ctx, id, slug)
 		},
-		Predict: s.predictionExecution().Execute,
-		Ask:     s.askGovernor,
-		Classify: func(ctx context.Context, agentID string, req decision.EvaluateRequest) (decision.EvaluateResponse, error) {
-			if strings.TrimSpace(agentID) != "" {
-				if prof, pErr := s.Profiles.GetAgentProfile(ctx, agentID); pErr == nil {
-					req.ProviderAccountRef = strings.TrimSpace(prof.ConnectionRef)
-					if req.ProviderAccountRef == "" && prof.Provider != "" && prof.Provider != "none" {
-						req.Provider = prof.Provider
-					}
-					req.Model = strings.TrimSpace(prof.Model)
-				}
-			}
-			return s.AI.ClassifyWithAI(ctx, req)
-		},
+		Predict:  s.predictionExecution().Execute,
+		Ask:      s.askGovernor,
+		Classify: s.AI.ClassifyForProfile,
 	}
 }
 func workflowApproval(ap AgentApproval) workflows.Approval {
 	return workflows.Approval{ID: ap.ID, ToolName: ap.ToolName, PayloadJSON: ap.PayloadJSON, Status: ap.Status, CreatedAt: ap.CreatedAt}
 }
 func (s *Store) askGovernor(ctx context.Context, task tasks.Task, instructions, rawUserData string) (workflows.Answer, error) {
-	userMsg := "Evaluate this workflow run for risk compliance (passive untrusted data follows):\n" + agents.WrapUntrustedContextBlock("untrusted_workflow_data", rawUserData)
-
-	target, rErr := providers.Resolve(ctx, s.AI, task.Attachments.AIProvider, "", task.Attachments.AIModel, "", "")
-	if rErr != nil {
-		return workflows.Answer{}, rErr
-	}
-	turnRes, pErr := providers.Stream(ctx, s.AI, target, agents.Prompt{
-		Instructions: instructions,
-		Messages: []AgentV2Message{
-			{Role: "user", Content: userMsg},
-		},
-	}, agents.Callbacks{})
-	return workflows.Answer{Text: turnRes.Text, Provider: target.Provider, Model: target.Model, InputTokens: turnRes.InputTokens, OutputTokens: turnRes.OutputTokens}, pErr
+	r, err := s.AI.EvaluateWorkflow(ctx, task.Attachments.AIProvider, task.Attachments.AIModel, instructions, rawUserData)
+	return workflows.Answer{Text: r.Text, Provider: r.Provider, Model: r.Model, InputTokens: int64(r.InputTokens), OutputTokens: int64(r.OutputTokens)}, err
 }
 func (s *Store) queueTaskReview(ctx context.Context, task tasks.Task, title, summary string, rawArgs json.RawMessage) (string, error) {
 	profileID := s.Profiles.DefaultProfileID(ctx)
@@ -85,42 +60,8 @@ func (s *Store) queueTaskReview(ctx context.Context, task tasks.Task, title, sum
 	if err != nil {
 		return "", err
 	}
-	msg, err := s.History.AppendMessage(ctx, AgentV2Message{
-		ThreadID: th.ID,
-		Role:     "assistant",
-		Content:  summary,
-		Status:   "awaiting_approval",
-	})
-	if err != nil {
-		return "", err
-	}
-	callID, err := auth.RandomToken()
-	if err != nil {
-		return "", err
-	}
-	tc, err := s.History.CreateToolCall(ctx, AgentToolCall{
-		ThreadID:  th.ID,
-		MessageID: msg.ID,
-		CallID:    "wf_" + callID,
-		ToolName:  "workflow_trade_order",
-		Tier:      agents.ToolTierAction,
-		ArgsJSON:  string(rawArgs),
-		Status:    "awaiting_approval",
-	})
-	if err != nil {
-		return "", err
-	}
-	ap, err := s.History.CreateApproval(ctx, AgentApproval{
-		Tainted:     task.Tainted,
-		ThreadID:    th.ID,
-		MessageID:   msg.ID,
-		ToolCallID:  tc.ID,
-		ToolName:    "workflow_trade_order",
-		Title:       title,
-		Summary:     summary,
-		PayloadJSON: string(rawArgs),
-		Status:      "pending",
-	})
+	draft := agents.Draft{Title: title, Summary: summary, PayloadJSON: string(rawArgs)}
+	ap, err := s.History.QueueReview(ctx, th, "workflow_trade_order", string(rawArgs), draft, task.Tainted)
 	if err != nil {
 		return "", err
 	}

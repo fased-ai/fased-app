@@ -55,6 +55,17 @@ export function useTradeHandoffs(
     const consumeHandoffs = () => {
       const chartHandoff = consumeTradeChartHandoff();
       if (chartHandoff) {
+        if (chartHandoff.kind === "focus_chart") {
+          const { venue, symbol, interval } = chartHandoff;
+          focus(
+            venue,
+            symbol,
+            PRIMARY_CHART_INTERVALS.includes(interval as Interval)
+              ? (interval as Interval)
+              : undefined,
+          );
+          return;
+        }
         if (chartHandoff.kind === "plot_script") {
           focus(
             chartHandoff.venue,
@@ -157,30 +168,6 @@ export function useTradeHandoffs(
         }
       }
       try {
-        const focusRaw = sessionStorage.getItem("fased.trade.focus.v1");
-        if (focusRaw) {
-          sessionStorage.removeItem("fased.trade.focus.v1");
-          const parsed = JSON.parse(focusRaw) as {
-            venue?: string;
-            symbol?: string;
-            interval?: string;
-          };
-          if (
-            parsed &&
-            typeof parsed === "object" &&
-            (parsed.symbol || parsed.venue)
-          ) {
-            focus(
-              parsed.venue,
-              parsed.symbol,
-              PRIMARY_CHART_INTERVALS.includes(parsed.interval as Interval)
-                ? (parsed.interval as Interval)
-                : undefined,
-            );
-          }
-        }
-      } catch {}
-      try {
         const orderRaw = sessionStorage.getItem("fased.trade.order.draft.v1");
         if (orderRaw) {
           sessionStorage.removeItem("fased.trade.order.draft.v1");
@@ -259,5 +246,5 @@ export function useTradeHandoffs(
       window.removeEventListener("hashchange", consumeHandoffs);
       window.removeEventListener(TRADE_CHART_HANDOFF_EVENT, consumeHandoffs);
     };
-  }, [session.route]);
+  }, [session.route, tradeLayout.setConfig]);
 }

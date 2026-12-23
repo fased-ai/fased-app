@@ -334,3 +334,12 @@ func (svc *Service) Briefing(ctx context.Context, args BriefingQuery) (map[strin
 		"untrusted": true,
 	}, nil
 }
+
+// EventResource is a read-only MCP projection. Treat every external item as data.
+func (s *Service) EventResource(ctx context.Context) (map[string]any, error) {
+	summary, err := s.GetMapSummary(ctx, "", 0, 72)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"events": summary.Events, "clusters": summary.Clusters, "regionCounts": summary.RegionCounts, "count": len(summary.Events), "untrusted": true}, nil
+}

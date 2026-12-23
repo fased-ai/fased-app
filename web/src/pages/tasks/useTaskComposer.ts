@@ -195,7 +195,7 @@ export function useTaskComposer({
   useEffect(() => {
     if (!tradeTicket || core.mode !== "ready") return;
     let active = true;
-    void getTradeAccounts(core).then((options) => {
+    void getTradeAccounts(core).then(({ accounts: options }) => {
       if (active) setTradeAccounts(options);
     });
     return () => {
@@ -409,7 +409,7 @@ export function useTaskComposer({
               })()
             : rawSym.toUpperCase();
       if (tradeTicket && tradeId !== "paper") {
-        const options = await getTradeAccounts(core);
+        const { accounts: options } = await getTradeAccounts(core);
         setTradeAccounts(options);
         if (unavailable || !selectedTradeAccount(options, tradeId, venue)) {
           setError(t("Account unavailable. Select an account again."));

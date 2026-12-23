@@ -7,17 +7,14 @@ import {
   clampGridInt,
   compactGridVertically,
   findFreeGridSlot,
-  gridPanesOverlap,
   moveGridPane,
   removeGridPaneWithSiblingExpand,
   resizeGridPane,
   TERMINAL_GRID_COLS,
-  TERMINAL_GRID_VIEWPORT_ROWS,
   TERMINAL_MAX_GRID_ROWS,
 } from "../terminal/terminal-grid-math";
 
 export const TRADE_GRID_COLS = TERMINAL_GRID_COLS;
-export const TRADE_GRID_VIEWPORT_ROWS = TERMINAL_GRID_VIEWPORT_ROWS;
 export const TRADE_MIN_PANE_W = 4;
 export const TRADE_MIN_PANE_H = 5;
 export const TRADE_MAX_GRID_ROWS = TERMINAL_MAX_GRID_ROWS;
@@ -50,13 +47,6 @@ export interface TradeGridPane {
 export interface TradeFluidGridLayout {
   kind: "fased-fluid-grid/1";
   panes: TradeGridPane[];
-}
-
-export function tradePanesOverlap(
-  a: Pick<TradeGridPane, "x" | "y" | "w" | "h">,
-  b: Pick<TradeGridPane, "x" | "y" | "w" | "h">,
-): boolean {
-  return gridPanesOverlap(a, b);
 }
 
 export function getTradePaneTabs(pane: TradeGridPane): TradeGridTab[] {

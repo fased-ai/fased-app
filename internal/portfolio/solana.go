@@ -20,17 +20,19 @@ import (
 
 // SolanaHoldingPnL captures confirmed-only on-chain cost basis and unrealized PnL for one Solana mint.
 type Source struct {
-	Custody             func() (custody.Backend, error)
-	Tokens              func() (*soltokens.Engine, error)
-	Watch               func() ([]walletsvc.WatchedWallet, error)
-	Now                 func() time.Time
-	Fixture, FixturePnL bool
+	ActiveTasks, PendingApprovals, Strategies func(context.Context) (int, error)
+	Custody                                   func() (custody.Backend, error)
+	Tokens                                    func() (*soltokens.Engine, error)
+	Watch                                     func() ([]walletsvc.WatchedWallet, error)
+	Now                                       func() time.Time
+	Fixture, FixturePnL                       bool
 }
 type Mark struct {
 	PriceState string `json:"priceState,omitempty"`
 	PriceAt    int64  `json:"priceAt,omitempty"`
 }
 type SolanaHoldingPnL struct {
+	MissingBasis bool `json:"missingBasis,omitempty"`
 	Mark
 	Mint             string  `json:"mint"`
 	Symbol           string  `json:"symbol,omitempty"`
@@ -66,7 +68,7 @@ func ConfirmedWalletMarkers(mint, wallet string, effects []trade.Effect, limit i
 	return positionMarkers(mint, wallet, accounting.WalletBasis(mint, wallet, effects), limit)
 }
 func positionMarkers(mint, wallet string, pos accounting.WalletPosition, limit int) SolanaSwapMarkersResponse {
-	out := SolanaSwapMarkersResponse{Mint: mint, WalletID: wallet, ConfirmedOnly: true, CostBasisUSD: pos.CostBasisUSD, AvgEntryUSD: pos.CostBasisUSD, TotalBought: pos.TotalBought, TotalSold: pos.TotalSold, NetPosition: pos.NetPosition, RealizedPnLUSD: pos.RealizedPnLUSD}
+	out := SolanaSwapMarkersResponse{MissingBasis: pos.MissingBasis, Mint: mint, WalletID: wallet, ConfirmedOnly: true, CostBasisUSD: pos.CostBasisUSD, AvgEntryUSD: pos.CostBasisUSD, TotalBought: pos.TotalBought, TotalSold: pos.TotalSold, NetPosition: pos.NetPosition, RealizedPnLUSD: pos.RealizedPnLUSD}
 	moves := pos.Movements
 	if limit > 0 && len(moves) > limit {
 		moves = moves[len(moves)-limit:]
@@ -241,14 +243,14 @@ func (s *Source) BuildWalletSolanaPnL(ctx context.Context, walletID string) (Wal
 			continue
 		}
 		calc.mark(prices[mint], asOf)
-		if calc.NetPosition > 0 && (calc.PriceState != "current" || calc.CostBasisUSD <= 0) {
+		if calc.MissingBasis || calc.NetPosition > 0 && (calc.PriceState != "current" || calc.CostBasisUSD <= 0) {
 			out.Partial = true
 		}
 		costTotal := calc.NetPosition * calc.CostBasisUSD
 		curPx, curVal, uPnL, uPct := calc.CurrentPriceUSD, calc.CurrentValueUSD, calc.UnrealizedPnLUSD, calc.UnrealizedPnLPct
 		src := "confirmed-tx-cache"
 		item := SolanaHoldingPnL{
-			Mark:             calc.Mark,
+			Mark: calc.Mark, MissingBasis: calc.MissingBasis,
 			Mint:             mint,
 			Symbol:           sym,
 			AvgEntryUSD:      calc.CostBasisUSD,
@@ -291,6 +293,7 @@ type SolanaSwapMarker struct {
 
 // SolanaSwapMarkersResponse returns chronological buy/sell markers plus moving-average cost basis.
 type SolanaSwapMarkersResponse struct {
+	MissingBasis bool `json:"missingBasis,omitempty"`
 	Mark
 	Mint             string             `json:"mint"`
 	WalletID         string             `json:"walletId,omitempty"`
@@ -533,5 +536,21 @@ func (s *Source) Summary(ctx context.Context, network string, funds interface {
 			partial = true
 		}
 	}
-	return map[string]any{"networkFilter": network, "walletCount": total, "partial": partial, "wallets": rows, "usdPrices": usd, "priceMarks": marks, "signingEnabled": false}, ctx.Err()
+	summary := map[string]any{"networkFilter": network, "walletCount": total, "wallets": rows, "usdPrices": usd, "priceMarks": marks, "signingEnabled": false, "asOf": now.Unix()}
+	for key, read := range map[string]func(context.Context) (int, error){"activeTasks": s.ActiveTasks, "pendingApprovals": s.PendingApprovals, "strategiesCount": s.Strategies} {
+		if read == nil {
+			continue
+		}
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		n, err := read(ctx)
+		if err != nil {
+			partial = true
+			continue
+		}
+		summary[key] = n
+	}
+	summary["partial"] = partial
+	return summary, ctx.Err()
 }

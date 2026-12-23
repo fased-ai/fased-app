@@ -762,7 +762,7 @@ func TestDeploymentGrantScriptBeyondPage(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := e.Store().PauseForScript(ctx, "Momentum"); err != nil {
+	if err := e.PauseForScript(ctx, "Momentum"); err != nil {
 		t.Fatal(err)
 	}
 	for _, id := range []string{"tsk_000", "tsk_200"} {
@@ -770,5 +770,233 @@ func TestDeploymentGrantScriptBeyondPage(t *testing.T) {
 		if err != nil || tk.Tainted != (id == "tsk_200") {
 			t.Fatalf("%s tainted=%v err=%v", id, tk.Tainted, err)
 		}
+	}
+}
+
+func TestDeploymentScheduleBeyondPage(t *testing.T) {
+	ctx := t.Context()
+	now := time.Unix(1900000000, 0)
+	cfg := Config{DataDir: t.TempDir(), Now: func() time.Time { return now }, ReadPaperExposure: flatPaperExposure(func() time.Time { return now })}
+	calls := make(chan string, 2)
+	cfg.DomainRunner = func(_ context.Context, a Task, _ RunInput) (RunOutput, error) {
+		calls <- a.ID
+		return RunOutput{Status: "completed"}, nil
+	}
+	open := func() *Engine {
+		e, err := NewEngine(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return e
+	}
+	e := open()
+	a, err := e.CreateTask(ctx, Task{Name: "Oldest", GoalDomain: GoalTrading, Status: StatusActive, ScheduleKind: ScheduleInterval, ScheduleSpec: ScheduleSpec{IntervalSec: 300}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(time.Minute)
+	for range 200 {
+		if _, err = e.store.CreateTask(ctx, Task{Name: "Newer", GoalDomain: GoalNews, Status: StatusActive, ScheduleKind: ScheduleEvent, ScheduleSpec: ScheduleSpec{EventFilter: "news.story"}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err = e.Close(); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(24 * time.Hour)
+	e = open()
+	defer e.Close()
+	if page, err := e.store.ListTasks(ctx, TaskFilter{}); err != nil || len(page) != 200 {
+		t.Fatalf("dashboard page %d: %v", len(page), err)
+	}
+	rows, err := e.store.scheduledTasks(ctx)
+	if err != nil || len(rows) != 201 {
+		t.Fatalf("scheduler saw %d active tasks: %v", len(rows), err)
+	}
+	e.Tick(ctx)
+	e.Tick(ctx)
+	select {
+	case id := <-calls:
+		if id != a.ID {
+			t.Fatal(id)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("missed overdue task")
+	}
+	for deadline := time.Now().Add(3 * time.Second); ; {
+		got, err := e.store.GetTask(ctx, a.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.RunCount == 1 && got.NextRunAt > now.Unix() {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("catch-up count=%d next=%d", got.RunCount, got.NextRunAt)
+		}
+		time.Sleep(time.Millisecond)
+	}
+	e.Tick(ctx)
+	if len(calls) != 0 {
+		t.Fatal("duplicate catch-up")
+	}
+}
+
+func TestDeploymentActionBinding(t *testing.T) {
+	n := WorkflowNode{ID: "order", Kind: NodeKindAction, Subtype: "trade_order"}
+	for _, tc := range []struct {
+		account string
+		cfg     map[string]any
+		ok      bool
+	}{
+		{"venue:one", map[string]any{"executionMode": "paper"}, false},
+		{"", map[string]any{"executionMode": "live"}, false},
+		{"venue:one", map[string]any{"accountId": "venue:two"}, false},
+		{"venue:one", map[string]any{"executionMode": true}, false},
+		{"venue:one", map[string]any{"executionMode": "live", "accountId": "venue:one"}, true},
+		{"", map[string]any{"executionMode": "paper"}, true},
+	} {
+		n.Config = tc.cfg
+		task := Task{GoalDomain: GoalTrading, ExecutionBinding: ExecutionBinding{AccountID: tc.account}, WorkflowGraph: &WorkflowGraph{Nodes: []WorkflowNode{n}}}
+		if err := task.validateExecutionTarget(); (err == nil) != tc.ok {
+			t.Errorf("%s %v: %v", tc.account, tc.cfg, err)
+		}
+	}
+}
+
+func TestPaperReviewDispatch(t *testing.T) {
+	for _, scenario := range []string{"edited", "superseded", "expired", "stopped", "blocked", "limit", "interrupted", "admission", "single-order", "new-review-during-run"} {
+		t.Run(scenario, func(t *testing.T) {
+			ctx := t.Context()
+			now := time.Unix(1780000000, 0)
+			var e *Engine
+			var draft Task
+			var calls, notices int
+			var stopped bool
+			record := func() PaperReview {
+				r, err := e.Store().RecordPaperReview(ctx, draft, PaperReview{AsOf: now.Unix(), Sources: "v1", Summary: "simulated"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				return r
+			}
+			cfg := Config{DataDir: t.TempDir(), Now: func() time.Time { return now }, ReadPaperExposure: flatPaperExposure(func() time.Time { return now }),
+				IsKillActive: func(context.Context) bool { return stopped },
+				IsMacroWindow: func(context.Context, int, int, []string) (bool, string) {
+					switch scenario {
+					case "edited":
+						change := draft
+						change.GoalObjective = "replacement"
+						if _, err := e.Store().UpdateTask(ctx, change); err != nil {
+							t.Fatal(err)
+						}
+					case "superseded":
+						record()
+					case "expired":
+						now = now.Add(5 * time.Minute)
+					case "stopped":
+						stopped = true
+					case "blocked":
+						return true, "blackout"
+					}
+					return false, ""
+				},
+				DomainRunner: func(ctx context.Context, task Task, in RunInput) (RunOutput, error) {
+					calls++
+					if scenario == "new-review-during-run" {
+						record()
+					}
+					if scenario == "single-order" || scenario == "new-review-during-run" {
+						err := e.ClaimPaperOrder(ctx, task, in.RunID)
+						if (err == nil) != (scenario == "single-order") {
+							t.Errorf("unexpected first claim: %v", err)
+						}
+						if e.ClaimPaperOrder(ctx, task, in.RunID) == nil {
+							t.Error("duplicate claim accepted")
+						}
+						if err != nil {
+							return RunOutput{Status: "failed"}, err
+						}
+					}
+					return RunOutput{Status: "completed"}, nil
+				},
+				NotifyHook: func(context.Context, Task, TaskRun) { notices++ },
+			}
+			open := func() *Engine {
+				x, err := NewEngine(cfg)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return x
+			}
+			e = open()
+			defer func() { e.Close() }()
+			var err error
+			draft, err = e.CreateTask(ctx, Task{Name: "Reviewed", CreatedVia: "hub", GoalDomain: GoalTrading, Status: StatusDraft, ExecMode: ExecStandalone, ApprovalPolicy: ApprovalManual, ScheduleKind: ScheduleInterval, ScheduleSpec: ScheduleSpec{IntervalSec: 300}, Constraints: TaskConstraints{MacroBlackoutMin: 30, MaxRuns: 1}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			r := record()
+			if scenario == "admission" {
+				if _, err = e.Store().db.Exec(`CREATE TRIGGER fault BEFORE INSERT ON task_runs WHEN NEW.status='uncertain' BEGIN SELECT RAISE(ABORT,'fault'); END`); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if scenario == "interrupted" {
+				if _, err = e.Store().db.Exec(`CREATE TRIGGER fault BEFORE INSERT ON task_runs WHEN NEW.status='completed' BEGIN SELECT RAISE(ABORT,'fault'); END`); err != nil {
+					t.Fatal(err)
+				}
+			}
+			run, err := e.RunReviewedPaper(ctx, draft, r.ID, "v1")
+			switch scenario {
+			case "interrupted":
+				if err == nil || run.Status != "uncertain" || calls != 1 {
+					t.Fatal(run, err, calls)
+				}
+				if err = e.Close(); err != nil {
+					t.Fatal(err)
+				}
+				e = open()
+				runs, err := e.Store().ListRuns(ctx, draft.ID, 10)
+				if err != nil || len(runs) != 1 || runs[0].Status != "uncertain" || runs[0].ID != run.ID || runs[0].ParentRunID != r.ID {
+					t.Errorf("lost interrupted Paper run: %+v %v", runs, err)
+				}
+				if _, err = e.RunReviewedPaper(ctx, draft, r.ID, "v1"); err == nil || calls != 1 {
+					t.Error("reused review")
+				}
+				if _, err = e.RunReviewedPaper(ctx, draft, record().ID, "v1"); err == nil || calls != 1 {
+					t.Error("resubmitted despite an unresolved run")
+				}
+			case "admission":
+				if err == nil || calls != 0 {
+					t.Errorf("ran before admission was durable: %v, calls=%d", err, calls)
+				}
+				if _, err = e.Store().db.Exec("DROP TRIGGER fault"); err != nil {
+					t.Fatal(err)
+				}
+				if _, err = e.RunReviewedPaper(ctx, draft, record().ID, "v1"); err != nil || calls != 1 {
+					t.Errorf("safe fresh review failed: %v, calls=%d", err, calls)
+				}
+			case "single-order", "new-review-during-run":
+				if calls != 1 || (err == nil) != (scenario == "single-order") {
+					t.Errorf("wrong dispatch result: calls=%d err=%v", calls, err)
+				}
+			case "limit":
+				if err != nil || calls != 1 {
+					t.Fatal(run, err)
+				}
+				if _, err = e.RunReviewedPaper(ctx, draft, record().ID, "v1"); err == nil || calls != 1 {
+					t.Error("fresh replay reset the run limit")
+				}
+			case "blocked":
+				if err != nil || run.Status != "skipped" || notices != 0 || calls != 0 {
+					t.Errorf("blocked import reached delivery hook: %d, calls=%d err=%v", notices, calls, err)
+				}
+			default:
+				if err == nil || calls != 0 {
+					t.Errorf("stale Paper dispatch, calls=%d err=%v", calls, err)
+				}
+			}
+		})
 	}
 }

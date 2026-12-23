@@ -216,7 +216,7 @@ func MatchHyperliquidRoundTrips(venueID, network string, fills []hyperliquid.Use
 				continue
 			}
 			closedQty, entryPx, openMs, totalFee := match.Quantity, match.Entry, match.OpenedMS, match.Fees
-			grossPnL := (px - entryPx) * closedQty
+			grossPnL := match.Gross(px)
 			if match.Remaining > 1e-12 {
 				// Without a complete opening, only a venue-reported result is usable.
 				if math.Abs(closedPnL) <= 1e-6 {

@@ -507,7 +507,7 @@ func (h *VenueRoutes) handleLighterVenueRoute(w http.ResponseWriter, r *http.Req
 			h.completeLighterAccount(w, ctx, rec, h.Session, req.PrepareID, "change_pubkey", req.L1Sig)
 			return true
 		}
-		h.LighterSign(w, r, token, "lighter:register-key:"+rec.ID, rec.ID, req, func(prepCtx context.Context) (string, func(context.Context) (any, error), error) {
+		h.signLighterAccount(w, r, token, "lighter:register-key:"+rec.ID, rec.ID, req, func(prepCtx context.Context) (string, func(context.Context) (any, error), error) {
 			return h.LT.PrepareRegister(prepCtx, rec, req, h.Session)
 		})
 		return true
@@ -538,7 +538,7 @@ func (h *VenueRoutes) handleLighterVenueRoute(w http.ResponseWriter, r *http.Req
 			h.completeLighterAccount(w, ctx, rec, h.Session, req.PrepareID, "approve_integrator", req.L1Sig)
 			return true
 		}
-		h.LighterSign(w, r, token, "lighter:approve-integrator:"+rec.ID, rec.ID, req, func(prepCtx context.Context) (string, func(context.Context) (any, error), error) {
+		h.signLighterAccount(w, r, token, "lighter:approve-integrator:"+rec.ID, rec.ID, req, func(prepCtx context.Context) (string, func(context.Context) (any, error), error) {
 			return h.LT.PrepareIntegrator(prepCtx, rec, req, h.Session)
 		})
 		return true
@@ -548,20 +548,66 @@ func (h *VenueRoutes) handleLighterVenueRoute(w http.ResponseWriter, r *http.Req
 	}
 }
 
-func (h *VenueRoutes) completeLighterAccount(w http.ResponseWriter, ctx context.Context, rec tradeaccounts.Record, session, id, kind, sig string) {
-	res, err := h.LT.CompleteAccount(ctx, rec, session, id, kind, sig)
+// Keep the exact nonce and expiry across the owner challenge. Use the same
+// session-scoped, single-use review cache as native Lighter orders.
+func (h *VenueRoutes) signLighterAccount(w http.ResponseWriter, r *http.Request, token, kind, id string, req any, prepare func(context.Context) (string, func(context.Context) (any, error), error)) {
+	ctx := r.Context()
+	owner := h.Owner(ctx)
+	payload, err := json.Marshal(req)
 	if err != nil {
-		code := 400
-		var upstream LighterUpstreamError
-		if errors.As(err, &upstream) {
-			code = 502
-		}
-		if errors.Is(err, ErrLighterSubmitted) {
-			httpapi.WriteError(w, 409, ErrLighterSubmitted.Error())
-			return
-		}
-		httpapi.WriteError(w, code, err.Error())
+		httpapi.WriteError(w, 400, "invalid Lighter request")
 		return
 	}
-	httpapi.WriteJSON(w, 200, res)
+	fp := Fingerprint(kind, string(payload))
+	var action *LighterAction
+	if owner {
+		action, _ = h.LT.Reviews.Lighter(h.LT.Now(), h.Session, id, kind, "", "", fp)
+	}
+	if action == nil {
+		digest, exec, err := prepare(ctx)
+		if err != nil {
+			httpapi.WriteError(w, 400, err.Error())
+			return
+		}
+		action = &LighterAction{ID: PrepareID("ltp_"), SessionHash: h.Session, AccountID: id, Kind: kind, RequestFingerprint: fp, BindingDigest: digest, ExpiresAt: h.LT.Now().Add(lighterPreparedExecTTL), accountExec: exec}
+		if owner {
+			h.LT.Reviews.KeepLighter(h.LT.Now(), action)
+		}
+	}
+	if owner {
+		auth, ok := h.AuthorizeBound(w, r, token, "lighter-sign", id, action.BindingDigest)
+		if !ok {
+			return
+		}
+		ctx, err = h.LT.Reviews.BindOrder(auth, h.LT.Now(), action.Review())
+		if err != nil {
+			httpapi.WriteError(w, 409, err.Error())
+			return
+		}
+	}
+	res, err := action.accountExec(ctx)
+	h.lighterAccountResult(w, res, err, true)
+}
+
+func (h *VenueRoutes) completeLighterAccount(w http.ResponseWriter, ctx context.Context, rec tradeaccounts.Record, session, id, kind, sig string) {
+	res, err := h.LT.CompleteAccount(ctx, rec, session, id, kind, sig)
+	h.lighterAccountResult(w, res, err, false)
+}
+
+func (h *VenueRoutes) lighterAccountResult(w http.ResponseWriter, res any, err error, local bool) {
+	var upstream LighterUpstreamError
+	switch {
+	case err == nil:
+		httpapi.WriteJSON(w, 200, res)
+	case errors.Is(err, trade.ErrExecutionUncertain):
+		httpapi.WriteError(w, 409, "Lighter submission uncertain, reconcile account before retry")
+	case errors.Is(err, ErrLighterSubmitted):
+		httpapi.WriteError(w, 409, ErrLighterSubmitted.Error())
+	case errors.As(err, &upstream):
+		httpapi.WriteError(w, 502, upstream.Error())
+	case local:
+		h.CustodyError(w, err)
+	default:
+		httpapi.WriteError(w, 400, err.Error())
+	}
 }

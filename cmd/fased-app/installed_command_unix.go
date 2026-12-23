@@ -37,6 +37,14 @@ func isManagedLegacyV1Launcher(body []byte, expectedCores ...string) bool {
 	return false
 }
 
+func installedCommandDir() (string, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	return ensureOwnerCommandDir(home)
+}
+
 func ensureOwnerCommandDir(home string) (string, error) {
 	if os.Getuid() <= 0 || os.Getuid() != os.Geteuid() {
 		return "", errors.New("installed command requires an ordinary owner")
@@ -53,7 +61,7 @@ func ensureOwnerCommandDir(home string) (string, error) {
 		}
 		owner, ok := i.Sys().(*syscall.Stat_t)
 		if !ok || int(owner.Uid) != os.Getuid() || i.Mode()&os.ModeSymlink != 0 || !i.IsDir() || i.Mode().Perm()&0022 != 0 {
-			return "", errors.New("command directory must be owner-controlled without symlinks")
+			return "", fmt.Errorf("command directory %q must be owner-controlled, without symlinks or group/other write access", directory)
 		}
 	}
 	return directory, nil

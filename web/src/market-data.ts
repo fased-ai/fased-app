@@ -2485,11 +2485,18 @@ export function mergeCandlesAscending(
   maxBars = 2000,
 ): Candle[] {
   const byTime = new Map<number, Candle>();
-  for (const bar of older) {
-    if (Number.isFinite(bar.time)) byTime.set(bar.time, bar);
-  }
-  for (const bar of newer) {
-    if (Number.isFinite(bar.time)) byTime.set(bar.time, bar);
+  for (const page of [older, newer]) {
+    for (const bar of page) {
+      if (!Number.isFinite(bar.time)) continue;
+      // A refresh cannot backdate a correction already observed on this tile.
+      const prior = byTime.get(bar.time)?.availableAt;
+      byTime.set(
+        bar.time,
+        prior != null && prior > (bar.availableAt ?? 0)
+          ? { ...bar, availableAt: prior }
+          : bar,
+      );
+    }
   }
   const merged = Array.from(byTime.values()).sort((a, b) => a.time - b.time);
   return merged.length > maxBars ? merged.slice(-maxBars) : merged;
@@ -3459,91 +3466,6 @@ export async function fetchLiquidations(
     },
     signal,
   );
-}
-
-let recorderStatusCache: { value: RecorderStatus; expiresAt: number } | null =
-  null;
-let recorderStatusInflight: Promise<RecorderStatus> | null = null;
-const RECORDER_STATUS_TTL_MS = 10_000;
-
-export async function fetchRecorderStatus(
-  client: MarketRequestClient,
-  signal?: AbortSignal,
-): Promise<RecorderStatus> {
-  if (client.mode !== "ready") {
-    return {
-      enabled: false,
-      running: false,
-      trackedSymbols: 0,
-      partitionsCount: 0,
-      diskUsageBytes: 0,
-      totalTrades: 0,
-      totalSnapshots: 0,
-      totalDerivatives: 0,
-      totalLiquidations: 0,
-      config: {
-        enabled: false,
-        symbols: [],
-        snapshotIntervalSec: 5,
-        retentionDays: 14,
-        maxDiskMb: 512,
-        recordTrades: true,
-        recordOrderbook: true,
-        recordDerivatives: true,
-        recordLiquidations: true,
-      },
-    };
-  }
-  if (signal?.aborted) {
-    throw new DOMException("Aborted", "AbortError");
-  }
-  const now = Date.now();
-  if (recorderStatusCache && now < recorderStatusCache.expiresAt) {
-    return recorderStatusCache.value;
-  }
-  if (!recorderStatusInflight) {
-    recorderStatusInflight = client
-      .request<RecorderStatus>("market/recorder/status", "GET")
-      .then((res) => {
-        recorderStatusCache = {
-          value: res,
-          expiresAt: Date.now() + RECORDER_STATUS_TTL_MS,
-        };
-        return res;
-      })
-      .finally(() => {
-        recorderStatusInflight = null;
-      });
-  }
-  return recorderStatusInflight;
-}
-
-export const RECORDER_STATUS_CHANGED_EVENT = "fased:recorder-status-changed";
-
-export function notifyRecorderStatusChanged(status?: RecorderStatus): void {
-  if (typeof window === "undefined") return;
-  window.dispatchEvent(
-    new CustomEvent<RecorderStatus | undefined>(RECORDER_STATUS_CHANGED_EVENT, {
-      detail: status,
-    }),
-  );
-}
-
-export async function updateRecorderConfig(
-  client: MarketRequestClient,
-  cfg: RecorderConfig,
-): Promise<RecorderStatus> {
-  const res = await client.request<RecorderStatus>(
-    "market/recorder/config",
-    "PUT",
-    cfg,
-  );
-  recorderStatusCache = {
-    value: res,
-    expiresAt: Date.now() + RECORDER_STATUS_TTL_MS,
-  };
-  notifyRecorderStatusChanged(res);
-  return res;
 }
 
 export async function fetchHyperliquidIntel(

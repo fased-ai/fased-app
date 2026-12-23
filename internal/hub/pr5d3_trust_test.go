@@ -71,7 +71,7 @@ func TestPR5D3TrustTiersVersionHistoryDowngradeAndDiff(t *testing.T) {
 
 	// Forged maintainer countersignature MUST fail closed.
 	forged := v1
-	forged.MaintainerSignatureHex = "00" + forged.MaintainerSignatureHex[2:]
+	forged.MaintainerSignatureHex = changedApproval(t, v1.MaintainerSignatureHex)
 	if _, err := svc.Publish(t.Context(), PublishRequest{
 		ID:                     forged.ID,
 		Name:                   forged.Name,
@@ -273,4 +273,22 @@ func TestPR5D3TrustTiersVersionHistoryDowngradeAndDiff(t *testing.T) {
 	if err := VerifyPackage(&v2LegacyTampered); err == nil {
 		t.Fatal("expected tampered legacy v2 package to fail")
 	}
+}
+
+func changedApproval(t *testing.T, original string) string {
+	t.Helper()
+	raw, err := hex.DecodeString(original)
+	if err != nil || len(raw) != ed25519.SignatureSize {
+		t.Fatal("invalid fixture signature")
+	}
+	raw[0] ^= 1
+	changed := hex.EncodeToString(raw)
+	if changed == original {
+		t.Fatal("negative fixture preserved the original approval")
+	}
+	return changed
+}
+
+func TestApprovalFixtureChangesZeroPrefix(t *testing.T) {
+	changedApproval(t, hex.EncodeToString(make([]byte, ed25519.SignatureSize)))
 }

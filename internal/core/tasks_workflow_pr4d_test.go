@@ -564,7 +564,7 @@ func TestTaskControlSavedReview(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		ap, _, err := queueMCPToolApproval(ctx, s, "trading-analyst", "draft_task_control", raw, draft)
+		ap, _, err := s.History.QueueMCPReview(ctx, "trading-analyst", "draft_task_control", raw, draft)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -592,5 +592,70 @@ func TestTaskControlSavedReview(t *testing.T) {
 	}
 	if _, err = s.Turns.ResolveApproval(ctx, fresh, "approve", "", nil, false, nil); err == nil {
 		t.Fatal("approval replayed")
+	}
+}
+
+func TestWorkflowGraphSavedReview(t *testing.T) {
+	ctx := t.Context()
+	s := fixtureStore(t)
+	eng, err := s.tasksEngine()
+	if err != nil {
+		t.Fatal(err)
+	}
+	task, err := eng.CreateTask(ctx, tasks.Task{Name: "review", GoalDomain: tasks.GoalNews, Status: tasks.StatusActive})
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw := json.RawMessage(`{"taskId":"` + task.ID + `","graph":{"version":1,"nodes":[{"id":"n","kind":"trigger","subtype":"manual","label":"Start"}]}}`)
+	queue := func() string {
+		draft, err := previewEditWorkflowGraph(ctx, s, "", raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ap, _, err := s.History.QueueMCPReview(ctx, "trading-analyst", "edit_workflow_graph", raw, draft)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ap.ID
+	}
+	old := queue()
+	if _, err = eng.Pause(ctx, task.ID, "revoke"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = eng.Activate(ctx, task.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.Turns.ResolveApproval(ctx, old, "approve", "", nil, false, nil); err == nil {
+		t.Fatal("applied edit after grant replacement")
+	}
+	if ap, err := s.History.GetApproval(ctx, old); err != nil || ap.Status != "pending" {
+		t.Fatal("consumed expired binding", err)
+	}
+	stale := queue()
+	task, err = eng.Store().GetTask(ctx, task.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	task.GoalObjective = "replacement revision"
+	task, err = eng.SaveEdit(ctx, task)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.Turns.ResolveApproval(ctx, stale, "approve", "", nil, false, nil); err == nil {
+		t.Fatal("overwrote replacement revision")
+	}
+	if _, err = executeEditWorkflowGraph(ctx, s, "", raw); err == nil {
+		t.Fatal("unreviewed edit applied")
+	}
+	fresh := queue()
+	if _, err = s.Turns.ResolveApproval(ctx, fresh, "approve", "", nil, false, nil); err != nil {
+		t.Fatal(err)
+	}
+	got, err := eng.Store().GetTask(ctx, task.ID)
+	if err != nil || got.Status != tasks.StatusDraft || got.WorkflowGraph == nil || got.ActiveRevision != task.ActiveRevision+1 || got.Attachments.GrantID != "" {
+		t.Fatalf("reviewed edit %+v %v", got, err)
+	}
+	if _, err = s.Turns.ResolveApproval(ctx, fresh, "approve", "", nil, false, nil); err == nil {
+		t.Fatal("replayed edit")
 	}
 }

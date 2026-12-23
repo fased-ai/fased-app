@@ -179,7 +179,7 @@ func (s *Service) GetCrossExchangeComposite(ctx context.Context, rawBase string,
 
 		var recLiqs []LiquidationEvent
 		if s.store != nil {
-			recLiqs, _ = s.store.queryRecordedLiquidations(ctx, venues, "", base, fromMs, toMs, 500)
+			recLiqs, _ = s.store.queryRecordedLiquidations(ctx, venues, "", base, fromMs, toMs, 0, 500)
 		}
 		var liveLiqs []LiquidationEvent
 		if s.cache != nil {
@@ -1137,7 +1137,7 @@ func (s *Service) buildCompositeHistory(
 
 	var derivs []DerivativeSnapshot
 	if s.store != nil {
-		derivs, _ = s.store.queryRecordedDerivatives(ctx, venues, "", base, fromSec, nowSec, 2000)
+		derivs, _ = s.store.queryRecordedDerivatives(ctx, venues, "", base, fromSec, nowSec, 0, 2000)
 	}
 	var spotBars, perpBars []takerBar
 	// Count distinct recorded buckets first; backfill historical series from exchanges when thin.

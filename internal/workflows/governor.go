@@ -41,7 +41,7 @@ func (s Runtime) govern(ctx context.Context, task tasks.Task, personas []tasks.T
 
 	var lessonLines []string
 	if eng, err := s.Tasks(); err == nil && eng != nil {
-		if lessons, lErr := eng.Store().ListLessons(ctx, task.ID, 6); lErr == nil {
+		if lessons, lErr := eng.ListLessons(ctx, task.ID, 6); lErr == nil {
 			for _, lsn := range lessons {
 				lessonLines = append(lessonLines, fmt.Sprintf("[%s/%s] %s", lsn.Severity, lsn.Category, lsn.Lesson))
 			}

@@ -171,33 +171,6 @@ func supportsWSFeed(venue string) bool {
 	}
 }
 
-// AcquireLiquidations reference-counts live liquidation WS subscriptions across supported
-// public derivatives venues (Lighter, OKX Swap, Binance Futures, Bybit Linear) for a base asset.
-// Note: Hyperliquid does not expose an unauthenticated global liquidation WS channel.
-func (h *FeedHub) AcquireLiquidations(rawBase string) func() {
-	if h == nil || h.fixtureMode {
-		return func() {}
-	}
-	base := NormalizeBaseAsset(rawBase)
-	if base == "" {
-		return func() {}
-	}
-	releases := []func(){
-		h.Acquire(VenueLighter, base),
-		h.Acquire(VenueOKX, base+"-USDT-SWAP"),
-		h.Acquire(VenueBinance, base+"USDT"),
-		h.Acquire(VenueBybit, base+"USDT"),
-	}
-	var once sync.Once
-	return func() {
-		once.Do(func() {
-			for _, rel := range releases {
-				rel()
-			}
-		})
-	}
-}
-
 // Acquire reference-counts a live WebSocket or price-tick subscription for (venue, symbol).
 // It never dials anything in FixtureMode or when idle before the first caller acquires.
 func (h *FeedHub) Acquire(venue, symbol string) func() {

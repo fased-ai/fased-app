@@ -2,6 +2,7 @@ package wallets
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -12,7 +13,7 @@ import (
 )
 
 func (s *Service) CheckMainnetCustodyAllowed(ctx context.Context, svc custody.Backend, walletID string) error {
-	w, err := lookupWallet(ctx, svc, walletID)
+	w, err := Lookup(ctx, svc, walletID)
 	if err != nil {
 		return err
 	}
@@ -30,7 +31,7 @@ func (s *Service) checkNetwork(w custody.WalletPublic) error {
 }
 
 func (s *Service) HasSigner(ctx context.Context, cs custody.Backend) bool {
-	wallets, err := cs.ListWallets(ctx)
+	wallets, err := listWallets(ctx, cs)
 	if err != nil {
 		return true
 	}
@@ -39,12 +40,24 @@ func (s *Service) HasSigner(ctx context.Context, cs custody.Backend) bool {
 			return true
 		}
 	}
-	evmWallets, eErr := cs.ListEVMWallets(ctx)
+	evmWallets, eErr := listEVMWallets(ctx, cs)
 	if eErr != nil {
 		return true
 	}
 	for _, ew := range evmWallets {
 		if ew.Custody == custody.EVMCustodyNativeSigner {
+			return true
+		}
+	}
+	if s.Accounts == nil {
+		return true
+	}
+	venues, err := s.Accounts.List()
+	if err != nil {
+		return true
+	}
+	for _, v := range venues {
+		if v.HasCredentials || v.CustodyV2Managed {
 			return true
 		}
 	}
@@ -58,18 +71,43 @@ var networkMismatch = fmt.Errorf("%w: wallet network mismatch", custody.ErrPolic
 func activeSource(w custody.WalletPublic) bool {
 	return w.ID != "" && w.PublicKey != "" && strings.TrimSpace(w.RPC.Cluster) != "" && !w.Policy.Archived && !w.Policy.Frozen && !w.Policy.Draining
 }
+func transferSource(w custody.WalletPublic, manual bool) error {
+	if w.Custody != custody.CustodyNativeSigner && w.Custody != custody.CustodyHardware {
+		return custody.ErrRoleDenied
+	}
+	switch w.Role {
+	case custody.RoleVault:
+		if !manual {
+			return custody.ErrRoleDenied
+		}
+	case custody.RoleMining, custody.RoleAgent, custody.RoleTrading:
+	default:
+		return custody.ErrRoleDenied
+	}
+	if !activeSource(w) {
+		return custody.ErrPolicyDenied
+	}
+	return nil
+}
 func manualSource(w custody.WalletPublic) bool {
-	return activeSource(w) && w.Custody == custody.CustodyNativeSigner && (w.Role == custody.RoleTrading || w.Role == custody.RoleAgent || w.Role == custody.RoleMining || w.Role == custody.RoleVault)
+	return w.Custody == custody.CustodyNativeSigner && transferSource(w, true) == nil
 }
 
 func batchSource(w custody.WalletPublic) bool { return manualSource(w) && w.Role != custody.RoleVault }
 
 func destination(raw string, list []custody.WalletPublic) (custody.WalletPublic, error) {
 	raw = strings.TrimSpace(raw)
-	for _, w := range list {
+	var match *custody.WalletPublic
+	for i, w := range list {
 		if raw == "@wallet:"+w.ID || raw != "" && raw == w.PublicKey {
-			return w, nil
+			if match != nil {
+				return custody.WalletPublic{}, custody.ErrPolicyConflict
+			}
+			match = &list[i]
 		}
+	}
+	if match != nil {
+		return *match, nil
 	}
 	addr, _, err := custody.ValidateSolanaPublicAddress(raw)
 	if err != nil {
@@ -96,7 +134,7 @@ func spendable(balance, reserve, fee uint64) uint64 {
 // SelectReadOnly chooses a public view only. Names can be ambiguous, IDs take priority.
 func SelectReadOnly(ws []custody.WalletPublic, query string) (custody.WalletPublic, error) {
 	query = strings.TrimSpace(query)
-	var match *custody.WalletPublic
+	var match, exact *custody.WalletPublic
 	ambiguous := false
 	for i, w := range ws {
 		if query == "" {
@@ -105,13 +143,23 @@ func SelectReadOnly(ws []custody.WalletPublic, query string) (custody.WalletPubl
 			}
 			continue
 		}
-		if w.ID == query {
-			return w, nil
+		if w.ID == strings.TrimPrefix(query, "@wallet:") {
+			if exact != nil {
+				return custody.WalletPublic{}, custody.ErrPolicyConflict
+			}
+			exact = &ws[i]
+			continue
+		}
+		if strings.HasPrefix(query, "@wallet:") {
+			continue
 		}
 		if strings.EqualFold(w.Name, query) || strings.EqualFold(w.Handle, query) {
 			ambiguous = match != nil
 			match = &ws[i]
 		}
+	}
+	if exact != nil {
+		return *exact, nil
 	}
 	if ambiguous {
 		return custody.WalletPublic{}, fmt.Errorf("ambiguous wallet name %q, use wallet ID", query)
@@ -126,7 +174,7 @@ func SelectReadOnly(ws []custody.WalletPublic, query string) (custody.WalletPubl
 }
 
 func TriggerWallet(ctx context.Context, svc custody.Backend, id string) (custody.WalletPublic, error) {
-	w, err := lookupWallet(ctx, svc, strings.TrimSpace(id))
+	w, err := Lookup(ctx, svc, strings.TrimSpace(id))
 	if err != nil {
 		return w, err
 	}
@@ -148,7 +196,7 @@ func (s *Service) bridgeSource(ctx context.Context, id string) (custody.Backend,
 	if wid == "" {
 		return nil, custody.WalletPublic{}, errors.New("sourceWalletId required")
 	}
-	w, err := lookupWallet(ctx, svc, wid)
+	w, err := Lookup(ctx, svc, wid)
 	if err != nil {
 		return nil, custody.WalletPublic{}, err
 	}
@@ -173,7 +221,7 @@ func (s *Service) AgentAccounts(ctx context.Context) (map[string]any, error) {
 			"financialExec":  false,
 		}, nil
 	}
-	ws, err := cs.ListWallets(ctx)
+	ws, err := listWallets(ctx, cs)
 	if err != nil {
 		return nil, err
 	}
@@ -206,7 +254,7 @@ func (s *Service) AgentAccounts(ctx context.Context) (map[string]any, error) {
 		accounts = append(accounts, row)
 	}
 	evmAccounts := make([]map[string]any, 0)
-	if evmWallets, eErr := cs.ListEVMWallets(ctx); eErr == nil {
+	if evmWallets, eErr := listEVMWallets(ctx, cs); eErr == nil {
 		for _, w := range evmWallets {
 			row := map[string]any{
 				"walletId":      w.ID,
@@ -236,18 +284,46 @@ func (s *Service) AgentAccounts(ctx context.Context) (map[string]any, error) {
 	}, nil
 }
 
+// An ID must identify exactly one public record before discovery, caching or funding.
+func inventory[T any](rows []T, err error, id func(T) string) ([]T, error) {
+	if err != nil {
+		return nil, err
+	}
+	seen := make(map[string]bool, len(rows))
+	for _, row := range rows {
+		k := id(row)
+		if k == "" || strings.TrimSpace(k) != k || seen[k] {
+			return nil, custody.ErrPolicyConflict
+		}
+		seen[k] = true
+	}
+	return rows, nil
+}
+
+func listWallets(ctx context.Context, svc custody.Backend) ([]custody.WalletPublic, error) {
+	rows, err := svc.ListWallets(ctx)
+	return inventory(rows, err, func(w custody.WalletPublic) string { return w.ID })
+}
+func listEVMWallets(ctx context.Context, svc custody.Backend) ([]custody.EVMWalletPublic, error) {
+	rows, err := svc.ListEVMWallets(ctx)
+	return inventory(rows, err, func(w custody.EVMWalletPublic) string { return w.ID })
+}
+
 func matchesSelector(query, id, handle string) bool {
 	query = strings.TrimSpace(query)
-	return id != "" && query != "" && (strings.TrimPrefix(query, "@wallet:") == id || query == handle)
+	if canonical, ok := strings.CutPrefix(query, "@wallet:"); ok {
+		return id != "" && canonical == id
+	}
+	return id != "" && query != "" && (query == id || query == handle)
 }
-func lookupWallet(ctx context.Context, svc custody.Backend, id string) (custody.WalletPublic, error) {
+func Lookup(ctx context.Context, svc custody.Backend, id string) (custody.WalletPublic, error) {
 	w, err := svc.GetWallet(ctx, id)
 	if err == nil && !matchesSelector(id, w.ID, w.Handle) {
 		return custody.WalletPublic{}, custody.ErrWalletNotFound
 	}
 	return w, err
 }
-func lookupEVM(ctx context.Context, svc custody.Backend, id string) (custody.EVMWalletPublic, error) {
+func LookupEVM(ctx context.Context, svc custody.Backend, id string) (custody.EVMWalletPublic, error) {
 	w, err := svc.GetEVMWallet(ctx, id)
 	if err == nil && !matchesSelector(id, w.ID, w.Handle) {
 		return custody.EVMWalletPublic{}, custody.ErrWalletNotFound
@@ -256,7 +332,7 @@ func lookupEVM(ctx context.Context, svc custody.Backend, id string) (custody.EVM
 }
 
 func TokenReaderID(ctx context.Context, svc custody.Backend) string {
-	list, err := svc.ListWallets(ctx)
+	list, err := listWallets(ctx, svc)
 	if err != nil {
 		return ""
 	}
@@ -276,7 +352,7 @@ func TokenReaderID(ctx context.Context, svc custody.Backend) string {
 }
 
 func Discovery(ctx context.Context, svc custody.Backend) (map[string]any, error) {
-	list, err := svc.ListWallets(ctx)
+	list, err := listWallets(ctx, svc)
 	if err != nil {
 		return nil, err
 	}
@@ -305,7 +381,7 @@ func Discovery(ctx context.Context, svc custody.Backend) (map[string]any, error)
 }
 
 func EVMDiscovery(ctx context.Context, svc custody.Backend) (map[string]any, error) {
-	list, err := svc.ListEVMWallets(ctx)
+	list, err := listEVMWallets(ctx, svc)
 	if err != nil {
 		return nil, err
 	}
@@ -332,10 +408,10 @@ func (s *Service) BackupInventory(ctx context.Context) (count int, available boo
 	available = true
 	locked = st.VaultLocked
 	passkeyEnabled = st.PasskeyCount > 0
-	if ws, wErr := cs.ListWallets(ctx); wErr == nil {
+	if ws, wErr := listWallets(ctx, cs); wErr == nil {
 		count += len(ws)
 	}
-	if evms, eErr := cs.ListEVMWallets(ctx); eErr == nil {
+	if evms, eErr := listEVMWallets(ctx, cs); eErr == nil {
 		count += len(evms)
 	}
 	if hls, hErr := cs.ListHyperliquidAgentKeys(ctx); hErr == nil {
@@ -353,19 +429,20 @@ const (
 	OwnedWallets AggregateScope = iota
 	MainnetSigners
 	observedWallets
+	OwnedHistory // Include archived owners for historical statements only.
 )
 
 func watchOnly(w custody.WalletPublic) bool {
 	return w.Role == custody.RoleWatch || w.Custody == custody.CustodyWatch
 }
 
-// AggregateWallets selects one active record per network and exact address.
+// AggregateWallets selects one record per network and exact address.
 // A watch alias may supply a read-only observation but never replace an owner.
 func AggregateWallets(ws []custody.WalletPublic, scope AggregateScope) []custody.WalletPublic {
 	seen := make(map[[2]string]int)
 	var out []custody.WalletPublic
 	for _, w := range ws {
-		if w.ID == "" || w.RPC.Cluster == "" || w.Policy.Archived || scope != observedWallets && (watchOnly(w) || w.PublicKey == "") {
+		if w.ID == "" || w.RPC.Cluster == "" || (w.Policy.Archived && scope != OwnedHistory) || scope != observedWallets && (watchOnly(w) || w.PublicKey == "") {
 			continue
 		}
 		if scope == MainnetSigners && (w.RPC.Cluster != "mainnet-beta" || w.Custody != custody.CustodyNativeSigner) {
@@ -387,4 +464,89 @@ func AggregateWallets(ws []custody.WalletPublic, scope AggregateScope) []custody
 		out = append(out, w)
 	}
 	return out
+}
+
+type enrollmentFields struct {
+	Name   string `json:"name"`
+	Role   string `json:"role"`
+	RPCURL string `json:"rpcUrl"`
+}
+type NativeEnrollment struct {
+	enrollmentFields
+	ReadyDefaults    bool   `json:"readyDefaults"`
+	MaxPerTxLamports uint64 `json:"maxPerTxLamports"`
+	MaxDailyLamports uint64 `json:"maxDailyLamports"`
+}
+type ExternalEnrollment struct {
+	Custody string `json:"custody"` // hardware_standard | watch_only
+	enrollmentFields
+	PublicKey string `json:"publicKey"`
+}
+type Recovery struct {
+	Archive    json.RawMessage `json:"archive"`
+	Passphrase string          `json:"passphrase"`
+	enrollmentFields
+}
+type EVMEnrollment struct {
+	Mode          string          `json:"mode"`
+	Name          string          `json:"name"`
+	Role          string          `json:"role"`
+	Address       string          `json:"address"`
+	PrimaryRPCURL string          `json:"primaryRpcUrl"`
+	AllowAgents   *bool           `json:"allowAgents,omitempty"`
+	Archive       json.RawMessage `json:"archive"`
+	Passphrase    string          `json:"passphrase"`
+}
+
+func (in enrollmentFields) rpcURL() string { return in.RPCURL }
+
+// Route-specific requests keep attachment and native creation disjoint.
+type Enrollment interface {
+	rpcURL() string
+	enroll(context.Context, custody.Backend) (custody.WalletPublic, error)
+}
+
+func (in *NativeEnrollment) enroll(ctx context.Context, svc custody.Backend) (custody.WalletPublic, error) {
+	return svc.CreateNativeWalletWithOptions(ctx, custody.NativeWalletCreateOptions{
+		Name: in.Name, Role: in.Role, PrimaryRPCURL: in.RPCURL, ReadyDefaults: in.ReadyDefaults,
+		MaxPerTxLamports: in.MaxPerTxLamports, MaxDailyLamports: in.MaxDailyLamports})
+}
+func (in *ExternalEnrollment) enroll(ctx context.Context, svc custody.Backend) (custody.WalletPublic, error) {
+	return svc.AttachExternalWallet(ctx, in.Custody, in.Name, in.Role, in.PublicKey, in.RPCURL)
+}
+func (in *Recovery) enroll(ctx context.Context, svc custody.Backend) (custody.WalletPublic, error) {
+	return svc.ImportEncryptedRecovery(ctx, in.Archive, in.Passphrase, in.Name, in.Role, in.RPCURL)
+}
+
+func (s *Service) Enroll(ctx context.Context, svc custody.Backend, in Enrollment, syncRPC func(context.Context, string, string)) (map[string]any, error) {
+	rec, err := in.enroll(ctx, svc)
+	if err != nil {
+		return nil, err
+	}
+	s.Invalidate(rec.ID)
+	out := map[string]any{"wallet": rec}
+	if _, restore := in.(*Recovery); !restore {
+		syncRPC(ctx, rec.RPC.Cluster, in.rpcURL())
+		_, attached := in.(*ExternalEnrollment)
+		if rec.Role == custody.RoleMining && (attached || !rec.MiningConfigured()) {
+			out["miningActivationPending"] = true
+		}
+	}
+	return out, nil
+}
+
+func (in EVMEnrollment) Restoring() bool {
+	return strings.EqualFold(strings.TrimSpace(in.Mode), "restore")
+}
+func (in EVMEnrollment) Enroll(ctx context.Context, svc custody.Backend) (custody.EVMWalletPublic, error) {
+	switch strings.ToLower(strings.TrimSpace(in.Mode)) {
+	case "watch":
+		return svc.AttachWatchEVMWallet(ctx, custody.EVMAttachWatchRequest{Name: in.Name, Address: in.Address, PrimaryRPCURL: in.PrimaryRPCURL})
+	case "restore":
+		return svc.ImportEVMEncryptedRecovery(ctx, in.Archive, in.Passphrase, in.Name, in.Role, in.PrimaryRPCURL)
+	case "", "create":
+		return svc.CreateNativeEVMWallet(ctx, custody.EVMCreateWalletRequest{Name: in.Name, Role: in.Role, PrimaryRPCURL: in.PrimaryRPCURL, AllowAgents: in.AllowAgents})
+	default:
+		return custody.EVMWalletPublic{}, errors.New("mode must be create, watch, or restore")
+	}
 }

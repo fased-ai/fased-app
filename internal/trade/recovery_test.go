@@ -201,3 +201,107 @@ func BenchmarkPendingFillRestartPage(b *testing.B) {
 		}
 	}
 }
+
+func TestStep312MissedPaper(t *testing.T) {
+	ctx := t.Context()
+	var seen []PaperFill
+	ready := false
+	cfg := Config{DataDir: t.TempDir(), OnPaperFill: func(_ context.Context, f PaperFill) error {
+		if !ready {
+			return errors.New("unattached")
+		}
+		seen = append(seen, f)
+		return nil
+	}}
+	s, err := NewService(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := PaperFill{ID: "pf-missed", CreatedAt: 1700000000}
+	if err = s.store.appendPaperFill(ctx, f, true, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s, err = NewService(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	// A task can accept before the delivery marker commits. Retrying must
+	// preserve the receipt identity, never reconstruct execution authority.
+	if _, err = s.store.db.Exec("CREATE TRIGGER refuse_ack BEFORE UPDATE OF task_pending ON paper_fills BEGIN SELECT RAISE(ABORT,'write failed'); END"); err != nil {
+		t.Fatal(err)
+	}
+	ready = true
+	if err = s.RecoverPendingFills(ctx); err == nil || len(seen) != 1 || !seen[0].Recovered || seen[0].ID != f.ID {
+		t.Fatal("lost unacknowledged receipt", err, seen)
+	}
+	if _, err = s.store.db.Exec("DROP TRIGGER refuse_ack"); err != nil {
+		t.Fatal(err)
+	}
+	seen = nil
+
+	if err = s.RecoverPendingFills(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.RecoverPendingFills(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if len(seen) != 1 || !seen[0].Recovered || seen[0].ID != f.ID || seen[0].CreatedAt != f.CreatedAt {
+		t.Fatalf("missed paper receipt on restart: %+v", seen)
+	}
+}
+
+func TestStep312PaperHistoryMigration(t *testing.T) {
+	ctx := t.Context()
+	cfg := Config{DataDir: t.TempDir()}
+	s, err := NewService(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = s.store.appendPaperFill(ctx, PaperFill{ID: "pf-legacy", CreatedAt: 1700000000}, false, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.store.db.Exec("DROP INDEX paper_pending; ALTER TABLE paper_fills DROP COLUMN task_pending; ALTER TABLE paper_fills DROP COLUMN pending_close"); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	cfg.OnPaperFill = func(context.Context, PaperFill) error { t.Fatal("replayed legacy paper history"); return nil }
+	s, err = NewService(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	fills, err := s.store.listPaperFills(ctx, 5)
+	if err != nil || len(fills) != 1 || fills[0].ID != "pf-legacy" {
+		t.Fatal("lost paper history", err, fills)
+	}
+}
+
+// Measure the indexed lookup and commit separately from the task runner.
+func BenchmarkPendingPaperAck(b *testing.B) {
+	s, err := NewService(Config{DataDir: b.TempDir(), OnPaperFill: func(context.Context, PaperFill) error { return nil }})
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer s.Close()
+	ctx := b.Context()
+	if err = s.store.appendPaperFill(ctx, PaperFill{ID: "pf-bench", CreatedAt: 1700000000}, false, nil); err != nil {
+		b.Fatal(err)
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		b.StopTimer()
+		if _, err = s.store.db.ExecContext(ctx, "UPDATE paper_fills SET task_pending=1 WHERE id='pf-bench'"); err != nil {
+			b.Fatal(err)
+		}
+		b.StartTimer()
+		if err = s.RecoverPendingFills(ctx); err != nil {
+			b.Fatal(err)
+		}
+	}
+}

@@ -44,7 +44,7 @@ func (s *Store) UpdateVenueAccountPolicy(ctx context.Context, target venueAccoun
 }
 
 func (s *Store) recoverVenueAccounts(ctx context.Context, id string) error {
-	return s.accounts.Recover(ctx, id, func() (tradeaccounts.PublicCustody, error) { return s.execution.CustodyBackend() })
+	return s.accounts.Recover(ctx, id, s.accountCustody)
 }
 
 // A retry may settle an interrupted operation. Never consume the same
@@ -77,14 +77,6 @@ func (h *HTTPHandler) venueMutationTarget(w http.ResponseWriter, r *http.Request
 	return rec, ctx, true
 }
 
-func (s *Store) DeleteVenueAccount(ctx context.Context, id string) error {
-	target, err := s.accounts.Lookup(id)
-	if err != nil {
-		return err
-	}
-	return s.deleteVenueAccount(ctx, target)
-}
-
 func (s *Store) deleteVenueAccount(ctx context.Context, target venueAccountRecord) error {
 	if err := s.checkVenueSigner(ctx, target); err != nil {
 		return err
@@ -110,17 +102,13 @@ func (s *Store) FetchVenueAccountFills(ctx context.Context, id string) ([]hyperl
 	return tradeexec.ReadFills(ctx, &s.hl, &s.lt, id, "")
 }
 
-func (s *Store) CancelVenueAccountOrderForVault(ctx context.Context, id, symbol, orderID, vaultAddr string) error {
-	return s.orderChanges().CancelAccount(ctx, &s.hl, &s.lt, id, symbol, orderID, vaultAddr)
-}
-
 func (h *HTTPHandler) handleVenueAccountsAPI(w http.ResponseWriter, r *http.Request, token, rel string) {
 	routes := tradeexec.VenueRoutes{
 		HL: &h.store.hl, LT: &h.store.lt, Session: tokenHash(token), ProofHeader: stepUpHeaderName,
 		Mutation: h.v2Mutation, Owner: h.hasAnyOwnerAuth, Presented: h.presentedStepUpDigest,
 		Authorize: h.requireStepUpCtx, AuthorizeBound: h.requireStepUpCtxBound, Confirm: h.confirmVenueReview,
-		EVM: h.executeBoundEVMSign, LighterSign: h.executeBoundLighterSign,
-		Failure: writeHyperliquidExecError, CustodyError: writeCustodyError, Cancel: h.store.CancelVenueAccountOrderForVault,
+		EVM:     h.executeBoundEVMSign,
+		Failure: writeVenueError, CustodyError: writeCustodyError, Cancel: h.store.orderChanges().CancelAccount,
 	}
 	if routes.Handle(w, r, token, rel) {
 		return

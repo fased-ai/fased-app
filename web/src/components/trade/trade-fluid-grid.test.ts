@@ -1,3 +1,7 @@
+import {
+  gridPanesOverlap,
+  TERMINAL_GRID_VIEWPORT_ROWS,
+} from "../terminal/terminal-grid-math";
 import { describe, expect, it } from "vitest";
 import {
   addTabToTradeGridPane,
@@ -13,8 +17,6 @@ import {
   resolveActiveTradePaneTab,
   serializeTradeFluidGridLayout,
   TRADE_GRID_COLS,
-  TRADE_GRID_VIEWPORT_ROWS,
-  tradePanesOverlap,
 } from "./trade-fluid-grid";
 
 describe("PR 6I.1 Trade 24x24 fluid terminal grid", () => {
@@ -33,9 +35,9 @@ describe("PR 6I.1 Trade 24x24 fluid terminal grid", () => {
         expect(a.x).toBeGreaterThanOrEqual(0);
         expect(a.x + a.w).toBeLessThanOrEqual(TRADE_GRID_COLS);
         expect(a.y).toBeGreaterThanOrEqual(0);
-        expect(a.y + a.h).toBeLessThanOrEqual(TRADE_GRID_VIEWPORT_ROWS);
+        expect(a.y + a.h).toBeLessThanOrEqual(TERMINAL_GRID_VIEWPORT_ROWS);
         for (let j = i + 1; j < panes.length; j++) {
-          expect(tradePanesOverlap(a, panes[j])).toBe(false);
+          expect(gridPanesOverlap(a, panes[j])).toBe(false);
         }
       }
     }
@@ -61,7 +63,7 @@ describe("PR 6I.1 Trade 24x24 fluid terminal grid", () => {
     expect(chart2.w).toBe(19);
     expect(ticket2.x).toBe(19);
     expect(ticket2.w).toBe(5);
-    expect(tradePanesOverlap(chart2, ticket2)).toBe(false);
+    expect(gridPanesOverlap(chart2, ticket2)).toBe(false);
   });
 
   it("swaps panes cleanly on center drop without accidental tab nesting", () => {

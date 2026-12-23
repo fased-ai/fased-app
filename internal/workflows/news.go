@@ -612,7 +612,7 @@ func (s Runtime) NewsRiskAction(ctx context.Context, node tasks.WorkflowNode, cf
 		if eErr != nil || eng == nil {
 			return "", "", "", errors.New("tasks engine unavailable for pause_bots")
 		}
-		allTasks, lErr := eng.Store().ListTasks(ctx, tasks.TaskFilter{
+		allTasks, lErr := eng.ListTasks(ctx, tasks.TaskFilter{
 			GoalDomain: tasks.GoalTrading,
 			Status:     tasks.StatusActive,
 			Limit:      100,

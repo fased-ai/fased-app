@@ -307,7 +307,7 @@ func (s *Service) RunBacktest(ctx context.Context, req BacktestRequest) (Backtes
 	return BacktestResult{
 		DatasetID: fmt.Sprintf("%x", input.Sum(nil)), StrategyID: fmt.Sprintf("%x", sha256.Sum256([]byte(prog.Source))),
 		DecisionTime: candles[len(candles)-1].Time + step,
-		Assumptions:  "Closed bars, next open, stop before target on ambiguous bars. Configured fees, funding and slippage. No depth or queue model.",
+		Assumptions:  "Closed bars, next open, stop before target on ambiguous bars. Funding uses the prior close for elapsed time. Configured fees and slippage. No depth or queue model.",
 		ScriptID:     scriptID,
 		Config:       cfg,
 		Metrics:      metrics,

@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -13,11 +12,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/fased-ai/fased-app/internal/agents"
 	"github.com/fased-ai/fased-app/internal/automation"
 	"github.com/fased-ai/fased-app/internal/httpapi"
 	"github.com/fased-ai/fased-app/internal/marketdata"
-	"github.com/fased-ai/fased-app/internal/providers"
 	"github.com/fased-ai/fased-app/internal/tasks"
 	"github.com/fased-ai/fased-app/internal/telegram"
 	"github.com/fased-ai/fased-app/internal/tradeaccounts"
@@ -44,7 +41,7 @@ func (s *Store) openAutomationService(in serviceInputs) (*automation.Service, er
 			if err != nil {
 				return nil
 			}
-			return eng.Store().RunNoticeChannels(ctx, id)
+			return eng.RunNoticeChannels(ctx, id)
 		},
 		MarketReader: marketdata.HistoryReader(s.marketDataService).Standard,
 		DrawingReader: func(ctx context.Context, id string) (marketdata.ChartDrawing, bool, error) {
@@ -68,9 +65,11 @@ func (s *Store) openAutomationService(in serviceInputs) (*automation.Service, er
 			}
 			return wi.ListPredictions(ctx, filter)
 		},
-		Scorer:        s.AI.ClassifyWithAI,
-		ScriptReader:  s.workflows().ScriptSource,
-		OnAgentPrompt: s.dispatchAutomationAgentPrompt,
+		Scorer:       s.AI.ClassifyWithAI,
+		ScriptReader: s.workflows().ScriptSource,
+		OnAgentPrompt: func(ctx context.Context, tr automation.Trigger, prompt string, untrusted bool) {
+			_ = s.Turns.RunTrigger(ctx, tr.ID, prompt, untrusted)
+		},
 	})
 	if err != nil {
 		return nil, err
@@ -112,11 +111,11 @@ func (s *Store) openTelegramService(in serviceInputs) (*telegram.Service, error)
 				if err != nil {
 					return telegram.TaskAccess{}, err
 				}
-				return telegram.TaskAccess{ListTasks: e.Store().ListTasks, ListLogs: e.Store().ListLogs, Control: e.ControlFromTelegram, Draft: e.DraftFromTelegram}, nil
+				return telegram.TaskAccess{ListTasks: e.ListTasks, ListLogs: e.ListLogs, Control: e.ControlFromTelegram, Draft: e.DraftFromTelegram}, nil
 			},
 			LoadedTasks: func() telegram.TaskLossReader {
 				if e := s.loadedTasksEngine(); e != nil {
-					return e.Store()
+					return e
 				}
 				return nil
 			}, Now: in.now,
@@ -132,53 +131,13 @@ func (s *Store) openTelegramService(in serviceInputs) (*telegram.Service, error)
 				return tradeexec.ReadBalance(ctx, &s.hl, &s.lt, id, "")
 			},
 			CloseLive: func(ctx context.Context, id, symbol string) (string, error) {
-				r, err := s.hl.CloseHyperliquidPosition(ctx, id, tradeexec.HyperliquidPositionActionRequest{Symbol: symbol})
+				r, err := s.hl.CloseDraft(ctx, tradeexec.PositionCloseDraft{AccountID: id, Symbol: symbol})
 				return r.VenueOrderID, err
 			},
 		},
 		FixtureMode:   in.fixture,
 		Now:           in.now,
 		HTTPTransport: s.telegramTransport,
-	})
-}
-
-func (s *Store) dispatchAutomationAgentPrompt(ctx context.Context, tr automation.Trigger, prompt string, untrusted bool) {
-	target, err := s.History.SourceThread(ctx, "", "automation", tr.ID, "Event Automation Feed")
-	if err != nil {
-		return
-	}
-	targetID, profileID := target.ID, target.ProfileID
-	// Background automation triggers (especially untrusted news/world-intel events) MUST run
-	// with tools disabled so an indirect prompt injection cannot exfiltrate workspace state or
-	// spam action approval cards autonomously.
-	toolsOff := false
-	framedPrompt := prompt
-	if untrusted {
-		framedPrompt = agents.WrapUntrustedContextBlock("untrusted_trigger_event", prompt)
-	}
-	var fallbackMsg string
-	if _, pErr := providers.Resolve(ctx, s.AI, "", "", "", "", profileID); pErr == nil {
-		turnCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
-		defer cancel()
-		_, tErr := s.Turns.Run(turnCtx, targetID, AgentV2PromptInput{Content: framedPrompt, ToolsEnabled: &toolsOff}, nil)
-		if tErr == nil {
-			return
-		}
-		fallbackMsg = "Trigger recorded. Autonomous AI triage failed: " + providers.SanitizeDiagValue(tErr.Error(), 160)
-	} else {
-		fallbackMsg = "Trigger recorded. Connect an AI provider in Settings to run autonomous triage."
-	}
-	_, _ = s.History.AppendMessage(ctx, AgentV2Message{
-		ThreadID: targetID,
-		Role:     "user",
-		Content:  framedPrompt,
-		Status:   "completed",
-	})
-	_, _ = s.History.AppendMessage(ctx, AgentV2Message{
-		ThreadID: targetID,
-		Role:     "assistant",
-		Content:  fallbackMsg,
-		Status:   "completed",
 	})
 }
 
@@ -214,17 +173,19 @@ func (h *HTTPHandler) automationAPI(w http.ResponseWriter, r *http.Request, toke
 		writeError(w, 500, "automation service unavailable")
 		return
 	}
-	tgSvc, err := h.store.telegramService()
-	if err != nil {
-		writeError(w, 500, "telegram controller unavailable")
-		return
-	}
-
 	rel := strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/v1/automation/"), "/")
 	q := r.URL.Query()
 	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 	defer cancel()
 
+	var tgSvc *telegram.Service
+	if rel == "telegram" || rel == "telegram/test" || rel == "telegram/simulate" {
+		tgSvc, err = h.store.telegramService()
+		if err != nil {
+			writeError(w, 500, "telegram controller unavailable")
+			return
+		}
+	}
 	switch {
 	case rel == "state":
 		switch r.Method {
@@ -547,48 +508,9 @@ func (h *HTTPHandler) automationAPI(w http.ResponseWriter, r *http.Request, toke
 				return
 			}
 		}
-		src := automation.InferNotificationSource(in.Source, "test")
-		title := strings.TrimSpace(in.Title)
-		if title == "" {
-			title = fmt.Sprintf("Test notification (%s)", src)
-		}
-		body := strings.TrimSpace(in.Body)
-		if body == "" {
-			body = "Live delivery check via notification stream, audio, and inbox."
-		}
-		actionRoute := strings.TrimSpace(in.ActionRoute)
-		if actionRoute == "" {
-			switch src {
-			case automation.SourceTrade:
-				actionRoute = "trade"
-			case automation.SourceMine:
-				actionRoute = "mine"
-			case automation.SourceTasks:
-				actionRoute = "tasks"
-			case automation.SourceNews:
-				actionRoute = "news"
-			case automation.SourceWallets:
-				actionRoute = "wallets"
-			case automation.SourceChat:
-				actionRoute = "chat"
-			default:
-				actionRoute = "notifications/inbox"
-			}
-		}
 		saved, err := autoSvc.RecordTestNotification(ctx, automation.Notification{
-			Source:      src,
-			Category:    "test",
-			Kind:        "test",
-			Severity:    in.Severity,
-			Tone:        in.Tone,
-			Sound:       in.Sound,
-			Title:       title,
-			Body:        body,
-			Ticker:      strings.TrimSpace(in.Ticker),
-			Venue:       strings.TrimSpace(in.Venue),
-			ActionRoute: actionRoute,
-			ActionLabel: strings.TrimSpace(in.ActionLabel),
-			Urgency:     0.8,
+			Source: in.Source, Severity: in.Severity, Tone: in.Tone, Sound: in.Sound,
+			Title: in.Title, Body: in.Body, Ticker: in.Ticker, Venue: in.Venue, ActionRoute: in.ActionRoute, ActionLabel: in.ActionLabel,
 		})
 		if err != nil {
 			writeError(w, 400, err.Error())

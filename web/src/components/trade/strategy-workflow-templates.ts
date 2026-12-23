@@ -97,7 +97,7 @@ export const STRATEGY_WORKFLOW_TEMPLATES: readonly StrategyWorkflowTemplate[] =
       execMode: "standalone",
     },
     {
-      id: "wf-news-poly-kalshi-spread-guard",
+      id: "wf-news-poly-spread-guard",
       name: "Polymarket Rule-Audited Spread Guard",
       description:
         "Reacts to prediction odds shifts, hydrates verbatim resolution rules with a Skeptic auditor, and routes paper-first Polymarket limit orders.",
@@ -108,7 +108,7 @@ export const STRATEGY_WORKFLOW_TEMPLATES: readonly StrategyWorkflowTemplate[] =
       execMode: "hybrid",
     },
     {
-      id: "wf-news-cex-listing-orderflow",
+      id: "wf-news-listing-orderflow",
       name: "Listing Momentum + Orderflow",
       description:
         "Guards against priced-in listing spikes, requires live CVD orderflow alignment, and limits entries to approved wallet routes under per-story risk caps.",
@@ -132,6 +132,25 @@ export const STRATEGY_WORKFLOW_TEMPLATES: readonly StrategyWorkflowTemplate[] =
     },
   ];
 
+// Older saved handoffs reference these two approved News workflows by their former IDs.
+export function strategyTemplate(id: string) {
+  const current =
+    id === "wf-news-poly-kalshi-spread-guard"
+      ? "wf-news-poly-spread-guard"
+      : id === "wf-news-cex-listing-orderflow"
+        ? "wf-news-listing-orderflow"
+        : id;
+  return STRATEGY_WORKFLOW_TEMPLATES.find((t) => t.id === current);
+}
+
+export function workflowSymbol(venue: string, symbol: string) {
+  const raw = (symbol || "BTC").trim();
+  if (venue.trim().toLowerCase() === "solana") return raw;
+  if (!raw.includes(":")) return raw.toUpperCase();
+  const [dex, coin] = raw.split(":", 2);
+  return dex.toLowerCase() + ":" + coin.toUpperCase();
+}
+
 export function buildStrategyWorkflowGraph(
   templateId: string,
   opts: {
@@ -146,21 +165,12 @@ export function buildStrategyWorkflowGraph(
   },
 ): WorkflowGraph {
   const cleanVenue = opts.venue || "hyperliquid";
-  const rawSym = (opts.symbol || "BTC").trim();
-  const cleanSym =
-    cleanVenue.trim().toLowerCase() === "solana"
-      ? rawSym
-      : rawSym.includes(":")
-        ? (() => {
-            const [dex, coin] = rawSym.split(":", 2);
-            return `${dex.toLowerCase()}:${(coin || "").toUpperCase()}`;
-          })()
-        : rawSym.toUpperCase();
+  const cleanSym = workflowSymbol(cleanVenue, opts.symbol);
   const cleanInterval = opts.interval?.trim() || "15m";
   const cleanScriptId = opts.scriptId?.trim() || "ema-rsi-trend";
   const cleanScriptName = opts.scriptName?.trim() || cleanScriptId;
 
-  switch (templateId) {
+  switch (strategyTemplate(templateId)?.id) {
     case "wf-fasedscript-live":
       return {
         version: 1,
@@ -694,7 +704,7 @@ export function buildStrategyWorkflowGraph(
         ],
       };
 
-    case "wf-news-poly-kalshi-spread-guard":
+    case "wf-news-poly-spread-guard":
       return {
         version: 1,
         viewport: { x: 0, y: 0, zoom: 1 },
@@ -786,7 +796,7 @@ export function buildStrategyWorkflowGraph(
         ],
       };
 
-    case "wf-news-cex-listing-orderflow":
+    case "wf-news-listing-orderflow":
       return {
         version: 1,
         viewport: { x: 0, y: 0, zoom: 1 },
@@ -942,9 +952,7 @@ export function buildStrategyWorkflowGraph(
         ],
       };
 
-    case "wf-news-sec-8k-pead-drift":
-      throw new Error("This news strategy is unavailable");
-    default:
+    case "wf-grid-mm":
       return {
         version: 1,
         viewport: { x: 0, y: 0, zoom: 1 },
@@ -996,6 +1004,8 @@ export function buildStrategyWorkflowGraph(
           { id: "e3", source: "grid", target: "ref", condition: "on_success" },
         ],
       };
+    default:
+      throw new Error("Strategy template unavailable");
   }
 }
 

@@ -129,14 +129,14 @@ func (s *Service) PredictionFunding(id string) (tradeaccounts.PredictionFunding,
 func (s *Service) PredictionTargets(ctx context.Context, cs custody.Backend, id string) ([]tradeaccounts.PredictionTarget, error) {
 	var ws []custody.EVMWalletPublic
 	if id != "" {
-		w, err := lookupEVM(ctx, cs, id)
+		w, err := LookupEVM(ctx, cs, id)
 		if err != nil {
 			return nil, err
 		}
 		ws = []custody.EVMWalletPublic{w}
 	} else {
 		var err error
-		ws, err = cs.ListEVMWallets(ctx)
+		ws, err = listEVMWallets(ctx, cs)
 		if err != nil {
 			return nil, err
 		}
@@ -170,7 +170,7 @@ func (s *Service) PredictionAccounts(ctx context.Context) []map[string]any {
 	if err != nil || cs == nil {
 		return nil
 	}
-	ws, err := cs.ListEVMWallets(ctx)
+	ws, err := listEVMWallets(ctx, cs)
 	if err != nil {
 		return nil
 	}

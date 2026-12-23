@@ -320,10 +320,11 @@ func TestPR5G3PaperPositionTPSLResetTxAndFillEvent(t *testing.T) {
 		MarketReader: func(_ context.Context, _, _, _ string, _ int) ([]marketdata.Candle, error) {
 			return makeTestCandles(100, []float64{100, 100}), nil
 		},
-		OnPaperFill: func(_ context.Context, fill PaperFill) {
+		OnPaperFill: func(_ context.Context, fill PaperFill) error {
 			mu.Lock()
 			emittedFills = append(emittedFills, fill)
 			mu.Unlock()
+			return nil
 		},
 	})
 	if err != nil {

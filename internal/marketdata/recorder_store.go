@@ -202,7 +202,23 @@ CREATE TABLE IF NOT EXISTS rec_book_snapshots (
 // Older partitions contain only a second bucket. Do not expose its final
 // sample at the beginning of that second, or infer verified provenance.
 const legacyBookColumns = `ts_sec*1000,0,(ts_sec+1)*1000,'','legacy-seconds',0,mid,spread,bids_blob,asks_blob`
-const hasTradeReceipt = `SELECT EXISTS(SELECT 1 FROM pragma_table_info('rec_trades') WHERE name='available_at_ms')`
+const hasReceipt = `SELECT EXISTS(SELECT 1 FROM pragma_table_info(?) WHERE name='available_at_ms')`
+
+// Upgrade on first write, keeping the unknown receipt of existing rows at zero.
+// The table and statement come only from the three partition writers.
+func prepareRecording(ctx context.Context, tx *sql.Tx, table, insert string) (*sql.Stmt, error) {
+	var stamped bool
+	if err := tx.QueryRowContext(ctx, hasReceipt, table).Scan(&stamped); err != nil {
+		return nil, err
+	}
+	if !stamped {
+		if _, err := tx.ExecContext(ctx, "ALTER TABLE "+table+" ADD COLUMN available_at_ms INTEGER NOT NULL DEFAULT 0"); err != nil {
+			return nil, err
+		}
+	}
+	return tx.PrepareContext(ctx, insert)
+}
+
 const hasSecondBooks = `SELECT EXISTS(SELECT 1 FROM pragma_table_info('rec_book_snapshots') WHERE name='ts_sec')`
 
 func (s *Store) borrowRecorderPartitionDB(dayKey string, create bool) (*partitionHandle, error) {
@@ -262,6 +278,7 @@ CREATE TABLE IF NOT EXISTS rec_derivatives (
 	oi_usd REAL NOT NULL,
 	vol24h_usd REAL NOT NULL,
 	status TEXT NOT NULL DEFAULT 'ok',
+	available_at_ms INTEGER NOT NULL DEFAULT 0,
 	PRIMARY KEY (venue, symbol, ts_sec)
 );
 CREATE INDEX IF NOT EXISTS idx_rec_deriv_base_ts ON rec_derivatives (base, ts_sec DESC);
@@ -275,7 +292,8 @@ CREATE TABLE IF NOT EXISTS rec_liquidations (
 	side TEXT NOT NULL,
 	price REAL NOT NULL,
 	size REAL NOT NULL,
-	notional_usd REAL NOT NULL
+	notional_usd REAL NOT NULL,
+	available_at_ms INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_rec_liq_base_ts ON rec_liquidations (base, ts_ms DESC);
 `
@@ -380,16 +398,7 @@ func (s *Store) InsertRecordedTrades(ctx context.Context, trades []RecordedTrade
 		if err != nil {
 			return err
 		}
-		// Upgrade only on a write. Never infer receipt time for existing rows.
-		var stamped bool
-		if err = tx.QueryRowContext(ctx, hasTradeReceipt).Scan(&stamped); err == nil && !stamped {
-			_, err = tx.ExecContext(ctx, "ALTER TABLE rec_trades ADD COLUMN available_at_ms INTEGER NOT NULL DEFAULT 0")
-		}
-		if err != nil {
-			_ = tx.Rollback()
-			return err
-		}
-		stmt, err := tx.PrepareContext(ctx, `
+		stmt, err := prepareRecording(ctx, tx, "rec_trades", `
 INSERT INTO rec_trades (venue, symbol, base, ts_ms, trade_id, price, size, notional_usd, side, available_at_ms)
 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(venue,symbol,ts_ms,trade_id) DO NOTHING`)
 		if err != nil {
@@ -456,7 +465,8 @@ func (s *Store) InsertRecordedBookSnapshots(ctx context.Context, snaps []OrderBo
 			continue
 		}
 		if snap.AvailableAtMs == 0 {
-			snap.AvailableAtMs = snap.Time
+			// A delayed observation cannot be visible before this recorder received it.
+			snap.AvailableAtMs = s.now().UnixMilli()
 		}
 		if snap.AvailableAtMs < snap.Time || snap.Source == "sequence-gap" {
 			return errors.New("invalid depth observation")
@@ -562,16 +572,19 @@ func (s *Store) InsertRecordedDerivatives(ctx context.Context, items []Derivativ
 		if err != nil {
 			return err
 		}
-		stmt, err := tx.PrepareContext(ctx, `
+		stmt, err := prepareRecording(ctx, tx, "rec_derivatives", `
 INSERT OR REPLACE INTO rec_derivatives
-  (venue, symbol, base, ts_sec, mark_price, index_price, funding_rate, next_funding_at, oi_usd, vol24h_usd, status)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+  (venue, symbol, base, ts_sec, mark_price, index_price, funding_rate, next_funding_at, oi_usd, vol24h_usd, status, available_at_ms)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
 		if err != nil {
 			_ = tx.Rollback()
 			return err
 		}
 		for _, d := range batch {
-			if _, err := stmt.ExecContext(ctx, d.Venue, d.Symbol, NormalizeBaseAsset(firstNonEmptyStr(d.Base, d.Symbol)), d.Time, d.MarkPrice, d.IndexPrice, d.FundingRate, d.NextFundingAt, d.OpenInterestUSD, d.Volume24hUSD, firstNonEmptyStr(d.Status, "ok")); err != nil {
+			if d.AvailableAtMs == 0 {
+				d.AvailableAtMs = s.now().UnixMilli()
+			}
+			if _, err := stmt.ExecContext(ctx, d.Venue, d.Symbol, NormalizeBaseAsset(firstNonEmptyStr(d.Base, d.Symbol)), d.Time, d.MarkPrice, d.IndexPrice, d.FundingRate, d.NextFundingAt, d.OpenInterestUSD, d.Volume24hUSD, firstNonEmptyStr(d.Status, "ok"), d.AvailableAtMs); err != nil {
 				_ = stmt.Close()
 				_ = tx.Rollback()
 				return err
@@ -611,14 +624,17 @@ func (s *Store) InsertRecordedLiquidations(ctx context.Context, items []Liquidat
 		if err != nil {
 			return err
 		}
-		stmt, err := tx.PrepareContext(ctx, `
-INSERT OR IGNORE INTO rec_liquidations (id, venue, symbol, base, ts_ms, side, price, size, notional_usd)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+		stmt, err := prepareRecording(ctx, tx, "rec_liquidations", `
+INSERT OR IGNORE INTO rec_liquidations (id, venue, symbol, base, ts_ms, side, price, size, notional_usd, available_at_ms)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
 		if err != nil {
 			_ = tx.Rollback()
 			return err
 		}
 		for _, liq := range batch {
+			if liq.AvailableAtMs == 0 {
+				liq.AvailableAtMs = s.now().UnixMilli()
+			}
 			notional := liq.NotionalUSD
 			if notional <= 0 {
 				notional = liq.Price * liq.Size
@@ -627,7 +643,7 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
 			if id == "" {
 				id = fmt.Sprintf("%s:%s:%d:%s:%d", liq.Venue, liq.Symbol, liq.Time, liq.Side, s.recIDSeq.Add(1))
 			}
-			if _, err := stmt.ExecContext(ctx, id, liq.Venue, liq.Symbol, NormalizeBaseAsset(firstNonEmptyStr(liq.Base, liq.Symbol)), liq.Time, liq.Side, liq.Price, liq.Size, notional); err != nil {
+			if _, err := stmt.ExecContext(ctx, id, liq.Venue, liq.Symbol, NormalizeBaseAsset(firstNonEmptyStr(liq.Base, liq.Symbol)), liq.Time, liq.Side, liq.Price, liq.Size, notional, liq.AvailableAtMs); err != nil {
 				_ = stmt.Close()
 				_ = tx.Rollback()
 				return err
@@ -775,86 +791,102 @@ func (v recordedVenues) where(symbol, base string) (string, []any) {
 	return filter, args
 }
 
-// QueryRecordedTrades returns recorded trades ordered chronologically.
-func (s *Store) QueryRecordedTrades(ctx context.Context, venue, symbol, base string, fromMs, toMs int64, limit int) ([]RecordedTrade, error) {
-	return s.queryRecordedTrades(ctx, singleVenue(venue), symbol, base, fromMs, toMs, 0, limit)
-}
-
-// Apply the replay clock before LIMIT, so late arrivals cannot displace observations.
-func (s *Store) queryRecordedTrades(ctx context.Context, venues recordedVenues, symbol, base string, fromMs, toMs, decisionMs int64, limit int) ([]RecordedTrade, error) {
-	if limit <= 0 {
-		limit = 500
-	} else if limit > 20000 {
-		limit = 20000
-	}
+// readRecordedRows applies the replay clock before LIMIT across all daily
+// partitions. SQL identifiers are internal constants. Request values are bound.
+func readRecordedRows[T any](ctx context.Context, s *Store, venues recordedVenues, symbol, base string, from, to, decisionMs int64, limit int, table, columns, tieBreak string, scan func(*sql.Rows, *T) error) ([]T, error) {
 	keys, err := s.listRecorderPartitionKeysDesc()
 	if err != nil {
 		return nil, err
 	}
-	fromSec := fromMs / 1000
-	toSec := int64(0)
-	if toMs > 0 {
-		toSec = (toMs + 999) / 1000
+	fromSec, toSec := from, to
+	stamp, eventMs := "ts_sec", "ts_sec*1000"
+	if table != "rec_derivatives" {
+		stamp, eventMs = "ts_ms", "ts_ms"
+		fromSec, toSec = from/1000, to/1000
+		if to%1000 > 0 {
+			toSec++
+		}
 	}
-	out := make([]RecordedTrade, 0, min(limit, 128))
+	filter, args := venues.where(symbol, base)
+	if decisionMs > 0 {
+		filter += " AND available_at_ms >= " + eventMs + " AND available_at_ms <= ?"
+		args = append(args, decisionMs)
+	}
+	if from > 0 {
+		filter += " AND " + stamp + " >= ?"
+		args = append(args, from)
+	}
+	if to > 0 {
+		filter += " AND " + stamp + " <= ?"
+		args = append(args, to)
+	}
+	filter += " ORDER BY " + stamp + " DESC,venue DESC,symbol DESC" + tieBreak + " LIMIT ?"
+
+	out := make([]T, 0, min(limit, 128))
 	readDay := func(dayKey string) error {
 		h, err := s.borrowRecorderPartitionDB(dayKey, false)
 		if err != nil || h == nil {
 			return err
 		}
 		defer s.releasePartitionDB(h)
+		db := h.reader()
 		var stamped bool
-		if err := h.reader().QueryRowContext(ctx, hasTradeReceipt).Scan(&stamped); err != nil {
+		if err := db.QueryRowContext(ctx, hasReceipt, table).Scan(&stamped); err != nil {
 			return err
 		}
+		// Raw inspection can read old partitions. Never guess a receipt in replay.
 		receipt := "0"
 		if stamped {
 			receipt = "available_at_ms"
 		} else if decisionMs > 0 {
 			return nil
 		}
-		q := `SELECT venue, symbol, base, ts_ms, trade_id, price, size, notional_usd, side, ` + receipt + ` FROM rec_trades WHERE 1=1`
-		filter, args := venues.where(symbol, base)
-		q += filter
-		if decisionMs > 0 {
-			q += " AND available_at_ms >= ts_ms AND available_at_ms <= ?"
-			args = append(args, decisionMs)
-		}
-
-		if fromMs > 0 {
-			q += ` AND ts_ms >= ?`
-			args = append(args, fromMs)
-		}
-		if toMs > 0 {
-			q += ` AND ts_ms <= ?`
-			args = append(args, toMs)
-		}
-		q += ` ORDER BY ts_ms DESC,venue DESC,symbol DESC,trade_id DESC LIMIT ?`
-		args = append(args, limit-len(out))
-		rows, err := h.reader().QueryContext(ctx, q, args...)
+		q := "SELECT " + columns + ", " + receipt + " FROM " + table + " WHERE 1=1" + filter
+		rows, err := db.QueryContext(ctx, q, append(args, limit-len(out))...)
 		if err != nil {
 			return err
 		}
 		defer rows.Close()
 		for rows.Next() {
-			var tr RecordedTrade
-			if err := rows.Scan(&tr.Venue, &tr.Symbol, &tr.Base, &tr.TimeMs, &tr.TradeID, &tr.Price, &tr.Size, &tr.NotionalUSD, &tr.Side, &tr.AvailableAtMs); err != nil {
+			var item T
+			if err := scan(rows, &item); err != nil {
 				return err
 			}
-			out = append(out, tr)
+			out = append(out, item)
 		}
 		return rows.Err()
 	}
-	for _, dayKey := range keys {
+	for _, key := range keys {
 		if len(out) >= limit {
 			break
 		}
-		if !recorderDayOverlapsWindow(dayKey, fromSec, toSec) {
-			continue
+		if recorderDayOverlapsWindow(key, fromSec, toSec) {
+			if err := readDay(key); err != nil {
+				return nil, err
+			}
 		}
-		if err := readDay(dayKey); err != nil {
-			return nil, err
-		}
+	}
+	return out, nil
+}
+
+// QueryRecordedTrades returns recorded trades ordered chronologically.
+func (s *Store) QueryRecordedTrades(ctx context.Context, venue, symbol, base string, fromMs, toMs int64, limit int) ([]RecordedTrade, error) {
+	return s.queryRecordedTrades(ctx, singleVenue(venue), symbol, base, fromMs, toMs, 0, limit)
+}
+
+func (s *Store) queryRecordedTrades(ctx context.Context, venues recordedVenues, symbol, base string, fromMs, toMs, decisionMs int64, limit int) ([]RecordedTrade, error) {
+	if limit <= 0 {
+		limit = 500
+	} else if limit > 20000 {
+		limit = 20000
+	}
+	out, err := readRecordedRows(ctx, s, venues, symbol, base, fromMs, toMs, decisionMs, limit,
+		"rec_trades", "venue, symbol, base, ts_ms, trade_id, price, size, notional_usd, side", ",trade_id DESC",
+		func(rows *sql.Rows, tr *RecordedTrade) error {
+			return rows.Scan(&tr.Venue, &tr.Symbol, &tr.Base, &tr.TimeMs, &tr.TradeID, &tr.Price, &tr.Size, &tr.NotionalUSD, &tr.Side, &tr.AvailableAtMs)
+		})
+	if err != nil {
+		return nil, err
 	}
 	sort.Slice(out, func(i, j int) bool {
 		a, b := out[i], out[j]
@@ -874,64 +906,22 @@ func (s *Store) queryRecordedTrades(ctx context.Context, venues recordedVenues, 
 
 // QueryRecordedDerivatives returns recorded funding & open interest snapshots chronologically.
 func (s *Store) QueryRecordedDerivatives(ctx context.Context, venue, base string, fromSec, toSec int64, limit int) ([]DerivativeSnapshot, error) {
-	return s.queryRecordedDerivatives(ctx, singleVenue(venue), "", base, fromSec, toSec, limit)
+	return s.queryRecordedDerivatives(ctx, singleVenue(venue), "", base, fromSec, toSec, 0, limit)
 }
 
-func (s *Store) queryRecordedDerivatives(ctx context.Context, venues recordedVenues, symbol, base string, fromSec, toSec int64, limit int) ([]DerivativeSnapshot, error) {
+func (s *Store) queryRecordedDerivatives(ctx context.Context, venues recordedVenues, symbol, base string, fromSec, toSec, decisionMs int64, limit int) ([]DerivativeSnapshot, error) {
 	if limit <= 0 {
 		limit = 500
 	} else if limit > 5000 {
 		limit = 5000
 	}
-	keys, err := s.listRecorderPartitionKeysDesc()
+	out, err := readRecordedRows(ctx, s, venues, symbol, base, fromSec, toSec, decisionMs, limit,
+		"rec_derivatives", "venue, symbol, base, ts_sec, mark_price, index_price, funding_rate, next_funding_at, oi_usd, vol24h_usd, status", "",
+		func(rows *sql.Rows, d *DerivativeSnapshot) error {
+			return rows.Scan(&d.Venue, &d.Symbol, &d.Base, &d.Time, &d.MarkPrice, &d.IndexPrice, &d.FundingRate, &d.NextFundingAt, &d.OpenInterestUSD, &d.Volume24hUSD, &d.Status, &d.AvailableAtMs)
+		})
 	if err != nil {
 		return nil, err
-	}
-	out := make([]DerivativeSnapshot, 0, min(limit, 128))
-	readDay := func(dayKey string) error {
-		h, err := s.borrowRecorderPartitionDB(dayKey, false)
-		if err != nil || h == nil {
-			return err
-		}
-		defer s.releasePartitionDB(h)
-		q := `SELECT venue, symbol, base, ts_sec, mark_price, index_price, funding_rate, next_funding_at, oi_usd, vol24h_usd, status FROM rec_derivatives WHERE 1=1`
-		filter, args := venues.where(symbol, base)
-		q += filter
-
-		if fromSec > 0 {
-			q += ` AND ts_sec >= ?`
-			args = append(args, fromSec)
-		}
-		if toSec > 0 {
-			q += ` AND ts_sec <= ?`
-			args = append(args, toSec)
-		}
-		q += ` ORDER BY ts_sec DESC,venue DESC,symbol DESC LIMIT ?`
-		args = append(args, limit-len(out))
-		rows, err := h.reader().QueryContext(ctx, q, args...)
-		if err != nil {
-			return err
-		}
-		defer rows.Close()
-		for rows.Next() {
-			var d DerivativeSnapshot
-			if err := rows.Scan(&d.Venue, &d.Symbol, &d.Base, &d.Time, &d.MarkPrice, &d.IndexPrice, &d.FundingRate, &d.NextFundingAt, &d.OpenInterestUSD, &d.Volume24hUSD, &d.Status); err != nil {
-				return err
-			}
-			out = append(out, d)
-		}
-		return rows.Err()
-	}
-	for _, dayKey := range keys {
-		if len(out) >= limit {
-			break
-		}
-		if !recorderDayOverlapsWindow(dayKey, fromSec, toSec) {
-			continue
-		}
-		if err := readDay(dayKey); err != nil {
-			return nil, err
-		}
 	}
 	sort.SliceStable(out, func(i, j int) bool { return out[i].Time < out[j].Time })
 	return out, nil
@@ -939,69 +929,22 @@ func (s *Store) queryRecordedDerivatives(ctx context.Context, venues recordedVen
 
 // QueryRecordedLiquidations returns recorded forced liquidations chronologically.
 func (s *Store) QueryRecordedLiquidations(ctx context.Context, venue, base string, fromMs, toMs int64, limit int) ([]LiquidationEvent, error) {
-	return s.queryRecordedLiquidations(ctx, singleVenue(venue), "", base, fromMs, toMs, limit)
+	return s.queryRecordedLiquidations(ctx, singleVenue(venue), "", base, fromMs, toMs, 0, limit)
 }
 
-func (s *Store) queryRecordedLiquidations(ctx context.Context, venues recordedVenues, symbol, base string, fromMs, toMs int64, limit int) ([]LiquidationEvent, error) {
+func (s *Store) queryRecordedLiquidations(ctx context.Context, venues recordedVenues, symbol, base string, fromMs, toMs, decisionMs int64, limit int) ([]LiquidationEvent, error) {
 	if limit <= 0 {
 		limit = 200
 	} else if limit > 1000 {
 		limit = 1000
 	}
-	keys, err := s.listRecorderPartitionKeysDesc()
+	out, err := readRecordedRows(ctx, s, venues, symbol, base, fromMs, toMs, decisionMs, limit,
+		"rec_liquidations", "id, venue, symbol, base, ts_ms, side, price, size, notional_usd", ",id DESC",
+		func(rows *sql.Rows, liq *LiquidationEvent) error {
+			return rows.Scan(&liq.ID, &liq.Venue, &liq.Symbol, &liq.Base, &liq.Time, &liq.Side, &liq.Price, &liq.Size, &liq.NotionalUSD, &liq.AvailableAtMs)
+		})
 	if err != nil {
 		return nil, err
-	}
-	fromSec := fromMs / 1000
-	toSec := int64(0)
-	if toMs > 0 {
-		toSec = (toMs + 999) / 1000
-	}
-	out := make([]LiquidationEvent, 0, min(limit, 64))
-	readDay := func(dayKey string) error {
-		h, err := s.borrowRecorderPartitionDB(dayKey, false)
-		if err != nil || h == nil {
-			return err
-		}
-		defer s.releasePartitionDB(h)
-		q := `SELECT id, venue, symbol, base, ts_ms, side, price, size, notional_usd FROM rec_liquidations WHERE 1=1`
-		filter, args := venues.where(symbol, base)
-		q += filter
-
-		if fromMs > 0 {
-			q += ` AND ts_ms >= ?`
-			args = append(args, fromMs)
-		}
-		if toMs > 0 {
-			q += ` AND ts_ms <= ?`
-			args = append(args, toMs)
-		}
-		q += ` ORDER BY ts_ms DESC,venue DESC,symbol DESC,id DESC LIMIT ?`
-		args = append(args, limit-len(out))
-		rows, err := h.reader().QueryContext(ctx, q, args...)
-		if err != nil {
-			return err
-		}
-		defer rows.Close()
-		for rows.Next() {
-			var liq LiquidationEvent
-			if err := rows.Scan(&liq.ID, &liq.Venue, &liq.Symbol, &liq.Base, &liq.Time, &liq.Side, &liq.Price, &liq.Size, &liq.NotionalUSD); err != nil {
-				return err
-			}
-			out = append(out, liq)
-		}
-		return rows.Err()
-	}
-	for _, dayKey := range keys {
-		if len(out) >= limit {
-			break
-		}
-		if !recorderDayOverlapsWindow(dayKey, fromSec, toSec) {
-			continue
-		}
-		if err := readDay(dayKey); err != nil {
-			return nil, err
-		}
 	}
 	sort.SliceStable(out, func(i, j int) bool { return out[i].Time < out[j].Time })
 	return out, nil

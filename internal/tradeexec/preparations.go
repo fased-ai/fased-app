@@ -6,11 +6,13 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/fased-ai/fased-app/internal/custody"
 	"github.com/fased-ai/fased-app/internal/hyperliquid"
 	"github.com/fased-ai/fased-app/internal/lighter"
 	"github.com/fased-ai/fased-app/internal/trade"
@@ -44,6 +46,7 @@ type HyperliquidAction struct {
 }
 
 type LighterAction struct {
+	accountExec        func(context.Context) (any, error)
 	TradeReview        string `json:"-"`
 	ID                 string
 	SessionHash        string
@@ -105,16 +108,19 @@ func Fingerprint(parts ...string) string {
 // Pending reviews are instance-local. They confer no permission on their
 // own. The caller still checks the current grant and consumes the proof.
 type Preparations struct {
-	mu sync.Mutex
-	hl map[string]*HyperliquidAction
-	lt map[string]*LighterAction
-	l1 map[string]*LighterL1
+	mu     sync.Mutex
+	hl     map[string]*HyperliquidAction
+	lt     map[string]*LighterAction
+	l1     map[string]*LighterL1
+	signer map[string]*signerReview
+	epoch  uint64
 }
 
 func (p *Preparations) Clear() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.hl, p.lt, p.l1 = nil, nil, nil
+	p.hl, p.lt, p.l1, p.signer = nil, nil, nil, nil
+	p.epoch++
 }
 
 type review struct {
@@ -365,4 +371,101 @@ func (s *LighterAdapter) BatchReview(session, id string, req OrderBatch, digest 
 		}
 	}
 	return nil, false
+}
+
+// A signer review is process-local. It holds the exact prepared request across
+// an owner challenge, never the proof or a right to retry after dispatch.
+type signerReview struct {
+	binding review
+	execute func(context.Context) (any, error)
+}
+
+func (r *signerReview) scope() review { return r.binding }
+
+type PrepareSigner func() (digest string, execute func(context.Context) (any, error), immediate any, err error)
+
+// RunSigner invokes neither preparation, owner authorization nor execution
+// under the cache lock. A false result means the challenge already responded.
+func (p *Preparations) RunSigner(now func() time.Time, session, action, wallet, route string, payload any, prepare PrepareSigner, authorize func(string) (context.Context, bool)) (any, bool, error) {
+	raw, err := json.Marshal([]any{session, action, wallet, route, payload})
+	if err != nil {
+		return nil, false, err
+	}
+	sum := sha256.Sum256(raw)
+	key := hex.EncodeToString(sum[:])
+	p.mu.Lock()
+	plan, epoch := p.signer[key], p.epoch
+	p.mu.Unlock()
+	if plan == nil || !now().Before(plan.binding.expires) {
+		digest, exec, immediate, err := prepare()
+		if err != nil || exec == nil {
+			return immediate, err == nil, err
+		}
+		digest = strings.ToLower(strings.TrimSpace(digest))
+		if digest == "" {
+			return nil, false, errMissingReview
+		}
+		p.mu.Lock()
+		if p.epoch != epoch {
+			p.mu.Unlock()
+			return nil, false, errMissingReview
+		}
+		at := now()
+		plan = p.signer[key]
+		if plan == nil || !at.Before(plan.binding.expires) {
+			plan = &signerReview{binding: review{id: key, digest: digest, expires: at.Add(110 * time.Second)}, execute: exec}
+			p.signer = remember(p.signer, plan, at, 64)
+		}
+		p.mu.Unlock()
+	}
+	ctx, ok := authorize(plan.binding.digest)
+	if !ok {
+		return nil, false, nil
+	}
+	p.mu.Lock()
+	if p.signer[key] != plan || !now().Before(plan.binding.expires) {
+		p.mu.Unlock()
+		return nil, false, errMissingReview
+	}
+	delete(p.signer, key)
+	p.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return nil, false, err
+	}
+	result, err := plan.execute(ctx)
+	return result, err == nil, err
+}
+
+type EVMPreparation = func(context.Context) (custody.EVMSignTypedDataRequest, func(context.Context) (any, error), error)
+type ManifestPreparation = func(context.Context) (string, []custody.BatchManifestItem, func(context.Context) (any, error), any, error)
+
+func EVMReview(ctx context.Context, wallet string, prepare EVMPreparation) PrepareSigner {
+	return func() (string, func(context.Context) (any, error), any, error) {
+		req, exec, err := prepare(ctx)
+		if err != nil || exec == nil {
+			return "", nil, nil, err
+		}
+		return custody.EVMSignTypedDataProofDigest(wallet, req), exec, nil, nil
+	}
+}
+
+var ErrSignerUnavailable = errors.New("custody signer unavailable")
+var ErrManifestPreparation = errors.New("batch preparation failed")
+
+func (s *VenueServices) ManifestReview(ctx context.Context, prepare ManifestPreparation) PrepareSigner {
+	return func() (string, func(context.Context) (any, error), any, error) {
+		actor, items, exec, immediate, err := prepare(ctx)
+		if err != nil {
+			return "", nil, nil, errors.Join(ErrManifestPreparation, err)
+		}
+		if len(items) == 0 || exec == nil {
+			return "", nil, immediate, nil
+		}
+		svc, err := s.CustodyBackend()
+		if err != nil || svc == nil {
+			return "", nil, nil, ErrSignerUnavailable
+		}
+		digest, err := svc.RegisterBatchManifest(ctx, actor, items)
+		return digest, exec, nil, err
+	}
 }

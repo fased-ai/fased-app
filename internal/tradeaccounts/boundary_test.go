@@ -11,7 +11,7 @@ import (
 func TestAccountBoundaryAmbiguity(t *testing.T) {
 	v := VenueFact{VenueAccountPublic: VenueAccountPublic{ID: "id", AccountType: "hyperliquid_api", Venue: "hyperliquid", Network: "testnet", HasCredentials: true, CustodyV2Managed: true, AgentApproved: true, AgentAddress: "agent", MainAddress: "owner"}, Trading: true}
 	facts := []VenueFact{v, v}
-	svc := Service{ReadCustody: func(context.Context) PublicCustody { return accountFixture{v} }, Venues: func() ([]VenueFact, error) { return facts, nil }}
+	svc := Service{ReadCustody: func(context.Context) (PublicCustody, error) { return accountFixture{v}, nil }, Venues: func() ([]VenueFact, error) { return facts, nil }}
 	req := trade.OrderRequest{AccountID: "venue:id", Venue: "hyperliquid", ExecutionMode: "live", Mode: trade.ModeManual}
 	if len(svc.List(t.Context())) != 1 || svc.Check(t.Context(), req) == nil {
 		t.Error("ambiguous wallet appears or executes")
@@ -42,7 +42,7 @@ func TestAccountBoundarySolana(t *testing.T) {
 	w.Connections.AllowTradeManual = true
 	f := walletFacts{wallet: w, resolved: w}
 	allowed := false
-	svc := Service{ReadCustody: func(context.Context) PublicCustody { return f }, LiveCustody: func() bool { return allowed }}
+	svc := Service{ReadCustody: func(context.Context) (PublicCustody, error) { return f, nil }, LiveCustody: func() bool { return allowed }}
 	req := trade.OrderRequest{AccountID: w.Handle, Venue: "solana", Mode: trade.ModeManual, ExecutionMode: "live", ExpectedNetwork: w.RPC.Cluster}
 	if len(svc.List(t.Context())) != 1 || svc.Check(t.Context(), req) == nil {
 		t.Error("locked Mainnet available")
@@ -78,7 +78,7 @@ func TestAccountBoundarySolana(t *testing.T) {
 
 func BenchmarkAccountDiscovery(b *testing.B) {
 	v := VenueFact{VenueAccountPublic: VenueAccountPublic{ID: "id", AccountType: "hyperliquid_api", Venue: "hyperliquid", Network: "testnet", HasCredentials: true, CustodyV2Managed: true, AgentApproved: true, AgentAddress: "agent", MainAddress: "owner"}, Trading: true}
-	svc := Service{ReadCustody: func(context.Context) PublicCustody { return accountFixture{v} }, Venues: func() ([]VenueFact, error) { return []VenueFact{v}, nil }}
+	svc := Service{ReadCustody: func(context.Context) (PublicCustody, error) { return accountFixture{v}, nil }, Venues: func() ([]VenueFact, error) { return []VenueFact{v}, nil }}
 	b.ReportAllocs()
 	for b.Loop() {
 		if len(svc.List(b.Context())) != 2 {

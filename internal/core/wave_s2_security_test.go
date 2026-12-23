@@ -173,8 +173,12 @@ func TestWaveS2SwarmRelayDoesNotCreateDBWhenDisabledAndSanitizeDiag(t *testing.T
 		t.Fatalf("unexpected untrusted wrapper: %q", wrapped)
 	}
 
-	// M1: previewSaveMemory surfaces pinned status.
-	memDraft, err := previewSaveMemory(t.Context(), nil, "", json.RawMessage(`{"title":"Rule","content":"Keep SOL","pinned":true}`))
+	// M1: the registered memory tool surfaces pinned status.
+	tool, ok := lookupAgentV2Tool("save_memory")
+	if !ok || tool.preview == nil {
+		t.Fatal("missing memory preview")
+	}
+	memDraft, err := tool.preview(t.Context(), nil, "", json.RawMessage(`{"title":"Rule","content":"Keep SOL","pinned":true}`))
 	if err != nil || !strings.Contains(memDraft.Summary, "PINNED") {
 		t.Fatalf("expected PINNED indicator in save_memory preview, got draft=%+v err=%v", memDraft, err)
 	}

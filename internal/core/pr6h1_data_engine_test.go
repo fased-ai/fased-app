@@ -95,7 +95,7 @@ func TestPR6H1FeedBootstrapScopesUserDisabledAndStorageEndpoints(t *testing.T) {
 	}
 	// Clear kraken UserDisabled directly to mirror a feed that was never enabled prior to Stop Feeds.
 	var doc dataplugins.Document
-	raw, readErr := readPrivateFile(st.feeds.DataPluginsPath())
+	raw, readErr := ReadPrivateFile(st.feeds.DataPluginsPath())
 	if readErr != nil {
 		t.Fatal(readErr)
 	}

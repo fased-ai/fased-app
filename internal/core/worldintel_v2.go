@@ -2,12 +2,10 @@ package core
 
 import (
 	"context"
-	"fmt"
 	"net/http"
 	"strings"
 	"time"
 
-	"github.com/fased-ai/fased-app/internal/agents"
 	"github.com/fased-ai/fased-app/internal/providers"
 	"github.com/fased-ai/fased-app/internal/worldintel"
 )
@@ -69,51 +67,15 @@ func (h *HTTPHandler) worldIntelConnectorTestAPI(ctx context.Context, w http.Res
 	if target == "ai_provider" {
 		start := time.Now()
 		res := worldintel.ConnectorProbeResult{Target: "ai_provider"}
-		explicitRef := strings.TrimSpace(req.AccountRef)
-		if explicitRef == "" {
-			explicitRef = strings.TrimSpace(req.Provider)
-		}
-		resolved, rErr := providers.Resolve(ctx, h.store.AI, explicitRef, "", strings.TrimSpace(req.Model), "", "")
-		if rErr != nil {
-			res.LatencyMs = time.Since(start).Milliseconds()
-			res.Error = providers.SanitizeDiagValue(rErr.Error(), 200)
-			writeJSON(w, 200, res)
-			return
-		}
-		if resolved.Fixture && h.store.agentV2TransportOverride == nil {
-			res.OK = true
-			res.StatusCode = 200
-			res.SampleCount = 1
-			res.Detail = fmt.Sprintf("%s · %s ready (fixture)", resolved.Provider, resolved.Model)
-			res.LatencyMs = time.Since(start).Milliseconds()
-			writeJSON(w, 200, res)
-			return
-		}
-		pingCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-		turn, pErr := providers.Stream(pingCtx, h.store.AI, resolved, agents.Prompt{
-			Instructions: "Reply with OK.",
-			Messages: []AgentV2Message{
-				{Role: "user", Content: "ping"},
-			},
-		}, agents.Callbacks{})
-		cancel()
+		detail, err := h.store.AI.Probe(ctx, req.AccountRef, req.Provider, req.Model)
 		res.LatencyMs = time.Since(start).Milliseconds()
-		if pErr != nil {
-			res.Error = providers.SanitizeDiagValue(pErr.Error(), 200)
-			writeJSON(w, 200, res)
-			return
-		}
-		costTag := "cloud"
-		if resolved.Provider == "local" || resolved.AuthMethod == "local" {
-			costTag = "$0 local"
-		}
-		res.OK = true
-		res.StatusCode = 200
-		res.SampleCount = 1
-		if strings.TrimSpace(turn.Text) != "" {
-			res.Detail = fmt.Sprintf("%s · %s ready (%s)", resolved.Provider, resolved.Model, costTag)
+		if err != nil {
+			res.Error = providers.SanitizeDiagValue(err.Error(), 200)
 		} else {
-			res.Detail = fmt.Sprintf("%s · %s reachable (%s)", resolved.Provider, resolved.Model, costTag)
+			res.OK = true
+			res.StatusCode = http.StatusOK
+			res.SampleCount = 1
+			res.Detail = detail
 		}
 		writeJSON(w, 200, res)
 		return

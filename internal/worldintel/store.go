@@ -244,10 +244,6 @@ WHERE story_id IN (
 			}
 		}
 	}
-	// Purge retired built-in sources (non-tradable Kalshi & legacy external sidecar) cleanly.
-	_, _ = s.db.Exec(`DELETE FROM intel_sources WHERE id IN ('kalshi-open', 'worldmonitor-local') AND built_in = 1`)
-	// Keep historical observations offline. Public queries select Polymarket explicitly.
-
 	// PR 6H.3 / 6H.4 / 6I.1: Heal stale built-in feed URLs, raise 429-prone poll intervals, and disable auth-walled defaults on existing DBs.
 	urlMigrations := [][3]string{
 		{"ft-home", "https://www.ft.com/rss/home", "https://www.ft.com/rss/home/international"},
@@ -298,39 +294,40 @@ func (s *store) close() error {
 	return firstErr
 }
 
+const sourceColumns = `SELECT id, name, kind, endpoint, category, region, enabled, allow_localhost, built_in, last_sync_at, last_error,
+       lane, pack_id, tier, source_type, propaganda_risk, poll_interval_sec, etag, last_modified,
+       consecutive_failures, next_retry_at
+FROM intel_sources`
+
+func scanSource(row interface{ Scan(...any) error }) (SourceConfig, error) {
+	var cfg SourceConfig
+	var en, allow, built int
+	err := row.Scan(&cfg.ID, &cfg.Name, &cfg.Kind, &cfg.Endpoint, &cfg.Category, &cfg.Region,
+		&en, &allow, &built, &cfg.LastSyncAt, &cfg.LastError,
+		&cfg.Lane, &cfg.PackID, &cfg.Tier, &cfg.SourceType, &cfg.PropagandaRisk, &cfg.PollIntervalSec,
+		&cfg.ETag, &cfg.LastModified, &cfg.ConsecutiveFailures, &cfg.NextRetryAt,
+	)
+	cfg.Enabled, cfg.AllowLocalhost, cfg.BuiltIn = en != 0, allow != 0, built != 0
+	return cfg, err
+}
+
 func (s *store) listSources(ctx context.Context) ([]SourceConfig, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	if s.closed || s.db == nil {
 		return nil, errors.New("worldintel store closed")
 	}
-	rows, err := s.reader().QueryContext(ctx, `
-SELECT id, name, kind, endpoint, category, region, enabled, allow_localhost, built_in, last_sync_at, last_error,
-       lane, pack_id, tier, source_type, propaganda_risk, poll_interval_sec, etag, last_modified,
-       consecutive_failures, next_retry_at
-FROM intel_sources
-ORDER BY built_in DESC, id ASC
-`)
+	rows, err := s.reader().QueryContext(ctx, sourceColumns+" ORDER BY built_in DESC, id ASC")
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-
 	out := []SourceConfig{}
 	for rows.Next() {
-		var cfg SourceConfig
-		var en, allow, built int
-		if err := rows.Scan(
-			&cfg.ID, &cfg.Name, &cfg.Kind, &cfg.Endpoint, &cfg.Category, &cfg.Region,
-			&en, &allow, &built, &cfg.LastSyncAt, &cfg.LastError,
-			&cfg.Lane, &cfg.PackID, &cfg.Tier, &cfg.SourceType, &cfg.PropagandaRisk, &cfg.PollIntervalSec,
-			&cfg.ETag, &cfg.LastModified, &cfg.ConsecutiveFailures, &cfg.NextRetryAt,
-		); err != nil {
+		cfg, err := scanSource(rows)
+		if err != nil {
 			return nil, err
 		}
-		cfg.Enabled = en != 0
-		cfg.AllowLocalhost = allow != 0
-		cfg.BuiltIn = built != 0
 		if publicSource(cfg) {
 			out = append(out, cfg)
 		}
@@ -338,29 +335,16 @@ ORDER BY built_in DESC, id ASC
 	return out, rows.Err()
 }
 
-func (s *store) getSourceLocked(ctx context.Context, id string) (SourceConfig, error) {
-	var cfg SourceConfig
-	var en, allow, built int
-	err := s.db.QueryRowContext(ctx, `
-SELECT id, name, kind, endpoint, category, region, enabled, allow_localhost, built_in, last_sync_at, last_error,
-       lane, pack_id, tier, source_type, propaganda_risk, poll_interval_sec, etag, last_modified,
-       consecutive_failures, next_retry_at
-FROM intel_sources WHERE id = ?
-`, id).Scan(
-		&cfg.ID, &cfg.Name, &cfg.Kind, &cfg.Endpoint, &cfg.Category, &cfg.Region,
-		&en, &allow, &built, &cfg.LastSyncAt, &cfg.LastError,
-		&cfg.Lane, &cfg.PackID, &cfg.Tier, &cfg.SourceType, &cfg.PropagandaRisk, &cfg.PollIntervalSec,
-		&cfg.ETag, &cfg.LastModified, &cfg.ConsecutiveFailures, &cfg.NextRetryAt,
-	)
+func readSource(ctx context.Context, db interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}, id string) (SourceConfig, error) {
+	cfg, err := scanSource(db.QueryRowContext(ctx, sourceColumns+" WHERE id = ?", id))
 	if errors.Is(err, sql.ErrNoRows) || (err == nil && !publicSource(cfg)) {
 		return SourceConfig{}, fmt.Errorf("intel source %q: %w", id, os.ErrNotExist)
 	}
 	if err != nil {
 		return SourceConfig{}, err
 	}
-	cfg.Enabled = en != 0
-	cfg.AllowLocalhost = allow != 0
-	cfg.BuiltIn = built != 0
 	return cfg, nil
 }
 
@@ -370,7 +354,7 @@ func (s *store) getSource(ctx context.Context, id string) (SourceConfig, error) 
 	if s.closed || s.db == nil {
 		return SourceConfig{}, errors.New("worldintel store closed")
 	}
-	return s.getSourceLocked(ctx, id)
+	return readSource(ctx, s.db, id)
 }
 
 func (s *store) saveSource(ctx context.Context, in SourceInput) (SourceConfig, error) {
@@ -394,30 +378,31 @@ func (s *store) saveSource(ctx context.Context, in SourceInput) (SourceConfig, e
 		return SourceConfig{}, fmt.Errorf("intel source limit (%d) reached", maxSources)
 	}
 
-	var (
-		builtInInt                                         int
-		prevLane, prevPackID, prevSourceType, prevPropRisk string
-		prevTier, prevPollSec                              int
-	)
-	_ = s.db.QueryRowContext(ctx, `SELECT built_in, lane, pack_id, tier, source_type, propaganda_risk, poll_interval_sec FROM intel_sources WHERE id = ?`, norm.ID).
-		Scan(&builtInInt, &prevLane, &prevPackID, &prevTier, &prevSourceType, &prevPropRisk, &prevPollSec)
-	if strings.TrimSpace(in.Lane) == "" && prevLane != "" {
-		norm.Lane = prevLane
+	// A hidden record still owns its ID. A new source must never replace it.
+	prev, err := scanSource(s.db.QueryRowContext(ctx, sourceColumns+" WHERE id = ?", norm.ID))
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return SourceConfig{}, err
 	}
-	if strings.TrimSpace(in.PackID) == "" && prevPackID != "" {
-		norm.PackID = prevPackID
+	if err == nil && !publicSource(prev) {
+		return SourceConfig{}, errors.New("source ID unavailable")
 	}
-	if in.Tier == 0 && prevTier > 0 {
-		norm.Tier = prevTier
+	if strings.TrimSpace(in.Lane) == "" && prev.Lane != "" {
+		norm.Lane = prev.Lane
 	}
-	if strings.TrimSpace(in.SourceType) == "" && prevSourceType != "" {
-		norm.SourceType = prevSourceType
+	if strings.TrimSpace(in.PackID) == "" && prev.PackID != "" {
+		norm.PackID = prev.PackID
 	}
-	if strings.TrimSpace(in.PropagandaRisk) == "" && prevPropRisk != "" {
-		norm.PropagandaRisk = prevPropRisk
+	if in.Tier == 0 && prev.Tier > 0 {
+		norm.Tier = prev.Tier
 	}
-	if in.PollIntervalSec == 0 && prevPollSec > 0 {
-		norm.PollIntervalSec = prevPollSec
+	if strings.TrimSpace(in.SourceType) == "" && prev.SourceType != "" {
+		norm.SourceType = prev.SourceType
+	}
+	if strings.TrimSpace(in.PropagandaRisk) == "" && prev.PropagandaRisk != "" {
+		norm.PropagandaRisk = prev.PropagandaRisk
+	}
+	if in.PollIntervalSec == 0 && prev.PollIntervalSec > 0 {
+		norm.PollIntervalSec = prev.PollIntervalSec
 	}
 
 	enInt, allowInt := 0, 0
@@ -446,11 +431,11 @@ ON CONFLICT(id) DO UPDATE SET
 	source_type = excluded.source_type,
 	propaganda_risk = excluded.propaganda_risk,
 	poll_interval_sec = excluded.poll_interval_sec
-`, norm.ID, norm.Name, norm.Kind, norm.Endpoint, norm.Category, norm.Region, enInt, allowInt, builtInInt,
+`, norm.ID, norm.Name, norm.Kind, norm.Endpoint, norm.Category, norm.Region, enInt, allowInt, prev.BuiltIn,
 		norm.Lane, norm.PackID, norm.Tier, norm.SourceType, norm.PropagandaRisk, norm.PollIntervalSec); err != nil {
 		return SourceConfig{}, err
 	}
-	return s.getSourceLocked(ctx, norm.ID)
+	return readSource(ctx, s.db, norm.ID)
 }
 
 func (s *store) deleteSource(ctx context.Context, id string) (bool, error) {
@@ -459,17 +444,7 @@ func (s *store) deleteSource(ctx context.Context, id string) (bool, error) {
 	if s.closed || s.db == nil {
 		return false, errors.New("worldintel store closed")
 	}
-	cfg, err := s.getSourceLocked(ctx, strings.TrimSpace(id))
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return false, nil
-		}
-		return false, err
-	}
-	if cfg.BuiltIn {
-		return false, fmt.Errorf("built-in intel source %q cannot be deleted", cfg.ID)
-	}
-	res, err := s.db.ExecContext(ctx, `DELETE FROM intel_sources WHERE id = ? AND built_in = 0`, cfg.ID)
+	res, err := s.db.ExecContext(ctx, `DELETE FROM intel_sources WHERE id = ? AND built_in = 0`, id)
 	if err != nil {
 		return false, err
 	}
@@ -1177,4 +1152,40 @@ func (s *store) countPredictions(ctx context.Context) int {
 	var n int
 	_ = s.reader().QueryRowContext(ctx, `SELECT COUNT(*) FROM intel_predictions WHERE venue = ?`, VenuePolymarket).Scan(&n)
 	return n
+}
+
+// setEnabled changes only the flag. Read and update a pack in one transaction so
+// a failed member cannot leave a partially activated set after restart.
+func (s *store) setEnabled(ctx context.Context, ids []string, enabled, activation bool) ([]SourceConfig, int, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.closed || s.db == nil {
+		return nil, 0, errors.New("worldintel store closed")
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer tx.Rollback()
+	updated := make([]SourceConfig, 0, len(ids))
+	var already []SourceConfig
+	for _, id := range ids {
+		src, err := readSource(ctx, tx, id)
+		if err != nil {
+			return nil, 0, err
+		}
+		if activation && src.Enabled {
+			already = append(already, src)
+			continue
+		}
+		if _, err = tx.ExecContext(ctx, "UPDATE intel_sources SET enabled=? WHERE id=?", enabled, id); err != nil {
+			return nil, 0, err
+		}
+		src.Enabled = enabled
+		updated = append(updated, src)
+	}
+	if err = tx.Commit(); err != nil {
+		return nil, 0, err
+	}
+	return append(updated, already...), len(already), nil
 }

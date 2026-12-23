@@ -55,6 +55,9 @@ func (s *Service) GetOrderbookHeatmap(ctx context.Context, venue, symbol string,
 		limit = 240
 	}
 	nowSec := s.now().UTC().Unix()
+	if fromSec < 0 || toSec < 0 {
+		return OrderbookHeatmap{}, errors.New("invalid depth window")
+	}
 	historical := toSec > 0
 	if toSec <= 0 || toSec > nowSec {
 		toSec = nowSec
@@ -470,7 +473,7 @@ func (s *Service) liquidations(ctx context.Context, rawBase, venue, symbol strin
 	}
 	venues := s.historyVenues(v)
 	if recordedOnly {
-		return s.store.queryRecordedLiquidations(ctx, venues, symbol, base, fromMs, toMs, limit)
+		return s.store.queryRecordedLiquidations(ctx, venues, symbol, base, fromMs, toMs, toMs, limit)
 	}
 	if limit <= 0 {
 		limit = 100
@@ -479,7 +482,7 @@ func (s *Service) liquidations(ctx context.Context, rawBase, venue, symbol strin
 	}
 	var recorded []LiquidationEvent
 	if s.store != nil {
-		recorded, _ = s.store.queryRecordedLiquidations(ctx, venues, symbol, base, fromMs, toMs, limit)
+		recorded, _ = s.store.queryRecordedLiquidations(ctx, venues, symbol, base, fromMs, toMs, 0, limit)
 	}
 	var live []LiquidationEvent
 	if s.cache != nil {
@@ -1059,8 +1062,8 @@ func (s *Service) QueryMarketPoints(ctx context.Context, q MarketPointsQuery) (M
 				return res, e
 			}
 			series = CandleSeries{Venue: v, Symbol: sym, Source: "sqlite", Fixture: s.fixtureMode}
-			if q.To >= step {
-				series.Candles, err = s.store.QueryCandles(ctx, v, sym, interval, q.From, q.To-step, limit)
+			if q.To > step {
+				series.Candles, err = s.store.queryCandles(ctx, v, sym, interval, q.From, q.To-step, q.To, limit)
 			}
 			res.Quality = "closed-bars"
 			for j, c := range series.Candles {
@@ -1079,10 +1082,6 @@ func (s *Service) QueryMarketPoints(ctx context.Context, q MarketPointsQuery) (M
 		res.Source = series.Source
 		res.Fixture = series.Fixture
 		for _, c := range series.Candles {
-			if historical && c.AvailableAt > q.To {
-				res.Quality = "partial"
-				continue
-			}
 			if q.From > 0 && c.Time < q.From {
 				continue
 			}
@@ -1184,7 +1183,7 @@ func (s *Service) QueryMarketPoints(ctx context.Context, q MarketPointsQuery) (M
 		}
 
 	case "funding", "oi":
-		derivs, err := s.store.queryRecordedDerivatives(ctx, s.historyVenues(venue), symbol, base, q.From, q.To, limit)
+		derivs, err := s.store.queryRecordedDerivatives(ctx, s.historyVenues(venue), symbol, base, q.From, q.To, q.To*1000, limit)
 		if err != nil {
 			return res, err
 		}
@@ -1204,6 +1203,7 @@ func (s *Service) QueryMarketPoints(ctx context.Context, q MarketPointsQuery) (M
 					Symbol:    d.Symbol,
 					Price:     d.MarkPrice,
 					Value:     val,
+					Meta:      map[string]any{"availableAtMs": d.AvailableAtMs},
 					Secondary: sec,
 				})
 			}
@@ -1255,7 +1255,7 @@ func (s *Service) QueryMarketPoints(ctx context.Context, q MarketPointsQuery) (M
 				Value:     l.NotionalUSD,
 				Secondary: l.Size,
 				Side:      l.Side,
-				Meta:      map[string]any{"id": l.ID, "timeMs": l.Time},
+				Meta:      map[string]any{"id": l.ID, "timeMs": l.Time, "availableAtMs": l.AvailableAtMs},
 			})
 		}
 
@@ -1312,4 +1312,90 @@ func (s *Service) QueryMarketPoints(ctx context.Context, q MarketPointsQuery) (M
 	}
 	res.Count = len(res.Points)
 	return res, nil
+}
+
+// OverlayRead uses the recorder's own time units. Liquidation timestamps
+// are milliseconds, while heatmap and market point windows are seconds.
+func (s *Service) OverlayRead(ctx context.Context, kind string, q url.Values) (any, error) {
+	if err := validateRead(q); err != nil {
+		return nil, err
+	}
+	venue := EffectiveVenue(q.Get("venue"), q.Get("network"))
+	if kind == "composite" || kind == "tpo" {
+		if q.Has("to") {
+			return nil, errors.New("live overlay does not support a replay cutoff")
+		}
+		if kind == "composite" {
+			window, err := queryCount(q, "windowSec", 3600, 86400*7)
+			if err != nil {
+				return nil, err
+			}
+			return s.ReadComposite(ctx, CompositeQuery{Base: q.Get("base"), WindowSec: int64(window)})
+		}
+		limit, err := queryCount(q, "limit", 48, 200)
+		if err != nil {
+			return nil, err
+		}
+		return s.ComputeTPOProfile(ctx, venue, q.Get("symbol"), q.Get("interval"), limit)
+	}
+	from, to, err := ParseHistoryWindow(q)
+	if err != nil {
+		return nil, err
+	}
+	switch kind {
+	case "points":
+		limit, err := queryCount(q, "limit", 200, 2000)
+		if err != nil {
+			return nil, err
+		}
+		return s.QueryMarketPoints(ctx, MarketPointsQuery{Dataset: q.Get("dataset"), Venue: venue, Symbol: q.Get("symbol"), Base: q.Get("base"), Interval: strings.TrimSpace(q.Get("interval")), From: from, To: to, Limit: limit})
+	case "heatmap":
+		limit, err := queryCount(q, "limit", 48, 240)
+		if err != nil {
+			return nil, err
+		}
+		return s.GetOrderbookHeatmap(ctx, venue, q.Get("symbol"), from, to, limit)
+	case "liquidations":
+		limit, err := queryCount(q, "limit", 100, 500)
+		if err != nil {
+			return nil, err
+		}
+		base := NormalizeBaseAsset(q.Get("base"))
+		liqs, err := s.QueryLiquidations(ctx, base, venue, from, to, limit)
+		if liqs == nil {
+			liqs = []LiquidationEvent{}
+		}
+		return map[string]any{"base": base, "venue": venue, "liquidations": liqs, "count": len(liqs)}, err
+	default:
+		return nil, errors.New("unsupported market overlay")
+	}
+}
+
+type CompositeQuery struct {
+	Base      string `json:"base"`
+	WindowSec int64  `json:"windowSec"`
+}
+
+func (s *Service) ReadComposite(ctx context.Context, args CompositeQuery) (CompositeSnapshot, error) {
+	return s.GetCrossExchangeComposite(ctx, args.Base, args.WindowSec)
+}
+
+type HeatmapQuery struct {
+	BookQuery
+	From, To int64
+}
+
+func (s *Service) ReadHeatmap(ctx context.Context, args HeatmapQuery) (OrderbookHeatmap, error) {
+	args.Symbol = firstNonEmptyStr(args.Symbol, "BTC")
+	return s.GetOrderbookHeatmap(ctx, args.Venue, args.Symbol, args.From, args.To, args.Limit)
+}
+
+type TPOQuery struct {
+	BookQuery
+	Interval string
+}
+
+func (s *Service) ReadTPO(ctx context.Context, args TPOQuery) (TPOSessionProfile, error) {
+	args.Symbol = firstNonEmptyStr(args.Symbol, "BTC")
+	return s.ComputeTPOProfile(ctx, args.Venue, args.Symbol, args.Interval, args.Limit)
 }

@@ -73,7 +73,7 @@ func prepareServer(ctx context.Context, dir, listen, publicOrigin string, assets
 	if err != nil || !httpapi.IsLoopbackHost(host) {
 		return nil, errors.New("listen address must be an explicit loopback IP and port")
 	}
-	if err = privateDir(dir); err != nil {
+	if err = EnsurePrivateDirectory(dir); err != nil {
 		return nil, err
 	}
 	lock, err := LockInstance(filepath.Join(dir, "instance.lock"))

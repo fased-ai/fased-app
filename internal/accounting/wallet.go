@@ -31,7 +31,7 @@ func ReadWallet(ctx context.Context, src interface {
 	if err != nil {
 		return WalletWindow{}, nil, err
 	}
-	window, err := walletWindow(w.ID, w.RPC.Cluster, ledger, history)
+	window, err := NewWalletWindow(w.ID, w.RPC.Cluster, ledger, history)
 	if err != nil {
 		return WalletWindow{}, nil, err
 	}
@@ -47,11 +47,29 @@ func ReadWallet(ctx context.Context, src interface {
 // A signer quote is never a measured output. The chain fee is already in
 // the system-account delta, so separate it only with payer evidence.
 func WalletEffects(wallet, cluster string, ledger []custody.LedgerEntry, cache []custody.OnchainTxRecord) []trade.Effect {
-	window, _ := walletWindow(wallet, cluster, ledger, cache)
+	window, _ := NewWalletWindow(wallet, cluster, ledger, cache)
 	return window.rows
 }
 
-func walletWindow(wallet, cluster string, ledger []custody.LedgerEntry, cache []custody.OnchainTxRecord) (WalletWindow, error) {
+// validateDeltas enforces the receipt contract. Custody aggregates all token
+// accounts for a mint before reporting an owner balance change.
+func validateDeltas(deltas []custody.OnchainTokenDelta) error {
+	seen := make(map[string]bool, len(deltas))
+	for _, d := range deltas {
+		if d.Mint == "" || seen[d.Mint] {
+			return errors.New("missing or repeated mint in wallet receipt")
+		}
+		if _, ok := trade.Decimal(strings.TrimSpace(d.DeltaHuman)); !ok {
+			return errors.New("invalid wallet token delta")
+		}
+		seen[d.Mint] = true
+	}
+	return nil
+}
+
+// NewWalletWindow validates and deduplicates receipts for a single wallet.
+// Callers that already paged a report can use the same postings as ReadWallet.
+func NewWalletWindow(wallet, cluster string, ledger []custody.LedgerEntry, cache []custody.OnchainTxRecord) (WalletWindow, error) {
 	if wallet == "" {
 		return WalletWindow{}, nil
 	}
@@ -112,10 +130,13 @@ func walletWindow(wallet, cluster string, ledger []custody.LedgerEntry, cache []
 		if kind == "transfer" {
 			other = "transfer:" + network + ":" + sig
 		}
+		if failed {
+			tx.TokenDeltas = nil
+		}
+		if err := validateDeltas(tx.TokenDeltas); err != nil {
+			return WalletWindow{}, err
+		}
 		for _, d := range tx.TokenDeltas {
-			if failed {
-				break
-			}
 			if d.Opening != "" && d.Closing != "" {
 				effect.Balances = append(effect.Balances, trade.BalanceProof{Asset: d.Mint, Opening: d.Opening, Closing: d.Closing})
 			}
@@ -168,14 +189,15 @@ func post(e *trade.Effect, asset, units, from, to string) bool {
 
 // WalletMovement contains display values derived from exact postings.
 type WalletMovement struct {
-	Wallet, Network, Signature, Side string
-	AtMS                             int64
-	Quantity, ValueUSD, CostUSD      float64
-	OpenedMS                         int64
-	BasisKnown                       bool
+	Wallet, Network, Signature, Side         string
+	AtMS                                     int64
+	Quantity, ValueUSD, CostUSD, RealizedUSD float64
+	OpenedMS                                 int64
+	BasisKnown                               bool
 }
 
 type WalletPosition struct {
+	MissingBasis                                                      bool
 	Inventory                                                         []WalletMovement
 	Movements                                                         []WalletMovement
 	TotalBought, TotalSold, NetPosition, CostBasisUSD, RealizedPnLUSD float64
@@ -307,7 +329,11 @@ func (w WalletWindow) Basis(canonMint, wallet string) WalletPosition {
 					m.OpenedMS = opened
 					m.BasisKnown = true
 					m.CostUSD, _ = cost.Float64()
-					realized.Add(&realized, stable.Sub(&stable, cost))
+					profit := stable.Sub(&stable, cost)
+					m.RealizedUSD, _ = profit.Float64()
+					realized.Add(&realized, profit)
+				} else if swap && canonMint != onchain.USDC && canonMint != onchain.USDT {
+					out.MissingBasis = true
 				}
 			}
 			out.Inventory = append(out.Inventory, m)

@@ -40,7 +40,7 @@ func (s *Store) bindAI() {
 		ProviderFixture: func() bool { return s.providerFixture }, FixtureSecrets: s.isFixtureTaskSecrets,
 		AgentV2TransportOverride: func() http.RoundTripper { return s.agentV2TransportOverride }, MarketDataTransport: func() http.RoundTripper { return s.marketDataTransport },
 		ProviderVaultFault: func() func() error { return s.providerVaultFault }, Bridge: s.ensureCLIMCPBridge,
-		MetadataError: metadataWriteError, PrivateDir: privateDir, WritePrivateJSON: WritePrivateJSON, ValidateURL: agents.ValidPublicWebURL, PublicTransport: agents.PublicMarketTransport,
+		MetadataError: metadataWriteError, PrivateDir: EnsurePrivateDirectory, WritePrivateJSON: WritePrivateJSON, ValidateURL: agents.ValidPublicWebURL, PublicTransport: agents.PublicMarketTransport,
 		GetAgentProfile: func(ctx context.Context, id string) (providers.Route, error) {
 			p, e := s.Profiles.GetAgentProfile(ctx, id)
 			return providers.Route{Ref: p.ConnectionRef, Provider: p.Provider, Model: p.Model}, e
@@ -89,9 +89,7 @@ func (s *Store) bindAI() {
 			}
 			return b, true
 		},
-		Secret: func(ctx context.Context, ap AgentApproval, secret *AgentV2SecretSubmission) (map[string]any, error) {
-			return executeRequestSecretWithInput(ctx, s, ap, secret)
-		},
+		Secret: s.AI.SubmitSecret,
 		ReviewOrder: func(ctx context.Context, ap AgentApproval, raw json.RawMessage) error {
 			_, _, err := s.workflows().ReviewOrder(ctx, workflowApproval(ap), raw)
 			return err

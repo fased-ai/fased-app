@@ -29,7 +29,7 @@ type VenueFact struct {
 }
 
 type Service struct {
-	ReadCustody func(context.Context) PublicCustody
+	ReadCustody func(context.Context) (PublicCustody, error)
 	Venues      func() ([]VenueFact, error)
 	LiveCustody func() bool
 }
@@ -45,8 +45,23 @@ func tradeAccountDigest(fields ...any) string {
 }
 
 func (s Service) List(ctx context.Context) []TradeAccountOption {
-	out, _ := s.eligible(ctx, trade.OrderRequest{Mode: trade.ModeManual})
+	out, _ := s.Discover(ctx)
 	return out
+}
+
+// Discover keeps Paper available and reports incomplete source reads without
+// exposing signer or filesystem errors to clients.
+func (s Service) Discover(ctx context.Context) ([]TradeAccountOption, bool) {
+	out, _ := s.eligible(ctx, trade.OrderRequest{Mode: trade.ModeManual})
+	if ctx.Err() != nil {
+		return out.accounts[:1], true
+	}
+	return out.accounts, out.incomplete
+}
+
+type discovery struct {
+	accounts   []TradeAccountOption
+	incomplete bool
 }
 
 func (s Service) Check(ctx context.Context, req trade.OrderRequest) error {
@@ -122,97 +137,91 @@ func (s Service) Bind(ctx context.Context, req trade.OrderRequest) (Binding, err
 
 // An empty selector lists manual choices. A nonempty one checks only the
 // original account and actor. Data plugins are capabilities, never accounts.
-func (s Service) eligible(ctx context.Context, req trade.OrderRequest) ([]TradeAccountOption, Binding) {
-	out := []TradeAccountOption{paperAccountOption()}
+func (s Service) eligible(ctx context.Context, req trade.OrderRequest) (discovery, Binding) {
+	var out discovery
+	listing := req.AccountID == ""
+	if listing {
+		out.accounts = []TradeAccountOption{paperAccountOption()}
+	}
 	if ctx.Err() != nil {
 		return out, Binding{}
 	}
-	listing := req.AccountID == ""
 	auto := req.Mode == trade.ModeBot || req.Mode == trade.ModeAIAgent
 	var cs PublicCustody
 	needsWallet := listing || req.Venue == marketdata.VenueSolana || req.Venue == "onchain"
-	needsAgentKey := strings.EqualFold(req.Venue, marketdata.VenueHyperliquid) || strings.EqualFold(req.Venue, marketdata.VenueLighter)
-	if s.ReadCustody != nil && (needsWallet || needsAgentKey) {
-		cs = s.ReadCustody(ctx)
+	hl, lt := strings.EqualFold(req.Venue, marketdata.VenueHyperliquid), strings.EqualFold(req.Venue, marketdata.VenueLighter)
+	if s.ReadCustody != nil && (needsWallet || hl || lt) {
+		var err error
+		cs, err = s.ReadCustody(ctx)
+		if err != nil {
+			out.incomplete = true
+			cs = nil
+		}
 	}
 	if cs != nil && needsWallet {
-		wallets, err := cs.ListWallets(ctx)
-		if err == nil {
-			handles := map[string]int{}
-			for _, w := range wallets {
-				handles[w.Handle]++
-			}
-			for _, w := range wallets {
-				if handles[w.Handle] != 1 || w.ID == "" || !strings.HasPrefix(w.Handle, "@wallet:") {
-					continue
-				}
-				switch w.RPC.Cluster {
-				case "mainnet-beta":
-					if s.LiveCustody == nil || !s.LiveCustody() {
-						continue
-					}
-				case "devnet", "testnet":
-				default:
-					continue
-				}
-				if (req.ExpectedNetwork != "" && w.RPC.Cluster != req.ExpectedNetwork) || (len(w.Connections.AllowedVenues) > 0 && !slices.Contains(w.Connections.AllowedVenues, marketdata.VenueSolana)) {
-					continue
-				}
-				if !listing && w.Handle != req.AccountID {
-					continue
-				}
-				if !TradingSolanaWallet(w) {
-					continue
-				}
-				if auto {
-					if !w.Connections.AllowTradeBots || w.Policy.ApprovalMode == custody.ApprovalManualReview {
-						continue
-					}
-				} else if !w.Connections.AllowTradeManual {
-					continue
-				}
-				if !listing {
-					resolved, e := cs.ResolveWallet(ctx, custody.WalletSelector{WalletHandle: w.Handle, AgentID: req.AgentID, IsAutonomous: auto, Venue: req.Venue})
-					digest := walletDigest(w)
-					if e != nil || digest == "" || walletDigest(resolved) != digest {
-						return out, Binding{}
-					}
-					return out, Binding{PolicyID: digest, Wallet: resolved}
-				}
-				out = append(out, walletAccountOption(w))
+		binding := s.wallets(ctx, cs, req, &out, auto)
+		if !listing {
+			return out, binding
+		}
+	}
+	if s.Venues == nil || ctx.Err() != nil || (!listing && (!(hl || lt) || !strings.HasPrefix(req.AccountID, "venue:"))) {
+		return out, Binding{}
+	}
+	// A list uses the initial snapshot only to select public key readers.
+	// A binding already names its venue. Read authoritative grants and
+	// records after the blocking signer calls in either case.
+	if listing {
+		records, err := s.Venues()
+		if err != nil {
+			out.incomplete = true
+			return out, Binding{}
+		}
+		for _, r := range records {
+			if r.candidate() {
+				hl = hl || r.Venue == marketdata.VenueHyperliquid
+				lt = lt || r.Venue == marketdata.VenueLighter
 			}
 		}
 	}
-	if !listing && !strings.HasPrefix(req.AccountID, "venue:") {
+	if cs == nil || (!hl && !lt) || ctx.Err() != nil {
 		return out, Binding{}
 	}
-	if s.Venues == nil {
+	var hlKeys []custody.HyperliquidKeyPublic
+	var ltKeys []custody.LighterKeyPublic
+	var err error
+	if hl {
+		hlKeys, err = readPublic(ctx, cs.ListHyperliquidAgentKeys)
+		out.incomplete = out.incomplete || err != nil
+	}
+	if lt && ctx.Err() == nil {
+		ltKeys, err = readPublic(ctx, cs.ListLighterAPIKeys)
+		out.incomplete = out.incomplete || err != nil
+	}
+	if ctx.Err() != nil || len(hlKeys)+len(ltKeys) == 0 {
 		return out, Binding{}
 	}
 	records, err := s.Venues()
-	if err != nil || ctx.Err() != nil {
+	if err != nil {
+		out.incomplete = true
 		return out, Binding{}
 	}
 	ids := make(map[string]int, len(records))
 	for _, f := range records {
 		ids[f.ID]++
 	}
-	var hlKeys []custody.HyperliquidKeyPublic
-	var ltKeys []custody.LighterKeyPublic
-	var readHL, readLT bool
 	for _, rec := range records {
 		v := rec.VenueAccountPublic
-		if ids[v.ID] != 1 || !v.Supported() {
+		if ids[v.ID] != 1 || !rec.candidate() {
 			continue
 		}
 		id := "venue:" + v.ID
 		if !listing && (id != req.AccountID || !strings.EqualFold(v.Venue, req.Venue)) {
 			continue
 		}
-		if (req.ExpectedNetwork != "" && v.Network != req.ExpectedNetwork) || v.ID == "" || !v.HasCredentials || (v.LastTestedAt > 0 && !v.LastConnectionOK) || v.Policy.Frozen || (v.Network != "testnet" && v.Network != "mainnet") || v.CheckLiveEnabled() != nil {
+		if req.ExpectedNetwork != "" && v.Network != req.ExpectedNetwork {
 			continue
 		}
-		if !rec.Trading {
+		if v.Network == "mainnet" && (s.LiveCustody == nil || !s.LiveCustody()) {
 			continue
 		}
 		if auto && (v.WithdrawalsEnabled || v.Policy.ApprovalMode != custody.ApprovalBoundedAuto || (req.Mode == trade.ModeBot && !v.Policy.AllowTasks) || (req.Mode == trade.ModeAIAgent && !v.Policy.AllowAgents) || (!req.ReduceOnly && (v.Policy.MaxOrderUSD <= 0 || v.Policy.MaxDailyVolumeUSD <= 0))) {
@@ -224,61 +233,104 @@ func (s Service) eligible(ctx context.Context, req trade.OrderRequest) ([]TradeA
 		var signer any
 		switch v.Venue {
 		case marketdata.VenueHyperliquid:
-			if cs == nil || v.AccountType != "hyperliquid_api" || !v.CustodyV2Managed || !v.AgentApproved || v.AgentAddress == "" || v.MainAddress == "" || (v.Network == "mainnet" && (s.LiveCustody == nil || !s.LiveCustody())) {
+			k, err := v.hyperliquidKey(hlKeys)
+			if err != nil {
+				out.incomplete = true
+			}
+			if k == nil || k.Frozen || !v.AgentApproved || v.AgentAddress == "" || v.MainAddress == "" {
 				continue
 			}
-			if !readHL {
-				readHL = true
-				keys, e := cs.ListHyperliquidAgentKeys(ctx)
-				if e == nil {
-					hlKeys = keys
-				}
-			}
-			for _, k := range hlKeys {
-				if !k.Frozen && v.matchesHL(k) {
-					k.LastNonce = 0
-					k.DailySpentMicroUSD = 0
-					k.UpdatedAt = 0
-					if signer != nil {
-						signer = nil
-						break
-					}
-					signer = k
-				}
-			}
+			k.LastNonce, k.DailySpentMicroUSD, k.UpdatedAt = 0, 0, 0
+			signer = k
 		case marketdata.VenueLighter:
-			if cs == nil || v.AccountType != "lighter_api" || !v.CustodyV2Managed || !v.LighterKeyRegistered || v.LighterPublicKeyHex == "" || (v.Network == "mainnet" && (s.LiveCustody == nil || !s.LiveCustody())) {
+			k, err := v.lighterKey(ltKeys)
+			if err != nil {
+				out.incomplete = true
+			}
+			if k == nil || k.Frozen || !v.LighterKeyRegistered || v.LighterPublicKeyHex == "" {
 				continue
 			}
-			if !readLT {
-				readLT = true
-				keys, e := cs.ListLighterAPIKeys(ctx)
-				if e == nil {
-					ltKeys = keys
-				}
-			}
-			for _, k := range ltKeys {
-				if !k.Frozen && v.matchesLT(k) {
-					k.LastNonce = 0
-					k.DailySpentMicroUSD = 0
-					k.UpdatedAt = 0
-					if signer != nil {
-						signer = nil
-						break
-					}
-					signer = k
-				}
-			}
-		}
-		if signer == nil {
+			k.LastNonce, k.DailySpentMicroUSD, k.UpdatedAt = 0, 0, 0
+			signer = k
+		default:
 			continue
 		}
 		if !listing {
 			return out, Binding{Account: v, PolicyID: tradeAccountDigest(id, v.Venue, v.Network, v.Policy, v.WithdrawalsEnabled, signer)}
 		}
-		out = append(out, venueAccountOption(v))
+		out.accounts = append(out.accounts, venueAccountOption(v))
 	}
 	return out, Binding{}
+}
+
+func (v VenueFact) candidate() bool {
+	return v.Trading && v.Supported() && validID(v.ID) && v.CustodyV2Managed && v.HasCredentials && !v.RecoveryPending &&
+		!v.Policy.Frozen && (v.LastTestedAt == 0 || v.LastConnectionOK) && v.CheckLiveEnabled() == nil
+}
+
+// Discard partial results, including responses that arrived after cancellation.
+func readPublic[T any](ctx context.Context, read func(context.Context) ([]T, error)) ([]T, error) {
+	rows, err := read(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return rows, nil
+}
+
+func (s Service) wallets(ctx context.Context, cs PublicCustody, req trade.OrderRequest, out *discovery, auto bool) Binding {
+	listing := req.AccountID == ""
+	wallets, err := readPublic(ctx, cs.ListWallets)
+	if err != nil {
+		out.incomplete = true
+		return Binding{}
+	}
+	handles := map[string]int{}
+	for _, w := range wallets {
+		handles[w.Handle]++
+	}
+	for _, w := range wallets {
+		if handles[w.Handle] != 1 || !strings.HasPrefix(w.Handle, "@wallet:") {
+			continue
+		}
+		switch w.RPC.Cluster {
+		case "mainnet-beta":
+			if s.LiveCustody == nil || !s.LiveCustody() {
+				continue
+			}
+		case "devnet", "testnet":
+		default:
+			continue
+		}
+		if (req.ExpectedNetwork != "" && w.RPC.Cluster != req.ExpectedNetwork) || (len(w.Connections.AllowedVenues) > 0 && !slices.Contains(w.Connections.AllowedVenues, marketdata.VenueSolana)) {
+			continue
+		}
+		if !listing && w.Handle != req.AccountID {
+			continue
+		}
+		if !TradingSolanaWallet(w) {
+			continue
+		}
+		if auto {
+			if !w.Connections.AllowTradeBots || w.Policy.ApprovalMode == custody.ApprovalManualReview {
+				continue
+			}
+		} else if !w.Connections.AllowTradeManual {
+			continue
+		}
+		if !listing {
+			resolved, e := cs.ResolveWallet(ctx, custody.WalletSelector{WalletHandle: w.Handle, AgentID: req.AgentID, IsAutonomous: auto, Venue: req.Venue})
+			digest := walletDigest(w)
+			if e != nil || digest == "" || walletDigest(resolved) != digest {
+				return Binding{}
+			}
+			return Binding{PolicyID: digest, Wallet: resolved}
+		}
+		out.accounts = append(out.accounts, walletAccountOption(w))
+	}
+	return Binding{}
 }
 
 func walletDigest(w custody.WalletPublic) string {
@@ -311,12 +363,35 @@ func (s Service) OrderScope(ctx context.Context, req trade.OrderRequest) (trade.
 	return trade.AccountScope{Network: b.Network(), PolicyID: b.PolicyID, MaxDailyVolumeUSD: b.Account.Policy.MaxDailyVolumeUSD, MaxDailyLossUSD: b.Account.Policy.MaxDailyLossUSD}, nil
 }
 
-func (v VenueAccountPublic) matchesHL(k custody.HyperliquidKeyPublic) bool {
-	return k.AccountID == v.ID && k.Network == v.Network && strings.EqualFold(k.AgentAddress, v.AgentAddress) && strings.EqualFold(k.MainAddress, v.MainAddress) && strings.EqualFold(k.VaultAddress, v.VaultAddress)
+// Only absence is evidence of deletion. A duplicate ID, even a frozen
+// or rebound key, is ambiguous. Return a copy so digest normalization never
+// mutates the signer's snapshot.
+func uniqueKey[K any](keys []K, match func(K) (sameID, valid bool)) (*K, error) {
+	var found *K
+	for i := range keys {
+		same, ok := match(keys[i])
+		if !same {
+			continue
+		}
+		if found != nil || !ok {
+			return nil, ErrPending
+		}
+		k := keys[i]
+		found = &k
+	}
+	return found, nil
 }
 
-func (v VenueAccountPublic) matchesLT(k custody.LighterKeyPublic) bool {
-	return k.AccountID == v.ID && k.Network == v.Network && k.L2AccountIndex == v.LighterAccountIndex && k.ApiKeyIndex == v.LighterApiKeyIndex && strings.EqualFold(k.PublicKeyHex, v.LighterPublicKeyHex)
+func (v VenueAccountPublic) hyperliquidKey(keys []custody.HyperliquidKeyPublic) (*custody.HyperliquidKeyPublic, error) {
+	return uniqueKey(keys, func(k custody.HyperliquidKeyPublic) (bool, bool) {
+		return k.AccountID == v.ID, k.Network == v.Network && strings.EqualFold(k.AgentAddress, v.AgentAddress) && strings.EqualFold(k.MainAddress, v.MainAddress) && strings.EqualFold(k.VaultAddress, v.VaultAddress)
+	})
+}
+
+func (v VenueAccountPublic) lighterKey(keys []custody.LighterKeyPublic) (*custody.LighterKeyPublic, error) {
+	return uniqueKey(keys, func(k custody.LighterKeyPublic) (bool, bool) {
+		return k.AccountID == v.ID, k.Network == v.Network && k.L2AccountIndex == v.LighterAccountIndex && k.ApiKeyIndex == v.LighterApiKeyIndex && strings.EqualFold(k.PublicKeyHex, v.LighterPublicKeyHex) && strings.EqualFold(k.MainAddress, v.MainAddress)
+	})
 }
 
 // TradingSolanaWallet checks public source eligibility. Caller grants,

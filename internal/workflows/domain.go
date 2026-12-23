@@ -145,7 +145,7 @@ func (s Runtime) runDomain(ctx context.Context, task tasks.Task, input tasks.Run
 				if active, ev, minTo := md.ActiveMacroWindow(ctx, preMin, postMin, impacts); active {
 					pausedCount := 0
 					if eng := s.LoadedTasks(); eng != nil {
-						if list, lErr := eng.Store().ListTasks(ctx, tasks.TaskFilter{GoalDomain: tasks.GoalTrading, Status: tasks.StatusActive, Limit: 50}); lErr == nil {
+						if list, lErr := eng.ListTasks(ctx, tasks.TaskFilter{GoalDomain: tasks.GoalTrading, Status: tasks.StatusActive, Limit: 50}); lErr == nil {
 							for _, tk := range list {
 								if tk.ID == task.ID {
 									continue
@@ -243,15 +243,19 @@ func (s Runtime) Sweep(ctx context.Context, walletID string, task tasks.Task) (t
 		}, nil
 	}
 
-	if task.GoalDomain != tasks.GoalMining {
+	authorize := func(ctx context.Context) error {
+		if task.GoalDomain == tasks.GoalMining {
+			return nil
+		}
 		if strings.TrimPrefix(task.ExecutionBinding.WalletHandle, "@wallet:") != walletID {
-			return tasks.RunOutput{}, fmt.Errorf("sweep wallet binding changed")
+			return fmt.Errorf("sweep wallet binding changed")
 		}
-		if err := s.requireGrant(ctx, task); err != nil {
-			return tasks.RunOutput{}, err
-		}
+		return s.requireGrant(ctx, task)
 	}
-	executed, runErr := s.SubmitSweep(ctx, plan, task.ID)
+	if err := authorize(ctx); err != nil {
+		return tasks.RunOutput{}, err
+	}
+	executed, runErr := s.SubmitSweep(ctx, plan, task.ID, authorize)
 	b, _ := json.Marshal(map[string]any{
 		"walletId":    walletID,
 		"destination": plan.Destination,

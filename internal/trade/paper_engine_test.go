@@ -25,10 +25,11 @@ func TestPR5B1UnifiedPaperAccountLifecycleAndPersistence(t *testing.T) {
 			MarketReader: func(_ context.Context, _, _, _ string, _ int) ([]marketdata.Candle, error) {
 				return makeTestCandles(markBTC, []float64{markBTC, markBTC}), nil
 			},
-			OnPaperPositionClosed: func(_ context.Context, pos PaperPosition, _ float64, reason string) {
+			OnPaperPositionClosed: func(_ context.Context, pos PaperPosition, _ float64, reason string) error {
 				mu.Lock()
 				closedEvents = append(closedEvents, pos.Symbol+":"+pos.Status+":"+reason)
 				mu.Unlock()
+				return nil
 			},
 		})
 		if err != nil {
@@ -186,10 +187,11 @@ func TestPR5B1IsolatedAndCrossLiquidations(t *testing.T) {
 			alerts = append(alerts, title)
 			mu.Unlock()
 		},
-		OnPaperPositionClosed: func(_ context.Context, pos PaperPosition, _ float64, _ string) {
+		OnPaperPositionClosed: func(_ context.Context, pos PaperPosition, _ float64, _ string) error {
 			mu.Lock()
 			closed = append(closed, pos)
 			mu.Unlock()
+			return nil
 		},
 	})
 	if err != nil {

@@ -3,6 +3,7 @@ package agents
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"strings"
@@ -454,7 +455,7 @@ func (h *BridgeHost) callScoped(w http.ResponseWriter, r *http.Request, id any, 
 		return
 	}
 	scope := "read"
-	if e.Tier == ToolTierAction {
+	if e.Spec.Tier == ToolTierAction {
 		scope = "draft"
 	}
 	if !HasScope(r.Context(), scope) {
@@ -472,7 +473,7 @@ func (h *BridgeHost) callScoped(w http.ResponseWriter, r *http.Request, id any, 
 	}
 	granted := func() bool {
 		current, ok := h.available(ctx, name)
-		return ok && current.Tier == e.Tier && HasScope(ctx, scope)
+		return ok && current.Spec.Tier == e.Spec.Tier && HasScope(ctx, scope)
 	}
 	if !granted() {
 		WriteRPCError(w, id, -32001, "tool grant withdrawn")
@@ -514,12 +515,12 @@ func (h *BridgeHost) callScoped(w http.ResponseWriter, r *http.Request, id any, 
 	WriteRPCResult(w, id, mcpToolSuccessResult(map[string]any{"status": "awaiting_approval", "executed": false, "approvalId": ap.ID, "threadId": thread.ID, "toolName": name, "title": ap.Title, "summary": ap.Summary}))
 }
 
-func (h *BridgeHost) available(ctx context.Context, name string) (BoundTool, bool) {
+func (h *BridgeHost) available(ctx context.Context, name string) (ToolBinding, bool) {
 	if ctx.Err() != nil {
-		return BoundTool{}, false
+		return ToolBinding{}, false
 	}
 	e, ok := h.Lookup(name)
-	return e, ok && e.Execute != nil && exposed(name, e.Tier) && Granted(h.Specs(), AgentToolSpec{Name: name, Tier: e.Tier})
+	return e, ok && exposed(name, e.Spec.Tier) && e.valid(name, h.Specs())
 }
 
 func (h *BridgeHost) resources(lease *Lease) []mcpResourceDescriptor {
@@ -537,4 +538,58 @@ func (h *BridgeHost) resources(lease *Lease) []mcpResourceDescriptor {
 		}
 	}
 	return out
+}
+
+func (h *BridgeHost) Discovery(ctx context.Context) map[string]any {
+	tools := ToolDefinitions(ctx, h.Specs())
+	var scopes []string
+	count := 0
+	if HasScope(ctx, "read") {
+		scopes = append(scopes, "read")
+		count = len(h.resources(nil))
+	}
+	if HasScope(ctx, "draft") {
+		scopes = append(scopes, "draft")
+	}
+	return map[string]any{
+		"name":            "fased-mcp",
+		"version":         h.Version,
+		"protocolVersion": MCPProtocolVersion,
+		"scopes":          scopes,
+		"endpoint":        "/api/v1/mcp",
+		"toolCount":       len(tools),
+		"resourceCount":   count,
+	}
+}
+
+func (s *History) QueueMCPReview(ctx context.Context, profileID, toolName string, rawArgs json.RawMessage, draft Draft) (AgentApproval, AgentThread, error) {
+	th, err := s.SourceThread(ctx, profileID, "mcp", "mcp-approvals", "MCP Approvals")
+	if err != nil {
+		return AgentApproval{}, AgentThread{}, err
+	}
+	ap, err := s.QueueReview(ctx, th, toolName, string(rawArgs), draft, true)
+	if err != nil {
+		return AgentApproval{}, AgentThread{}, err
+	}
+	return ap, th, nil
+}
+
+// ReadToolResource uses the same resource catalog and live read grants as discovery.
+// The host supplies data sources with a distinct projection separately.
+func (h *BridgeHost) ReadToolResource(ctx context.Context, uri string) (any, error) {
+	for _, r := range h.resources(nil) {
+		if r.URI != uri || r.tool == "" {
+			continue
+		}
+		e, ok := h.available(ctx, r.tool)
+		if !ok || e.Spec.Tier != ToolTierRead || !HasScope(ctx, "read") {
+			break
+		}
+		args := json.RawMessage(`{}`)
+		if uri == "fased://market/composite" {
+			args = json.RawMessage(`{"base":"BTC","windowSec":3600}`)
+		}
+		return e.Execute(ctx, "", args)
+	}
+	return nil, errors.New("unknown or unavailable MCP resource uri")
 }

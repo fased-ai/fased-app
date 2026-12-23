@@ -733,17 +733,23 @@ export function listDeskJournal(
     outcome?: string;
     source?: string;
     tag?: string;
+    mode?: string;
     limit?: number;
   } = {},
+  signal?: AbortSignal,
 ) {
   const q = new URLSearchParams();
   if (params.symbol) q.set("symbol", params.symbol);
   if (params.outcome) q.set("outcome", params.outcome);
   if (params.source) q.set("source", params.source);
+  if (params.mode && params.mode !== "all") q.set("mode", params.mode);
   if (params.tag) q.set("tag", params.tag);
   q.set("limit", String(params.limit ?? 2500));
   return core.request<{ journal: JournalEntry[]; count: number }>(
     `desk/journal?${q.toString()}`,
+    "GET",
+    undefined,
+    signal,
   );
 }
 
@@ -886,6 +892,7 @@ export function deleteDeskIdea(core: CoreRequestOnly, id: string) {
 export const TRADE_CHART_HANDOFF_KEY = "fased.trade.chart.handoff.v1";
 
 export type TradeChartHandoff =
+  | { kind: "focus_chart"; venue?: string; symbol?: string; interval?: string }
   | {
       kind: "plot_script";
       venue: string;
@@ -970,6 +977,27 @@ export function consumeTradeChartHandoff(
     target.removeItem(TRADE_CHART_HANDOFF_KEY);
     const parsed = JSON.parse(raw) as Partial<TradeChartHandoff> | null;
     if (!parsed || typeof parsed !== "object") return null;
+    if (parsed.kind === "focus_chart") {
+      const { venue, symbol, interval } = parsed;
+      if (
+        (!venue && !symbol) ||
+        [venue, symbol, interval].some(
+          (v) =>
+            v !== undefined &&
+            (typeof v !== "string" ||
+              !v.trim() ||
+              v.length > 128 ||
+              /[\x00-\x1f\x7f]/.test(v)),
+        )
+      )
+        return null;
+      return {
+        kind: "focus_chart",
+        venue: venue?.trim(),
+        symbol: symbol?.trim(),
+        interval: interval?.trim(),
+      };
+    }
     if (
       parsed.kind === "plot_script" &&
       typeof parsed.venue === "string" &&

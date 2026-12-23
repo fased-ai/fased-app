@@ -60,6 +60,7 @@ func (h *HTTPHandler) evmWalletsAPI(w http.ResponseWriter, r *http.Request, toke
 				writeCustodyError(w, err)
 				return
 			}
+			h.store.funds.Invalidate("")
 			writeJSON(w, 200, map[string]any{"defaultRpc": st})
 		default:
 			writeError(w, 405, "method not allowed")
@@ -78,48 +79,18 @@ func (h *HTTPHandler) evmWalletsAPI(w http.ResponseWriter, r *http.Request, toke
 			if !h.v2Mutation(w, r, token, true) {
 				return
 			}
-			var in struct {
-				Mode          string          `json:"mode"`
-				Name          string          `json:"name"`
-				Role          string          `json:"role"`
-				Address       string          `json:"address"`
-				PrimaryRPCURL string          `json:"primaryRpcUrl"`
-				AllowAgents   *bool           `json:"allowAgents,omitempty"`
-				Archive       json.RawMessage `json:"archive"`
-				Passphrase    string          `json:"passphrase"`
-			}
+			var in wallets.EVMEnrollment
 			if !httpapi.DecodeStrictJSON(w, r, 64*1024, &in) {
 				return
 			}
-			mode := strings.ToLower(strings.TrimSpace(in.Mode))
-			var (
-				created custody.EVMWalletPublic
-				cErr    error
-			)
-			switch mode {
-			case "watch":
-				created, cErr = svc.AttachWatchEVMWallet(ctx, custody.EVMAttachWatchRequest{
-					Name:          in.Name,
-					Address:       in.Address,
-					PrimaryRPCURL: in.PrimaryRPCURL,
-				})
-			case "restore":
-				authCtx, ok := h.requireStepUpCtx(w, r, token, "restore", "*")
+			if in.Restoring() {
+				var ok bool
+				ctx, ok = h.requireStepUpCtx(w, r, token, "restore", "*")
 				if !ok {
 					return
 				}
-				created, cErr = svc.ImportEVMEncryptedRecovery(authCtx, in.Archive, in.Passphrase, in.Name, in.Role, in.PrimaryRPCURL)
-			case "", "create":
-				created, cErr = svc.CreateNativeEVMWallet(ctx, custody.EVMCreateWalletRequest{
-					Name:          in.Name,
-					Role:          in.Role,
-					PrimaryRPCURL: in.PrimaryRPCURL,
-					AllowAgents:   in.AllowAgents,
-				})
-			default:
-				writeError(w, 400, "mode must be create, watch, or restore")
-				return
 			}
+			created, cErr := in.Enroll(ctx, svc)
 			if cErr != nil {
 				writeCustodyError(w, cErr)
 				return
@@ -141,7 +112,7 @@ func (h *HTTPHandler) evmWalletsAPI(w http.ResponseWriter, r *http.Request, toke
 		if len(parts) == 1 {
 			switch r.Method {
 			case http.MethodGet:
-				rec, err := svc.GetEVMWallet(ctx, id)
+				rec, err := wallets.LookupEVM(ctx, svc, id)
 				if err != nil {
 					writeCustodyError(w, err)
 					return
@@ -180,6 +151,7 @@ func (h *HTTPHandler) evmWalletsAPI(w http.ResponseWriter, r *http.Request, toke
 					writeError(w, 404, "EVM wallet not found")
 					return
 				}
+				h.store.funds.Invalidate(id)
 				writeJSON(w, 200, map[string]any{"deleted": true, "id": id})
 			default:
 				writeError(w, 405, "method not allowed")
@@ -221,34 +193,25 @@ func (h *HTTPHandler) evmWalletsAPI(w http.ResponseWriter, r *http.Request, toke
 			if !h.v2Mutation(w, r, token, true) {
 				return
 			}
-			var in struct {
-				Policy        custody.EVMPolicy `json:"policy"`
-				ConfirmLoosen bool              `json:"confirmLoosen"`
-			}
+			var in wallets.EVMPolicyChange
 			if !httpapi.DecodeStrictJSON(w, r, 32*1024, &in) {
 				return
 			}
-			cur, err := svc.GetEVMWallet(ctx, id)
+			walletID, digest, apply, err := in.Prepare(ctx, svc, id)
 			if err != nil {
 				writeCustodyError(w, err)
 				return
 			}
-			digest, err := custody.EVMPolicyProof(cur, in.Policy)
-			if err != nil {
-				writeError(w, 400, err.Error())
-				return
-			}
 			callCtx := ctx
-			loosen := in.ConfirmLoosen
+
 			if digest != "" {
 				var ok bool
-				callCtx, ok = h.requireStepUpCtxBound(w, r, token, "policy", cur.ID, digest)
+				callCtx, ok = h.requireStepUpCtxBound(w, r, token, "policy", walletID, digest)
 				if !ok {
 					return
 				}
-				loosen = true
 			}
-			updated, err := svc.UpdateEVMPolicy(callCtx, cur.ID, in.Policy, loosen, "owner")
+			updated, err := apply(callCtx)
 			if err != nil {
 				writeCustodyError(w, err)
 				return
@@ -256,61 +219,9 @@ func (h *HTTPHandler) evmWalletsAPI(w http.ResponseWriter, r *http.Request, toke
 			writeJSON(w, 200, map[string]any{"wallet": updated})
 
 		case "freeze":
-			if r.Method != http.MethodPost {
-				writeError(w, 405, "method not allowed")
-				return
-			}
-			if !h.v2Mutation(w, r, token, false) {
-				return
-			}
-			var in struct {
-				Frozen bool   `json:"frozen"`
-				Reason string `json:"reason"`
-			}
-			if !httpapi.DecodeStrictJSON(w, r, 8*1024, &in) {
-				return
-			}
-			callCtx := ctx
-			if !in.Frozen {
-				var ok bool
-				callCtx, ok = h.requireStepUpCtx(w, r, token, "unfreeze", id)
-				if !ok {
-					return
-				}
-			}
-			updated, err := svc.SetEVMFreeze(callCtx, id, in.Frozen, in.Reason, "owner")
-			if err != nil {
-				writeCustodyError(w, err)
-				return
-			}
-			writeJSON(w, 200, map[string]any{"wallet": updated})
-
+			walletFreeze(h, w, r, token, id, svc.SetEVMFreeze)
 		case "rpc":
-			if r.Method != http.MethodPut {
-				writeError(w, 405, "method not allowed")
-				return
-			}
-			if !h.v2Mutation(w, r, token, true) {
-				return
-			}
-			var in struct {
-				PrimaryRPCURL  string `json:"primaryRpcUrl"`
-				FallbackRPCURL string `json:"fallbackRpcUrl"`
-			}
-			if !httpapi.DecodeStrictJSON(w, r, 16*1024, &in) {
-				return
-			}
-			authCtx, ok := h.requireStepUpCtx(w, r, token, "rpc", id)
-			if !ok {
-				return
-			}
-			updated, err := svc.SetEVMWalletRPC(authCtx, id, in.PrimaryRPCURL, in.FallbackRPCURL, "owner")
-			if err != nil {
-				writeCustodyError(w, err)
-				return
-			}
-			writeJSON(w, 200, map[string]any{"wallet": updated})
-
+			walletRPC(h, w, r, token, id, svc.SetEVMWalletRPC)
 		case "sign-typed-data":
 			if r.Method != http.MethodPost {
 				writeError(w, 405, "method not allowed")

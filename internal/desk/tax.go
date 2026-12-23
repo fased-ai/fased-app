@@ -24,6 +24,33 @@ type TaxExportInfo struct {
 	Partial  bool
 }
 
+func receiptFeeSOL(e trade.Effect) string {
+	for _, leg := range e.Postings {
+		if leg.To == "fee" && leg.Asset == onchain.SOL {
+			return leg.Units
+		}
+	}
+	return ""
+}
+
+// Ledger signatures are excluded from paginated history. Read the bounded
+// receipt cache once per wallet with swaps, without triggering reconciliation.
+func swapReceipts(ctx context.Context, svc custody.Backend, w custody.WalletPublic, ledger []custody.LedgerEntry) (map[string]trade.Effect, error) {
+	rows, err := svc.ListCachedWalletHistory(ctx, w.ID, 500)
+	if err != nil {
+		return nil, errors.New("wallet export incomplete: swap receipt read failed")
+	}
+	window, err := accounting.NewWalletWindow(w.ID, w.RPC.Cluster, ledger, rows)
+	if err != nil {
+		return nil, err
+	}
+	swaps := make(map[string]trade.Effect)
+	for _, e := range window.Effects() {
+		swaps[e.ID] = e
+	}
+	return swaps, nil
+}
+
 // BuildTaxExportCSV labels bounded history and never returns a file on read failure.
 func (s *Sources) BuildTaxExportCSV(ctx context.Context, format, cluster string) ([]byte, *TaxExportInfo, error) {
 	if cluster == "" {
@@ -72,31 +99,30 @@ func (s *Sources) BuildTaxExportCSV(ctx context.Context, format, cluster string)
 	if err != nil || svc == nil {
 		return nil, nil, errors.New("wallet export unavailable: custody is not ready")
 	}
-	wallets, err := svc.ListWallets(ctx)
+	all, err := svc.ListWallets(ctx)
 	if err != nil {
 		return nil, nil, errors.New("wallet export unavailable: could not list wallets")
 	}
 	// Index every scoped sender first so receiver order cannot change the report.
 	type historySource struct {
 		wallet  custody.WalletPublic
-		seen    map[string]bool
+		seen    map[string]int
 		symbols map[string]string
 	}
 	var histories []historySource
 	internal := accounting.InternalTransfers{}
+	wallets := walletsvc.AggregateWallets(all, walletsvc.OwnedHistory)
 	owned := map[string]bool{}
 	for _, w := range wallets {
-		if w.RPC.Cluster == cluster && w.Role != custody.RoleWatch && w.PublicKey != "" {
+		if w.RPC.Cluster == cluster {
 			owned[w.PublicKey] = true
 		}
 	}
-	seenWallets := map[string]bool{}
 	for _, w := range wallets {
-		if w.RPC.Cluster != cluster || w.Role == custody.RoleWatch || w.PublicKey == "" || seenWallets[w.PublicKey] {
+		if w.RPC.Cluster != cluster {
 			continue
 		}
-		seenWallets[w.PublicKey] = true
-		seenSigs := make(map[string]bool)
+		seenSigs := make(map[string]int)
 		tokenDecByMint := map[string]uint8{
 			onchain.SOL:  9,
 			onchain.USDC: 6,
@@ -144,11 +170,18 @@ func (s *Sources) BuildTaxExportCSV(ctx context.Context, format, cluster string)
 			beforeTS, beforeID = last.CreatedAt, last.ID
 		}
 		if len(ledger) > 0 {
-			for _, entry := range ledger {
-				if entry.State != custody.LedgerConfirmed || entry.WalletID != w.ID || entry.Cluster != cluster || entry.TxSignature == "" || seenSigs[entry.TxSignature] {
+			var swaps map[string]trade.Effect
+			for i, entry := range ledger {
+				if entry.State != custody.LedgerConfirmed || entry.WalletID != w.ID || entry.Cluster != cluster || entry.TxSignature == "" {
 					continue
 				}
-				seenSigs[entry.TxSignature] = true
+				if prev, ok := seenSigs[entry.TxSignature]; ok {
+					if ledger[prev] != entry {
+						return nil, nil, errors.New("wallet export incomplete: conflicting ledger entries")
+					}
+					continue
+				}
+				seenSigs[entry.TxSignature] = i
 				ts := time.Unix(entry.CreatedAt, 0).UTC()
 				feeSOL := ""
 				if entry.FeeLamports > 0 {
@@ -183,8 +216,20 @@ func (s *Sources) BuildTaxExportCSV(ctx context.Context, format, cluster string)
 					if outSym == "" && len(entry.OutputMint) >= 6 {
 						outSym = entry.OutputMint[:6]
 					}
-					outAmt := ""
-					// The quoted swap output is not a receipt.
+					if swaps == nil {
+						swaps, err = swapReceipts(ctx, svc, w, ledger)
+						if err != nil {
+							return nil, nil, err
+						}
+					}
+					e := swaps[entry.TxSignature]
+					outAmt, err := e.SwapCredit(entry.Mint, entry.OutputMint, amt)
+					if err != nil || e.AtMS/1000 < entry.CreatedAt || e.AtMS <= 0 {
+						info.Partial = true
+						outAmt = ""
+					} else {
+						feeSOL = receiptFeeSOL(e)
+					}
 					writeRow(ts, "solana", w.Name, entry.Operation, "swap", amt, sym, outAmt, outSym, feeSOL, "SOL", spotUSD, entry.Destination, entry.State, entry.TxSignature, "", "trade")
 				case entry.Operation == custody.MiningOpClaim || entry.Operation == custody.MiningOpClaimStaking:
 					tag := "mined"
@@ -251,54 +296,55 @@ func (s *Sources) BuildTaxExportCSV(ctx context.Context, format, cluster string)
 			}
 			cursors[beforeSig] = true
 		}
-		if len(hist) > 0 {
-			for _, tx := range hist {
-				if tx.Cluster != cluster || tx.Signature == "" {
-					return nil, nil, errors.New("wallet export incomplete: invalid history identity")
-				}
-				if tx.Status == "failed" || seenSigs[tx.Signature] {
-					continue
-				}
-				if tx.Error != "" || tx.Status != "confirmed" || tx.Direction == "in" && tx.BlockTime <= 0 {
-					return nil, nil, errors.New("wallet export incomplete: transaction details unavailable")
-				}
-				if tx.Direction != "in" {
-					continue
-				}
-				seenSigs[tx.Signature] = true
-				ts := time.Unix(tx.BlockTime, 0).UTC()
-				feeSOL := ""
-				if tx.OwnerPaidFee && tx.FeeLamports > 0 {
-					feeSOL = custody.FormatLamportsToSOL(tx.FeeLamports)
-				}
-
+		incoming := hist[:0]
+		for _, tx := range hist {
+			if tx.Cluster != cluster || tx.Signature == "" || tx.Signature != strings.TrimSpace(tx.Signature) {
+				return nil, nil, errors.New("wallet export incomplete: invalid history identity")
+			}
+			if _, recorded := seenSigs[tx.Signature]; recorded {
+				continue
+			}
+			if tx.Status != "failed" && (tx.Error != "" || tx.Status != "confirmed") {
+				return nil, nil, errors.New("wallet export incomplete: transaction details unavailable")
+			}
+			if tx.Status == "failed" || tx.Direction == "in" {
+				incoming = append(incoming, tx)
 				for _, td := range tx.TokenDeltas {
-					cleanDelta := strings.TrimPrefix(strings.TrimSpace(td.DeltaHuman), "+")
-					cleanDelta = internal.External(tx.Signature, w.PublicKey, td.Mint, cleanDelta)
-					if cleanDelta == "" {
-						continue
+					if tokenSymByMint[td.Mint] == "" {
+						tokenSymByMint[td.Mint] = td.Symbol
 					}
-					sym := nonEmpty(td.Symbol, tokenSymByMint[td.Mint])
-					if sym == "" && len(td.Mint) >= 6 {
-						sym = td.Mint[:6]
-					}
-					spotUSD := ""
-					if isCanonicalUSDStablecoin(td.Mint) {
-						if v, pErr := strconv.ParseFloat(cleanDelta, 64); pErr == nil && v > 0 {
-							spotUSD = fmt.Sprintf("%.2f", v)
-						}
-					}
-					writeRow(ts, "solana-onchain", w.Name, "onchain.receive", "receive", "", "", cleanDelta, sym, feeSOL, "SOL", spotUSD, w.PublicKey, "confirmed", tx.Signature, "", "deposit")
-					feeSOL = ""
-
 				}
-				if tx.SOLDeltaLamports > 0 {
-					recvSOL := internal.External(tx.Signature, w.PublicKey, onchain.SOL, custody.FormatLamportsToSOL(uint64(tx.SOLDeltaLamports)))
-					if recvSOL == "" {
-						continue
-					}
-					writeRow(ts, "solana-onchain", w.Name, "onchain.receive", "receive", "", "", recvSOL, "SOL", feeSOL, "SOL", "", w.PublicKey, "confirmed", tx.Signature, "", "deposit")
+			}
+		}
+		window, err := accounting.NewWalletWindow(w.ID, cluster, nil, incoming)
+		if err != nil {
+			return nil, nil, err
+		}
+		for _, e := range window.Effects() {
+			if e.AtMS <= 0 {
+				return nil, nil, errors.New("wallet export incomplete: missing receipt time")
+			}
+			ts := time.UnixMilli(e.AtMS).UTC()
+			feeSOL := receiptFeeSOL(e)
+			for _, leg := range e.Postings {
+				if leg.To != e.Ref.AccountID {
+					continue
 				}
+				amt := internal.External(e.ID, w.PublicKey, leg.Asset, leg.Units)
+				if amt == "" {
+					continue
+				}
+				sym := nonEmpty(tokenSymByMint[leg.Asset], leg.Asset[:min(6, len(leg.Asset))])
+				spotUSD := ""
+				if isCanonicalUSDStablecoin(leg.Asset) {
+					v, _ := trade.Decimal(amt)
+					spotUSD = v.FloatString(2)
+				}
+				writeRow(ts, "solana-onchain", w.Name, "onchain.receive", "receive", "", "", amt, sym, feeSOL, "SOL", spotUSD, w.PublicKey, "confirmed", e.ID, "", "deposit")
+				feeSOL = ""
+			}
+			if feeSOL != "" {
+				writeRow(ts, "solana-onchain", w.Name, "onchain.fee", "fee", "", "", "", "", feeSOL, "SOL", "", w.PublicKey, "charged", e.ID, "", "cost")
 			}
 		}
 	}
@@ -313,23 +359,40 @@ func (s *Sources) BuildTaxExportCSV(ctx context.Context, format, cluster string)
 			network = "testnet"
 		}
 		err = ts.VisitFills(ctx, network, func(e trade.Effect) {
-			qty, qok := trade.Decimal(e.Quantity)
-			px, pok := trade.Decimal(e.Price)
-			if !qok || !pok {
-				return
-			}
-			usd := qty.Mul(qty, px).FloatString(8)
-			fee, asset := "", ""
+			at, source, account := time.UnixMilli(e.AtMS).UTC(), "trade:"+e.Ref.Venue, e.Ref.AccountID
+			var sent, from, received, to, fee, asset, usd string
 			for _, leg := range e.Postings {
-				if leg.To == "fee" {
+				switch {
+				case leg.From == account && leg.To == "fee":
 					fee, asset = leg.Units, leg.Asset
+				case leg.From == "fee" && leg.To == account:
+					writeRow(at, source, account, "rebate", "receive", "", "", leg.Units, leg.Asset, "", "", "", "", "filled", e.ID, "", "")
+				case leg.From == account && leg.To == "venue":
+					sent, from = leg.Units, leg.Asset
+				case leg.From == "venue" && leg.To == account:
+					received, to = leg.Units, leg.Asset
+				default:
+					info.Partial = true
 				}
 			}
-			sent, from, received, to := usd, "USD", e.Quantity, e.Ref.Symbol
-			if e.Side == trade.SideSell {
-				sent, from, received, to = received, to, sent, from
+			// Only inventory postings move assets. A perpetual's notional
+			// never becomes cash, even when a fee was paid in dollars.
+			if sent != "" && received != "" {
+				switch {
+				case from == "USD" || from == "USDC" || from == "USDT":
+					usd = sent
+				case to == "USD" || to == "USDC" || to == "USDT":
+					usd = received
+				}
+				writeRow(at, source, account, e.Side, e.Side, sent, from, received, to, fee, asset, usd, "", "filled", e.ID, "", "trade")
+			} else if fmtMode == "standard" && sent == "" && received == "" && !strings.Contains(e.Ref.Symbol, "/") {
+				writeRow(at, source, account, e.Side, "exposure", e.Quantity, e.Ref.Symbol, "", "", fee, asset, "", "", "filled", e.ID, "", "")
+			} else {
+				info.Partial = true
+				if fee != "" {
+					writeRow(at, source, account, "fee", "fee", "", "", "", "", fee, asset, "", "", "charged", e.ID, "", "cost")
+				}
 			}
-			writeRow(time.UnixMilli(e.AtMS).UTC(), "trade:"+e.Ref.Venue, e.Ref.AccountID, e.Side, e.Side, sent, from, received, to, fee, asset, usd, "", "filled", e.ID, "", "trade")
 		})
 		if err != nil {
 			return nil, nil, err

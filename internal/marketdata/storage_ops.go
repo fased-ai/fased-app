@@ -145,7 +145,7 @@ INSERT INTO candles (venue, symbol, interval, ts_sec, open, high, low, close, vo
 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 `
 		if overwrite {
-			query = query + ` ON CONFLICT(venue,symbol,interval,ts_sec) DO UPDATE SET open=excluded.open,high=excluded.high,low=excluded.low,close=excluded.close,volume=excluded.volume,buy_volume=excluded.buy_volume,sell_volume=excluded.sell_volume,trades=excluded.trades,available_at=excluded.available_at`
+			query = query + ` ON CONFLICT(venue,symbol,interval,ts_sec) DO UPDATE SET open=excluded.open,high=excluded.high,low=excluded.low,close=excluded.close,volume=excluded.volume,buy_volume=excluded.buy_volume,sell_volume=excluded.sell_volume,trades=excluded.trades,available_at=MAX(candles.available_at,excluded.available_at)`
 		} else {
 			query += " ON CONFLICT(venue,symbol,interval,ts_sec) DO NOTHING"
 		}

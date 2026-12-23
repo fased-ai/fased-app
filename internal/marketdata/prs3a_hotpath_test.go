@@ -81,7 +81,9 @@ func TestPRS3AL2BookCapDeferredSortAndUnsubscribeCleanup(t *testing.T) {
 		asks = append(asks, [2]float64{10000 + float64(i), 1.0})
 	}
 	b.applyPairs(bids, asks)
-	bidCnt, askCnt := b.depthCounts()
+	b.mu.Lock()
+	bidCnt, askCnt := len(b.bids), len(b.asks)
+	b.mu.Unlock()
 	if bidCnt > maxL2BookLevels || askCnt > maxL2BookLevels {
 		t.Fatalf("expected l2BookState capped <= %d per side, got bids=%d asks=%d", maxL2BookLevels, bidCnt, askCnt)
 	}

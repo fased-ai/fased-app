@@ -176,17 +176,30 @@ func (s *Service) startRecorderLoop(cfg RecorderConfig) {
 
 	// Subscribe synchronously before starting the goroutine so events published
 	// immediately after UpdateRecorderConfig(Enabled: true) are never dropped.
-	var recFilters []Filter
-	if cfg.RecordTrades {
-		recFilters = append(recFilters, Filter{Type: "trade"})
-	}
-	if cfg.RecordLiquidations {
-		recFilters = append(recFilters, Filter{Type: "liquidation"})
-	}
-	if cfg.RecordOrderbook {
-		for _, t := range cfg.Symbols {
+	var recFilters, liquidations []Filter
+	baseSet := make(map[string]bool)
+	for _, t := range cfg.Symbols {
+		if cfg.RecordTrades {
+			recFilters = append(recFilters, Filter{Type: "trade", Venue: t.Venue, Symbol: t.Symbol})
+		}
+		if cfg.RecordOrderbook {
 			recFilters = append(recFilters, Filter{Type: "orderbook", Venue: t.Venue, Symbol: t.Symbol})
 		}
+		base := NormalizeBaseAsset(firstNonEmptyStr(t.Base, t.Symbol))
+		if t.Venue == VenueHyperliquidTestnet || t.Venue == VenueLighterTestnet {
+			if cfg.RecordLiquidations && t.Venue == VenueLighterTestnet {
+				recFilters = append(recFilters, Filter{Type: "liquidation", Venue: t.Venue, Symbol: base})
+			}
+			continue
+		}
+		baseSet[base] = true
+	}
+	if cfg.RecordLiquidations {
+		enabled := s.providerPolicy()
+		for base := range baseSet {
+			liquidations = append(liquidations, liquidationSources(enabled, base)...)
+		}
+		recFilters = append(recFilters, liquidations...)
 	}
 	var evCh <-chan Event
 	var unsub func()
@@ -202,19 +215,11 @@ func (s *Service) startRecorderLoop(cfg RecorderConfig) {
 
 		// Acquire lazy WS feeds for all configured symbols.
 		releases := make([]func(), 0, len(cfg.Symbols)+len(cfg.Symbols))
-		targetSet := make(map[string]RecorderTarget, len(cfg.Symbols))
-		baseSet := make(map[string]bool)
 		for _, t := range cfg.Symbols {
-			canon := venueQuerySymbol(t.Venue, t.Symbol)
-			targetSet[t.Venue+":"+canon] = t
-			targetSet[t.Venue+":"+t.Symbol] = t
-			baseSet[NormalizeBaseAsset(firstNonEmptyStr(t.Base, t.Symbol))] = true
 			releases = append(releases, s.hub.acquire(ctx, t.Venue, t.Symbol))
 		}
-		if cfg.RecordLiquidations {
-			for base := range baseSet {
-				releases = append(releases, s.AcquireLiquidations(base))
-			}
+		if len(liquidations) > 0 {
+			releases = append(releases, s.acquireLiquidations(liquidations))
 		}
 		defer func() {
 			for _, rel := range releases {
@@ -451,6 +456,7 @@ func (s *Service) startRecorderLoop(cfg RecorderConfig) {
 							Symbol:          leg.Symbol,
 							Base:            comp.Base,
 							Time:            comp.UpdatedAt,
+							AvailableAtMs:   s.now().UnixMilli(),
 							MarkPrice:       leg.MarkPrice,
 							IndexPrice:      idxPx,
 							FundingRate:     leg.FundingRate,
@@ -512,11 +518,8 @@ func (s *Service) startRecorderLoop(cfg RecorderConfig) {
 					if !cfg.RecordTrades {
 						continue
 					}
-					canonKey := ev.Venue + ":" + venueQuerySymbol(ev.Venue, ev.Symbol)
-					if _, matched := targetSet[canonKey]; !matched {
-						if _, rawMatched := targetSet[ev.Venue+":"+ev.Symbol]; !rawMatched {
-							continue
-						}
+					if ev.Venue == "" || ev.Symbol == "" {
+						continue
 					}
 					received := s.now().UnixMilli()
 					appendTrade := func(tr TradeTick) {
@@ -545,7 +548,8 @@ func (s *Service) startRecorderLoop(cfg RecorderConfig) {
 					if !cfg.RecordLiquidations {
 						continue
 					}
-					if liq, ok := ev.Payload.(LiquidationEvent); ok {
+					if liq, ok := ev.Payload.(LiquidationEvent); ok && liq.Venue == ev.Venue && liq.Base == ev.Symbol && liq.Base != "" {
+						liq.AvailableAtMs = s.now().UnixMilli()
 						pendingLiqs = append(pendingLiqs, liq)
 						if len(pendingLiqs) > maxPendingRecLiqs {
 							s.noteRecordingGap("", "", "liquidation", "queue overflow")

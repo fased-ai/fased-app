@@ -1,6 +1,7 @@
 package tradeaccounts
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"math"
@@ -18,6 +19,7 @@ func TestBookRestartConcurrencyAndFailedWrite(t *testing.T) {
 	dir := t.TempDir()
 	a, b := OpenBook(dir), OpenBook(dir)
 	rec := fixtureRecord()
+	rec.CustodyV2Managed = false
 	if err := a.Add(rec); err != nil {
 		t.Fatal(err)
 	}
@@ -31,7 +33,9 @@ func TestBookRestartConcurrencyAndFailedWrite(t *testing.T) {
 		}
 	})
 	wg.Go(func() {
-		if _, err := b.Freeze(); err != nil {
+		pol := rec.Policy
+		pol.Frozen = true
+		if _, err := b.Policy(rec, pol, nil, nil, nil); err != nil {
 			t.Error(err)
 		}
 	})
@@ -238,11 +242,20 @@ func TestBookSameSizeReplacementAndSnapshot(t *testing.T) {
 }
 func TestBookInvalidID(t *testing.T) {
 	b := OpenBook(t.TempDir())
-	for _, id := range []string{" id ", "venue:id"} {
+	for _, id := range []string{" id ", "venue:id", ""} {
 		r := fixtureRecord()
 		r.ID = id
 		if err := b.Add(r); err == nil {
 			t.Errorf("accepted ambiguous ID %q", id)
+		}
+		if err := writeAccountFile(b.path, []Record{r}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := b.List(); err == nil {
+			t.Errorf("loaded ambiguous ID %q", id)
+		}
+		if err := writeAccountFile(b.path, []Record{}); err != nil {
+			t.Fatal(err)
 		}
 	}
 }
@@ -352,5 +365,72 @@ func TestBookInterruptedSignerChange(t *testing.T) {
 	}
 	if _, err := other.Lookup(r.ID); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestBookInPlaceRewrite(t *testing.T) {
+	b := OpenBook(t.TempDir())
+	r := fixtureRecord()
+	r.Name = "first"
+	if err := b.Add(r); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.Lookup(r.ID); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(b.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(b.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rewrite := func(data []byte) {
+		if err := os.WriteFile(b.path, data, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(b.path, info.ModTime(), info.ModTime()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rewrite(bytes.Replace(raw, []byte("first"), []byte("other"), 1))
+	if got, err := b.Lookup(r.ID); err != nil || got.Name != "other" {
+		t.Error("served stale record", err)
+	}
+	raw[0] = '!'
+	rewrite(raw)
+	if _, err := b.List(); err == nil {
+		t.Error("served cached record after corruption")
+	}
+}
+
+func TestConnectionProbeForeignResult(t *testing.T) {
+	b := OpenBook(t.TempDir())
+	r := fixtureRecord()
+	if err := b.Add(r); err != nil {
+		t.Fatal(err)
+	}
+	wrong := r.VenueAccountPublic
+	wrong.ID = "other"
+	wrong.WithdrawalsEnabled = true
+	wrong.AccountValueUSD = 999
+	if _, err := b.Balance(r, wrong); err == nil {
+		t.Error("accepted foreign balance")
+	}
+	_, p, err := b.Probe(t.Context(), r.ID, func(context.Context, Record) (VenueAccountPublic, error) { return wrong, errors.New("offline") }, nil)
+	got, e := b.Lookup(r.ID)
+	if err == nil || e != nil || p.OK || p.WithdrawalsDetected || p.EquityUSD != 0 || got.AccountValueUSD != 0 || got.WithdrawalsEnabled || !got.Policy.AllowTasks || got.LastTestedAt == 0 || got.LastConnectionOK {
+		t.Fatal("foreign result affected account or hid failed probe", err, e)
+	}
+}
+
+func TestBookMissingGrants(t *testing.T) {
+	b := OpenBook(t.TempDir())
+	if _, err := b.Facts(nil); err == nil {
+		t.Error("unavailable grants treated as empty")
+	}
+	if facts, err := b.Facts(map[string]bool{}); err != nil || len(facts) != 0 {
+		t.Error("valid empty list", err)
 	}
 }

@@ -1258,5 +1258,9 @@ func ParseConflictJSON(raw []byte, src SourceConfig, now int64) ([]IntelEvent, e
 
 // Apply the same scope to fresh catalogs and saved configurations.
 func publicSource(src SourceConfig) bool {
+	// The retired local sidecar used a kind still supported for custom feeds.
+	if src.BuiltIn && (src.ID == "kalshi-open" || src.ID == "worldmonitor-local") {
+		return false
+	}
 	return validKinds[src.Kind] && src.Category != CategoryEquities && src.PackID != "sec-filings" && src.PackID != "equities-wires" && src.PackID != "ai-semis-tech"
 }

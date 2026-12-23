@@ -373,7 +373,11 @@ func TestP4DeleteVenueAccountFailsClosedOnSignerError(t *testing.T) {
 	if svc, ok := cs.(*custody.Service); ok {
 		_ = svc.Close()
 	}
-	if dErr := st.DeleteVenueAccount(ctx, created.ID); dErr == nil {
+	target, lookupErr := st.accounts.Lookup(created.ID)
+	if lookupErr != nil {
+		t.Fatal(lookupErr)
+	}
+	if dErr := st.deleteVenueAccount(ctx, target); dErr == nil {
 		t.Fatal("expected DeleteVenueAccount to fail closed when signer store is closed")
 	}
 	accts, err := st.accounts.List()

@@ -94,22 +94,20 @@ func (rt *soakHLTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 			respBody = `{}`
 		}
 	case "/exchange":
-		rt.mu.Lock()
-		rt.nextOID++
-		oid := rt.nextOID
-		rt.submissions = append(rt.submissions, payload)
-		rt.mu.Unlock()
 		act, _ := payload["action"].(map[string]any)
 		actType, _ := act["type"].(string)
+		orders, _ := act["orders"].([]any)
+		if actType == "batchModify" {
+			orders, _ = act["modifies"].([]any)
+		}
+		// A multi-leg response consumes a contiguous range, not just its first ID.
+		rt.mu.Lock()
+		oid := rt.nextOID + 1
+		rt.nextOID += uint64(max(1, len(orders)))
+		rt.submissions = append(rt.submissions, payload)
+		rt.mu.Unlock()
 		switch actType {
 		case "order", "batchModify":
-			orders, _ := act["orders"].([]any)
-			if actType == "batchModify" {
-				// Each accepted replacement needs its own receipt, independent of
-				// identifiers issued for earlier multi-order fixture responses.
-				orders, _ = act["modifies"].([]any)
-				oid += 100000
-			}
 			statuses := make([]map[string]any, 0, len(orders))
 			for i := range orders {
 				statuses = append(statuses, map[string]any{

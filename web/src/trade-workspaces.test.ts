@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   createTradeBot,
+  getTradeAccounts,
   selectedTradeAccount,
   submitTradeOrder,
   type TradeAccountOption,
@@ -384,6 +385,31 @@ describe("execution account selection after refresh", () => {
     venue: "hyperliquid",
     executionMode: "live",
   };
+  it("distinguishes a complete Paper list from interrupted discovery", async () => {
+    const request = vi
+      .fn()
+      .mockResolvedValueOnce({ accounts: [paper] })
+      .mockResolvedValueOnce({ accounts: [paper, live], incomplete: true })
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValueOnce({ accounts: [] })
+      .mockResolvedValueOnce({ accounts: [paper, live, live] })
+      .mockResolvedValueOnce({ accounts: [paper, { ...live, id: 7 }] })
+      .mockResolvedValueOnce({ accounts: [paper, { ...live, venue: {} }] });
+    expect(await getTradeAccounts({ request })).toEqual({
+      accounts: [paper],
+      incomplete: false,
+    });
+    expect(await getTradeAccounts({ request })).toEqual({
+      accounts: [paper, live],
+      incomplete: true,
+    });
+    for (let i = 0; i < 5; i++) {
+      expect(await getTradeAccounts({ request })).toEqual({
+        accounts: [paper],
+        incomplete: true,
+      });
+    }
+  });
   it("keeps only exact eligible matches without replacing missing selections", () => {
     const options = [paper, live];
     expect(selectedTradeAccount(options, "paper", "solana")).toBe(paper);
@@ -703,4 +729,117 @@ it("keeps a copied Hub blueprint separate from its catalog original", () => {
       (t) => t.config.tiles[0].symbol,
     ),
   ).toEqual(["BTC", "ETH"]);
+});
+
+describe("3.10 workspace boundaries", () => {
+  it("does not overwrite a competing save or report failed script cleanup as saved", () => {
+    const store = defaultTradeWorkspaceStore();
+    getActiveWorkspace(store).config.tiles[0].scriptId = "missing";
+    const storage = makeMemoryStorage();
+    saveTradeWorkspaceStore(store, storage);
+    const ids = new Set(["kept"]);
+    expect
+      .soft(
+        pruneDeletedTradeWorkspaceScripts(ids, { ...storage, setItem() {} }),
+      )
+      .toBe(false);
+    const newer = JSON.stringify(
+      renameTradeWorkspace(store, store.activeWorkspaceId, "Other window"),
+    );
+    const get = storage.getItem;
+    storage.getItem = (key) => {
+      const snapshot = get(key);
+      if (key === TRADE_WORKSPACES_STORAGE_KEY) storage.raw.set(key, newer);
+      return snapshot;
+    };
+    expect.soft(pruneDeletedTradeWorkspaceScripts(ids, storage)).toBe(false);
+    expect(get(TRADE_WORKSPACES_STORAGE_KEY) === newer).toBe(true);
+  });
+  it("accepts chart focus once and refuses malformed focus or authority fields", async () => {
+    const { consumeTradeChartHandoff, TRADE_CHART_HANDOFF_KEY: key } =
+      await import("./quantlab-desk");
+    const storage = makeMemoryStorage();
+    const input = {
+      kind: "focus_chart",
+      symbol: "BTC",
+      venue: "hyperliquid",
+      interval: "1h",
+    };
+    const take = () =>
+      consumeTradeChartHandoff({
+        ...storage,
+        removeItem: (k) => storage.raw.delete(k),
+      });
+    storage.setItem(
+      key,
+      JSON.stringify({ ...input, accountId: "other", submit: true }),
+    );
+    expect(take()).toEqual(input);
+    expect(take()).toBeNull();
+    for (const symbol of ["", "ETH\nUSD", 123]) {
+      storage.setItem(key, JSON.stringify({ ...input, symbol }));
+      expect(take()).toBeNull();
+      expect(storage.raw.has(key)).toBe(false);
+    }
+  });
+  it("keeps focus production, pane effects and chart configuration out of host dispatch", async () => {
+    const producers = [
+      (await import("./components/AgentVisualBlock.tsx?raw")).default,
+      (await import("./components/PriceAlertsManager.tsx?raw")).default,
+    ];
+    for (const source of producers)
+      expect.soft(source.includes("fased.trade.focus.v1")).toBe(false);
+    const bridge = (
+      await import("./components/trade/TradeNewsBridgePane.tsx?raw")
+    ).default;
+    expect
+      .soft(
+        /useState|useEffect|listDeskJournal|listUniversalTasks|fetchIntelEvents/.test(
+          bridge,
+        ),
+      )
+      .toBe(false);
+    const terminal = (
+      await import("./components/news/NewsCommandTerminal.tsx?raw")
+    ).default;
+    expect
+      .soft(
+        /\[heatmapMode,|\[screenerTab,|\[calCompactView,|\[velocityView,/.test(
+          terminal,
+        ),
+      )
+      .toBe(false);
+    const chart = (await import("./components/trade/FasedChartAdapter.tsx?raw"))
+      .default;
+    expect
+      .soft(chart.includes("function applyChartAppearanceOptions"))
+      .toBe(false);
+    const wallet = (
+      await import("./components/wallets/VenueAccountsPanel.tsx?raw")
+    ).default;
+    expect
+      .soft(wallet.includes("async function handleApproveAgent"))
+      .toBe(false);
+  });
+});
+
+it("3.10 keeps calendar, liquidity, badges and task layers in one drawing state writer", async () => {
+  const chart = (await import("./components/trade/FasedChartAdapter.tsx?raw"))
+    .default;
+  const writes = [
+    ...chart.matchAll(
+      /drawingsOverlayRef\.current\?\.setState\(\{([\s\S]+?)\n\s*\}\);/g,
+    ),
+  ];
+  expect(writes).toHaveLength(1);
+  for (const layer of [
+    "calendarEvents",
+    "estimatedLiqMap",
+    "closedTradeBadges",
+    "taskOverlays",
+    "planGridLadders",
+    "planTwapOverlays",
+    "draggingDrawingId",
+  ])
+    expect(writes[0][1]).toContain(layer);
 });

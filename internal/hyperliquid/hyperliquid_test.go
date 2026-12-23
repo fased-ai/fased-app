@@ -197,7 +197,7 @@ func (m *mockHyperliquidTransport) RoundTrip(req *http.Request) (*http.Response,
 				"response": map[string]any{
 					"type": "cancel",
 					"data": map[string]any{
-						"statuses": []any{map[string]any{}},
+						"statuses": []any{"success"},
 					},
 				},
 			})
@@ -528,7 +528,7 @@ func TestOrderStorePersistenceAndMonotonicNonce(t *testing.T) {
 
 func TestParseExchangeStatusesTopLevelStringError(t *testing.T) {
 	t.Parallel()
-	res, err := parseExchangeStatuses([]byte(`{"status":"err","response":"User or API Wallet 0x123 does not exist."}`))
+	res, err := parseExchangeStatuses([]byte(`{"status":"err","response":"User or API Wallet 0x123 does not exist."}`), "order")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -540,7 +540,7 @@ func TestParseExchangeStatusesTopLevelStringError(t *testing.T) {
 func TestParseExchangeStatusesCancelStringArrayAndOrderStatusFilledSize(t *testing.T) {
 	t.Parallel()
 
-	cancelRes, err := parseExchangeStatuses([]byte(`{"status":"ok","response":{"type":"cancel","data":{"statuses":["success"]}}}`))
+	cancelRes, err := parseExchangeStatuses([]byte(`{"status":"ok","response":{"type":"cancel","data":{"statuses":["success"]}}}`), "cancel")
 	if err != nil || cancelRes.State != "cancelled" || cancelRes.Message != "success" {
 		t.Fatalf("unexpected cancel string array result: %+v, err=%v", cancelRes, err)
 	}

@@ -1,3 +1,4 @@
+import { stageTradeChartHandoff } from "../quantlab-desk";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   deleteEventTrigger,
@@ -310,14 +311,12 @@ export function PriceAlertsManager() {
     const v = tr.condition.venue || "hyperliquid";
     const s = tr.condition.symbol || "BTC";
     const iv = tr.condition.interval || "1h";
-    try {
-      sessionStorage.setItem(
-        "fased.trade.focus.v1",
-        JSON.stringify({ venue: v, symbol: s, interval: iv }),
-      );
-    } catch {
-      // ignore storage errors
-    }
+    stageTradeChartHandoff({
+      kind: "focus_chart",
+      venue: v,
+      symbol: s,
+      interval: iv,
+    });
     navigate("trade");
   }
 

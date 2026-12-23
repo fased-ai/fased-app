@@ -1,3 +1,4 @@
+import { stageTradeChartHandoff } from "../quantlab-desk";
 import { saveTaskDraft } from "../tasks";
 import { createElement, Fragment, useState, type ReactNode } from "react";
 import {
@@ -27,14 +28,12 @@ function renderSafeNode(node: SafeVisualNode, key: string): ReactNode {
 function runVisualAction(action: VisualActionItem) {
   try {
     if (action.kind === "open_chart") {
-      sessionStorage.setItem(
-        "fased.trade.focus.v1",
-        JSON.stringify({
-          venue: action.venue,
-          symbol: action.symbol,
-          interval: action.interval,
-        }),
-      );
+      stageTradeChartHandoff({
+        kind: "focus_chart",
+        venue: action.venue,
+        symbol: action.symbol,
+        interval: action.interval,
+      });
       window.location.hash = "#trade";
       window.dispatchEvent(new HashChangeEvent("hashchange"));
       return;
@@ -75,7 +74,7 @@ function runVisualAction(action: VisualActionItem) {
       sessionStorage.setItem(
         TRADE_WORKFLOW_SEED_KEY,
         JSON.stringify({
-          templateId: action.templateId || "wf-grid-mm",
+          templateId: action.templateId,
           venue: action.venue || "hyperliquid",
           symbol: action.symbol || "BTC",
           interval: action.interval || "1h",

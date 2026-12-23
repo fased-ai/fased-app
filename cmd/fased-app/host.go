@@ -24,7 +24,7 @@ import (
 )
 
 func hostCommand(args []string, out, errOut io.Writer) error {
-	paths, err := localinstall.DefaultPaths()
+	defaultPaths, err := localinstall.DefaultPaths()
 	if err != nil {
 		return err
 	}
@@ -40,8 +40,8 @@ func hostCommand(args []string, out, errOut io.Writer) error {
 	}
 	f := flag.NewFlagSet(command, flag.ContinueOnError)
 	f.SetOutput(errOut)
-	root := f.String("prefix", paths.Root, "private application installation directory")
-	data := f.String("data-dir", paths.Data, "private instance state; preserved by uninstall")
+	root := f.String("prefix", defaultPaths.Root, "private application installation directory")
+	data := f.String("data-dir", defaultPaths.Data, "private instance state; preserved by uninstall")
 	listen := f.String("listen", "127.0.0.1:7331", "loopback instance listener")
 	origin := f.String("public-origin", "", "exact private HTTPS reverse-proxy origin")
 	desktop := f.String("desktop-binary", "", "optional matching native desktop binary")
@@ -82,7 +82,7 @@ func hostCommand(args []string, out, errOut io.Writer) error {
 	if *profile != "" && (*profile != "remote" && *profile != "local" && *profile != "connect" || command != "install" || !*interactive) {
 		return errors.New("profile requires interactive Remote installation")
 	}
-	paths = localinstall.Paths{Root: *root, Data: *data}
+	paths := localinstall.Paths{Root: *root, Data: *data}
 	if *upgrade && (command != "install" || *vps) {
 		return errors.New("--upgrade is only supported for Local installation")
 	}
@@ -175,6 +175,19 @@ func hostCommand(args []string, out, errOut io.Writer) error {
 		if err = localinstall.Validate(paths, localinstall.Options{Listen: *listen, PublicOrigin: *origin}); err != nil {
 			return err
 		}
+		// Check the launcher directory before replacing or starting Local.
+		// The actual link operation still validates ownership at write time.
+		if paths.Root, err = filepath.Abs(paths.Root); err != nil {
+			return err
+		}
+		if paths.Data, err = filepath.Abs(paths.Data); err != nil {
+			return err
+		}
+		if paths == defaultPaths {
+			if _, err := installedCommandDir(); err != nil {
+				return err
+			}
+		}
 		runtimeDesktop := ""
 		if *installRuntime {
 			runtimeDesktop = *desktop
@@ -190,10 +203,6 @@ func hostCommand(args []string, out, errOut io.Writer) error {
 		m, err := localinstall.Install(ctx, paths, localinstall.Options{ApplicationSequence: sequence, ApplicationReleaseSHA256: release, Engine: engine, EngineSHA256: inventory.Files[localinstall.EngineName()].SHA256, Desktop: *desktop, DesktopSHA256: inventory.Files[localinstall.DesktopName()].SHA256, Listen: *listen, PublicOrigin: *origin, Start: *start, Autostart: *autostart, Upgrade: *upgrade, Location: installLocation(*vps)})
 		if err != nil {
 			return err
-		}
-		defaultPaths, e := localinstall.DefaultPaths()
-		if e != nil {
-			return e
 		}
 		if m.Root == defaultPaths.Root && m.Data == defaultPaths.Data {
 			if e := installCommand(filepath.Join(m.Root, localinstall.EngineName()), m.Root, m.Data, false, errOut); e != nil {

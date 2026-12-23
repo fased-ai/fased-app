@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"math/big"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -179,6 +180,12 @@ func TestExecutionBoundaryPredictionReplay(t *testing.T) {
 			t.Fatalf("attempt %d calls=%d sign=%d checks=%d err=%v", i, calls, signs, checks, err)
 		}
 	}
+	altered := o
+	altered.Record.MarketID = "other"
+	if _, e := altered.Execute(t.Context(), risk, check, sign, send, nil, orders); !errors.Is(e, trade.ErrExecutionUncertain) || calls != 1 || signs != 1 {
+		t.Fatal("conflicting market reused a saved prediction receipt", e, signs, calls)
+	}
+
 }
 
 func TestExecutionBoundaryLighterClose(t *testing.T) {
@@ -478,5 +485,47 @@ func TestVenueInjectedExecutionScope(t *testing.T) {
 		if c, e := clients.Hyperliquid("mainnet", true, tc.capped, tc.live, tc.client); e != nil || c != tc.client {
 			t.Fatal("matching client refused", e)
 		}
+	}
+}
+
+func TestFinancialBoundarySignerReview(t *testing.T) {
+	var p Preparations
+	now := time.Unix(1000, 0)
+	ctx := t.Context()
+	var builds, calls atomic.Int32
+	run := func(wallet string, auth func(string) (context.Context, bool)) (any, bool, error) {
+		return p.RunSigner(func() time.Time { return now }, "session", "evm-sign", wallet, "orders", 42, func() (string, func(context.Context) (any, error), any, error) {
+			builds.Add(1)
+			return wallet, func(context.Context) (any, error) { return calls.Add(1), nil }, nil, nil
+		}, auth)
+	}
+	challenge := func(string) (context.Context, bool) { return nil, false }
+	if _, ok, e := run("a", challenge); ok || e != nil {
+		t.Fatal(ok, e)
+	}
+	if _, ok, e := run("b", challenge); ok || e != nil {
+		t.Fatal(ok, e)
+	}
+	ready, release := make(chan bool, 2), make(chan struct{})
+	done := make(chan error, 2)
+	for range 2 {
+		go func() {
+			_, _, e := run("a", func(d string) (context.Context, bool) { ready <- d == "a"; <-release; return ctx, true })
+			done <- e
+		}()
+	}
+	if !<-ready || !<-ready {
+		t.Fatal("wrong review")
+	}
+	close(release)
+	a, b := <-done, <-done
+	if (a == nil) == (b == nil) || !errors.Is(errors.Join(a, b), errMissingReview) || calls.Load() != 1 || builds.Load() != 2 {
+		t.Fatal(a, b, calls.Load(), builds.Load())
+	}
+	if _, _, e := run("b", func(string) (context.Context, bool) { now = now.Add(110 * time.Second); return ctx, true }); !errors.Is(e, errMissingReview) {
+		t.Fatal(e)
+	}
+	if _, _, e := run("b", func(string) (context.Context, bool) { p.Clear(); return ctx, true }); !errors.Is(e, errMissingReview) || calls.Load() != 1 {
+		t.Fatal(e, calls.Load())
 	}
 }

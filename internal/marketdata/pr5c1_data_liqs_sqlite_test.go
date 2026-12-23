@@ -533,7 +533,7 @@ func TestPR5C1WSAdaptersSnapshotGatesLiqsAndGapHeal(t *testing.T) {
 
 	releaseBook := svc.AcquireFeed(VenueBinance, "BTCUSDT")
 	defer releaseBook()
-	releaseLiqs := svc.AcquireLiquidations("BTC")
+	releaseLiqs := svc.acquireLiquidations(liquidationSources(svc.providerPolicy(), "BTC"))
 	defer releaseLiqs()
 
 	// Wait for cNum==1 buffered diff-depth + snapshot gate (bid=8.0) and live liquidation before triggering drop.

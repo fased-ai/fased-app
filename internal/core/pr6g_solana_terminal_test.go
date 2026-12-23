@@ -2,6 +2,8 @@ package core
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -59,8 +61,16 @@ func TestPR6G_SolanaTriggerValidationAndEscrowDeleteGuard(t *testing.T) {
 	if err := svc.DeleteSolanaTrigger(context.Background(), created.ID); err == nil || !strings.Contains(err.Error(), "cancel active on-chain escrow") {
 		t.Fatalf("expected active on-chain escrow delete guard, got %v", err)
 	}
-	if _, err := svc.CancelSolanaTrigger(context.Background(), created.ID); err != nil {
-		t.Fatalf("CancelSolanaTrigger: %v", err)
+	if _, err := svc.CancelSolanaTrigger(t.Context(), created.ID); !errors.Is(err, trade.ErrExecutionUncertain) {
+		t.Fatal("local status substituted for an escrow receipt", err)
+	}
+	args, _ := json.Marshal(map[string]string{"triggerId": created.ID})
+	for range 2 {
+		result, err := executeDraftTradeCancel(t.Context(), s, "", args)
+		tr, ok := result.(trade.SolanaTrigger)
+		if err != nil || !ok || tr.Status != trade.TriggerStatusCancelled || tr.LastTxSignature != "fixture:"+created.OnchainOrderPubkey {
+			t.Fatal("tool cancellation did not use the bound order", tr, err)
+		}
 	}
 	if err := svc.DeleteSolanaTrigger(context.Background(), created.ID); err != nil {
 		t.Fatalf("expected delete after cancel to succeed, got %v", err)

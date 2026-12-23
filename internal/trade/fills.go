@@ -501,7 +501,7 @@ func (s *Service) RecoverPendingFills(ctx context.Context) error {
 			return err
 		}
 		if len(refs) == 0 {
-			return nil
+			break
 		}
 		events := make([]Effect, len(refs))
 		for i, ref := range refs {
@@ -521,10 +521,80 @@ func (s *Service) RecoverPendingFills(ctx context.Context) error {
 			}
 		}
 		if len(refs) < 100 {
-			return nil
+			break
 		}
 	}
+
+	// A receiver may be unavailable during partial startup. Visit each
+	// identity once, with no cursor or store lock held across modules.
+	cursor = ""
+	var pending error
+	for s.cfg.OnPaperFill != nil || s.cfg.OnPaperPositionClosed != nil {
+		f, leg, err := s.store.nextPendingPaper(ctx, cursor)
+		if errors.Is(err, sql.ErrNoRows) {
+			break
+		}
+		if err != nil {
+			return err
+		}
+		cursor = f.ID
+		if err = s.deliverPaperFill(ctx, f, leg); err != nil {
+			if !errors.Is(err, ErrExecutionUncertain) {
+				return err
+			}
+			pending = err
+		}
+	}
+	return pending
 }
+
+func (st *store) nextPendingPaper(ctx context.Context, after string) (PaperFill, *paperCloseEvent, error) {
+	st.mu.RLock()
+	defer st.mu.RUnlock()
+	if st.closed {
+		return PaperFill{}, nil, ErrExecutionUncertain
+	}
+	f := PaperFill{Recovered: true}
+	var raw string
+	err := st.readerDB().QueryRowContext(ctx, "SELECT id,created_at,pending_close FROM paper_fills WHERE task_pending=1 AND id>? ORDER BY id LIMIT 1", after).Scan(&f.ID, &f.CreatedAt, &raw)
+	if err != nil || raw == "" {
+		return f, nil, err
+	}
+	var leg paperCloseEvent
+	if err = json.Unmarshal([]byte(raw), &leg); err != nil || leg.Pos.ID == "" || leg.Pos.ClosedAt != f.CreatedAt {
+		return f, nil, ErrExecutionUncertain
+	}
+	return f, &leg, nil
+}
+
+func (s *Service) deliverPaperFill(ctx context.Context, f PaperFill, leg *paperCloseEvent) error {
+	if leg != nil {
+		if s.cfg.OnPaperPositionClosed == nil {
+			return ErrExecutionUncertain
+		}
+		if err := s.cfg.OnPaperPositionClosed(ctx, leg.Pos, leg.ExitPrice, leg.Reason); err != nil {
+			return errors.Join(ErrExecutionUncertain, err)
+		}
+	}
+	if s.cfg.OnPaperFill != nil {
+		if err := s.cfg.OnPaperFill(ctx, f); err != nil {
+			return errors.Join(ErrExecutionUncertain, err)
+		}
+	} else if leg == nil {
+		return ErrExecutionUncertain
+	}
+	st := s.store
+	st.mu.RLock()
+	defer st.mu.RUnlock()
+	if st.closed {
+		return ErrExecutionUncertain
+	}
+	st.writeMu.Lock()
+	defer st.writeMu.Unlock()
+	_, err := st.db.ExecContext(ctx, "UPDATE paper_fills SET task_pending=0,pending_close='' WHERE id=? AND task_pending=1", f.ID)
+	return err
+}
+
 func (st *store) pendingFillPage(ctx context.Context, cursor string) ([]VenueOrderRef, error) {
 	st.mu.RLock()
 	defer st.mu.RUnlock()

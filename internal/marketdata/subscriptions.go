@@ -18,7 +18,7 @@ type ChartStream struct {
 	Close   func()
 	service *Service
 	filters []Filter
-	gap     bool
+	gaps    map[Filter]bool
 }
 
 // OpenChartQuery subscribes before fetching the initial snapshot so live updates queue during the read.
@@ -72,7 +72,17 @@ func (s *Service) openChart(ctx context.Context, filters []Filter) (*ChartStream
 	requested := append([]Filter(nil), filters...)
 	upstream := make([]Filter, 0, len(filters)*2)
 	enabled := s.providerPolicy()
+	var liquidations []Filter
 	for i, f := range requested {
+		if f.Type == "liquidation" && f.Venue == "" {
+			sources := liquidationSources(enabled, NormalizeBaseAsset(f.Symbol))
+			if len(sources) == 0 {
+				return nil, ErrDisabled
+			}
+			liquidations = append(liquidations, sources...)
+			upstream = append(upstream, sources...)
+			continue
+		}
 		if (f.Venue != "" || f.Type == "") && !enabled(f.Venue) {
 			return nil, ErrDisabled
 		}
@@ -90,6 +100,9 @@ func (s *Service) openChart(ctx context.Context, filters []Filter) (*ChartStream
 	}
 	events, unsub := s.SubscribeMulti(upstream)
 	releases := []func(){unsub}
+	if len(liquidations) > 0 {
+		releases = append(releases, s.acquireLiquidations(liquidations))
+	}
 	acquired := make(map[shardKey]bool)
 	init, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
@@ -98,7 +111,9 @@ func (s *Service) openChart(ctx context.Context, filters []Filter) (*ChartStream
 		case "allmids":
 			releases = append(releases, s.AcquireAllMids(f.Venue))
 		case "liquidation":
-			releases = append(releases, s.AcquireLiquidations(f.Symbol))
+			if f.Venue != "" {
+				releases = append(releases, s.hub.acquire(init, f.Venue, f.Symbol))
+			}
 		default:
 			if f.Venue == "" || f.Symbol == "" {
 				continue
@@ -133,17 +148,13 @@ func (s *Service) openChart(ctx context.Context, filters []Filter) (*ChartStream
 // Dispatch is single-reader. A dropped update remains visible even if the
 // derived style cannot be computed until the next source bar.
 func (c *ChartStream) Dispatch(evt Event, send func(Event) bool) bool {
-	evt.Gap = evt.Gap || c.gap
-	c.gap = false
 	if evt.Type != "candle" || evt.Style != StyleStandard {
 		return send(evt)
 	}
-	sent := false
 	if matchesFilters(c.filters, evt) {
 		if !send(evt) {
 			return false
 		}
-		sent = true
 	}
 	var seen []string
 	for _, f := range c.filters {
@@ -157,6 +168,15 @@ func (c *ChartStream) Dispatch(evt Event, send func(Event) bool) bool {
 			continue
 		}
 		seen = append(seen, style)
+		// Track a missing derived bar against its requested style. The key
+		// is bounded by this pane's filters, even on a wildcard subscription.
+		f.Style = style
+		if evt.Gap {
+			if c.gaps == nil {
+				c.gaps = make(map[Filter]bool)
+			}
+			c.gaps[f] = true
+		}
 		bars, ok := c.service.CachedCandles(evt.Venue, evt.Symbol, evt.Interval, 160)
 		if !ok {
 			continue
@@ -167,13 +187,13 @@ func (c *ChartStream) Dispatch(evt Event, send func(Event) bool) bool {
 		}
 		next := evt
 		next.Style = style
+		next.Gap = c.gaps[f]
+		delete(c.gaps, f)
 		next.Payload = transformed[len(transformed)-1]
 		if !send(next) {
 			return false
 		}
-		sent = true
 	}
-	c.gap = evt.Gap && !sent
 	return true
 }
 
@@ -189,7 +209,10 @@ type sharedTopic struct {
 	done      chan struct{}
 	listeners map[*topicListener]struct{}
 }
-type topicListener struct{ deliver func([]byte) }
+type topicListener struct {
+	deliver func([]byte)
+	cancel  context.CancelFunc
+}
 
 // SubscribeTopic shares one encoding per wire topic in one service. Never
 // perform provider I/O, encode or call connection queues under the group lock.
@@ -260,14 +283,47 @@ func (s *Service) SubscribeTopic(ctx context.Context, topic string, f Filter, en
 		g.mu.Unlock()
 		return nil, errors.New("market topic already bound to a different filter")
 	}
-	l := &topicListener{send}
+	// The first live frame supersedes a slower snapshot for this listener.
+	listener, cancel := context.WithCancel(ctx)
+	var delivery sync.Mutex
+	live := false
+	l := &topicListener{cancel: cancel, deliver: func(data []byte) {
+		delivery.Lock()
+		defer delivery.Unlock()
+		if listener.Err() == nil {
+			live = true
+			send(data)
+		}
+	}}
 	t.listeners[l] = struct{}{}
+	if read := s.topicSnapshot(f); read != nil {
+		g.wg.Go(func() {
+			snap, done := context.WithTimeout(listener, 10*time.Second)
+			defer done()
+			stop := context.AfterFunc(s.hub.rootCtx, done)
+			defer stop()
+			event, ok := read(snap)
+			if !ok {
+				return
+			}
+			data, err := encode(topic, event)
+			if err != nil {
+				return
+			}
+			delivery.Lock()
+			defer delivery.Unlock()
+			if !live && snap.Err() == nil {
+				send(data)
+			}
+		})
+	}
 	g.mu.Unlock()
 	release := sync.OnceFunc(func() {
+		cancel()
 		g.mu.Lock()
 		delete(t.listeners, l)
 		last := len(t.listeners) == 0
-		if last {
+		if last && g.active[topic] == t {
 			delete(g.active, topic)
 		}
 		g.mu.Unlock()
@@ -276,13 +332,12 @@ func (s *Service) SubscribeTopic(ctx context.Context, topic string, f Filter, en
 			<-t.done
 		}
 	})
-	stop := context.AfterFunc(ctx, release)
+	stop := context.AfterFunc(listener, release)
 	return func() { stop(); release() }, nil
 }
 
-// TopicSnapshot returns a deferred initial read only for feeds with a snapshot.
-// The transport can schedule it alongside the connection's other work.
-func (s *Service) TopicSnapshot(f Filter) func(context.Context) (Event, bool) {
+// topicSnapshot returns a deferred initial read only for feeds with a snapshot.
+func (s *Service) topicSnapshot(f Filter) func(context.Context) (Event, bool) {
 	switch f.Type {
 	case "composite":
 		return func(ctx context.Context) (Event, bool) {

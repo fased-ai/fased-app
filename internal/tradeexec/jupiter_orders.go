@@ -207,32 +207,68 @@ func (j JupiterOrders) Cancel(ctx context.Context, review JupiterReview, w custo
 	return j.prepare(ctx, review, w, product, terms.Order, body, custody.PrepareReviewRequest{Mint: tr.InputMint, OutputMint: tr.OutputMint, AmountHuman: "0"})
 }
 
-func (s SolanaExecution) ExecutePrepared(ctx context.Context, plan JupiterPlan) (string, error) {
+func (s SolanaExecution) ExecutePrepared(ctx context.Context, plan JupiterPlan) (custody.LedgerEntry, error) {
 	if !plan.cancel {
 		if err := s.GuardLiveOrder(ctx); err != nil {
-			return "", err
+			return custody.LedgerEntry{}, err
 		}
 	}
 	if plan.ReviewID == "" && s.Fixture() {
-		return plan.Order, nil
+		return custody.LedgerEntry{State: custody.LedgerConfirmed, TxSignature: "fixture:" + plan.Order}, nil
 	}
 	if plan.ReviewID == "" || plan.WalletID == "" {
-		return "", custody.ErrPolicyDenied
+		return custody.LedgerEntry{}, custody.ErrPolicyDenied
 	}
 	cs, csErr := s.CustodyBackend()
 	if csErr != nil || cs == nil {
-		return "", errors.New("custody signer unavailable for Jupiter order execution")
+		return custody.LedgerEntry{}, errors.New("custody signer unavailable for Jupiter order execution")
 	}
 	if err := s.CheckNetwork(ctx, cs, plan.WalletID); err != nil {
-		return "", err
+		return custody.LedgerEntry{}, err
 	}
-	if _, err := ExecuteNative(ctx, cs.ExecuteNativeReview, plan.WalletID, plan.ReviewID, plan.Actor); err != nil {
-		return "", err
-	}
-	return plan.Order, nil
+	return ExecuteNative(ctx, cs.ExecuteNativeReview, plan.WalletID, plan.ReviewID, plan.Actor)
 }
 
-// PrepareTriggerOrder projects validated terms onto the selected Jupiter product.
+// PrepareEscrow binds the same cancellation to tool and HTTP callers. Only
+// explicit fixture and auto-allowed reviews may proceed without a challenge.
+func (s SolanaExecution) PrepareEscrow(ctx context.Context, ts *trade.Service, w custody.WalletPublic, req trade.CreateSolanaTriggerRequest, px float64, cancel *trade.SolanaTrigger) (string, func(context.Context) (any, error), any, error) {
+	var plan JupiterPlan
+	var err error
+	var id string
+	if cancel != nil {
+		id = cancel.ID
+		if cancel.Engine == trade.TriggerEngineLocal || cancel.Status != trade.TriggerStatusActive {
+			tr, e := ts.CancelSolanaTrigger(ctx, id)
+			return "", nil, tr, e
+		}
+		if cancel.PendingAction != "" {
+			return "", nil, nil, trade.ErrExecutionUncertain
+		}
+		req.WalletID = cancel.WalletID
+		plan, err = s.PrepareCancel(ctx, *cancel)
+	} else {
+		plan, err = s.PrepareTriggerOrder(ctx, w, req, px)
+	}
+	if err != nil {
+		return "", nil, nil, err
+	}
+	if plan.Order == "" || plan.WalletID != req.WalletID || cancel != nil && plan.Order != cancel.OnchainOrderPubkey {
+		return "", nil, nil, custody.ErrPolicyDenied
+	}
+	req.OnchainOrderPubkey = plan.Order
+	exec := func(run context.Context) (any, error) {
+		return ts.ExecuteEscrow(run, req, id, func(send context.Context) (string, bool, error) {
+			entry, e := s.ExecutePrepared(send, plan)
+			return entry.TxSignature, entry.State == custody.LedgerConfirmed, e
+		})
+	}
+	if plan.AutoAllowed || s.Fixture() {
+		result, e := exec(ctx)
+		return "", nil, result, e
+	}
+	return plan.Digest, exec, nil, nil
+}
+
 func (s SolanaExecution) PrepareTriggerOrder(ctx context.Context, w custody.WalletPublic, req trade.CreateSolanaTriggerRequest, inPx float64) (JupiterPlan, error) {
 	switch strings.ToLower(strings.TrimSpace(req.Engine)) {
 	case trade.TriggerEngineOnchainJupV1:
@@ -255,7 +291,7 @@ func (s SolanaExecution) PrepareTrigger(
 	expiresAt int64,
 ) (JupiterPlan, error) {
 	if s.Fixture() {
-		return JupiterPlan{Order: "JupTrigV1FixtureOrder1111111111111111111111"}, nil
+		return JupiterPlan{Order: PrepareID("JupTrigFixture"), WalletID: w.ID}, nil
 	}
 	if err := s.GuardLiveOrder(ctx); err != nil {
 		return JupiterPlan{}, err
@@ -296,7 +332,7 @@ func (s SolanaExecution) prepareRecurring(
 	inPriceUSD float64,
 ) (JupiterPlan, error) {
 	if s.Fixture() {
-		return JupiterPlan{Order: "JupRecV1FixtureOrder11111111111111111111111"}, nil
+		return JupiterPlan{Order: PrepareID("JupRecFixture"), WalletID: w.ID}, nil
 	}
 	if err := s.GuardLiveOrder(ctx); err != nil {
 		return JupiterPlan{}, err
@@ -336,7 +372,7 @@ func (s SolanaExecution) prepareRecurring(
 
 func (s SolanaExecution) PrepareCancel(ctx context.Context, tr trade.SolanaTrigger) (JupiterPlan, error) {
 	if s.Fixture() {
-		return JupiterPlan{cancel: true}, nil
+		return JupiterPlan{cancel: true, Order: tr.OnchainOrderPubkey, WalletID: tr.WalletID}, nil
 	}
 	if strings.TrimSpace(tr.OnchainOrderPubkey) == "" {
 		return JupiterPlan{}, errors.New("Jupiter cancellation requires an on-chain order")
@@ -482,9 +518,7 @@ func (s SolanaExecution) Reconcile(ctx context.Context, ts *trade.Service) (int,
 			sig := nonEmpty(o.CloseTx, strings.TrimSpace(o.TxSignature))
 			switch strings.ToLower(strings.TrimSpace(o.Status)) {
 			case "completed", "executed", "filled":
-				if sig != "" {
-					return trade.TriggerStatusFilled, sig, "", nil
-				}
+				return trade.TriggerStatusFilled, sig, "", nil
 			case "cancelled", "canceled":
 				return trade.TriggerStatusCancelled, sig, "cancelled on-chain", nil
 			case "expired":
@@ -492,10 +526,13 @@ func (s SolanaExecution) Reconcile(ctx context.Context, ts *trade.Service) (int,
 			}
 			return "", "", "", nil
 		}
-		if active.err != nil && history.err != nil {
+		if _, ok := active.orders[id]; ok {
+			return trade.TriggerStatusActive, "", "", nil
+		}
+		if active.err != nil || history.err != nil {
 			return "", "", "", errors.New("jupiter on-chain order status unavailable")
 		}
-		if _, ok := active.orders[id]; !ok && active.err == nil && history.err == nil && tr.ExpiresAt > 0 && s.Now().Unix() >= tr.ExpiresAt {
+		if tr.PendingAction == "" && tr.ExpiresAt > 0 && s.Now().Unix() >= tr.ExpiresAt {
 			return trade.TriggerStatusExpired, "", "expired on-chain", nil
 		}
 		return "", "", "", nil

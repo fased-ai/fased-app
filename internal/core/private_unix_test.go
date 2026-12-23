@@ -38,7 +38,7 @@ func TestPrivateStateRejectsSymlinksAndBroadPermissions(t *testing.T) {
 	if err = os.Chmod(other, 0644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = readPrivateFile(other); err == nil {
+	if _, err = ReadPrivateFile(other); err == nil {
 		t.Fatal("public credential file read")
 	}
 }

@@ -3,6 +3,7 @@ package wallets
 import (
 	"context"
 	"errors"
+	"os"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -67,10 +68,10 @@ func TestWalletSummaryScope(t *testing.T) {
 	if _, err := TriggerWallet(t.Context(), b, w.ID); !errors.Is(err, custody.ErrRoleDenied) {
 		t.Fatal("vault triggered", err)
 	}
-	if _, err := s.ManualReview(t.Context(), b, w.ID, custody.PrepareReviewRequest{SkillGrantID: "auto"}, nil); !errors.Is(err, custody.ErrPolicyDenied) {
+	if _, err := s.ManualReview(t.Context(), b, w.ID, custody.PrepareReviewRequest{SkillGrantID: "auto"}); !errors.Is(err, custody.ErrPolicyDenied) {
 		t.Fatal(err)
 	}
-	if _, err := s.ManualReview(t.Context(), b, w.ID, custody.PrepareReviewRequest{Operation: "solana.batchNativeTransfer", BatchTransfers: []custody.BatchTransferInput{{AmountRaw: ^uint64(0)}, {AmountRaw: 1}}}, nil); err == nil {
+	if _, err := s.ManualReview(t.Context(), b, w.ID, custody.PrepareReviewRequest{Operation: "solana.batchNativeTransfer", BatchTransfers: []custody.BatchTransferInput{{AmountRaw: ^uint64(0)}, {AmountRaw: 1}}}); err == nil {
 		t.Fatal("overflow accepted")
 	}
 }
@@ -132,7 +133,7 @@ func TestWalletReadOnlySelection(t *testing.T) {
 func TestPublicScopeRetiredActorCannotSkipStop(t *testing.T) {
 
 	svc := Service{Stopped: func(context.Context) bool { return true }, Fixture: func() bool { t.Fatal("retired actor bypassed stop"); return true }}
-	if _, err := svc.Execute(t.Context(), nil, "wallet", "review", "owner-panic-evacuate"); err == nil {
+	if _, err := svc.dispatch(t.Context(), nil, "wallet", "review", "owner-panic-evacuate", nil, nil); err == nil {
 		t.Fatal("retired actor bypassed stop")
 	}
 }
@@ -141,12 +142,16 @@ type evmReadStub struct {
 	custody.Backend
 	wallet custody.EVMWalletPublic
 	result custody.EVMBalanceResult
+	onRead func()
 }
 
 func (b evmReadStub) GetEVMWallet(context.Context, string) (custody.EVMWalletPublic, error) {
 	return b.wallet, nil
 }
 func (b evmReadStub) FetchEVMBalance(context.Context, string, []string) (custody.EVMBalanceResult, error) {
+	if b.onRead != nil {
+		b.onRead()
+	}
 	return b.result, nil
 }
 
@@ -157,6 +162,10 @@ func TestWalletEVMBalanceScope(t *testing.T) {
 	w.RPC.NetworkName = "Polygon"
 	good := custody.EVMBalanceResult{WalletID: w.ID, Address: "0xABC", ChainID: 137, NetworkName: "Polygon", BalanceWei: "50"}
 	s := Service{EVMQuota: func() error { return nil }, EVMUsage: func(string, string, int64) {}}
+	b := evmReadStub{wallet: w, result: good, onRead: func() { s.Invalidate(w.ID) }}
+	if got, err := s.EVMBalance(t.Context(), b, w.ID, nil); err == nil || got.BalanceWei != "" {
+		t.Error("invalidated EVM balance returned")
+	}
 	for _, k := range []string{"watch", "wallet", "address", "chain", "network", "unpinned"} {
 		t.Run(k, func(t *testing.T) {
 			b := evmReadStub{wallet: w, result: good}
@@ -342,9 +351,9 @@ func TestWalletDispatchScope(t *testing.T) {
 		s.Stopped = func(context.Context) bool { calls++; return calls > 1 }
 		if hw {
 			b.wallet.Custody = custody.CustodyHardware
-			_, _ = s.Hardware(ctx, b, "a", "review", "signed")
+			_, _ = s.SubmitManual(ctx, b, "a", "review", new("signed"))
 		} else {
-			_, _ = s.Execute(ctx, b, "a", "review", "owner")
+			_, _ = s.SubmitManual(ctx, b, "a", "review", nil)
 		}
 	}
 	if b.sent != 0 {
@@ -378,7 +387,7 @@ func TestWalletSweepChangedBeforeDispatch(t *testing.T) {
 	plan := custody.SweepPlan{WalletID: "id", Eligible: true, Enabled: true, Destination: "vault", SweepLamports: 10}
 	b := sweepProbe{current: plan}
 	s := Service{Backend: func() (custody.Backend, error) { return b, nil }}
-	for _, change := range []string{"amount", "recipient", "token", "hold"} {
+	for _, change := range []string{"amount", "recipient", "token", "hold", "disabled", "reserve"} {
 		b.current = plan
 		switch change {
 		case "amount":
@@ -387,10 +396,14 @@ func TestWalletSweepChangedBeforeDispatch(t *testing.T) {
 			b.current.Destination = "other"
 		case "token":
 			b.current.TokenSweeps = []custody.SweepTokenItem{{Mint: "other", AmountRaw: 1}}
+		case "disabled":
+			b.current.Enabled = false
+		case "reserve":
+			b.current.ReserveLamports++
 		case "hold":
 			b.current.Eligible = false
 		}
-		if sent, err := s.RunSweep(t.Context(), plan, "task"); !errors.Is(err, custody.ErrPolicyConflict) || len(sent) != 0 {
+		if sent, err := s.RunSweep(t.Context(), plan, "task", func(context.Context) error { return nil }); !errors.Is(err, custody.ErrPolicyConflict) || len(sent) != 0 {
 			t.Error(change, sent, err)
 		}
 	}
@@ -514,5 +527,191 @@ func TestAgentPortfolioIncompleteObservation(t *testing.T) {
 	rows, n, err := s.AgentPortfolio(t.Context(), "testnet", true, nil)
 	if err != nil || n != 1 || len(rows) != 1 || rows[0]["status"] != "locked_or_unavailable" || rows[0]["signingEnabled"] != false {
 		t.Errorf("missing address should be unavailable without any RPC: %v %d %v", rows, n, err)
+	}
+}
+
+type boundaryProbe struct {
+	transferProbe
+	receipt custody.LedgerEntry
+	onRead  func()
+}
+
+func (b *boundaryProbe) FetchBalance(context.Context, string) (custody.BalanceResult, error) {
+	b.onRead()
+	return b.balance, nil
+}
+
+func (b *boundaryProbe) ReconcileLedgerEntry(context.Context, string, string) (custody.LedgerEntry, error) {
+	return b.receipt, nil
+}
+
+func TestWalletBoundaryIdentity(t *testing.T) {
+	w := custody.WalletPublic{ID: "a", PublicKey: "pk", Role: custody.RoleTrading, Custody: custody.CustodyNativeSigner}
+	w.RPC.Cluster = "devnet"
+	other := w
+	other.ID = "b"
+	s := Service{Tokens: func() (*soltokens.Engine, error) { return nil, nil }}
+	if _, err := destination(w.PublicKey, []custody.WalletPublic{w, other}); err == nil {
+		t.Error("ambiguous raw destination used")
+	}
+	if matchesSelector("@wallet:a", "b", "@wallet:a") {
+		t.Error("handle overrides canonical id")
+	}
+	if _, err := SelectReadOnly([]custody.WalletPublic{w, w}, "a"); err == nil {
+		t.Error("ambiguous ID accepted")
+	}
+	for _, ids := range [][]string{{"a", "gone"}, {"a", "b"}} {
+		if _, err := s.ResolveTargetWallets(t.Context(), "", ids, []custody.WalletPublic{w, other}); err == nil {
+			t.Error("stale or aliased funding selection accepted", ids)
+		}
+	}
+	b := &boundaryProbe{onRead: func() { s.Invalidate("a") }}
+	b.wallet = w
+	b.balance = custody.BalanceResult{WalletID: "a", Cluster: "devnet", PublicKey: "pk", Lamports: 12}
+	if bal, err := s.Balance(t.Context(), b, "a", true); err == nil || bal.Lamports != 0 {
+		t.Error("invalidated read escaped", err)
+	}
+	b.onRead = func() {}
+	if bal, err := s.Balance(t.Context(), b, "a", false); err != nil || bal.Lamports != 12 {
+		t.Fatal("fresh retry", err)
+	}
+}
+
+func TestWalletBoundaryDispatch(t *testing.T) {
+	b := &boundaryProbe{}
+	b.wallet = custody.WalletPublic{ID: "a", PublicKey: "pk", Role: "unknown", Custody: custody.CustodyNativeSigner}
+	b.wallet.RPC.Cluster = "devnet"
+	s := Service{Stopped: func(context.Context) bool { return false }}
+	for _, err := range []error{nil, custody.ErrAmbiguousState, custody.ErrRoleDenied} {
+		status, _ := batchStatus(err)
+		if (status == "executed") != (err == nil) || (status == "pending") != errors.Is(err, custody.ErrAmbiguousState) {
+			t.Error("receipt status", status, err)
+		}
+	}
+	if _, err := s.SubmitManual(t.Context(), b, "a", "r", nil); err == nil || b.sent != 0 {
+		t.Error("unknown role reached signer")
+	}
+	b.wallet.Role = custody.RoleTrading
+	if _, err := s.SubmitManual(t.Context(), b, "a", "r", nil); !errors.Is(err, custody.ErrAmbiguousState) {
+		t.Error("empty native receipt accepted", err)
+	}
+	b.wallet.Custody = custody.CustodyHardware
+	if _, err := s.SubmitManual(t.Context(), b, "a", "r", new("signed")); !errors.Is(err, custody.ErrAmbiguousState) {
+		t.Error("empty hardware receipt accepted", err)
+	}
+	entry := custody.LedgerEntry{ID: "led", ReviewID: "r", WalletID: "a", TxSignature: "sig", Cluster: "devnet", State: custody.LedgerBroadcast}
+	for _, field := range []string{"wallet", "review", "signature", "ledger", "network", "policy", "valid"} {
+		b.receipt = entry
+		b.receipt.State = custody.LedgerConfirmed
+		switch field {
+		case "wallet":
+			b.receipt.WalletID = "other"
+		case "review":
+			b.receipt.ReviewID = "other"
+		case "signature":
+			b.receipt.TxSignature = "other"
+		case "ledger":
+			b.receipt.ID = "other"
+		case "network":
+			b.receipt.Cluster = "other"
+		case "policy":
+			b.receipt.PolicyHash = "other"
+		}
+		got := waitCustodyLedgerTerminal(t.Context(), b, "a", entry, time.Second)
+		if (got.State == custody.LedgerConfirmed) != (field == "valid") {
+			t.Error("wrong terminal receipt", field)
+		}
+	}
+}
+
+func TestWalletBoundaryUnpricedSOL(t *testing.T) {
+	s := Service{Tokens: func() (*soltokens.Engine, error) { return nil, nil }, Fixture: func() bool { return false }}
+	if got := s.EstimateSolanaBridgeInputUSD(t.Context(), "SOL", 1); got != 0 {
+		t.Fatalf("missing price became $%g", got)
+	}
+}
+
+type sweepDispatch struct {
+	boundaryProbe
+	plan     custody.SweepPlan
+	prepared int
+}
+
+func (b *sweepDispatch) PlanWalletSweep(context.Context, string) (custody.SweepPlan, error) {
+	return b.plan, nil
+}
+func (b *sweepDispatch) PrepareReview(_ context.Context, in custody.PrepareReviewRequest) (custody.WalletReview, error) {
+	b.prepared++
+	return custody.WalletReview{ID: "r", WalletID: in.WalletID, SimulationOK: true, Operation: in.Operation, Destination: in.Destination, AmountRaw: in.AmountRaw}, nil
+}
+func (b *sweepDispatch) ExecuteNativeReview(context.Context, string, string, string) (custody.LedgerEntry, error) {
+	b.sent++
+	return custody.LedgerEntry{ID: "l", WalletID: "a", ReviewID: "r", TxSignature: "sig", Cluster: "devnet", State: custody.LedgerBroadcast}, nil
+}
+func TestWalletBoundarySweepGrantAndFinality(t *testing.T) {
+	b := &sweepDispatch{plan: custody.SweepPlan{WalletID: "a", Eligible: true, Enabled: true, Destination: "vault", SweepLamports: 10}}
+	b.wallet = custody.WalletPublic{ID: "a", PublicKey: "pk", Role: custody.RoleTrading, Custody: custody.CustodyNativeSigner}
+	b.wallet.RPC.Cluster = "devnet"
+	s := Service{Stopped: func(context.Context) bool { return false }, Backend: func() (custody.Backend, error) { return b, nil }}
+	_, err := s.RunSweep(t.Context(), b.plan, "task", func(context.Context) error { return custody.ErrPolicyDenied })
+	if !errors.Is(err, custody.ErrPolicyDenied) || b.prepared != 1 || b.sent != 0 {
+		t.Fatal("revoked during prepare", err, b.sent)
+	}
+	b.receipt = custody.LedgerEntry{ID: "l", WalletID: "a", ReviewID: "r", TxSignature: "different", Cluster: "devnet", State: custody.LedgerConfirmed}
+	allow := func(context.Context) error { return nil }
+	if sent, err := s.RunSweep(t.Context(), b.plan, "task", allow); !errors.Is(err, custody.ErrAmbiguousState) || len(sent) != 0 || b.sent != 1 {
+		t.Fatal("unproven final leg", sent, err, b.sent)
+	}
+	b.receipt.WalletID = "other"
+	if entry, err := s.Reconcile(t.Context(), b, "a", "l", nil); !errors.Is(err, custody.ErrAmbiguousState) || entry.ID != "" || b.sent != 1 {
+		t.Fatal("foreign reconciliation", entry, err)
+	}
+	b.receipt.WalletID = "a"
+	b.receipt.TxSignature = "sig"
+	b.sent = 0
+	if sent, err := s.RunSweep(t.Context(), b.plan, "task", allow); err != nil || len(sent) != 1 || sent[0] != "sig" || b.sent != 1 {
+		t.Fatal("matching final leg", sent, err, b.sent)
+	}
+}
+
+func TestStep312WatchCommit(t *testing.T) {
+	ctx := t.Context()
+	var deliveries atomic.Int32
+	s := Service{Dir: t.TempDir(), Fixture: func() bool { return true }, PublishWatch: func(_ context.Context, _ []WatchedWallet, ev []WatchedWalletCheckEvent) {
+		deliveries.Add(int32(len(ev)))
+	}}
+	_, err := s.AddWatchedWallet(ctx, WatchedWalletInput{Chain: "evm", Address: "0x1111111111111111111111111111111111111111", WatchReceive: new(true)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmp := s.watchedWalletsPath() + ".tmp"
+	if err = os.Mkdir(tmp, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.CheckWatchedWallets(ctx, nil); err == nil || deliveries.Load() != 0 {
+		t.Error("reported an unsaved observation")
+	}
+	if err = os.Remove(tmp); err != nil {
+		t.Fatal(err)
+	}
+	c, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, err = s.CheckWatchedWallets(c, nil); !errors.Is(err, context.Canceled) || deliveries.Load() != 0 {
+		t.Error("committed a canceled observation")
+	}
+	var ready sync.WaitGroup
+	ready.Add(2)
+	s.Now = func() time.Time { ready.Done(); ready.Wait(); return time.Unix(1720000000, 0) }
+	var wg sync.WaitGroup
+	for range 2 {
+		wg.Go(func() {
+			if _, err := s.CheckWatchedWallets(ctx, nil); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	wg.Wait()
+	if got := deliveries.Load(); got != 1 {
+		t.Fatalf("two probes of one snapshot delivered %d events", got)
 	}
 }

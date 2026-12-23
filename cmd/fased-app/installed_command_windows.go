@@ -13,7 +13,7 @@ import (
 	"strings"
 )
 
-func windowsBinDir() (string, error) {
+func installedCommandDir() (string, error) {
 	base := strings.TrimSpace(os.Getenv("LocalAppData"))
 	if base == "" {
 		dir, err := os.UserCacheDir()
@@ -43,7 +43,7 @@ func windowsShimMatches(body []byte, corePath string) bool {
 }
 
 func installCommand(corePath, _, _ string, _ bool, out io.Writer) error {
-	binDir, err := windowsBinDir()
+	binDir, err := installedCommandDir()
 	if err != nil {
 		return err
 	}
@@ -101,7 +101,7 @@ func installCommand(corePath, _, _ string, _ bool, out io.Writer) error {
 }
 
 func removeCommand(corePath, _, _ string, _ bool) error {
-	binDir, err := windowsBinDir()
+	binDir, err := installedCommandDir()
 	if err != nil {
 		return nil
 	}
@@ -131,7 +131,7 @@ func removeCommand(corePath, _, _ string, _ bool) error {
 }
 
 func verifiedInstalledCommand(_ string, corePath, _, _ string, _ bool) (string, error) {
-	binDir, err := windowsBinDir()
+	binDir, err := installedCommandDir()
 	if err != nil {
 		return "", err
 	}

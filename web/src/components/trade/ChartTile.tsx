@@ -1,3 +1,4 @@
+import { useChartRecording } from "./useChartRecording";
 import {
   useChartOverlay,
   useChartSeries,
@@ -134,7 +135,6 @@ import {
   fetchEconomicCalendar,
   fetchEstimatedLiqMap,
   fetchLiquidations,
-  fetchRecorderStatus,
   fetchSolanaPools,
   fetchSolanaSwapMarkers,
   formatCompactMarketCap,
@@ -145,9 +145,7 @@ import {
   matchInstrumentSymbol,
   PERP_ONLY_CHART_OVERLAYS,
   pluginIdForMarketVenue,
-  RECORDER_STATUS_CHANGED_EVENT,
   SOL_NATIVE_MINT,
-  updateRecorderConfig,
   venueDisplayName,
   type Candle,
   type CandleStyle,
@@ -167,7 +165,6 @@ import {
   type LiquidationEvent,
   type MagnetMode,
   type PaperOrderPreview,
-  type RecorderStatus,
   type SolanaOHLCVProviderId,
 } from "../../market-data";
 import type {
@@ -523,8 +520,6 @@ export const ChartTile = memo(function ChartTile({
   const [fpTickMult, setFpTickMult] = useState<FootprintTickMult>(1);
   const [fpDisplayMode, setFpDisplayMode] =
     useState<FootprintDisplayMode>("bid_ask");
-  const [recorder, setRecorder] = useState<RecorderStatus | null>(null);
-  const [recorderBusy, setRecorderBusy] = useState(false);
 
   const [copilotOpen, setCopilotOpen] = useState(false);
   const [aiRange, setAiRange] = useState<ChartAiRangeSelection | null>(null);
@@ -1390,81 +1385,8 @@ export const ChartTile = memo(function ChartTile({
     baseAsset,
   ]);
 
-  useEffect(() => {
-    if (core.mode !== "ready") {
-      setRecorder(null);
-      return;
-    }
-    let mounted = true;
-    fetchRecorderStatus(core)
-      .then((st) => {
-        if (mounted) setRecorder(st);
-      })
-      .catch(() => {});
-    const onRecorderChanged = (ev: Event) => {
-      const detail = (ev as CustomEvent<RecorderStatus | undefined>).detail;
-      if (detail) {
-        if (mounted) setRecorder(detail);
-        return;
-      }
-      fetchRecorderStatus(core)
-        .then((st) => {
-          if (mounted) setRecorder(st);
-        })
-        .catch(() => {});
-    };
-    window.addEventListener(RECORDER_STATUS_CHANGED_EVENT, onRecorderChanged);
-    return () => {
-      mounted = false;
-      window.removeEventListener(
-        RECORDER_STATUS_CHANGED_EVENT,
-        onRecorderChanged,
-      );
-    };
-  }, [core.mode, core.request, tile.venue, tile.symbol]);
-
-  const matchRecordedTarget = (
-    s: { venue: string; symbol: string },
-    targetVenue: string,
-    targetSymbol: string,
-  ) =>
-    s.venue.trim().toLowerCase() === targetVenue.trim().toLowerCase() &&
-    (s.symbol.trim().toLowerCase() === targetSymbol.trim().toLowerCase() ||
-      baseAssetFromSymbol(s.symbol) === baseAsset);
-
-  const isTileRecorded = Boolean(
-    recorder?.config.enabled &&
-    recorder.config.symbols.some((s) =>
-      matchRecordedTarget(s, tile.venue, tile.symbol),
-    ),
-  );
-
-  async function toggleTileRecording() {
-    if (core.mode !== "ready" || recorderBusy) return;
-    setRecorderBusy(true);
-    try {
-      const current = recorder ?? (await fetchRecorderStatus(core));
-      const v = tile.venue.trim().toLowerCase();
-      const sym = tile.symbol.trim();
-      const existing = current.config.symbols;
-      const nextSymbols = isTileRecorded
-        ? existing.filter((s) => !matchRecordedTarget(s, v, sym))
-        : existing.some((s) => matchRecordedTarget(s, v, sym))
-          ? existing
-          : [...existing, { venue: v, symbol: sym, base: baseAsset }];
-      const updated = await updateRecorderConfig(core, {
-        ...current.config,
-        enabled: nextSymbols.length > 0,
-        symbols: nextSymbols,
-      });
-      setRecorder(updated);
-    } catch {
-      /* ignore transient recorder update failure */
-    } finally {
-      setRecorderBusy(false);
-    }
-  }
-
+  const { isTileRecorded, recorderBusy, recorder, toggleTileRecording } =
+    useChartRecording(tile, baseAsset);
   useEffect(() => {
     if (
       core.mode !== "ready" ||

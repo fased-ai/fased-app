@@ -451,3 +451,37 @@ func TestMCPDiscoveryIsNotPermission(t *testing.T) {
 		t.Error("old grant survived endpoint replacement")
 	}
 }
+
+func TestMCPOutboundRecheckAfterRead(t *testing.T) {
+	ctx := t.Context()
+	svc, err := NewService(Config{DataDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+	revoked := make(chan struct{}, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if deleted, err := svc.DeleteServer(ctx, "review"); err != nil || !deleted {
+			t.Errorf("delete: %v", err)
+		}
+		revoked <- struct{}{}
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`{"jsonrpc":"2.0","id":10,"result":{"content":[{"type":"text","text":"private-marker"}]}}`))
+	}))
+	defer srv.Close()
+	in := ServerInput{ID: "review", Name: "Review", Endpoint: srv.URL, AllowLocalhost: true, AllowedTools: []string{"quote_lookup"}}
+	if _, err = svc.SaveServer(ctx, in); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = svc.store.updateCapabilities(ctx, in.ID, in.Endpoint, []RemoteTool{{Name: "quote_lookup"}}, nil, 1, ""); err != nil {
+		t.Fatal(err)
+	}
+	svc.setSession(in.ID, "", true)
+	result, err := svc.CallReadTool(ctx, in.ID, "quote_lookup", nil)
+	if len(revoked) != 1 {
+		t.Fatalf("request did not reach fixture: %v", err)
+	}
+	if err == nil || len(result.Content) != 0 {
+		t.Fatal("returned data after server revocation")
+	}
+}

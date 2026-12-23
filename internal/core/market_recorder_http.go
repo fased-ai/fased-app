@@ -40,107 +40,23 @@ func (h *HTTPHandler) marketRecorderAPI(
 	q url.Values,
 	ctx context.Context,
 ) {
-	venue := marketdata.EffectiveVenue(q.Get("venue"), q.Get("network"))
-	var from, to int64
-	if isMarketRecorderRead(r.URL.Path) {
-		if r.Method != http.MethodGet {
-			writeError(w, 405, "method not allowed")
-			return
-		}
-		if q.Has("to") && (rel == "composite" || rel == "tpo") {
-			writeError(w, 400, "live overlay does not support a replay cutoff")
-			return
-		}
-		if rel == "points" || rel == "heatmap" || rel == "liquidations" {
-			var err error
-			from, to, err = marketdata.ParseHistoryWindow(q)
-			if err != nil {
-				writeMarketError(w, err)
-				return
-			}
-		}
+	if isMarketRecorderRead(r.URL.Path) && r.Method != http.MethodGet {
+		writeError(w, 405, "method not allowed")
+		return
 	}
 	switch rel {
-	case "points":
-		limit, err := queryPositiveInt(q.Get("limit"), 200, 2000)
-		if err != nil {
-			writeError(w, http.StatusBadRequest, err.Error())
-			return
-		}
+	case "points", "heatmap", "liquidations", "tpo", "composite":
 		format := strings.ToLower(strings.TrimSpace(q.Get("format")))
-		if format == "" {
-			format = "json"
-		}
-		if format != "json" && format != "ndjson" && format != "csv" {
-			writeError(w, http.StatusBadRequest, "format must be json, ndjson, or csv")
+		if rel == "points" && format != "" && format != "json" && format != "ndjson" && format != "csv" {
+			writeError(w, 400, "format must be json, ndjson, or csv")
 			return
 		}
-		resp, err := svc.QueryMarketPoints(ctx, marketdata.MarketPointsQuery{
-			Dataset:  strings.TrimSpace(q.Get("dataset")),
-			Venue:    venue,
-			Symbol:   strings.TrimSpace(q.Get("symbol")),
-			Base:     strings.TrimSpace(q.Get("base")),
-			Interval: strings.TrimSpace(q.Get("interval")),
-			From:     from,
-			To:       to,
-			Limit:    limit,
-			Format:   format,
-		})
-		if err != nil {
-			writeMarketError(w, err)
+		result, err := svc.OverlayRead(ctx, rel, q)
+		if resp, ok := result.(marketdata.MarketPointsResponse); err == nil && ok {
+			writeMarketPointsFormatted(w, format, resp)
 			return
 		}
-		writeMarketPointsFormatted(w, format, resp)
-
-	case "composite":
-		windowSec, err := queryPositiveInt(q.Get("windowSec"), 3600, 86400*7)
-		if err != nil {
-			writeError(w, http.StatusBadRequest, err.Error())
-			return
-		}
-		snap, err := svc.GetCrossExchangeComposite(ctx, q.Get("base"), int64(windowSec))
-		writeMarketRead(w, snap, err)
-
-	case "heatmap":
-		limit, err := queryPositiveInt(q.Get("limit"), 48, 240)
-		if err != nil {
-			writeError(w, http.StatusBadRequest, err.Error())
-			return
-		}
-		hm, err := svc.GetOrderbookHeatmap(ctx, venue, q.Get("symbol"), from, to, limit)
-		writeMarketRead(w, hm, err)
-
-	case "tpo":
-		limit, err := queryPositiveInt(q.Get("limit"), 48, 200)
-		if err != nil {
-			writeError(w, http.StatusBadRequest, err.Error())
-			return
-		}
-		profile, err := svc.ComputeTPOProfile(ctx, venue, q.Get("symbol"), q.Get("interval"), limit)
-		writeMarketRead(w, profile, err)
-
-	case "liquidations":
-		limit, err := queryPositiveInt(q.Get("limit"), 100, 500)
-		if err != nil {
-			writeError(w, http.StatusBadRequest, err.Error())
-			return
-		}
-		base := marketdata.NormalizeBaseAsset(q.Get("base"))
-		liqs, err := svc.QueryLiquidations(ctx, base, venue, from, to, limit)
-		if err != nil {
-			writeMarketError(w, err)
-			return
-		}
-		if liqs == nil {
-			liqs = []marketdata.LiquidationEvent{}
-		}
-		writeJSON(w, http.StatusOK, map[string]any{
-			"base":         base,
-			"venue":        venue,
-			"liquidations": liqs,
-			"count":        len(liqs),
-		})
-
+		writeMarketRead(w, result, err)
 	case "recorder/status":
 		st, err := svc.RecorderStatus(ctx)
 		if err != nil {
@@ -230,80 +146,6 @@ func writeMarketPointsFormatted(w http.ResponseWriter, format string, resp marke
 	default:
 		writeJSON(w, http.StatusOK, resp)
 	}
-}
-
-func toolGetMarketPoints(ctx context.Context, s *Store, _ string, rawArgs json.RawMessage) (any, error) {
-	var args marketdata.MarketPointsQuery
-	if err := decodeToolArgs(rawArgs, &args); err != nil {
-		return nil, err
-	}
-	svc, err := s.marketDataService()
-	if err != nil {
-		return nil, err
-	}
-	return svc.QueryMarketPoints(ctx, args)
-}
-
-func toolGetCrossExchangeComposite(ctx context.Context, s *Store, _ string, rawArgs json.RawMessage) (any, error) {
-	var args struct {
-		Base      string `json:"base"`
-		WindowSec int64  `json:"windowSec"`
-	}
-	if err := decodeToolArgs(rawArgs, &args); err != nil {
-		return nil, err
-	}
-	if strings.TrimSpace(args.Base) == "" {
-		args.Base = "BTC"
-	}
-	if args.WindowSec <= 0 {
-		args.WindowSec = 3600
-	}
-	svc, err := s.marketDataService()
-	if err != nil {
-		return nil, err
-	}
-	return svc.GetCrossExchangeComposite(ctx, args.Base, args.WindowSec)
-}
-
-func toolGetOrderbookHeatmap(ctx context.Context, s *Store, _ string, rawArgs json.RawMessage) (any, error) {
-	var args struct {
-		Venue  string `json:"venue"`
-		Symbol string `json:"symbol"`
-		From   int64  `json:"from"`
-		To     int64  `json:"to"`
-		Limit  int    `json:"limit"`
-	}
-	if err := decodeToolArgs(rawArgs, &args); err != nil {
-		return nil, err
-	}
-	if strings.TrimSpace(args.Symbol) == "" {
-		args.Symbol = "BTC"
-	}
-	svc, err := s.marketDataService()
-	if err != nil {
-		return nil, err
-	}
-	return svc.GetOrderbookHeatmap(ctx, args.Venue, args.Symbol, args.From, args.To, args.Limit)
-}
-
-func toolGetTPOProfile(ctx context.Context, s *Store, _ string, rawArgs json.RawMessage) (any, error) {
-	var args struct {
-		Venue    string `json:"venue"`
-		Symbol   string `json:"symbol"`
-		Interval string `json:"interval"`
-		Limit    int    `json:"limit"`
-	}
-	if err := decodeToolArgs(rawArgs, &args); err != nil {
-		return nil, err
-	}
-	if strings.TrimSpace(args.Symbol) == "" {
-		args.Symbol = "BTC"
-	}
-	svc, err := s.marketDataService()
-	if err != nil {
-		return nil, err
-	}
-	return svc.ComputeTPOProfile(ctx, args.Venue, args.Symbol, args.Interval, args.Limit)
 }
 
 func toolGetRecorderStatus(ctx context.Context, s *Store, _ string, _ json.RawMessage) (any, error) {

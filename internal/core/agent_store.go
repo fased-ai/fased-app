@@ -19,7 +19,7 @@ func (s *Store) openAgentV2(ctx context.Context) (*agents.Database, error) {
 	if s.dir == "" {
 		return nil, errors.New("agent store requires an initialized state directory")
 	}
-	if err := privateDir(s.dir); err != nil {
+	if err := EnsurePrivateDirectory(s.dir); err != nil {
 		return nil, err
 	}
 	dbPath := filepath.Join(s.dir, "agents.sqlite")

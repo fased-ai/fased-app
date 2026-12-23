@@ -378,10 +378,6 @@ func buildParamGridWithAxes(inputs []fasedscript.InputSpec, baseParams map[strin
 	return res
 }
 
-func buildParamGrid(inputs []fasedscript.InputSpec, baseParams map[string]float64) []map[string]float64 {
-	return buildParamGridWithAxes(inputs, baseParams).grid
-}
-
 // RunFourGateValidation executes deterministic Gates 1-4 on compiled FasedScript and candles.
 func RunFourGateValidation(ctx context.Context, candles []marketdata.Candle, prog *fasedscript.Program, cfg BacktestConfig) (FourGateReport, error) {
 	if ctx == nil {

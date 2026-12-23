@@ -16,7 +16,6 @@ import (
 	"github.com/fased-ai/fased-app/internal/agents"
 	"github.com/fased-ai/fased-app/internal/custody"
 	"github.com/fased-ai/fased-app/internal/httpapi"
-	"github.com/fased-ai/fased-app/internal/marketdata"
 	"github.com/fased-ai/fased-app/internal/providers"
 	"github.com/fased-ai/fased-app/internal/tasks"
 	"github.com/fased-ai/fased-app/internal/trade"
@@ -153,57 +152,20 @@ func (s *Store) startTaskEventBridge(ctx context.Context, eng *tasks.Engine) {
 			s.busNotifyMu.Unlock()
 		}()
 
-		var mdCh <-chan marketdata.Event
-		var mdUnsub func()
-		var wiCh <-chan worldintel.StreamEvent
-		var wiUnsub func()
+		var feeds workflows.Sources
+		defer feeds.Close()
 		var miningCh <-chan wenmining.MiningEvent
 		var miningUnsub func()
 
 		defer func() {
-			if mdUnsub != nil {
-				mdUnsub()
-			}
-			if wiUnsub != nil {
-				wiUnsub()
-			}
 			if miningUnsub != nil {
 				miningUnsub()
 			}
 		}()
 
-		var md *marketdata.Service
-		var wi *worldintel.Service
 		var mine *wenmining.Engine
-		var mdFeed, wiFeed workflows.Feed
 		attach := func() {
-			if next := s.loadedMarketDataService(); next != md {
-				if mdUnsub != nil {
-					mdUnsub()
-				}
-				md, mdCh, mdUnsub = next, nil, nil
-				mdFeed = workflows.NewFeed(s.now().Unix())
-				if md != nil {
-					mdCh, mdUnsub = md.SubscribeMulti([]marketdata.Filter{
-						{Type: "candle"},
-						{Type: "trade"},
-						{Type: "drawing"},
-						{Type: "liquidation"},
-						{Type: "funding_spike"},
-						{Type: "composite"},
-					})
-				}
-			}
-			if next := s.loadedWorldIntelService(); next != wi {
-				if wiUnsub != nil {
-					wiUnsub()
-				}
-				wi, wiCh, wiUnsub = next, nil, nil
-				wiFeed = workflows.NewFeed(s.now().Unix())
-				if wi != nil {
-					wiCh, wiUnsub = wi.Subscribe(worldintel.StreamFilter{})
-				}
-			}
+			feeds.Attach(s.loadedMarketDataService(), s.loadedWorldIntelService(), s.now().Unix())
 			if next := s.loadedWENMiningEngine(); next != mine {
 				if miningUnsub != nil {
 					miningUnsub()
@@ -228,28 +190,10 @@ func (s *Store) startTaskEventBridge(ctx context.Context, eng *tasks.Engine) {
 			case <-busCh:
 				busCh = s.busNotifyChannel()
 				attach()
-			case ev, ok := <-mdCh:
-				if !ok {
-					mdCh = nil
-					attach()
-					continue
-				}
-				if md != s.loadedMarketDataService() {
-					attach()
-					continue
-				}
-				mdFeed.Market(bridgeCtx, eng, ev, s.now().Unix())
-			case ev, ok := <-wiCh:
-				if !ok {
-					wiCh = nil
-					attach()
-					continue
-				}
-				if wi != s.loadedWorldIntelService() {
-					attach()
-					continue
-				}
-				wiFeed.Intel(bridgeCtx, eng, ev, s.now().Unix())
+			case ev, ok := <-feeds.Market:
+				feeds.OnMarket(bridgeCtx, eng, s.loadedMarketDataService(), ev, ok, s.now().Unix())
+			case ev, ok := <-feeds.Intel:
+				feeds.OnIntel(bridgeCtx, eng, s.loadedWorldIntelService(), ev, ok, s.now().Unix())
 			case ev, ok := <-miningCh:
 				if !ok {
 					miningCh = nil
@@ -323,7 +267,7 @@ func (s *Store) syncTasksKill(ctx context.Context, active bool, reason, actor st
 	if active {
 		return eng.KillAll(ctx, reason, actor)
 	}
-	count, _, err := eng.Store().CountActiveTasks(ctx)
+	count, err := eng.ActiveCount(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -967,7 +911,7 @@ func (c taskHTTP) task(ctx context.Context, parts []string) {
 			if !c.method(http.MethodDelete) {
 				return
 			}
-			if err := c.eng.Store().DeleteTask(ctx, id); err != nil {
+			if err := c.eng.DeleteTask(ctx, id); err != nil {
 				writeTaskReadError(c.w, err)
 				return
 			}
@@ -1022,7 +966,7 @@ func (c taskHTTP) read(ctx context.Context, id, section string) {
 	}
 	q := c.r.URL.Query()
 	limit, _ := strconv.Atoi(q.Get("limit"))
-	store := c.eng.Store()
+
 	var result any
 	var err error
 	switch section {
@@ -1031,34 +975,32 @@ func (c taskHTTP) read(ctx context.Context, id, section string) {
 			result, err = c.eng.ReadDetail(ctx, id)
 			break
 		}
-		list, e := store.ListTasks(ctx, tasks.TaskFilter{
-			GoalDomain: tasks.GoalDomain(strings.TrimSpace(q.Get("goal"))),
-			Status:     tasks.TaskStatus(strings.TrimSpace(q.Get("status"))),
-			Query:      strings.TrimSpace(q.Get("q")), Limit: limit,
+		list, e := c.eng.ListTasks(ctx, tasks.TaskFilter{
+			WithProgress: true,
+			GoalDomain:   tasks.GoalDomain(strings.TrimSpace(q.Get("goal"))),
+			Status:       tasks.TaskStatus(strings.TrimSpace(q.Get("status"))),
+			Query:        strings.TrimSpace(q.Get("q")), Limit: limit,
 		})
-		if e == nil {
-			store.AttachMiningProgress(ctx, list)
-		}
 		result, err = map[string]any{"tasks": list}, e
 	case "libraries":
-		result, err = store.ListLibraries(ctx)
+		result, err = c.eng.ListLibraries(ctx)
 	case "pulses":
-		pulses, e := store.ListRecentPulses(ctx, strings.TrimSpace(q.Get("goal")), limit)
+		pulses, e := c.eng.ListRecentPulses(ctx, strings.TrimSpace(q.Get("goal")), limit)
 		result, err = map[string]any{"pulses": pulses}, e
 	case "edges":
-		edges, e := store.ListEdges(ctx, id)
+		edges, e := c.eng.ListEdges(ctx, id)
 		result, err = map[string]any{"edges": edges}, e
 	case "runs":
-		runs, e := store.ListRuns(ctx, id, limit)
+		runs, e := c.eng.ListRuns(ctx, id, limit)
 		result, err = map[string]any{"runs": runs}, e
 	case "logs":
-		logs, e := store.ListLogs(ctx, id, limit)
+		logs, e := c.eng.ListLogs(ctx, id, limit)
 		result, err = map[string]any{"logs": logs}, e
 	case "lessons":
-		lessons, e := store.ListLessons(ctx, id, 40)
+		lessons, e := c.eng.ListLessons(ctx, id, 40)
 		result, err = map[string]any{"lessons": lessons}, e
 	case "graph":
-		task, e := store.GetTask(ctx, id)
+		task, e := c.eng.GetTask(ctx, id)
 		result, err = map[string]any{"graph": task.GraphOrDefault(), "taskId": id}, e
 	case "revisions":
 		result, err = c.eng.ReadRevisionHistory(ctx, id)
@@ -1216,7 +1158,7 @@ func (c taskHTTP) review(ctx context.Context, taskID, action string) {
 	if !httpapi.DecodeStrictJSON(c.w, c.r, 4096, &input) {
 		return
 	}
-	task, err := c.eng.Store().GetTask(ctx, taskID)
+	task, err := c.eng.GetTask(ctx, taskID)
 	if err != nil {
 		writeTaskReadError(c.w, err)
 		return
@@ -1230,7 +1172,7 @@ func (c taskHTTP) review(ctx context.Context, taskID, action string) {
 }
 
 func (c taskHTTP) editGraph(ctx context.Context, id, action, edgeID string) {
-	store := c.eng.Store()
+
 	switch {
 	case action == "graph":
 		var in struct {
@@ -1240,13 +1182,13 @@ func (c taskHTTP) editGraph(ctx context.Context, id, action, edgeID string) {
 		if !c.method(http.MethodPut) || !httpapi.DecodeStrictJSON(c.w, c.r, 256*1024, &in) {
 			return
 		}
-		updated, err := store.SaveWorkflowGraph(ctx, id, in.Graph, in.PolicyHash)
+		updated, err := c.eng.SaveWorkflowGraph(ctx, id, in.Graph, in.PolicyHash)
 		c.result(200, map[string]any{"task": updated, "graph": updated.WorkflowGraph}, err)
 	case edgeID != "":
 		if !c.method(http.MethodDelete) {
 			return
 		}
-		if err := store.DeleteEdge(ctx, id, edgeID); err != nil {
+		if err := c.eng.DeleteEdge(ctx, id, edgeID); err != nil {
 			if errors.Is(err, tasks.ErrTaskNotFound) {
 				writeError(c.w, 404, "task edge not found")
 			} else {
@@ -1261,7 +1203,7 @@ func (c taskHTTP) editGraph(ctx context.Context, id, action, edgeID string) {
 			return
 		}
 		in.ParentTaskID = id
-		edge, err := store.AddEdge(ctx, in)
+		edge, err := c.eng.AddEdge(ctx, in)
 		c.result(201, map[string]any{"edge": edge}, err)
 	}
 }
@@ -1269,11 +1211,11 @@ func (c taskHTTP) editGraph(ctx context.Context, id, action, edgeID string) {
 func (c taskHTTP) revision(ctx context.Context, id, revID, action string) {
 	switch action {
 	case "reject":
-		rev, err := c.eng.Store().RejectRevision(ctx, id, revID)
+		rev, err := c.eng.RejectRevision(ctx, id, revID)
 		c.result(200, map[string]any{"revision": rev}, err)
 	case "approve", "rollback":
 		if action == "approve" {
-			cur, err := c.eng.Store().GetTask(ctx, id)
+			cur, err := c.eng.GetTask(ctx, id)
 			if err != nil {
 				writeTaskReadError(c.w, err)
 				return
@@ -1290,10 +1232,6 @@ func (c taskHTTP) revision(ctx context.Context, id, revID, action string) {
 }
 
 func toolTasksList(ctx context.Context, s *Store, _ string, rawArgs json.RawMessage) (any, error) {
-	eng, err := s.tasksEngine()
-	if err != nil {
-		return nil, err
-	}
 	var args struct {
 		Goal   string `json:"goal"`
 		Status string `json:"status"`
@@ -1301,7 +1239,11 @@ func toolTasksList(ctx context.Context, s *Store, _ string, rawArgs json.RawMess
 	if err := decodeToolArgs(rawArgs, &args); err != nil {
 		return nil, err
 	}
-	list, err := eng.Store().ListTasks(ctx, tasks.TaskFilter{
+	eng, err := s.tasksEngine()
+	if err != nil {
+		return nil, err
+	}
+	list, err := eng.ListTasks(ctx, tasks.TaskFilter{
 		GoalDomain: tasks.GoalDomain(strings.TrimSpace(args.Goal)),
 		Status:     tasks.TaskStatus(strings.TrimSpace(args.Status)),
 		Limit:      50,
@@ -1312,12 +1254,15 @@ func toolTasksList(ctx context.Context, s *Store, _ string, rawArgs json.RawMess
 	return map[string]any{"tasks": list}, nil
 }
 
-func toolTasksLibraries(ctx context.Context, s *Store, _ string, _ json.RawMessage) (any, error) {
+func toolTasksLibraries(ctx context.Context, s *Store, _ string, raw json.RawMessage) (any, error) {
+	if err := decodeToolArgs(raw, &struct{}{}); err != nil {
+		return nil, err
+	}
 	eng, err := s.tasksEngine()
 	if err != nil {
 		return nil, err
 	}
-	return eng.Store().ListLibraries(ctx)
+	return eng.ListLibraries(ctx)
 }
 
 func previewDraftTaskV2(_ context.Context, _ *Store, _ string, rawArgs json.RawMessage) (agents.Draft, error) {
@@ -1333,6 +1278,18 @@ func previewDraftTaskV2(_ context.Context, _ *Store, _ string, rawArgs json.RawM
 	}, nil
 }
 
+func taskDraftTainted(ctx context.Context, s *Store, fallback string) bool {
+	id := nonEmpty(agents.AgentThreadIDFromCtx(ctx), strings.TrimSpace(fallback))
+	if agents.IsContextTainted(ctx) {
+		return true
+	}
+	if id == "" {
+		return false
+	}
+	ts, _ := s.History.GetThreadTaint(ctx, id)
+	return ts > 0
+}
+
 func executeDraftTaskV2(ctx context.Context, s *Store, profileOrThreadID string, rawArgs json.RawMessage) (any, error) {
 	a, err := tasks.ParseDraft(rawArgs)
 	if err != nil {
@@ -1342,16 +1299,7 @@ func executeDraftTaskV2(ctx context.Context, s *Store, profileOrThreadID string,
 	if err != nil {
 		return nil, err
 	}
-	tainted := agents.IsContextTainted(ctx)
-	lookupThreadID := agents.AgentThreadIDFromCtx(ctx)
-	if lookupThreadID == "" {
-		lookupThreadID = strings.TrimSpace(profileOrThreadID)
-	}
-	if !tainted && lookupThreadID != "" {
-		if ts, _ := s.History.GetThreadTaint(ctx, lookupThreadID); ts > 0 {
-			tainted = true
-		}
-	}
+	tainted := taskDraftTainted(ctx, s, profileOrThreadID)
 	created, err := eng.SaveDraft(ctx, a, tainted)
 	if err != nil {
 		return nil, err
@@ -1360,29 +1308,20 @@ func executeDraftTaskV2(ctx context.Context, s *Store, profileOrThreadID string,
 }
 
 func toolTasksRuns(ctx context.Context, s *Store, _ string, rawArgs json.RawMessage) (any, error) {
-	eng, err := s.tasksEngine()
+	eng, taskID, limit, err := taskRead(s, rawArgs)
 	if err != nil {
 		return nil, err
 	}
-	var args struct {
-		TaskID string `json:"taskId"`
-		Limit  int    `json:"limit"`
-	}
-	if err := decodeToolArgs(rawArgs, &args); err != nil {
-		return nil, err
-	}
-	taskID := strings.TrimSpace(args.TaskID)
 	if taskID == "" {
 		return nil, errors.New("taskId is required")
 	}
-	limit := args.Limit
 	if limit <= 0 {
 		limit = 20
 	}
 	if limit > 50 {
 		limit = 50
 	}
-	runs, err := eng.Store().ListRuns(ctx, taskID, limit)
+	runs, err := eng.ListRuns(ctx, taskID, limit)
 	if err != nil {
 		return nil, err
 	}

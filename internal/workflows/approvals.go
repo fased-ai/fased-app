@@ -45,7 +45,7 @@ func (s Runtime) QueueOrder(ctx context.Context, task tasks.Task, runID, nodeID 
 	if err != nil {
 		return "", err
 	}
-	if policy == "" || workflowAccountID(task.ExecutionBinding) != req.AccountID || req.AccountID == "" || req.AccountID == trade.ExecutionModePaper {
+	if policy == "" || task.ExecutionBinding.OrderAccount() != req.AccountID || req.AccountID == "" || req.AccountID == trade.ExecutionModePaper {
 		return "", errors.New("workflow requires a reviewed live account")
 	}
 	if err := s.requireGrant(ctx, task); err != nil {
@@ -105,12 +105,15 @@ func (s Runtime) ReviewOrder(ctx context.Context, ap Approval, raw json.RawMessa
 		return p, tasks.Task{}, err
 	}
 	t, err := eng.ActiveGrant(ctx, p.TaskID, p.TaskPolicy)
-	if err != nil || workflowAccountID(t.ExecutionBinding) != p.AccountID || ap.ID == "" || eng.Store().PendingApproval(ctx, p.TaskID, p.RunID, ap.ID) != nil {
+	if err != nil || t.ExecutionBinding.OrderAccount() != p.AccountID || ap.ID == "" {
 		return p, t, errors.New("workflow task or account binding changed; request fresh approval")
 	}
 	policy, err := s.Review(ctx, trade.OrderRequest{Mode: trade.ModeBot, AccountID: p.AccountID, ExecutionMode: trade.ExecutionModeLive, Venue: p.Venue, Symbol: p.Symbol, Quantity: p.Quantity, EntryPrice: p.EntryPrice, ReduceOnly: p.ReduceOnly})
 	if err != nil || policy != p.AccountPolicy {
 		return p, t, errors.New("workflow account unavailable or policy changed; request fresh approval")
+	}
+	if err = eng.CheckPendingOrder(ctx, t, p.RunID, ap.ID, ap.CreatedAt); err != nil {
+		return p, t, errors.New("workflow review expired or deployment changed; request fresh approval")
 	}
 	return p, t, nil
 }
@@ -139,7 +142,7 @@ func (s Runtime) ExecuteApproval(ctx context.Context, approvalID string, rawArgs
 	if t.Constraints.DailyLossCapUSD > 0 {
 		nowUTC := s.Now().UTC()
 		dayStart := time.Date(nowUTC.Year(), nowUTC.Month(), nowUTC.Day(), 0, 0, 0, 0, time.UTC).Unix()
-		lossMicro, lErr := eng.Store().DailyLossMicroUSD(ctx, t.ID, dayStart)
+		lossMicro, lErr := eng.DailyLossMicroUSD(ctx, t.ID, dayStart)
 		if lErr != nil {
 			return nil, lErr
 		}
@@ -219,15 +222,6 @@ func (s Runtime) RejectApproval(ctx context.Context, approvalID string, rawArgs 
 	}
 }
 
-func workflowAccountID(binding tasks.ExecutionBinding) string {
-	id := strings.TrimSpace(nonEmpty(binding.AccountID, binding.WalletHandle))
-	// The task composer represents a venue handle with a leading @.
-	if strings.HasPrefix(id, "@venue:") {
-		return strings.TrimPrefix(id, "@")
-	}
-	return id
-}
-
 func (s Runtime) RouteOrder(ctx context.Context, task tasks.Task, runID, nodeID string, req trade.OrderRequest) (*trade.OrderPlan, string, bool, error) {
 	ts, err := s.Trade()
 	if err != nil {
@@ -240,10 +234,7 @@ func (s Runtime) RouteOrder(ctx context.Context, task tasks.Task, runID, nodeID 
 		return nil, "", false, errors.New("workflow task expired; order held")
 	}
 	binding := task.ExecutionBinding
-	id := workflowAccountID(binding)
-	if id == "" {
-		id = trade.ExecutionModePaper
-	}
+	id := binding.OrderAccount()
 	mode := trade.ExecutionModeLive
 	if id == trade.ExecutionModePaper {
 		mode = trade.ExecutionModePaper
@@ -256,6 +247,9 @@ func (s Runtime) RouteOrder(ctx context.Context, task tasks.Task, runID, nodeID 
 	req.BotID = task.ID
 	req.ExecutionMode = mode
 	req.AccountID = id
+	if task.Imported() && mode != trade.ExecutionModePaper {
+		return nil, "", false, errors.New("imported workflows require Paper")
+	}
 	if mode == trade.ExecutionModeLive {
 		if task.Tainted || task.ApprovalPolicy == tasks.ApprovalManual || task.ApprovalPolicy == tasks.ApprovalSemiAuto {
 			ap, apErr := s.QueueOrder(ctx, task, runID, nodeID, req)
@@ -300,6 +294,15 @@ func (s Runtime) RouteOrder(ctx context.Context, task tasks.Task, runID, nodeID 
 		}
 	}
 
+	if task.Imported() {
+		eng, err := s.Tasks()
+		if err != nil {
+			return nil, "", false, err
+		}
+		if err = eng.ClaimPaperOrder(ctx, task, runID); err != nil {
+			return nil, "", false, err
+		}
+	}
 	plan, err := ts.SubmitOrder(ctx, req)
 	if err != nil {
 		return nil, "", false, err

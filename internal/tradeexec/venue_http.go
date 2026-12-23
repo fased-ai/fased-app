@@ -24,10 +24,9 @@ type VenueRoutes struct {
 	Authorize             func(http.ResponseWriter, *http.Request, string, string, string) (context.Context, bool)
 	AuthorizeBound        func(http.ResponseWriter, *http.Request, string, string, string, string) (context.Context, bool)
 	Confirm               func(http.ResponseWriter, *http.Request, context.Context, string, string, string, string, bool, OrderReview) (context.Context, bool)
-	EVM                   func(http.ResponseWriter, *http.Request, context.Context, string, string, string, any, func(context.Context) (custody.EVMSignTypedDataRequest, func(context.Context) (any, error), error), func(http.ResponseWriter, error)) (any, bool)
-	LighterSign           func(http.ResponseWriter, *http.Request, string, string, string, any, func(context.Context) (string, func(context.Context) (any, error), error))
+	EVM                   func(http.ResponseWriter, *http.Request, context.Context, string, string, string, any, EVMPreparation, func(http.ResponseWriter, error)) (any, bool)
 	Failure, CustodyError func(http.ResponseWriter, error)
-	Cancel                func(context.Context, string, string, string, string) error
+	Cancel                func(context.Context, *HyperliquidAdapter, *LighterAdapter, string, string, string, string) error
 }
 
 func serveHistory[T any](w http.ResponseWriter, r *http.Request, h *VenueRoutes, rel, suffix, field string, read func(context.Context, *HyperliquidAdapter, *LighterAdapter, string, string) ([]T, error)) {
@@ -509,7 +508,7 @@ func (h *VenueRoutes) Handle(w http.ResponseWriter, r *http.Request, token, rel 
 		if vaultAddr == "" {
 			vaultAddr = strings.TrimSpace(r.URL.Query().Get("vaultAddress"))
 		}
-		if err := h.Cancel(ctx, parts[0], in.Symbol, parts[1], vaultAddr); err != nil {
+		if err := h.Cancel(ctx, h.HL, h.LT, parts[0], in.Symbol, parts[1], vaultAddr); err != nil {
 			httpapi.WriteError(w, 400, err.Error())
 			return true
 		}

@@ -152,23 +152,92 @@ func (c bridgeClock) intel(bridgeCtx context.Context, eng observationSink, ev wo
 	}
 }
 
-// Feed tracks a single attached source. Reattachment resets its sequence
-// and rejects data observed before the new subscription.
-type Feed struct {
+// Sources owns subscriptions and ordering for one event loop. The host
+// supplies loaded services only. Replacing a source resets its own clock.
+type Sources struct {
+	Market                <-chan marketdata.Event
+	Intel                 <-chan worldintel.StreamEvent
+	market                *marketdata.Service
+	intel                 *worldintel.Service
+	marketFeed, intelFeed feed
+	closed                bool
+}
+type feed struct {
+	close func()
 	since int64
 	seq   uint64
 	clock bridgeClock
 }
 
-func NewFeed(since int64) Feed { return Feed{since: since, clock: bridgeClock{}} }
+func (f *feed) reset(now int64) {
+	if f.close != nil {
+		f.close()
+	}
+	*f = feed{since: now, clock: bridgeClock{}}
+}
+func (f *Sources) Close() { f.Attach(nil, nil, 0); f.closed = true }
 
-func (f *Feed) Market(ctx context.Context, eng observationSink, ev marketdata.Event, now int64) {
-	if acceptTaskObservation(&f.seq, ev.Delivery, ev.Gap, ev.Timestamp, f.since, now) && eng.HasActiveEventTasks(ctx) {
-		f.clock.market(ctx, eng, ev)
+func (f *Sources) Attach(md *marketdata.Service, wi *worldintel.Service, now int64) {
+	if f.closed {
+		return
+	}
+	if md != f.market {
+		f.marketFeed.reset(now)
+		f.market, f.Market = md, nil
+		if md != nil {
+			f.Market, f.marketFeed.close = md.SubscribeMulti([]marketdata.Filter{
+				{Type: "candle"}, {Type: "trade"}, {Type: "drawing"},
+				{Type: "liquidation"}, {Type: "funding_spike"}, {Type: "composite"},
+			})
+		}
+	}
+	if wi != f.intel {
+		f.intelFeed.reset(now)
+		f.intel, f.Intel = wi, nil
+		if wi != nil {
+			f.Intel, f.intelFeed.close = wi.Subscribe(worldintel.StreamFilter{})
+		}
 	}
 }
-func (f *Feed) Intel(ctx context.Context, eng observationSink, ev worldintel.StreamEvent, now int64) {
-	if acceptTaskObservation(&f.seq, ev.Delivery, ev.Gap, ev.Timestamp, f.since, now) && eng.HasActiveEventTasks(ctx) {
-		f.clock.intel(ctx, eng, ev)
+
+// A closed channel stays disabled until the host replaces that service.
+func (f *Sources) OnMarket(ctx context.Context, eng observationSink, current *marketdata.Service, ev marketdata.Event, ok bool, now int64) {
+	if f.closed || ctx.Err() != nil {
+		return
+	}
+	if current != f.market {
+		f.Attach(current, f.intel, now)
+		return
+	}
+	if !ok {
+		f.Market = nil
+		return
+	}
+	if f.Market == nil || eng == nil {
+		return
+	}
+	m := &f.marketFeed
+	if acceptTaskObservation(&m.seq, ev.Delivery, ev.Gap, ev.Timestamp, m.since, now) && eng.HasActiveEventTasks(ctx) {
+		m.clock.market(ctx, eng, ev)
+	}
+}
+func (f *Sources) OnIntel(ctx context.Context, eng observationSink, current *worldintel.Service, ev worldintel.StreamEvent, ok bool, now int64) {
+	if f.closed || ctx.Err() != nil {
+		return
+	}
+	if current != f.intel {
+		f.Attach(f.market, current, now)
+		return
+	}
+	if !ok {
+		f.Intel = nil
+		return
+	}
+	if f.Intel == nil || eng == nil {
+		return
+	}
+	i := &f.intelFeed
+	if acceptTaskObservation(&i.seq, ev.Delivery, ev.Gap, ev.Timestamp, i.since, now) && eng.HasActiveEventTasks(ctx) {
+		i.clock.intel(ctx, eng, ev)
 	}
 }

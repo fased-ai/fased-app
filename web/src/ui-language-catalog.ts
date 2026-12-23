@@ -29,6 +29,12 @@ export const catalog = {
     "仅本地 · 选择提供商",
     "로컬 전용 · 제공자 선택",
   ],
+  "Some trading accounts could not be loaded. Refresh to retry.": [
+    "Не удалось загрузить некоторые торговые счета. Обновите страницу, чтобы повторить попытку.",
+    "No se pudieron cargar algunas cuentas de trading. Actualiza para volver a intentarlo.",
+    "部分交易账户加载失败。请刷新重试。",
+    "일부 거래 계좌를 불러오지 못했습니다. 새로고침하여 다시 시도하세요.",
+  ],
   "Account unavailable. Select an account again.": [
     "Счёт недоступен. Выберите счёт заново.",
     "Cuenta no disponible. Vuelve a elegir una cuenta.",

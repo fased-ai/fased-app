@@ -78,8 +78,8 @@ func (s *Store) evaluateSolanaTriggers(ctx context.Context, ts *trade.Service) (
 	if err != nil && !errors.Is(err, context.Canceled) {
 		coreLogger.Warn("solana triggers sweep held", "err", providers.SanitizeDiagValue(err.Error(), 200))
 	}
-	_, _ = exec.Reconcile(ctx, ts)
-	return sum, err
+	_, readErr := exec.Reconcile(ctx, ts)
+	return sum, errors.Join(err, readErr)
 }
 
 func (h *HTTPHandler) handleSolanaTriggersAPI(w http.ResponseWriter, r *http.Request, token, rel string, svc *trade.Service) {
@@ -136,26 +136,11 @@ func (h *HTTPHandler) handleSolanaTriggersAPI(w http.ResponseWriter, r *http.Req
 				writeError(w, 400, vErr.Error())
 				return
 			}
-			// Optional On-Chain Jupiter Trigger V1 / Recurring V1 PDA escrow creation with txDigest-bound step-up.
-			engine := strings.ToLower(strings.TrimSpace(req.Engine))
-			if engine == trade.TriggerEngineOnchainJupV1 || engine == trade.TriggerEngineOnchainJupRecurring {
-				route := "trade/solana/triggers/create-v1"
-				if engine == trade.TriggerEngineOnchainJupRecurring {
-					route = "trade/solana/triggers/create-recurring"
-				}
-				res, ok := h.executeBoundTriggerOrder(w, r, token, route, wallet.ID, req, func(pCtx context.Context) (string, bool, func(context.Context) (any, error), error) {
-					plan, err := h.store.solanaExecution().PrepareTriggerOrder(pCtx, wallet, req, inPx)
-					if err != nil {
-						return "", false, nil, err
-					}
-					return plan.Digest, plan.AutoAllowed, func(execCtx context.Context) (any, error) {
-						return h.store.solanaExecution().ExecutePrepared(execCtx, plan)
-					}, nil
+			if engine := strings.ToLower(strings.TrimSpace(req.Engine)); engine == trade.TriggerEngineOnchainJupV1 || engine == trade.TriggerEngineOnchainJupRecurring {
+				h.confirmTrigger(w, r, token, wallet.ID, rel, req, func() (string, func(context.Context) (any, error), any, error) {
+					return h.store.solanaExecution().PrepareEscrow(ctx, svc, wallet, req, inPx, nil)
 				})
-				if !ok {
-					return
-				}
-				req.OnchainOrderPubkey, _ = res.(string)
+				return
 			}
 			created, err := svc.CreateSolanaTrigger(ctx, req)
 			if err != nil {
@@ -211,27 +196,7 @@ func (h *HTTPHandler) handleSolanaTriggersAPI(w http.ResponseWriter, r *http.Req
 			return
 		}
 		id := strings.TrimSuffix(strings.TrimPrefix(rel, "solana/triggers/"), "/cancel")
-		if cand, gErr := svc.GetSolanaTrigger(ctx, id); gErr == nil {
-			if (cand.Engine == trade.TriggerEngineOnchainJupV1 || cand.Engine == trade.TriggerEngineOnchainJupRecurring) && cand.OnchainOrderPubkey != "" && cand.Status == trade.TriggerStatusActive {
-				route := "trade/solana/triggers/cancel-v1:" + cand.ID
-				if cand.Engine == trade.TriggerEngineOnchainJupRecurring {
-					route = "trade/solana/triggers/cancel-recurring:" + cand.ID
-				}
-				_, ok := h.executeBoundTriggerOrder(w, r, token, route, cand.WalletID, map[string]string{"id": cand.ID, "order": cand.OnchainOrderPubkey}, func(pCtx context.Context) (string, bool, func(context.Context) (any, error), error) {
-					plan, pErr := h.store.solanaExecution().PrepareCancel(pCtx, cand)
-					if pErr != nil {
-						return "", false, nil, pErr
-					}
-					return plan.Digest, plan.AutoAllowed, func(execCtx context.Context) (any, error) {
-						return h.store.solanaExecution().ExecutePrepared(execCtx, plan)
-					}, nil
-				})
-				if !ok {
-					return
-				}
-			}
-		}
-		tr, err := svc.CancelSolanaTrigger(ctx, id)
+		cand, err := svc.GetSolanaTrigger(ctx, id)
 		if err != nil {
 			if errors.Is(err, trade.ErrTriggerNotFound) {
 				writeError(w, 404, "solana trigger not found")
@@ -240,7 +205,9 @@ func (h *HTTPHandler) handleSolanaTriggersAPI(w http.ResponseWriter, r *http.Req
 			writeError(w, 400, err.Error())
 			return
 		}
-		writeJSON(w, 200, tr)
+		h.confirmTrigger(w, r, token, cand.WalletID, rel, cand.OnchainOrderPubkey, func() (string, func(context.Context) (any, error), any, error) {
+			return h.store.solanaExecution().PrepareEscrow(ctx, svc, custody.WalletPublic{}, trade.CreateSolanaTriggerRequest{}, 0, &cand)
+		})
 
 	case strings.HasPrefix(rel, "solana/triggers/"):
 		id := strings.TrimPrefix(rel, "solana/triggers/")
@@ -288,5 +255,21 @@ func (h *HTTPHandler) handleSolanaTriggersAPI(w http.ResponseWriter, r *http.Req
 
 	default:
 		writeError(w, 404, "unknown solana trigger route")
+	}
+}
+
+func (h *HTTPHandler) confirmTrigger(w http.ResponseWriter, r *http.Request, token, wallet, route string, payload any, prepare tradeexec.PrepareSigner) {
+	res, ok := h.confirmSigner(w, r, r.Context(), token, "trigger-order", wallet, route, payload, prepare, func(w http.ResponseWriter, e error) {
+		status := http.StatusBadGateway
+		if errors.Is(e, trade.ErrExecutionUncertain) {
+			status = http.StatusConflict
+		}
+		if errors.Is(e, trade.ErrKillSwitchActive) || errors.Is(e, tradeexec.ErrGlobalKillSwitchActive) {
+			status = http.StatusForbidden
+		}
+		writeError(w, status, e.Error())
+	})
+	if ok {
+		writeJSON(w, 200, res)
 	}
 }

@@ -57,7 +57,7 @@ func (s *Sources) collectPolymarketJournalEntries(ctx context.Context, nowMs int
 					continue
 				}
 				matched, entryPx, openMs := match.Quantity, match.Entry, match.OpenedMS
-				netPnL := (tr.Price - entryPx) * matched
+				netPnL := match.Gross(tr.Price) - match.Fees
 				outcome := classifyClosedOutcome(netPnL)
 				sym := nonEmpty(tr.Slug, tr.Outcome)
 				if len(sym) > 36 {

@@ -204,8 +204,11 @@ func (s *store) upsertExternalJournal(ctx context.Context, j JournalEntry) (bool
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	var existingID string
-	err = s.db.QueryRowContext(ctx, `SELECT id FROM desk_journal WHERE id = ?`, j.ID).Scan(&existingID)
+	var mode, source, venue, ticket string
+	err = s.db.QueryRowContext(ctx, `SELECT mode,source,venue,ticket_id FROM desk_journal WHERE id=?`, j.ID).Scan(&mode, &source, &venue, &ticket)
+	if err == nil && (!sameJournalMode(mode, j.Mode) || source != j.Source || venue != j.Venue || ticket != j.TicketID) {
+		return false, errors.New("journal identity conflicts with existing evidence")
+	}
 	inserted := errors.Is(err, sql.ErrNoRows)
 	if err != nil && !inserted {
 		return false, err
@@ -218,7 +221,7 @@ func (s *store) upsertExternalJournal(ctx context.Context, j JournalEntry) (bool
 			return false, err
 		}
 		_, _ = s.db.ExecContext(ctx,
-			`DELETE FROM desk_journal WHERE id IN (SELECT id FROM desk_journal ORDER BY created_at DESC LIMIT -1 OFFSET ?)`,
+			`DELETE FROM desk_journal WHERE id IN (SELECT id FROM desk_journal ORDER BY created_at DESC,id LIMIT -1 OFFSET ?)`,
 			maxJournalRetained,
 		)
 		return true, nil
@@ -415,15 +418,10 @@ func (s *store) listJournal(ctx context.Context, filter JournalFilter) ([]Journa
 		conds = append(conds, `UPPER(outcome)=?`)
 		args = append(args, strings.ToUpper(strings.TrimSpace(filter.Outcome)))
 	}
-	if filter.Mode != "" {
-		switch journalMode(filter.Mode) {
-		case "live":
-			conds = append(conds, "LOWER(mode) IN ('live','mainnet','mainnet-beta')")
-		case "testnet":
-			conds = append(conds, "LOWER(mode) IN ('testnet','devnet')")
-		case "paper":
-			conds = append(conds, "LOWER(mode)='paper'")
-		default:
+	scope := strings.ToLower(strings.TrimSpace(filter.Mode))
+	if scope != "" && scope != "observed" && scope != "replay" {
+		scope = journalMode(scope)
+		if scope == "unknown" {
 			return nil, errors.New("invalid journal mode")
 		}
 	}
@@ -440,20 +438,25 @@ func (s *store) listJournal(ctx context.Context, filter JournalFilter) ([]Journa
 	if len(conds) > 0 {
 		query += ` WHERE ` + strings.Join(conds, ` AND `)
 	}
-	query += ` ORDER BY created_at DESC LIMIT ?`
-	args = append(args, limit)
+	query += ` ORDER BY created_at DESC,id`
+	if scope == "" {
+		query += " LIMIT ?"
+		args = append(args, limit)
+	}
 	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	out := make([]JournalEntry, 0, limit)
-	for rows.Next() {
+	for len(out) < limit && rows.Next() {
 		j, sErr := scanJournalRow(rows.Scan)
 		if sErr != nil {
 			return nil, sErr
 		}
-		out = append(out, j)
+		if scope == "" || j.scope() == scope {
+			out = append(out, j)
+		}
 	}
 	return out, rows.Err()
 }

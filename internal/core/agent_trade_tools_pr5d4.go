@@ -48,16 +48,7 @@ func pr5d4AgentToolEntries() []agentToolEntry {
 				Name:        "analyze_journal",
 				Tier:        agents.ToolTierRead,
 				Description: "Compute Tradervue-grade Trade Journal expectancy, win rate, profit factor, max drawdown, MAE/MFE, and attribution by setup, symbol, side, source, and UTC hour.",
-				Parameters: map[string]any{
-					"type": "object",
-					"properties": map[string]any{
-						"symbol":  map[string]any{"type": "string", "description": "Optional ticker symbol filter."},
-						"outcome": map[string]any{"type": "string", "description": "Optional outcome filter: win, loss, breakeven."},
-						"source":  map[string]any{"type": "string", "description": "Optional trade source filter."},
-						"tag":     map[string]any{"type": "string", "description": "Optional setup/tag filter."},
-						"limit":   map[string]any{"type": "integer", "description": "Max trades to analyze (1-500)."},
-					},
-				},
+				Parameters:  agents.JournalParameters(),
 			},
 			execute: toolAnalyzeJournal,
 		},
@@ -360,7 +351,7 @@ func executeDraftTradeModify(ctx context.Context, s *Store, _ string, rawArgs js
 	if err != nil {
 		return nil, err
 	}
-	return s.hl.ModifyDraft(ctx, a.AccountID, oid, tradeexec.ModifyTerms{Symbol: a.Symbol, Side: a.Side, Size: a.Size, Price: a.Price, ReduceOnly: a.ReduceOnly, TimeInForce: a.TimeInForce, Leverage: a.Leverage, TriggerPrice: a.TriggerPrice, TriggerIsMarket: a.TriggerIsMarket, TPSL: a.TPSL})
+	return s.hl.ModifyDraft(ctx, a, oid)
 }
 
 func previewDraftTradeCancel(_ context.Context, _ *Store, _ string, rawArgs json.RawMessage) (agents.Draft, error) {
@@ -392,22 +383,15 @@ func executeDraftTradeCancel(ctx context.Context, s *Store, _ string, rawArgs js
 		if sErr != nil {
 			return nil, sErr
 		}
-		if existing, lErr := svc.ListSolanaTriggers(ctx, "", ""); lErr == nil {
-			for _, candidate := range existing {
-				if candidate.ID == a.TriggerID && (candidate.Engine == trade.TriggerEngineOnchainJupV1 || candidate.Engine == trade.TriggerEngineOnchainJupRecurring) && candidate.OnchainOrderPubkey != "" {
-					adapter := s.solanaExecution()
-					plan, err := adapter.PrepareCancel(ctx, candidate)
-					if err != nil {
-						return nil, err
-					}
-					if _, err = adapter.ExecutePrepared(ctx, plan); err != nil {
-						return nil, err
-					}
-					break
-				}
-			}
+		tr, err := svc.GetSolanaTrigger(ctx, a.TriggerID)
+		if err != nil {
+			return nil, err
 		}
-		return svc.CancelSolanaTrigger(ctx, a.TriggerID)
+		_, exec, result, err := s.solanaExecution().PrepareEscrow(ctx, svc, custody.WalletPublic{}, trade.CreateSolanaTriggerRequest{}, 0, &tr)
+		if err != nil || exec == nil {
+			return result, err
+		}
+		return exec(ctx)
 	}
 	if a.PlanID != "" {
 		svc, sErr := s.tradeService()
@@ -416,7 +400,7 @@ func executeDraftTradeCancel(ctx context.Context, s *Store, _ string, rawArgs js
 		}
 		return svc.CancelPlan(ctx, a.PlanID)
 	}
-	if err := s.CancelVenueAccountOrderForVault(ctx, a.AccountID, a.Symbol, a.OrderID, ""); err != nil {
+	if err := s.orderChanges().CancelAccount(ctx, &s.hl, &s.lt, a.AccountID, a.Symbol, a.OrderID, ""); err != nil {
 		return nil, err
 	}
 	return map[string]any{"status": "canceled", "accountId": a.AccountID, "symbol": a.Symbol, "orderId": a.OrderID}, nil
@@ -446,11 +430,7 @@ func executeDraftPositionClose(ctx context.Context, s *Store, _ string, rawArgs 
 		return nil, err
 	}
 	if a.Mode == "live" {
-		return s.hl.CloseHyperliquidPosition(ctx, a.AccountID, tradeexec.HyperliquidPositionActionRequest{
-			Symbol:      a.Symbol,
-			Quantity:    a.Quantity,
-			SlippageBps: a.SlippageBps,
-		})
+		return s.hl.CloseDraft(ctx, a)
 	}
 	svc, err := s.tradeService()
 	if err != nil {
@@ -477,47 +457,26 @@ func executeDraftHLLeverage(ctx context.Context, s *Store, _ string, rawArgs jso
 	if err != nil {
 		return nil, err
 	}
-	return s.hl.LeverageDraft(ctx, a.AccountID, tradeexec.HyperliquidLeverageRequest{
-		Symbol:     a.Symbol,
-		Leverage:   a.Leverage,
-		MarginMode: a.MarginMode,
-	})
-}
-
-type editWorkflowGraphArgs struct {
-	TaskID string              `json:"taskId"`
-	Graph  tasks.WorkflowGraph `json:"graph"`
-	Note   string              `json:"note,omitempty"`
-}
-
-func parseEditWorkflowGraph(rawArgs json.RawMessage) (editWorkflowGraphArgs, error) {
-	var a editWorkflowGraphArgs
-	if err := decodeToolArgs(rawArgs, &a); err != nil {
-		return a, err
-	}
-	a.TaskID = strings.TrimSpace(a.TaskID)
-	if a.TaskID == "" {
-		return a, errors.New("taskId is required")
-	}
-	if err := tasks.ValidateWorkflowGraph(&a.Graph); err != nil {
-		return a, fmt.Errorf("invalid workflow graph: %w", err)
-	}
-	return a, nil
+	return s.hl.LeverageDraft(ctx, a)
 }
 
 func previewEditWorkflowGraph(ctx context.Context, s *Store, _ string, rawArgs json.RawMessage) (agents.Draft, error) {
-	a, err := parseEditWorkflowGraph(rawArgs)
+	var a tasks.GraphEdit
+	if err := decodeToolArgs(rawArgs, &a); err != nil {
+		return agents.Draft{}, err
+	}
+	eng, err := s.tasksEngine()
 	if err != nil {
 		return agents.Draft{}, err
 	}
-	if s != nil {
-		if eng, eErr := s.tasksEngine(); eErr == nil && eng != nil {
-			if _, gErr := eng.Store().GetTask(ctx, a.TaskID); gErr != nil {
-				return agents.Draft{}, gErr
-			}
-		}
+	a, err = eng.ReviewGraph(ctx, a)
+	if err != nil {
+		return agents.Draft{}, err
 	}
-	payload, _ := json.Marshal(a)
+	payload, err := json.Marshal(a)
+	if err != nil {
+		return agents.Draft{}, err
+	}
 	return agents.Draft{
 		Title: fmt.Sprintf("Edit Workflow DAG (%s)", a.TaskID),
 		Summary: fmt.Sprintf("%d nodes, %d edges%s", len(a.Graph.Nodes), len(a.Graph.Edges), func() string {
@@ -531,38 +490,15 @@ func previewEditWorkflowGraph(ctx context.Context, s *Store, _ string, rawArgs j
 }
 
 func executeEditWorkflowGraph(ctx context.Context, s *Store, _ string, rawArgs json.RawMessage) (any, error) {
-	a, err := parseEditWorkflowGraph(rawArgs)
-	if err != nil {
+	var a tasks.GraphEdit
+	if err := decodeToolArgs(rawArgs, &a); err != nil {
 		return nil, err
 	}
 	eng, err := s.tasksEngine()
 	if err != nil {
 		return nil, err
 	}
-	cur, err := eng.Store().GetTask(ctx, a.TaskID)
-	if err != nil {
-		return nil, err
-	}
-	tainted := agents.IsContextTainted(ctx) || cur.Tainted
-	if !tainted {
-		if thID := agents.AgentThreadIDFromCtx(ctx); thID != "" {
-			if ts, _ := s.History.GetThreadTaint(ctx, thID); ts > 0 {
-				tainted = true
-			}
-		}
-	}
-	// Save the edit and downgrade together. No observer may see an edited
-	// graph with the old activation.
-	cur.WorkflowGraph = &a.Graph
-	if tainted || cur.Status == tasks.StatusActive {
-		cur.Tainted = tainted
-		cur.ApprovalPolicy = tasks.ApprovalManual
-		if cur.Status == tasks.StatusActive {
-			cur.Status = tasks.StatusPaused
-			cur.LastError = "workflow edited by agent, review required"
-		}
-	}
-	updated, err := eng.Store().UpdateTask(ctx, cur)
+	updated, err := eng.ApplyGraphReview(ctx, a, taskDraftTainted(ctx, s, ""))
 	if err != nil {
 		return nil, err
 	}

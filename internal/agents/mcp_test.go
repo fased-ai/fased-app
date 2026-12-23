@@ -18,8 +18,8 @@ func TestMCPDraftRechecksGrant(t *testing.T) {
 			defer cancel()
 			queued := false
 			host := BridgeHost{Specs: func() []AgentToolSpec { return specs }, DefaultProfile: func(context.Context) string { return "a" },
-				Lookup: func(string) (BoundTool, bool) {
-					return BoundTool{Tier: ToolTierAction, Execute: func(context.Context, string, json.RawMessage) (any, error) { t.Fatal("executed"); return nil, nil },
+				Lookup: func(string) (ToolBinding, bool) {
+					return ToolBinding{Spec: AgentToolSpec{Name: "draft_swap", Tier: ToolTierAction}, Execute: func(context.Context, string, json.RawMessage) (any, error) { t.Fatal("executed"); return nil, nil },
 						Preview: func(context.Context, string, json.RawMessage) (Draft, error) {
 							switch reason {
 							case "withdraw":
@@ -96,8 +96,8 @@ func TestMCPReadRevokedDuringCall(t *testing.T) {
 					delete(grants, "read")
 				}
 				return "operator"
-			}, Lookup: func(string) (BoundTool, bool) {
-				return BoundTool{Tier: ToolTierRead, Execute: func(context.Context, string, json.RawMessage) (any, error) { return read() }}, true
+			}, Lookup: func(string) (ToolBinding, bool) {
+				return ToolBinding{Spec: AgentToolSpec{Name: "list_wallets", Tier: ToolTierRead}, Execute: func(context.Context, string, json.RawMessage) (any, error) { return read() }}, true
 			}, ReadResource: func(context.Context, string) (any, error) { return read() }}
 			w := httptest.NewRecorder()
 			if mode == "resource" {
@@ -118,8 +118,8 @@ func TestMCPLeaseReadRevokedDuringCall(t *testing.T) {
 	lease := &Lease{ID: "test", turnCtx: t.Context(), profileID: "operator", allowedTools: map[string]bool{tool: true}}
 	b := Bridge{turns: map[string]*Lease{lease.ID: lease}, store: &BridgeHost{
 		Specs: func() []AgentToolSpec { return specs },
-		Lookup: func(string) (BoundTool, bool) {
-			return BoundTool{Tier: ToolTierRead, Execute: func(context.Context, string, json.RawMessage) (any, error) { specs = nil; return "private-marker", nil }}, true
+		Lookup: func(string) (ToolBinding, bool) {
+			return ToolBinding{Spec: AgentToolSpec{Name: "list_wallets", Tier: ToolTierRead}, Execute: func(context.Context, string, json.RawMessage) (any, error) { specs = nil; return "private-marker", nil }}, true
 		},
 	}}
 	result, rpcErr := b.ExecuteLeaseTool(t.Context(), lease, tool, nil)

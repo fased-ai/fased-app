@@ -406,21 +406,17 @@ func ParseHumanAmountToRaw(s string, decimals uint8) (uint64, error) {
 
 // FormatRawAmount renders integer raw units cleanly without float rounding.
 func FormatRawAmount(raw uint64, decimals uint8) string {
-	if decimals == 0 {
-		return fmt.Sprintf("%d", raw)
+	// Observed token precision can exceed the send limit. Place the decimal
+	// point directly so the scale never has to fit in a uint64.
+	digits := fmt.Sprintf("%d", raw)
+	if raw == 0 || decimals == 0 {
+		return digits
 	}
-	scale := uint64(1)
-	for i := uint8(0); i < decimals; i++ {
-		scale *= 10
+	point := len(digits) - int(decimals)
+	if point <= 0 {
+		return "0." + strings.Repeat("0", -point) + strings.TrimRight(digits, "0")
 	}
-	whole := raw / scale
-	rem := raw % scale
-	if rem == 0 {
-		return fmt.Sprintf("%d", whole)
-	}
-	frac := fmt.Sprintf("%0*d", int(decimals), rem)
-	frac = strings.TrimRight(frac, "0")
-	return fmt.Sprintf("%d.%s", whole, frac)
+	return strings.TrimSuffix(strings.TrimRight(digits[:point]+"."+digits[point:], "0"), ".")
 }
 
 // ParseHumanSOLToLamports converts a decimal SOL string (up to 9 decimals) into integer lamports safely.

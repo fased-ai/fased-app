@@ -52,6 +52,7 @@ export function useMarketMids(
   core: MarketRequestClient,
   client: Stream | undefined,
   options: {
+    active?: boolean;
     hyperliquid?: Network;
     lighter?: Network | false;
     binance?: boolean;
@@ -60,13 +61,14 @@ export function useMarketMids(
 ) {
   const visible = useMarketPaneVisible();
   const {
+    active = true,
     hyperliquid = "mainnet",
     lighter = "mainnet",
     binance = true,
     refresh = 0,
   } = options;
   useEffect(() => {
-    if (!visible || core.mode !== "ready") return;
+    if (!active || !visible || core.mode !== "ready") return;
     const ctrl = new AbortController();
     const stops: (() => void)[] = [];
     function watch(venue: Venue, network: Network) {
@@ -86,6 +88,7 @@ export function useMarketMids(
       for (const stop of stops) stop();
     };
   }, [
+    active,
     visible,
     core.mode,
     core.request,

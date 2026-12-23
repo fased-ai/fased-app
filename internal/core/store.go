@@ -155,8 +155,6 @@ type Store struct {
 	sessionAutoLockMin    int
 	inFlightMiningExec    atomic.Int32
 
-	batchPreparedMu        sync.Mutex
-	batchPrepared          map[string]*preparedCustodyPlan
 	venueWork              sync.WaitGroup
 	venueCtxMu             sync.Mutex
 	venueCtx               context.Context
@@ -254,7 +252,7 @@ func openStoreWithServices(dir string, secrets providersecrets.Source, factories
 	if err != nil {
 		return nil, err
 	}
-	if err = privateDir(dir); err != nil {
+	if err = EnsurePrivateDirectory(dir); err != nil {
 		return nil, err
 	}
 	dbPath := filepath.Join(dir, "core.sqlite")
@@ -340,7 +338,7 @@ PRAGMA user_version=%d;`, StateSchema)); e != nil {
 	}
 	store := &Store{accounts: tradeaccounts.OpenBook(dir), factories: factories, db: db, dir: dir, now: time.Now, bootID: update.NewProbe(), rpcAdmission: rpcActivationEnabled, taskSecrets: secrets, busNotifyCh: make(chan struct{})}
 	store.feeds = dataplugins.Catalog{LowCredits: store.notifyLowCredits,
-		Dir: dir, Now: func() time.Time { return store.now() }, ReadPrivate: readPrivateFile, WritePrivate: WritePrivateJSON, Seal: store.sealPluginValue, Unseal: store.unsealPluginValue,
+		Dir: dir, Now: func() time.Time { return store.now() }, ReadPrivate: ReadPrivateFile, WritePrivate: WritePrivateJSON, Seal: store.sealPluginValue, Unseal: store.unsealPluginValue,
 		LoadedMarket: func() dataplugins.MarketFeeds {
 			if md := store.loadedMarketDataService(); md != nil {
 				return md
@@ -368,8 +366,7 @@ PRAGMA user_version=%d;`, StateSchema)); e != nil {
 			if err != nil {
 				return hub.TaskAccess{}, err
 			}
-			st := e.Store()
-			return hub.TaskAccess{GetTask: st.GetTask, ListTasks: st.ListTasks, ListRevisions: st.ListRevisions, CreateTask: e.CreateTask, PauseForScript: st.PauseForScript}, nil
+			return hub.TaskAccess{GetTask: e.GetTask, ListTasks: e.ListTasks, ListRevisions: e.ListRevisions, CreateTask: e.CreateTask, PauseForScript: e.PauseForScript}, nil
 		},
 		Research: func() (hub.Scripts, error) { return store.quantLabService() },
 		Market:   func() (hub.Watchlists, error) { return store.marketDataService() },
@@ -405,7 +402,7 @@ PRAGMA user_version=%d;`, StateSchema)); e != nil {
 		NotifyLossGap:                store.notifyLossGap,
 	}
 	store.funds = wallets.Service{
-		ReadPrivate: readPrivateFile, WritePrivate: WritePrivateJSON,
+		ReadPrivate: ReadPrivateFile, WritePrivate: WritePrivateJSON,
 		InvalidatePrediction: func() {
 			if rt, rErr := store.predictionsService(); rErr == nil && rt != nil {
 				rt.Client.InvalidateReadinessCache("")
@@ -655,7 +652,9 @@ func (s *Store) UpdateSetup(ctx context.Context, expected int64, setup Setup) (S
 	}
 	return SetupRecord{Revision: expected + 1, Settings: setup}, nil
 }
-func privateDir(dir string) error {
+
+// EnsurePrivateDirectory is shared by the owner-run installer and the core.
+func EnsurePrivateDirectory(dir string) error {
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return err
 	}
@@ -669,13 +668,10 @@ func privateDir(dir string) error {
 	return protectPath(dir, info)
 }
 
-// EnsurePrivateDirectory is shared by the owner-run installer and the core.
-func EnsurePrivateDirectory(dir string) error { return privateDir(dir) }
-
 // LockOwnerSetup serializes direct owner setup/recovery writers with an
 // enrollment snapshot without taking the running server's instance lock.
 func LockOwnerSetup(dir string) (*InstanceLock, error) {
-	if err := privateDir(dir); err != nil {
+	if err := EnsurePrivateDirectory(dir); err != nil {
 		return nil, err
 	}
 	// Linux enrollment also locks core.sqlite while it takes a snapshot. Non-Linux
@@ -689,7 +685,6 @@ func LockOwnerSetup(dir string) (*InstanceLock, error) {
 	return LockInstance(filepath.Join(dir, name))
 }
 
-func ReadPrivateFile(path string) ([]byte, error) { return readPrivateFile(path) }
 func privateFile(path string) error {
 	info, err := os.Lstat(path)
 	if errors.Is(err, os.ErrNotExist) {
@@ -712,7 +707,7 @@ func privateFile(path string) error {
 	return protectPath(path, info)
 }
 func WritePrivateJSON(path string, value any) error {
-	if err := privateDir(filepath.Dir(path)); err != nil {
+	if err := EnsurePrivateDirectory(filepath.Dir(path)); err != nil {
 		return err
 	}
 	// Validate an existing destination without creating an empty placeholder.
@@ -761,8 +756,8 @@ func WritePrivateJSON(path string, value any) error {
 	return os.Rename(f.Name(), path)
 }
 
-func readPrivateFile(path string) ([]byte, error) {
-	if err := privateDir(filepath.Dir(path)); err != nil {
+func ReadPrivateFile(path string) ([]byte, error) {
+	if err := EnsurePrivateDirectory(filepath.Dir(path)); err != nil {
 		return nil, err
 	}
 	info, err := os.Lstat(path)

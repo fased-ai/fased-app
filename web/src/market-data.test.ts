@@ -346,3 +346,63 @@ it("never turns an invalid history cutoff into a current candle request", async 
   }
   expect(calls).toHaveLength(0);
 });
+
+describe("3.10 shared chart recorder", () => {
+  it("does not reuse another connection's recorder state", async () => {
+    const { fetchRecorderStatus } =
+      await import("./components/trade/useChartRecording");
+    const fake = (trackedSymbols: number) => ({
+      mode: "ready",
+      streamGet: async () => {},
+      request: async <T>() => ({ trackedSymbols }) as T,
+    });
+    const a = fake(1),
+      b = fake(2);
+    expect((await fetchRecorderStatus(a)).trackedSymbols).toBe(1);
+    expect((await fetchRecorderStatus(b)).trackedSymbols).toBe(2);
+  });
+  it("serializes target changes, preserves other panels and recovers after a lost reply", async () => {
+    const { setRecordingTarget, fetchRecorderStatus } =
+      await import("./components/trade/useChartRecording");
+    const empty = await fetchRecorderStatus({
+      mode: "offline",
+      request: async () => {
+        throw Error();
+      },
+      streamGet: async () => {},
+    });
+    let status = empty,
+      writes = 0,
+      lose = false;
+    const client = {
+      mode: "ready",
+      streamGet: async () => {},
+      request: async <T>(route: string, method?: string, body?: unknown) => {
+        if (method === "PUT") {
+          expect(route).toBe("market/recorder/config");
+          writes++;
+          status = { ...status, config: body as typeof status.config };
+          if (lose) {
+            lose = false;
+            throw Error("lost reply");
+          }
+        }
+        return status as T;
+      },
+    };
+    const btc = { venue: "hyperliquid", symbol: "BTC" };
+    const eth = { venue: "hyperliquid", symbol: "ETH" };
+    await Promise.all([
+      setRecordingTarget(client, btc, true),
+      setRecordingTarget(client, eth, true),
+    ]);
+    expect(status.config.symbols).toEqual([btc, eth]);
+    lose = true;
+    await expect(setRecordingTarget(client, btc, false)).rejects.toThrow(
+      "lost reply",
+    );
+    await setRecordingTarget(client, btc, false);
+    expect(writes).toBe(3);
+    expect((await fetchRecorderStatus(client)).config.symbols).toEqual([eth]);
+  });
+});

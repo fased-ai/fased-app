@@ -4,12 +4,10 @@ import {
   clampGridInt,
   compactGridVertically as sharedCompactGridVertically,
   findFreeGridSlot as sharedFindFreeGridSlot,
-  gridPanesOverlap,
   moveGridPane as sharedMoveGridPane,
   removeGridPaneWithSiblingExpand,
   resizeGridPane as sharedResizeGridPane,
   TERMINAL_GRID_COLS,
-  TERMINAL_GRID_VIEWPORT_ROWS,
 } from "../terminal/terminal-grid-math";
 
 export type NewsTopicKey =
@@ -51,7 +49,6 @@ export type PaneRowSpan = 1 | 2 | 3;
 export type PaneScopeMode = "desk" | "pinned";
 
 export const GRID_COLS = TERMINAL_GRID_COLS;
-export const GRID_VIEWPORT_ROWS = TERMINAL_GRID_VIEWPORT_ROWS;
 export const MIN_PANE_W = 4;
 export const MIN_PANE_H = 4;
 
@@ -627,13 +624,6 @@ export function snapRowSpan(rawRows: number): PaneRowSpan {
   return 3;
 }
 
-export function panesOverlap(
-  a: Pick<NewsPaneInstance, "x" | "y" | "w" | "h">,
-  b: Pick<NewsPaneInstance, "x" | "y" | "w" | "h">,
-): boolean {
-  return gridPanesOverlap(a, b);
-}
-
 export function compactGridVertically(
   panes: NewsPaneInstance[],
   pinnedId?: string,
@@ -647,6 +637,14 @@ export function findFreeGridSlot(
   h: number,
 ): { x: number; y: number } {
   return sharedFindFreeGridSlot(panes, w, h, NEWS_GRID_BOUNDS);
+}
+
+function withGridSpans(p: NewsPaneInstance): NewsPaneInstance {
+  return {
+    ...p,
+    colSpan: snapColSpan(Math.round(p.w / 2)),
+    rowSpan: snapRowSpan(p.h / 8),
+  };
 }
 
 export function movePaneOnGrid(
@@ -664,11 +662,7 @@ export function movePaneOnGrid(
     swapTargetId,
     NEWS_GRID_BOUNDS,
   );
-  return moved.map((p) => ({
-    ...p,
-    colSpan: snapColSpan(Math.round(p.w / 2)),
-    rowSpan: snapRowSpan(p.h / 8),
-  }));
+  return moved.map(withGridSpans);
 }
 
 export function resizePaneOnGrid(
@@ -684,11 +678,7 @@ export function resizePaneOnGrid(
     rawH,
     NEWS_GRID_BOUNDS,
   );
-  return resized.map((p) => ({
-    ...p,
-    colSpan: snapColSpan(Math.round(p.w / 2)),
-    rowSpan: snapRowSpan(p.h / 8),
-  }));
+  return resized.map(withGridSpans);
 }
 
 export function loadDeskStore(): NewsDeskStore {
@@ -846,32 +836,6 @@ export function writeAutoPacksPref(enabled: boolean): void {
   try {
     localStorage.setItem(AUTO_PACKS_STORAGE_KEY, enabled ? "1" : "0");
   } catch {}
-}
-
-export function reorderPanes(
-  panes: NewsPaneInstance[],
-  fromId: string,
-  toId: string,
-): NewsPaneInstance[] {
-  if (!fromId || !toId || fromId === toId) return panes;
-  const fromIdx = panes.findIndex((p) => p.instanceId === fromId);
-  const toIdx = panes.findIndex((p) => p.instanceId === toId);
-  if (fromIdx < 0 || toIdx < 0) return panes;
-  const next = [...panes];
-  const [moved] = next.splice(fromIdx, 1);
-  next.splice(toIdx, 0, moved);
-  return next;
-}
-
-export function resizePane(
-  panes: NewsPaneInstance[],
-  instanceId: string,
-  colSpan: PaneColSpan,
-  rowSpan: PaneRowSpan,
-): NewsPaneInstance[] {
-  return panes.map((p) =>
-    p.instanceId === instanceId ? { ...p, colSpan, rowSpan } : p,
-  );
 }
 
 export function panePrimaryTab(pane: NewsPaneInstance): NewsPaneTab {

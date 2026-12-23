@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/fased-ai/fased-app/internal/worldintel"
 )
 
 func TestWorldIntelHTTPAndAgentMCPIntegration(t *testing.T) {
@@ -222,5 +224,134 @@ func TestWorldIntelHTTPAndAgentMCPIntegration(t *testing.T) {
 	putX.Body.Close()
 	if putX.StatusCode != 404 {
 		t.Fatal("stored X credentials accepted")
+	}
+}
+
+func TestWorldIntelDirectSourceReload(t *testing.T) {
+	s := fixtureStore(t)
+	s.providerFixture = true
+	svc, err := s.worldIntelService()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	sources, err := svc.ListSources(ctx)
+	if err != nil || len(sources) == 0 {
+		t.Fatal("source list", err)
+	}
+	ch := s.worldIntelReloadChannel()
+	select {
+	case <-ch:
+	default:
+	}
+	src := sources[0]
+	if _, err = svc.ToggleSourceEnabled(ctx, src.ID, !src.Enabled); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-ch:
+	default:
+		t.Error("non-HTTP source change missed reload")
+	}
+	if _, err = svc.ToggleSourceEnabled(ctx, "missing-id", true); err == nil {
+		t.Fatal("accepted absent source")
+	}
+	select {
+	case <-ch:
+		t.Error("failed write produced reload")
+	default:
+	}
+}
+
+func TestWorldIntelSourceCannotChangeVenue(t *testing.T) {
+	s := fixtureStore(t)
+	s.providerFixture = true
+	list, err := s.feeds.ListDataPlugins()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, v := range list.Plugins {
+		if v.ID != "hyperliquid" {
+			continue
+		}
+		svc, err := s.worldIntelService()
+		if err != nil {
+			t.Fatal(err)
+		}
+		en := !v.Enabled
+		if _, err = svc.SaveSource(t.Context(), worldintel.SourceInput{ID: v.ID, Name: "Example", Kind: worldintel.KindRSS, Category: worldintel.CategoryMacro, Region: worldintel.RegionGlobal, Endpoint: "https://example.com/feed.xml", Enabled: &en}); err != nil {
+			t.Fatal(err)
+		}
+		after, err := s.feeds.ListDataPlugins()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, next := range after.Plugins {
+			if next.ID == v.ID {
+				if next.Enabled != v.Enabled || next.Endpoint != v.Endpoint {
+					t.Error("news source changed venue configuration")
+				}
+				return
+			}
+		}
+	}
+	t.Fatal("missing venue")
+}
+
+func TestJournalToolModes(t *testing.T) {
+	for _, name := range []string{"analyze_journal", "list_desk_journal"} {
+		e, ok := lookupAgentV2Tool(name)
+		if !ok {
+			t.Fatal(name)
+		}
+		raw, _ := json.Marshal(e.spec.Parameters)
+		if !strings.Contains(string(raw), `"mode"`) {
+			t.Errorf("%s has no environment selector", name)
+		}
+	}
+}
+
+func TestWorldIntelProjectionRetry(t *testing.T) {
+	s := fixtureStore(t)
+	s.providerFixture = true
+	svc, err := s.worldIntelService()
+	if err != nil {
+		t.Fatal(err)
+	}
+	lookup := func() bool {
+		list, err := s.feeds.ListDataPlugins()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, p := range list.Plugins {
+			if p.ID == "finnhub" {
+				return p.Enabled
+			}
+		}
+		t.Fatal("missing news plugin")
+		return false
+	}
+	initial := lookup()
+	enabled := !initial
+	in := worldintel.SourceInput{ID: "finnhub", Name: "Fixture feed", Kind: worldintel.KindRSS, Category: worldintel.CategoryMacro, Region: worldintel.RegionGlobal, Endpoint: "https://example.com/feed.xml", Enabled: &enabled}
+	write := s.feeds.WritePrivate
+	s.feeds.WritePrivate = func(string, any) error { return context.DeadlineExceeded }
+	_, err = svc.SaveSource(t.Context(), in)
+	s.feeds.WritePrivate = write
+	if err == nil || lookup() != initial {
+		t.Error("failed catalog projection was reported as complete")
+	}
+	if _, err := svc.SaveSource(t.Context(), in); err != nil || lookup() != enabled {
+		t.Fatal("retry", err)
+	}
+
+	s.feeds.WritePrivate = func(string, any) error { return context.DeadlineExceeded }
+	_, err = svc.DeleteSource(t.Context(), in.ID)
+	s.feeds.WritePrivate = write
+	if err == nil || lookup() != enabled {
+		t.Error("lost pending removal")
+	}
+	if deleted, err := svc.DeleteSource(t.Context(), in.ID); err != nil || !deleted || lookup() {
+		t.Error("delete retry", deleted, err)
 	}
 }

@@ -112,6 +112,9 @@ func (s *Service) QuoteHyperliquidBridge(ctx context.Context, req HyperliquidBri
 	}
 	amt, _ := strconv.ParseFloat(strings.TrimSpace(req.AmountHuman), 64)
 	usdEstimate := s.EstimateSolanaBridgeInputUSD(ctx, asset, amt)
+	if usdEstimate == 0 {
+		return HyperliquidBridgeQuoteResponse{}, errors.New("SOL price unavailable for bridge minimum")
+	}
 	if usdEstimate < 5.0 {
 		return HyperliquidBridgeQuoteResponse{}, errors.New("minimum Hyperliquid bridge deposit is $5.00 USDC equivalent")
 	}

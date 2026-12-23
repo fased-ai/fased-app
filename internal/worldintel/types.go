@@ -66,27 +66,18 @@ const (
 	KindGDELT            = "gdelt"
 	KindUSGS             = "usgs"
 	KindPolymarket       = "polymarket"
-	KindKalshi           = "kalshi"
 	KindWorldBank        = "worldbank"
 	KindConflict         = "conflict"
-	KindSECForm4         = "sec_form4"
-	KindSEC8K            = "sec_8k"
-	KindNASDAQHalts      = "nasdaq_halts"
 	KindSidecar          = "custom_json"
-	KindFasedCloudNews   = "fased_cloud_news"
 	KindTreeOfAlphaWS    = "treeofalpha_ws"
-	KindAlpacaNewsWS     = "alpaca_news_ws"
 	KindBlueskyJetstream = "bluesky_jetstream"
 	KindPolymarketWS     = "polymarket_ws"
-	KindKalshiWS         = "kalshi_ws"
-	KindXList            = "x_list"
 	KindFinnhub          = "finnhub"
 	KindCryptoPanic      = "cryptopanic"
 	KindMarketaux        = "marketaux"
 	KindTelegramChannel  = "telegram_channel"
 
 	VenuePolymarket = "polymarket"
-	VenueKalshi     = "kalshi"
 
 	maxEventsRetained      = 2000
 	maxRawItemsRetained    = 8000
@@ -417,7 +408,7 @@ type PredictionFilter struct {
 	IncludeSports bool
 }
 
-// PredictionList bundles active prediction markets and detected cross-venue spreads.
+// PredictionList bundles active Polymarket observations.
 type PredictionList struct {
 	Markets []PredictionMarket `json:"markets"`
 	Count   int                `json:"count"`

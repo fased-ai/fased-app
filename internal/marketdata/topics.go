@@ -159,11 +159,21 @@ func ParseStreamTuples(raw string) ([]Filter, error) {
 	return filters, nil
 }
 
+// Reject ambiguous identity before choosing a provider or starting any work.
+func validateRead(q url.Values) error {
+	for key, values := range q {
+		if len(values) > 1 {
+			return fmt.Errorf("duplicate market parameter %s", key)
+		}
+	}
+	return nil
+}
+
 func ValidateLiveQuery(q url.Values) error {
 	if q.Has("to") {
 		return errors.New("live streams do not accept a replay cutoff")
 	}
-	return nil
+	return validateRead(q)
 }
 
 func ParseChartFilters(q url.Values) ([]Filter, error) {

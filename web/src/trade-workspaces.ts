@@ -774,6 +774,39 @@ export function upsertBlueprintWorkspaceTemplate(
   };
 }
 
+// Hub and Strategies edit a saved revision without adopting the sender's hash.
+function editStoredTradeLayout<T>(
+  storage: Pick<Storage, "getItem" | "setItem">,
+  edit: (
+    current: TradeWorkspaceStore,
+  ) => { store: TradeWorkspaceStore; result: T } | null,
+): T | null {
+  try {
+    const read = () => storage.getItem(TRADE_WORKSPACES_STORAGE_KEY);
+    const base = read();
+    if (base !== null) {
+      const stored = JSON.parse(base);
+      if (stored?.version !== 2 || !stored.workspaces?.length) return null;
+    }
+    const current = parseTradeWorkspaceStore(
+      base,
+      base === null ? storage.getItem(TRADE_STORAGE_KEY) : null,
+    );
+    const next = edit(current);
+    return next &&
+      commitLayout(
+        read,
+        (value) => saveTradeWorkspaceStore(value, storage),
+        base,
+        next.store,
+      ) === "saved"
+      ? next.result
+      : null;
+  } catch {
+    return null;
+  }
+}
+
 export function installHubDeskBlueprintTemplate(
   pkg: { id: string; deployedId?: string; name: string; payload: string },
   storage: Pick<Storage, "getItem" | "setItem"> | null = typeof window !==
@@ -785,34 +818,19 @@ export function installHubDeskBlueprintTemplate(
   try {
     const raw = JSON.parse(pkg.payload);
     if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
-    const read = () => storage.getItem(TRADE_WORKSPACES_STORAGE_KEY);
-    const base = read();
-    if (base !== null) {
-      const stored = JSON.parse(base);
-      if (stored?.version !== 2 || !stored.workspaces?.length) return null;
-    }
-    const current = parseTradeWorkspaceStore(
-      base,
-      base === null ? storage.getItem(TRADE_STORAGE_KEY) : null,
-    );
-    const { store, template } = upsertBlueprintWorkspaceTemplate(current, {
-      id: pkg.deployedId ?? pkg.id,
-      name: pkg.name,
-      symbol: typeof raw.symbol === "string" ? raw.symbol : undefined,
-      preset: typeof raw.preset === "string" ? raw.preset : undefined,
-      panes: Array.isArray(raw.panes)
-        ? raw.panes.filter((p: unknown) => typeof p === "string")
-        : undefined,
+    return editStoredTradeLayout(storage, (current) => {
+      const { store, template } = upsertBlueprintWorkspaceTemplate(current, {
+        id: pkg.deployedId ?? pkg.id,
+        name: pkg.name,
+        symbol: typeof raw.symbol === "string" ? raw.symbol : undefined,
+        preset: typeof raw.preset === "string" ? raw.preset : undefined,
+        panes: Array.isArray(raw.panes)
+          ? raw.panes.filter((p: unknown) => typeof p === "string")
+          : undefined,
+      });
+      if (!template) return null;
+      return { store, result: template };
     });
-    if (!template) return null;
-    return commitLayout(
-      read,
-      (value) => saveTradeWorkspaceStore(value, storage),
-      base,
-      store,
-    ) === "saved"
-      ? template
-      : null;
   } catch {
     return null;
   }
@@ -861,42 +879,45 @@ export function pruneDeletedTradeWorkspaceScripts(
   const target =
     storage ?? (typeof window !== "undefined" ? window.localStorage : null);
   if (!target) return false;
-  const store = loadTradeWorkspaceStore(target);
-  let changed = false;
-  const nextWorkspaces = store.workspaces.map((ws) => {
-    let wsChanged = false;
-    const nextTiles = ws.config.tiles.map((tile) => {
-      const nextScriptId =
-        tile.scriptId && !validScriptIds.has(tile.scriptId)
-          ? undefined
-          : tile.scriptId;
-      const nextIndicators = tile.indicators?.filter((ind) =>
-        validScriptIds.has(ind.scriptId),
-      );
-      const scriptRemoved = nextScriptId !== tile.scriptId;
-      const indicatorsRemoved =
-        nextIndicators && tile.indicators
-          ? nextIndicators.length !== tile.indicators.length
-          : false;
-      if (!scriptRemoved && !indicatorsRemoved) return tile;
-      wsChanged = true;
-      return {
-        ...tile,
-        scriptId: nextScriptId,
-        indicators: nextIndicators,
-      };
-    });
-    if (!wsChanged) return ws;
-    changed = true;
-    return {
-      ...ws,
-      config: {
-        ...ws.config,
-        tiles: nextTiles,
-      },
-    };
-  });
-  if (!changed) return false;
-  saveTradeWorkspaceStore({ ...store, workspaces: nextWorkspaces }, target);
-  return true;
+  return (
+    editStoredTradeLayout(target, (store) => {
+      let changed = false;
+      const nextWorkspaces = store.workspaces.map((ws) => {
+        let wsChanged = false;
+        const nextTiles = ws.config.tiles.map((tile) => {
+          const nextScriptId =
+            tile.scriptId && !validScriptIds.has(tile.scriptId)
+              ? undefined
+              : tile.scriptId;
+          const nextIndicators = tile.indicators?.filter((ind) =>
+            validScriptIds.has(ind.scriptId),
+          );
+          const scriptRemoved = nextScriptId !== tile.scriptId;
+          const indicatorsRemoved =
+            nextIndicators && tile.indicators
+              ? nextIndicators.length !== tile.indicators.length
+              : false;
+          if (!scriptRemoved && !indicatorsRemoved) return tile;
+          wsChanged = true;
+          return {
+            ...tile,
+            scriptId: nextScriptId,
+            indicators: nextIndicators,
+          };
+        });
+        if (!wsChanged) return ws;
+        changed = true;
+        return {
+          ...ws,
+          config: {
+            ...ws.config,
+            tiles: nextTiles,
+          },
+        };
+      });
+      return changed
+        ? { store: { ...store, workspaces: nextWorkspaces }, result: true }
+        : null;
+    }) ?? false
+  );
 }

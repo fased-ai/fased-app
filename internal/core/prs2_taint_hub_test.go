@@ -342,7 +342,11 @@ func TestPRS2RecursiveWorkflowSanitizationEditGraphAndGovernorTaintLock(t *testi
 			},
 		},
 	})
-	if _, err := executeEditWorkflowGraph(agents.WithTaintState(ctx, true), s, "", editArgs); err != nil {
+	draft, err := previewEditWorkflowGraph(ctx, s, "", editArgs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := executeEditWorkflowGraph(agents.WithTaintState(ctx, true), s, "", json.RawMessage(draft.PayloadJSON)); err != nil {
 		t.Fatalf("executeEditWorkflowGraph failed: %v", err)
 	}
 	afterEdit, err := eng.Store().GetTask(ctx, tk.ID)

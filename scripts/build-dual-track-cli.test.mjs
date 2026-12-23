@@ -17,6 +17,16 @@ import {
 
 const sha256 = (buf) => createHash("sha256").update(buf).digest("hex");
 
+test("Linux AppArmor attribution separates the policy and application licenses", () => {
+  const source = readFileSync(
+    LINUX_PLATFORM_FILES["APPARMOR-SOURCE.md"],
+    "utf8",
+  );
+  assert.match(source, /GPL-2\.0-or-later/);
+  assert.match(source, /FSAL-1\.0/);
+  assert.doesNotMatch(source, /PolyForm Perimeter/i);
+});
+
 test("buildBundleManifest emits valid Schema-1 bundle inventory per platform", () => {
   const linux = buildBundleManifest({
     platform: "linux",

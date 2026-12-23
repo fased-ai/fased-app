@@ -86,7 +86,7 @@ func (s *Store) pluginSecretKey(create bool) ([]byte, error) {
 
 	// Migrate legacy plaintext data-plugins.key into data-plugins.key.sealed if sealed file does not exist yet.
 	if _, sErr := os.Stat(sealedPath); errors.Is(sErr, os.ErrNotExist) {
-		if raw, pErr := readPrivateFile(legacyPlainPath); pErr == nil && len(raw) == 32 {
+		if raw, pErr := ReadPrivateFile(legacyPlainPath); pErr == nil && len(raw) == 32 {
 			defer clear(raw)
 			if _, sealErr := providersecrets.SealRawKey(ctx, s.taskSecrets, sealedPath, dataPluginsKeyPurpose, raw, false); sealErr == nil {
 				_ = os.Remove(legacyPlainPath)
@@ -102,7 +102,7 @@ func (s *Store) pluginSecretKey(create bool) ([]byte, error) {
 		key, _, err := providersecrets.LoadExistingSealedKeyWithLegacy(ctx, s.taskSecrets, sealedPath, dataPluginsKeyPurpose, legacyOpener)
 		return key, err
 	}
-	if err := privateDir(s.dir); err != nil {
+	if err := EnsurePrivateDirectory(s.dir); err != nil {
 		return nil, err
 	}
 	key, _, err := providersecrets.LoadOrCreateSealedKeyWithLegacy(ctx, s.taskSecrets, sealedPath, dataPluginsKeyPurpose, false, legacyOpener)
