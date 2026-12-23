@@ -450,11 +450,29 @@ func TestConfigureConnectionWithTransportModes(t *testing.T) {
 
 func TestFirstTailscalePairDevices(t *testing.T) {
 	ctx := t.Context()
-	s, err := OpenStore(fixtureDir(t))
-	if err != nil {
-		t.Fatal(err)
+	dir := fixtureDir(t)
+	open := func() (*Store, *HTTPHandler) {
+		t.Helper()
+		s, err := OpenStore(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { s.Close() })
+		h, err := NewHTTPHandler(s, "http://127.0.0.1:7331", "https://vps.tail-test.ts.net", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		h.instanceLocation, h.remoteIngress, h.remoteTransport = "remote", true, "tailscale"
+		return s, h
 	}
-	defer s.Close()
+	s, h := open()
+	restart := func() {
+		t.Helper()
+		if err := s.Close(); err != nil {
+			t.Fatal(err)
+		}
+		s, h = open()
+	}
 	id := tailnet.Identity{UserID: 99, NodeID: "first", Login: "owner@test"}
 	ctx = context.WithValue(ctx, remoteIdentityKey{}, id)
 	code, err := s.IssuePairingCode(ctx, "Browser", DefaultPairingLifetime)
@@ -465,13 +483,6 @@ func TestFirstTailscalePairDevices(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h, err := NewHTTPHandler(s, "http://127.0.0.1:7331", "https://vps.tail-test.ts.net", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	h.instanceLocation = "remote"
-	h.remoteIngress = true
-	h.remoteTransport = "tailscale"
 	devices := func(want int) {
 		req := httptest.NewRequestWithContext(ctx, "GET", "https://vps.tail-test.ts.net/api/v1/auth/devices", nil)
 		req.AddCookie(&http.Cookie{Name: hostSessionCookie, Value: tok})
@@ -496,9 +507,42 @@ func TestFirstTailscalePairDevices(t *testing.T) {
 		t.Fatal(err)
 	}
 	devices(1)
-	if _, _, err = s.changeRemoteDevicesWithRevoked(ctx, id, "invite", ""); err != nil {
-		t.Fatalf("manage first device: %v", err)
+	invite, _, err := s.changeRemoteDevicesWithRevoked(ctx, id, "invite", "")
+	if err != nil {
+		t.Fatal(err)
 	}
+	secondCtx := context.WithValue(t.Context(), remoteIdentityKey{}, other)
+	second, err := s.remoteSession(secondCtx, other, invite, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	devices(2)
+	restart()
+	devices(2)
+	reconnected, err := s.remoteSession(secondCtx, other, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.changeRemoteDevicesWithRevoked(ctx, id, "revoke", other.NodeID); err != nil {
+		t.Fatal(err)
+	}
+	devices(1)
+	if s.Session(secondCtx, second) || s.Session(secondCtx, reconnected) {
+		t.Fatal("removed device retained a session")
+	}
+	restart()
+	devices(1)
+	if _, err := s.remoteSession(secondCtx, other, "", ""); err != ErrUnauthorized {
+		t.Fatal("removed device reconnected without a new invitation")
+	}
+	fresh, _, err := s.changeRemoteDevicesWithRevoked(ctx, id, "invite", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.remoteSession(secondCtx, other, fresh, ""); err != nil {
+		t.Fatal(err)
+	}
+	devices(2)
 }
 
 func TestSignerEnrollmentRecovery(t *testing.T) {

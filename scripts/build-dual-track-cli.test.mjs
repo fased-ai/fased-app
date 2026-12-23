@@ -17,6 +17,33 @@ import {
 
 const sha256 = (buf) => createHash("sha256").update(buf).digest("hex");
 
+test("bundled NOTICE includes runtime license texts for the locked dependencies", () => {
+  const notice = readFileSync("NOTICE", "utf8");
+  const { packages } = JSON.parse(readFileSync("package-lock.json", "utf8"));
+  for (const [path, pkg] of Object.entries(packages)) {
+    if (
+      !path ||
+      pkg.dev ||
+      ["node_modules/@types/react", "node_modules/csstype"].includes(path)
+    )
+      continue;
+    const name = path.split("node_modules/").at(-1);
+    const label = `npm ${name} ${pkg.version} LICENSE`;
+    assert.ok(notice.includes(label), `Missing ${label}`);
+  }
+  for (const mod of ["go.mod", "desktop/go.mod"]) {
+    const pins = readFileSync(mod, "utf8").matchAll(/^\s*(\S+) (v\S+)$/gm);
+    for (const [, name, version] of pins) {
+      if (name === "github.com/fased-ai/fased-app") continue;
+      const label = `Go ${name} ${version} LICENSE`;
+      assert.ok(notice.includes(label), `Missing ${label}`);
+    }
+  }
+  assert.match(notice, /Copyright \(c\) 2019 TradingView/);
+  assert.match(notice, /Copyright \(c\) Meta Platforms/);
+  assert.match(notice, /END OF TERMS AND CONDITIONS/);
+});
+
 test("Linux AppArmor attribution separates the policy and application licenses", () => {
   const source = readFileSync(
     LINUX_PLATFORM_FILES["APPARMOR-SOURCE.md"],
