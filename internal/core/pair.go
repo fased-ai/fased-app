@@ -498,12 +498,14 @@ func (s *Store) RevokeAllPairedDevices(ctx context.Context) (int, error) {
 }
 
 func (s *Store) matchPairedSessionNode(tokenHashValue, nodeID string) bool {
+	s.authMu.Lock()
+	defer s.authMu.Unlock()
+	return s.matchPairedSessionNodeLocked(tokenHashValue, nodeID)
+}
+func (s *Store) matchPairedSessionNodeLocked(tokenHashValue, nodeID string) bool {
 	if tokenHashValue == "" || nodeID == "" {
 		return false
 	}
-	s.authMu.Lock()
-	defer s.authMu.Unlock()
-
 	st, err := s.loadPairingStateLocked()
 	if err != nil {
 		return false
