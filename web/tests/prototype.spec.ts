@@ -278,6 +278,11 @@ test.describe("authenticated core UI routing", () => {
     await page.goto("/#terminals/jupiter");
     await expect(page).toHaveURL(/#trade$/);
     await page.goto("/#overview");
+    // Missing dashboard reads should offer a local retry without writing history.
+    const outage = page.locator(".f-ntf-toast.is-error").filter({
+      hasText: "Dashboard data unavailable",
+    });
+    await expect(outage.getByRole("button", { name: "Reload" })).toBeVisible();
     const mining = page.locator('[data-section="mining"]');
     await expect(mining).toBeVisible();
     await expect(mining).not.toContainText(/Lean V1|Devnet/i);

@@ -57,6 +57,7 @@ export function useDashboardData(
       title: session.t(clean),
       actionLabel: session.t("Reload"),
       onAction: reload,
+      record: false,
       dedupeKey: `overview-err:${clean}`,
       durationMs: 6000,
     });
