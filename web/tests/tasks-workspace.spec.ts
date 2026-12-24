@@ -449,7 +449,7 @@ test("Task detail read failure hides stale history and allows retry", async ({
   const recovered = page.waitForResponse((r) => route.test(r.url()) && r.ok());
   await retry.click();
   await recovered;
-  await page.unroute(route);
+  // Leave the route registered so the shared teardown can drain in-flight reads.
   await expect(detail.getByRole("alert")).toHaveCount(0);
   await expect(detail).toContainText(name);
   await expect(runs).toBeVisible();
