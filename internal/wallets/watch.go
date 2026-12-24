@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -115,14 +116,15 @@ type WatchedWalletBatchResult struct {
 
 // WatchedWalletCheckEvent describes one detected movement on a watched address.
 type WatchedWalletCheckEvent struct {
-	WalletID  string `json:"walletId"`
-	Chain     string `json:"chain"`
-	Address   string `json:"address"`
-	Label     string `json:"label"`
-	Direction string `json:"direction"` // receive | send | activity
-	Summary   string `json:"summary"`
-	TxHash    string `json:"txHash,omitempty"`
-	CheckedAt int64  `json:"checkedAt"`
+	AlertsEnabled bool   `json:"-"`
+	WalletID      string `json:"walletId"`
+	Chain         string `json:"chain"`
+	Address       string `json:"address"`
+	Label         string `json:"label"`
+	Direction     string `json:"direction"` // receive | send | activity
+	Summary       string `json:"summary"`
+	TxHash        string `json:"txHash,omitempty"`
+	CheckedAt     int64  `json:"checkedAt"`
 }
 
 // WatchedWalletCheckResult reports watchlist check execution summary.
@@ -1053,7 +1055,9 @@ func (s *Service) probeHyperliquidWatchState(ctx context.Context, addr string) (
 	return fmt.Sprintf("%.2f", equity), equity, sig, posSummary, nil
 }
 
-// CheckWatchedWallets polls live RPCs (or fixture delta) and emits Notifications + Tasks events when thresholds trigger.
+var ErrWatchSelection = errors.New("select existing watched wallet IDs")
+
+// CheckWatchedWallets publishes matching observations only after a successful commit.
 func (s *Service) CheckWatchedWallets(ctx context.Context, ids []string) (WatchedWalletCheckResult, error) {
 	if s == nil {
 		return WatchedWalletCheckResult{}, errors.New("store unavailable")
@@ -1061,16 +1065,21 @@ func (s *Service) CheckWatchedWallets(ctx context.Context, ids []string) (Watche
 	if err := ctx.Err(); err != nil {
 		return WatchedWalletCheckResult{}, err
 	}
-	filterSet := map[string]bool{}
-	for _, id := range ids {
-		if clean := strings.TrimSpace(id); clean != "" {
-			filterSet[clean] = true
-		}
-	}
-
 	list, err := s.WatchSnapshot()
 	if err != nil {
 		return WatchedWalletCheckResult{}, err
+	}
+	// Only an omitted filter selects all. Validate the entire snapshot before
+	// any balance, quota or token lookup. Preserve watch order and probe once.
+	if ids != nil {
+		selected := make(map[string]bool, len(ids))
+		for _, id := range ids {
+			selected[strings.TrimSpace(id)] = true
+		}
+		list = slices.DeleteFunc(list, func(w WatchedWallet) bool { return !selected[w.ID] })
+		if len(list) == 0 || selected[""] || len(list) != len(selected) {
+			return WatchedWalletCheckResult{}, ErrWatchSelection
+		}
 	}
 
 	now := time.Now().Unix()
@@ -1080,6 +1089,7 @@ func (s *Service) CheckWatchedWallets(ctx context.Context, ids []string) (Watche
 
 	type updatedState struct {
 		before    *WatchedWallet
+		view      *WatchedWallet
 		nativeBal string
 		usdEst    float64
 		sig       string
@@ -1088,14 +1098,11 @@ func (s *Service) CheckWatchedWallets(ctx context.Context, ids []string) (Watche
 		event     *WatchedWalletCheckEvent
 	}
 	var updates []updatedState
-	checked, unavailable := 0, 0
+	unavailable := 0
 
-	// Pre-batch ALL Solana wallet addresses into a single 1-credit getMultipleAccounts RPC call!
+	// Batch only selected Solana wallets.
 	var solAddrs []string
 	for _, w := range list {
-		if len(filterSet) > 0 && !filterSet[w.ID] {
-			continue
-		}
 		if w.Kind != "token" && w.Chain != "evm" && w.Chain != "hyperliquid" {
 			solAddrs = append(solAddrs, w.Address)
 		}
@@ -1105,19 +1112,10 @@ func (s *Service) CheckWatchedWallets(ctx context.Context, ids []string) (Watche
 	if len(solBatchBals) > 0 {
 		batchSolPrice = s.SOLPriceUSD(ctx)
 	}
-	enrichedTokens := s.enrichWatchedSolanaTokens(ctx, list)
-	enrichedTokByID := make(map[string]WatchedWallet, len(enrichedTokens))
-	for _, et := range enrichedTokens {
-		if normalizeWatchKind(et.Kind) == "token" && et.Chain == "solana" {
-			enrichedTokByID[et.ID] = et
-		}
-	}
-
+	// Keep the original snapshot for the optimistic comparison at commit.
+	enriched := s.enrichWatchedSolanaTokens(ctx, list)
 	for i, w := range list {
-		if len(filterSet) > 0 && !filterSet[w.ID] {
-			continue
-		}
-		checked++
+		tok := enriched[i]
 		var (
 			nativeBal  string
 			usdEst     float64
@@ -1127,7 +1125,7 @@ func (s *Service) CheckWatchedWallets(ctx context.Context, ids []string) (Watche
 		)
 		if w.Kind == "token" {
 			sym := strings.TrimSpace(w.Symbol)
-			if tok, ok := enrichedTokByID[w.ID]; ok {
+			if w.Chain == "solana" {
 				if sym == "" && strings.TrimSpace(tok.Symbol) != "" {
 					sym = strings.TrimSpace(tok.Symbol)
 				}
@@ -1215,20 +1213,22 @@ func (s *Service) CheckWatchedWallets(ctx context.Context, ids []string) (Watche
 					summary += " · " + posSummary
 				}
 				ev = &WatchedWalletCheckEvent{
-					WalletID:  w.ID,
-					Chain:     w.Chain,
-					Address:   w.Address,
-					Label:     w.Label,
-					Direction: dir,
-					Summary:   summary,
-					TxHash:    sig,
-					CheckedAt: now,
+					AlertsEnabled: w.AlertsEnabled,
+					WalletID:      w.ID,
+					Chain:         w.Chain,
+					Address:       w.Address,
+					Label:         w.Label,
+					Direction:     dir,
+					Summary:       summary,
+					TxHash:        sig,
+					CheckedAt:     now,
 				}
 			}
 		}
 
 		updates = append(updates, updatedState{
 			before:    &list[i],
+			view:      &enriched[i],
 			nativeBal: nativeBal,
 			usdEst:    usdEst,
 			sig:       sig,
@@ -1239,6 +1239,7 @@ func (s *Service) CheckWatchedWallets(ctx context.Context, ids []string) (Watche
 	}
 
 	events := []WatchedWalletCheckEvent{}
+	views := make(map[int]*WatchedWallet)
 	watchFilesMu.Lock()
 	latestList, lErr := s.loadWatchedWalletsLocked()
 	if lErr == nil {
@@ -1254,6 +1255,9 @@ func (s *Service) CheckWatchedWallets(ctx context.Context, ids []string) (Watche
 			if !exists || !reflect.DeepEqual(latestList[targetIdx], *up.before) {
 				unavailable++
 				continue
+			}
+			if up.before.Kind == "token" {
+				views[targetIdx] = up.view
 			}
 			latestList[targetIdx].LastBalanceNative = up.nativeBal
 			latestList[targetIdx].LastBalanceUSD = up.usdEst
@@ -1280,13 +1284,21 @@ func (s *Service) CheckWatchedWallets(ctx context.Context, ids []string) (Watche
 		return WatchedWalletCheckResult{}, lErr
 	}
 	if len(events) > 0 && s.PublishWatch != nil {
-		s.PublishWatch(ctx, list, events)
+		s.PublishWatch(ctx, events)
+	}
+	// Reuse the selected quotes for display only. Never overwrite concurrent
+	// edits, persist transient metadata or query unrelated tokens on return.
+	for i, view := range views {
+		view.LastBalanceNative, view.LastBalanceUSD = list[i].LastBalanceNative, list[i].LastBalanceUSD
+		view.LastCheckedAt, view.LastEventSummary = list[i].LastCheckedAt, list[i].LastEventSummary
+		view.LastTxHash = list[i].LastTxHash
+		list[i] = *view
 	}
 	return WatchedWalletCheckResult{
-		Checked:     checked,
+		Checked:     len(enriched),
 		Unavailable: unavailable,
 		Events:      events,
-		Items:       s.enrichWatchedSolanaTokens(ctx, list),
+		Items:       list,
 	}, nil
 }
 

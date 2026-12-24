@@ -256,11 +256,15 @@ func TestWaveAWalletRemovalDrainArchiveGlobalStopAndAutoClaimPolicy(t *testing.T
 }
 
 func TestWalletRemovalUnknownBalanceIsNotEmpty(t *testing.T) {
-	w := custody.WalletPublic{ID: "w", PublicKey: "owner", Custody: custody.CustodyNativeSigner}
+	svc, err := fixtureStore(t).custodyBackend()
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := custody.WalletPublic{ID: "w", PublicKey: "owner", Role: custody.RoleTrading, Custody: custody.CustodyNativeSigner}
 	h := &HTTPHandler{}
 	for _, configured := range []bool{false, true} {
 		w.RPC.Configured = configured
-		pf := h.buildWalletRemovalPreflight(t.Context(), nil, w)
+		pf := h.buildWalletRemovalPreflight(t.Context(), svc, w)
 		if pf.CanDelete || !pf.CanArchive || len(pf.DeleteBlockingReasons) == 0 {
 			t.Fatal("missing balance allowed deletion or blocked safe archive")
 		}

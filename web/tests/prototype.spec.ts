@@ -322,3 +322,174 @@ test.describe("authenticated core UI routing", () => {
     ).toBe(true);
   });
 });
+
+for (const modal of [true, false]) {
+  test(
+    "Helius settings " + (modal ? "Default RPC" : "RPC & Usage"),
+    async ({ page }) => {
+      await page.route("**/src/workspace.tsx*", (route) =>
+        route.fulfill({
+          contentType: "application/javascript",
+          body: "export const useWorkspace=()=>({pushNotification(){}})",
+        }),
+      );
+      await page.route("**/src/main.tsx", async (route) => {
+        const source = await (await route.fetch()).text();
+        const deps = source
+          .split("\n")
+          .filter((line) => line.startsWith("import ") && line.includes(".css"))
+          .join("\n");
+        const react = source.match(/"([^"]+\/react\.js\?[^"]+)"/)![1];
+        const dom = source.match(/"([^"]+\/react-dom_client\.js\?[^"]+)"/)![1];
+        await route.fulfill({
+          contentType: "application/javascript",
+          body:
+            deps +
+            `
+      import React from "${react}";
+      import ReactDOM from "${dom}";
+      import {UIProvider} from "/src/ui-preferences.tsx";
+      import {HeliusProvider} from "/src/components/wallets/HeliusSettings.tsx";
+      import {GlobalRpcModal} from "/src/components/wallets/GlobalRpcModal.tsx";
+      import {WalletUsageApisPanel} from "/src/components/wallets/WalletUsageApisPanel.tsx";
+      const state=window.fixture={calls:[],reviews:[],mode:"cancel"};
+      let projects=["Alpha","Beta"].map(id=>({id,label:id,projectIdMasked:id+"***",creditsRemaining:55,creditsUsed:45,creditsLimit:100}));
+      const core={async request(path,method,body,_,headers){
+        if(path==="settings/service-quotas")return {quotas:[]};
+        if(path!=="wallets/rpc/helius-usage")throw Error(path);
+        if(method==="PUT"){
+          state.calls.push([body,headers]);
+          if(state.mode==="fail")throw Error("Save failed");
+          if(body.action==="clear")projects=[];
+          if(body.action==="delete")projects=projects.filter(p=>p.id!==body.id);
+          if(body.action==="upsert")projects=[...projects.filter(p=>p.id!==body.projectId),{id:body.projectId,label:body.label||body.projectId,creditsRemaining:30,creditsUsed:70}];
+        }
+        const report={projects,configured:!!projects.length};
+        if(method==="GET"&&state.mode==="offline")throw Error("offline");
+        if(method==="GET"&&state.mode==="delay")await new Promise(resolve=>state.resume=resolve);
+        if(state.mode==="partial")report.error="Partial Helius usage totals";
+        return report;
+      }};
+      const props={core,t:s=>s,onClose:()=>{},onSave:async()=>true,async runWithStepUp(action,id,fn,a,b,summary){
+        state.reviews.push([action,id,summary]);
+        if(state.mode==="cancel")return false;
+        if(state.mode==="pending"){state.approve=()=>fn("fixture-token");return false;}
+        await fn("fixture-token");return true;
+      }};
+      const root=ReactDOM.createRoot(document.getElementById("root"));
+      state.close=()=>root.unmount();
+      root.render(React.createElement(UIProvider,null,React.createElement(HeliusProvider,null,React.createElement(${modal ? "GlobalRpcModal" : "WalletUsageApisPanel"},props))));
+    `,
+        });
+      });
+      const errors: string[] = [];
+      page.on("pageerror", (e) => errors.push(e.message));
+      await page.goto("/");
+      const btn = (name: string) =>
+        page.getByRole("button", { name, exact: true });
+      const mode = (value: string) =>
+        page.evaluate((v) => ((window as any).fixture.mode = v), value);
+      const state = () =>
+        page.evaluate(() => {
+          const { calls, reviews } = (window as any).fixture;
+          return { calls, reviews };
+        });
+      if (modal) await page.getByText("Helius Billing Sync").click();
+      const clear = btn(modal ? "Disconnect" : "Clear all");
+      if (!modal) await btn("Manage").click();
+      const key = page.locator("[id$=helius-api-key]");
+      await key.fill("fixture-key");
+      await clear.click();
+      expect.soft((await state()).calls).toEqual([]);
+      expect.soft(JSON.stringify((await state()).reviews)).toContain("Beta");
+      const rows = (await state()).reviews[0][2];
+      expect
+        .soft(new Set(rows.map((row: { label: string }) => row.label)).size)
+        .toBe(2);
+      expect.soft(await key.inputValue()).toBe("fixture-key");
+      if (!modal) await page.keyboard.press("Escape");
+      await mode("delay");
+      await btn("Refresh").first().click();
+      await page.waitForFunction(() => !!(window as any).fixture.resume);
+      if (!modal) await btn("Manage").click();
+      await mode("pending");
+      await clear.click();
+      expect((await state()).calls).toHaveLength(0);
+      await page.evaluate(() => (window as any).fixture.approve());
+      await page.evaluate(() => (window as any).fixture.resume());
+      await expect(clear).toHaveCount(0);
+      if (!modal) {
+        await expect(btn("Manage")).toHaveCount(0);
+        await btn("Helius").click();
+      }
+      await expect(key).toHaveValue("");
+      expect((await state()).calls).toEqual([
+        [{ action: "clear" }, { "X-Fased-Step-Up": "fixture-token" }],
+      ]);
+      const id = page.locator("[id$=helius-project-id]");
+      const save = btn(modal ? "Connect Helius Billing" : "Add Helius Project");
+      await id.fill("alpha-project");
+      await key.fill("fixture-key");
+      await mode("cancel");
+      await save.click();
+      expect((await state()).calls).toHaveLength(1);
+      await mode("fail");
+      await save.click();
+      await expect(page.getByText("Save failed")).toBeVisible();
+      await expect(key).toHaveValue("fixture-key");
+      await mode("partial");
+      await save.click();
+      await expect(page.getByText("Helius changes saved")).toBeVisible();
+      await expect(page.getByText("Partial Helius usage totals")).toBeVisible();
+      await expect(key).toHaveValue("");
+      await expect(id).toHaveValue("");
+      await mode("save");
+      await id.fill("alpha-project");
+      await key.fill("new-fixture-key");
+      await page.locator("[id$=helius-proj-label]").fill("Updated");
+      await save.click();
+      await expect(btn("Remove alpha-project")).toHaveCount(0);
+      await btn("Remove Updated").click();
+      await expect(clear).toHaveCount(0);
+      const { calls, reviews } = await state();
+      expect(calls.at(-2)[0]).toMatchObject({
+        action: "upsert",
+        label: "Updated",
+        projectId: "alpha-project",
+      });
+      expect(calls.at(-1)).toEqual([
+        { action: "delete", id: "alpha-project" },
+        { "X-Fased-Step-Up": "fixture-token" },
+      ]);
+      for (const [scope, target, summary] of reviews) {
+        expect([scope, target]).toEqual(["rpc", "helius-usage"]);
+        expect(summary.length).toBeGreaterThan(0);
+        expect(JSON.stringify(summary)).not.toContain("fixture-key");
+      }
+      if (!modal) await page.keyboard.press("Escape");
+      await mode("offline");
+      await btn("Refresh").first().click();
+      await expect(
+        page.getByText("Could not refresh Helius usage"),
+      ).toBeVisible();
+      await mode("save");
+      await btn("Refresh").first().click();
+      await expect(
+        page.getByText("Could not refresh Helius usage"),
+      ).toHaveCount(0);
+      await page.evaluate(() => {
+        const f = (window as any).fixture;
+        f.resume = null;
+        f.mode = "delay";
+      });
+      await btn("Refresh").first().click();
+      await page.waitForFunction(() => !!(window as any).fixture.resume);
+      await page.evaluate(() => {
+        const f = (window as any).fixture;
+        f.close();
+        f.resume();
+      });
+      expect(errors).toEqual([]);
+    },
+  );
+}

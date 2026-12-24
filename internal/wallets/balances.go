@@ -166,13 +166,9 @@ func (s *Service) Summary(ctx context.Context, svc custody.Backend, force bool) 
 		}
 	}
 
-	type groupBatch struct {
-		host    string
-		cluster string
-		items   []custody.WalletPublic
-	}
-	groups := map[string]*groupBatch{}
-	var groupOrder []string
+	type network struct{ cluster, genesis, host string }
+	groups := map[network][]custody.WalletPublic{}
+	var groupOrder []network
 	for _, wal := range wallets {
 		if !wal.RPC.Configured {
 			continue
@@ -196,28 +192,16 @@ func (s *Service) Summary(ctx context.Context, svc custody.Backend, force bool) 
 				continue
 			}
 		}
-		gKey := wal.RPC.Cluster + "|" + wal.RPC.GenesisHash + "|" + wal.RPC.Host
-		g, exists := groups[gKey]
-		if !exists {
-			g = &groupBatch{host: wal.RPC.Host, cluster: wal.RPC.Cluster}
-			groups[gKey] = g
-			groupOrder = append(groupOrder, gKey)
+		key := network{wal.RPC.Cluster, wal.RPC.GenesisHash, wal.RPC.Host}
+		if _, ok := groups[key]; !ok {
+			groupOrder = append(groupOrder, key)
 		}
-		g.items = append(g.items, wal)
+		groups[key] = append(groups[key], wal)
 	}
-
-	for _, gKey := range groupOrder {
-		g := groups[gKey]
-		for i := 0; i < len(g.items); i += 100 {
-			end := i + 100
-			if end > len(g.items) {
-				end = len(g.items)
-			}
-			chunk := g.items[i:end]
-			if strings.Contains(strings.ToLower(g.host), "helius") {
-				if s.Quota(ctx, "helius", "balance") != "" {
-					continue
-				}
+	for _, g := range groupOrder {
+		for chunk := range slices.Chunk(groups[g], 100) {
+			if strings.Contains(strings.ToLower(g.host), "helius") && s.Quota(ctx, "helius", "balance") != "" {
+				continue
 			}
 			addrs := make([]string, len(chunk))
 			for idx, wal := range chunk {
@@ -225,7 +209,7 @@ func (s *Service) Summary(ctx context.Context, svc custody.Backend, force bool) 
 			}
 			tStart := time.Now()
 			res, rErr := svc.ReadWalletAccountsSlicedRPC(ctx, chunk[0].ID, addrs, 0, 1)
-			if rErr != nil || len(res.Lamports) != len(chunk) || res.Cluster != g.cluster {
+			if rErr != nil || len(res.Lamports) != len(chunk) || res.Cluster != g.cluster || (res.GenesisHash != "" && g.genesis != "" && res.GenesisHash != g.genesis) {
 				continue
 			}
 			batchedCalls++
@@ -244,7 +228,7 @@ func (s *Service) Summary(ctx context.Context, svc custody.Backend, force bool) 
 				summaryEnt := custody.BalanceResult{
 					WalletID:        wal.ID,
 					PublicKey:       wal.PublicKey,
-					Cluster:         nonEmpty(res.Cluster, g.cluster),
+					Cluster:         g.cluster,
 					RPCHost:         nonEmpty(res.RPCHost, g.host),
 					Lamports:        lamps,
 					SOL:             custody.FormatLamportsToSOL(lamps),

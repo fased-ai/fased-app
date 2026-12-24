@@ -822,21 +822,6 @@ func probeEVMRPC(ctx context.Context, client *http.Client, endpoint string) (cha
 	return chainID, max(int64(1), time.Since(start).Milliseconds()), nil
 }
 
-func (s *Service) uniqueEVMWalletIDLocked(ctx context.Context, name, role string) (string, error) {
-	base := normalizeWalletSlug(name, "evm-"+role)
-	candidate := base
-	for i := 0; i < 100; i++ {
-		if i > 0 {
-			candidate = fmt.Sprintf("%s-%d", base, i+1)
-		}
-		var exists int
-		if err := s.db.QueryRowContext(ctx, `SELECT 1 FROM evm_wallets WHERE id = ?`, candidate).Scan(&exists); errors.Is(err, sql.ErrNoRows) {
-			return candidate, nil
-		}
-	}
-	return randomHexID(base, 4)
-}
-
 func publicEVMRPCByChainID(chainID uint64) (string, string, bool) {
 	switch chainID {
 	case 1:
@@ -1328,13 +1313,10 @@ func (s *Service) resolveEVMCreateRPC(ctx context.Context, primaryRPCURL string)
 			s.mu.Unlock()
 			return EVMRPCStatus{}, "", errors.New("custody store closed")
 		}
-		defRPC, err := s.getDefaultEVMRPCStatusLocked(ctx)
+		_, err := s.getDefaultEVMRPCStatusLocked(ctx)
 		s.mu.Unlock()
 		if err != nil {
 			return EVMRPCStatus{}, "", err
-		}
-		if defRPC.Configured {
-			return EVMRPCStatus{UsingDefaultRPC: true}, "", nil
 		}
 		return EVMRPCStatus{UsingDefaultRPC: true}, "", nil
 	}
@@ -1491,11 +1473,19 @@ func (s *Service) insertEVMWalletRecord(
 	if s.closed || s.db == nil {
 		return EVMWalletPublic{}, errors.New("custody store closed")
 	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return EVMWalletPublic{}, err
+	}
+	defer tx.Rollback()
 	var count int
-	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(1) FROM evm_wallets`).Scan(&count); err == nil && count >= 64 {
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(1) FROM evm_wallets`).Scan(&count); err != nil {
+		return EVMWalletPublic{}, err
+	}
+	if count >= 64 {
 		return EVMWalletPublic{}, errors.New("EVM wallet cap reached (64)")
 	}
-	id, err := s.uniqueEVMWalletIDLocked(ctx, name, role)
+	id, err := uniqueWalletID(ctx, tx, name, "evm-"+role)
 	if err != nil {
 		return EVMWalletPublic{}, err
 	}
@@ -1520,7 +1510,7 @@ func (s *Service) insertEVMWalletRecord(
 		}
 	}
 
-	if _, err := s.db.ExecContext(ctx, `
+	if _, err := tx.ExecContext(ctx, `
 INSERT INTO evm_wallets (id, handle, name, custody, role, address, key_nonce, key_ciphertext, policy_json, rpc_status_json, rpc_primary_nonce, rpc_primary_ct, created_at, updated_at)
 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		id, handle, name, custodyType, role, address, keyNonce, keyCT, string(polJSON), string(rpcJSON), rpcNonce, rpcCT, nowSec, nowSec,
@@ -1530,8 +1520,13 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		}
 		return EVMWalletPublic{}, err
 	}
-	_ = s.appendAuditLocked(ctx, id, "evm_wallet_created", firstStr(actor, "owner"),
-		fmt.Sprintf("Created %s %s EVM wallet (%s)", role, custodyType, address), "")
+	if err := s.appendAuditExecLocked(ctx, tx, id, "evm_wallet_created", firstStr(actor, "owner"),
+		fmt.Sprintf("Created %s %s EVM wallet (%s)", role, custodyType, address), ""); err != nil {
+		return EVMWalletPublic{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return EVMWalletPublic{}, err
+	}
 	return s.getEVMWalletLocked(ctx, id)
 }
 
@@ -1623,18 +1618,33 @@ func (s *Service) DeleteEVMWallet(ctx context.Context, walletID string) (bool, e
 	if err != nil {
 		return false, err
 	}
-	res, err := s.db.ExecContext(ctx, `DELETE FROM evm_wallets WHERE id = ?`, cur.ID)
+	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return false, err
 	}
-	_, _ = s.db.ExecContext(ctx, `DELETE FROM evm_daily_usage WHERE wallet_id = ?`, cur.ID)
-	_, _ = s.db.ExecContext(ctx, `DELETE FROM evm_token_daily_usage WHERE wallet_id = ?`, cur.ID)
-	_, _ = s.db.ExecContext(ctx, `DELETE FROM evm_ledger WHERE wallet_id = ?`, cur.ID)
-	affected, _ := res.RowsAffected()
-	if affected > 0 {
-		_ = s.appendAuditLocked(ctx, cur.ID, "evm_wallet_deleted", "owner", "Removed EVM wallet "+cur.Address, "")
+	defer tx.Rollback()
+	res, err := tx.ExecContext(ctx, `DELETE FROM evm_wallets WHERE id = ?`, cur.ID)
+	if err != nil {
+		return false, err
 	}
-	return affected > 0, nil
+	n, err := res.RowsAffected()
+	if err != nil || n == 0 {
+		return false, err
+	}
+	for _, stmt := range []string{
+		`DELETE FROM evm_daily_usage WHERE wallet_id = ?`,
+		`DELETE FROM evm_token_daily_usage WHERE wallet_id = ?`,
+		`DELETE FROM evm_ledger WHERE wallet_id = ?`,
+	} {
+		if _, err := tx.ExecContext(ctx, stmt, cur.ID); err != nil {
+			return false, err
+		}
+	}
+	if err := s.appendAuditExecLocked(ctx, tx, cur.ID, "evm_wallet_deleted", "owner", "Removed EVM wallet "+cur.Address, ""); err != nil {
+		return false, err
+	}
+	err = tx.Commit()
+	return err == nil, err
 }
 
 func (s *Service) callEVMWithFallback(ctx context.Context, creds sealedRPCPayload, fn func(endpoint string) error) error {

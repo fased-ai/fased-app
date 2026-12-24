@@ -4,7 +4,6 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/fased-ai/fased-app/internal/httpapi"
 	"github.com/fased-ai/fased-app/internal/wallets"
 )
 
@@ -21,11 +20,8 @@ func (h *HTTPHandler) handleAddressBookAPI(w http.ResponseWriter, r *http.Reques
 			}
 			writeJSON(w, 200, map[string]any{"entries": list, "count": len(list)})
 		case http.MethodPost:
-			if !h.v2Mutation(w, r, token, true) {
-				return
-			}
 			var in wallets.AddressBookEntry
-			if !httpapi.DecodeStrictJSON(w, r, 16*1024, &in) {
+			if !h.decodeMutation(w, r, token, true, 16*1024, &in) {
 				return
 			}
 			saved, err := h.store.funds.UpsertAddressBookEntry(ctx, in)
@@ -42,13 +38,10 @@ func (h *HTTPHandler) handleAddressBookAPI(w http.ResponseWriter, r *http.Reques
 			writeError(w, 405, "method not allowed")
 			return
 		}
-		if !h.v2Mutation(w, r, token, false) {
-			return
-		}
 		var in struct {
 			Address string `json:"address"`
 		}
-		if !httpapi.DecodeStrictJSON(w, r, 4*1024, &in) {
+		if !h.decodeMutation(w, r, token, false, 4*1024, &in) {
 			return
 		}
 		chk, err := h.store.funds.CheckAddressPoisoning(ctx, in.Address)

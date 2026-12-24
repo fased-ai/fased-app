@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/fased-ai/fased-app/internal/custody"
+	"github.com/fased-ai/fased-app/internal/soltokens"
 )
 
 type removalBackend struct {
@@ -180,5 +181,79 @@ func TestRemovalLockedAndResume(t *testing.T) {
 	digest, err := resume.SettingsProof(w)
 	if !ok || err != nil || digest == "" || digest != custody.PolicyProof(w, resume.Policy, nil) {
 		t.Fatalf("Resume must still require the scoped owner proof: %v", err)
+	}
+}
+
+func TestC4RoleAndGrants(t *testing.T) {
+	w := custody.WalletPublic{ID: "vault", Custody: custody.CustodyNativeSigner, Role: custody.RoleVault, Policy: custody.DefaultBaselinePolicy(custody.RoleVault)}
+	p := PolicyChange{Policy: w.Policy}
+	p.Policy.Role = custody.RoleTrading
+	if _, err := p.SettingsProof(w); !errors.Is(err, custody.ErrRoleDenied) {
+		t.Errorf("role change accepted: %v", err)
+	}
+	p.Policy = w.Policy
+	p.Connections = &custody.WalletConnections{AllowTradeBots: true}
+	if _, err := p.SettingsProof(w); !errors.Is(err, custody.ErrRoleDenied) {
+		t.Errorf("vault bot grant accepted: %v", err)
+	}
+	p.Connections = &custody.WalletConnections{AllowTradeManual: true}
+	if digest, err := p.SettingsProof(w); err != nil || digest == "" {
+		t.Errorf("valid manual change lost proof: %v", err)
+	}
+}
+
+func TestC4RemovalIdentity(t *testing.T) {
+	for _, kind := range []string{"", "unknown"} {
+		w := custody.WalletPublic{ID: "unknown", Custody: kind, Role: custody.RoleVault}
+		b := &removalBackend{balancesStub: balancesStub{wallet: w}}
+		r := CheckRemoval(t.Context(), b, w, Obligations{})
+		if r.CanArchive() || r.CanDelete() {
+			t.Error("unknown custody eligible")
+		}
+		if _, err := r.Delete(t.Context(), "", true); err == nil || b.deletes != 0 {
+			t.Error("unknown custody reached signer")
+		}
+	}
+}
+
+type c4Summary struct{ portfolioWallets }
+
+func (b c4Summary) ReadWalletAccountsSlicedRPC(_ context.Context, id string, _ []string, _, _ int) (custody.WalletAccountsRPCResult, error) {
+	result := custody.WalletAccountsRPCResult{Cluster: "devnet", GenesisHash: "dev", Lamports: []uint64{42}}
+	switch id {
+	case "wrong":
+		result.GenesisHash = "other"
+	case "short":
+		result.Lamports = nil
+	}
+	return result, nil
+}
+
+func TestC4PartialDiscovery(t *testing.T) {
+	var b c4Summary
+	for _, id := range []string{"good", "wrong", "short"} {
+		w := custody.WalletPublic{ID: id, PublicKey: id, Role: custody.RoleWatch, Custody: custody.CustodyWatch}
+		w.RPC.Configured, w.RPC.Host, w.RPC.Cluster, w.RPC.GenesisHash = true, id, "devnet", "dev"
+		b.list = append(b.list, w)
+	}
+	s := Service{Fixture: func() bool { return false }, Tokens: func() (*soltokens.Engine, error) { return nil, nil }}
+	for _, force := range []bool{true, false} {
+		got, _, err := s.Summary(t.Context(), b, force)
+		if err != nil || len(got) != 1 || got["good"].Lamports != 42 {
+			t.Errorf("accepted incomplete or foreign network data, rows=%d err=%v", len(got), err)
+		}
+	}
+}
+
+func TestD1StalePolicyProof(t *testing.T) {
+	w := custody.WalletPublic{ID: "vault", Role: custody.RoleVault, Custody: custody.CustodyNativeSigner, Policy: custody.DefaultBaselinePolicy(custody.RoleVault)}
+	w.Policy.PolicyHash = "current"
+	p := PolicyChange{Policy: w.Policy, ExpectedPolicyHash: "old", Connections: &custody.WalletConnections{AllowTradeManual: true}}
+	if d, err := p.SettingsProof(w); d != "" || !errors.Is(err, custody.ErrPolicyConflict) {
+		t.Errorf("stale change reached confirmation: %v", err)
+	}
+	p.ExpectedPolicyHash = "current"
+	if d, err := p.SettingsProof(w); d == "" || err != nil {
+		t.Errorf("current change lost confirmation: %v", err)
 	}
 }

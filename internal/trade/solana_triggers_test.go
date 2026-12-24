@@ -10,9 +10,11 @@ import (
 func TestSolanaSovereignTriggersLimitTrailingOCOOTOCODCAAndKillSwitch(t *testing.T) {
 	t.Parallel()
 	now := time.Unix(1_750_000_000, 0).UTC()
+	var alerts []TradeNotification
 	svc, err := NewService(Config{
-		DataDir: t.TempDir(),
-		Now:     func() time.Time { return now },
+		OnTradeNotification: func(_ context.Context, n TradeNotification) { alerts = append(alerts, n) },
+		DataDir:             t.TempDir(),
+		Now:                 func() time.Time { return now },
 	})
 	if err != nil {
 		t.Fatalf("NewService: %v", err)
@@ -100,6 +102,9 @@ func TestSolanaSovereignTriggersLimitTrailingOCOOTOCODCAAndKillSwitch(t *testing
 	}, execFn)
 	if err != nil || sum1.Triggered != 1 {
 		t.Fatalf("Pass 1 expected 1 trigger (limit mcap), got sum=%+v fired=%v err=%v", sum1, fired, err)
+	}
+	if len(alerts) != 1 || alerts[0].Title != "Solana trigger executed" || !strings.Contains(alerts[0].Body, "tx=sig_") {
+		t.Errorf("expected exactly one structured trigger receipt, got %d", len(alerts))
 	}
 	trailGot, _ := svc.GetSolanaTrigger(ctx, trail.ID)
 	if trailGot.PeakPriceUSD != 200 || trailGot.Status != TriggerStatusActive {

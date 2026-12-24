@@ -18,8 +18,6 @@ import {
   type PredictionMarket,
   type PulseSnapshot,
 } from "../../news";
-import { saveTaskDraft } from "../../tasks";
-import { buildStrategyWorkflowGraph } from "../trade/strategy-workflow-templates";
 import { AssetCatalystMatrix } from "./AssetCatalystMatrix";
 import { MarketSentimentTreemap } from "./MarketSentimentTreemap";
 import { NarrativeVelocityScatter } from "./NarrativeVelocityScatter";
@@ -113,6 +111,7 @@ export interface NewsCommandTerminalProps {
   onAnalyzeEvent: (ev: IntelEvent) => void;
   onTranslateEvent?: (ev: IntelEvent) => void;
   onCreateAlertFromEvent: (ev: IntelEvent) => void;
+  onCreateMacroBlackout: import("./NewsCalendarView").NewsCalendarViewProps["onCreateMacroBlackout"];
   onNavigateTasks: () => void;
   onOpenFullWire: () => void;
   onOpenFullCalendar?: () => void;
@@ -148,6 +147,7 @@ export function NewsCommandTerminal({
   onAnalyzeEvent,
   onTranslateEvent,
   onCreateAlertFromEvent,
+  onCreateMacroBlackout,
   onNavigateTasks,
   onOpenFullWire,
   onOpenFullCalendar,
@@ -196,26 +196,6 @@ export function NewsCommandTerminal({
     }
     return dedupedHeadlines[0]?.primary ?? selectedEvent;
   }, [selectedEvent, lensEvents, dedupedHeadlines]);
-
-  function createMacroBlackoutTask() {
-    try {
-      const workflowGraph = buildStrategyWorkflowGraph(
-        "wf-news-macro-blackout-sizer",
-        { venue: "hyperliquid", symbol: "BTC" },
-      );
-      saveTaskDraft({
-        name: "Macro Blackout Regime Sizer",
-        goalDomain: "news",
-        goalObjective:
-          "Tighten stops and scale down exposure around high-impact CPI/FOMC macro releases",
-        scheduleKind: "event",
-        eventFilter: "world.urgent",
-        macroBlackoutMin: 30,
-        workflowGraph,
-      });
-    } catch {}
-    onNavigateTasks();
-  }
 
   function computeEventsForPane(pane: NewsPaneInstance): IntelEvent[] {
     const effTopic = resolveEffectiveTopic(activeDesk.topic, pane);
@@ -432,7 +412,7 @@ export function NewsCommandTerminal({
             impactOverride={calCompactImpact}
             onImpactChange={set("calCompactImpact")}
             calendarOverride={calendar}
-            onCreateMacroBlackout={() => createMacroBlackoutTask()}
+            onCreateMacroBlackout={onCreateMacroBlackout}
             onOpenFullCalendar={onOpenFullCalendar}
           />
         );

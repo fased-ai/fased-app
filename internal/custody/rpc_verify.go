@@ -46,20 +46,15 @@ var (
 	rpcSecretRedactRe     = regexp.MustCompile(`(?i)((?:api[-_]?key|token|secret|auth|password)=)[^\s&"';]+`)
 	rpcPathSecretRedactRe = regexp.MustCompile(`(?i)(/(?:v2|v3|apikey|token)/)[A-Za-z0-9_-]{12,}`)
 
-	pooledTransportOnce     sync.Once
-	pooledPublicTransport   *http.Transport
-	pooledLoopbackTransport *http.Transport
+	pooledPublicTransport   = sync.OnceValue(func() *http.Transport { return NewSafeTransport(false) })
+	pooledLoopbackTransport = sync.OnceValue(func() *http.Transport { return NewSafeTransport(true) })
 )
 
 func getPooledRPCTransport(rpcURL string) *http.Transport {
-	pooledTransportOnce.Do(func() {
-		pooledPublicTransport = NewSafeTransport(false)
-		pooledLoopbackTransport = NewSafeTransport(true)
-	})
 	if isLoopbackURL(rpcURL) {
-		return pooledLoopbackTransport
+		return pooledLoopbackTransport()
 	}
-	return pooledPublicTransport
+	return pooledPublicTransport()
 }
 
 func scrubRPCSecrets(msg string) string {
@@ -1381,7 +1376,7 @@ func estimatePriorityFeeRPCWithCap(ctx context.Context, transport http.RoundTrip
 	}
 	urlSum := sha256.Sum256([]byte(rpcURL))
 	cacheKey := fmt.Sprintf("%s|%d|%s", hex.EncodeToString(urlSum[:8]), maxCapMicro, strings.Join(cleanAccts, ","))
-	useCache := transport == nil || transport == pooledPublicTransport || transport == pooledLoopbackTransport
+	useCache := transport == nil || transport == pooledPublicTransport() || transport == pooledLoopbackTransport()
 	if useCache {
 		now := time.Now()
 		priorityFeeCacheMu.Lock()

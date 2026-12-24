@@ -122,6 +122,9 @@ func readRecorderConfig(ctx context.Context, db *sql.DB) (RecorderConfig, error)
 	if err != nil {
 		return DefaultRecorderConfig(), err
 	}
+	if strings.TrimSpace(raw) == "null" {
+		return RecorderConfig{}, errors.New("missing recorder configuration")
+	}
 	cfg := DefaultRecorderConfig()
 	if err := json.Unmarshal([]byte(raw), &cfg); err != nil {
 		return DefaultRecorderConfig(), err
@@ -130,7 +133,7 @@ func readRecorderConfig(ctx context.Context, db *sql.DB) (RecorderConfig, error)
 	cfg.UpdatedAt = updatedAt
 	norm, nErr := NormalizeRecorderConfig(cfg)
 	if nErr != nil {
-		return DefaultRecorderConfig(), nil
+		return DefaultRecorderConfig(), nErr
 	}
 	return norm, nil
 }
@@ -222,33 +225,6 @@ func prepareRecording(ctx context.Context, tx *sql.Tx, table, insert string) (*s
 const hasSecondBooks = `SELECT EXISTS(SELECT 1 FROM pragma_table_info('rec_book_snapshots') WHERE name='ts_sec')`
 
 func (s *Store) borrowRecorderPartitionDB(dayKey string, create bool) (*partitionHandle, error) {
-	s.mu.Lock()
-	if s.closed {
-		s.mu.Unlock()
-		return nil, errors.New("marketdata store closed")
-	}
-	if s.recPartitions == nil {
-		s.recPartitions = make(map[string]*partitionHandle)
-	}
-	if h, ok := s.recPartitions[dayKey]; ok && h != nil && !h.closing && h.db != nil {
-		h.refs++
-		s.lruSeq++
-		h.lastUsed = s.lruSeq
-		s.mu.Unlock()
-		return h, nil
-	}
-	path := filepath.Join(s.dir, recorderFileName(dayKey))
-	s.mu.Unlock()
-
-	if !create {
-		if _, err := os.Stat(path); os.IsNotExist(err) {
-			return nil, nil
-		}
-	}
-	db, err := openSQLiteDB(path)
-	if err != nil {
-		return nil, err
-	}
 	const ddl = `
 CREATE TABLE IF NOT EXISTS rec_trades (
 	venue TEXT NOT NULL,
@@ -297,55 +273,7 @@ CREATE TABLE IF NOT EXISTS rec_liquidations (
 );
 CREATE INDEX IF NOT EXISTS idx_rec_liq_base_ts ON rec_liquidations (base, ts_ms DESC);
 `
-	if _, err := db.Exec(ddl); err != nil {
-		_ = db.Close()
-		return nil, err
-	}
-	readDB, rErr := openSQLiteReadDB(path)
-	if rErr != nil {
-		_ = db.Close()
-		return nil, rErr
-	}
-
-	var closeDup []*sql.DB
-	var toClose []*sql.DB
-	s.mu.Lock()
-	if s.closed {
-		s.mu.Unlock()
-		_ = readDB.Close()
-		_ = db.Close()
-		return nil, errors.New("marketdata store closed")
-	}
-	if s.recPartitions == nil {
-		s.recPartitions = make(map[string]*partitionHandle)
-	}
-	if existing, ok := s.recPartitions[dayKey]; ok && existing != nil && !existing.closing && existing.db != nil {
-		existing.refs++
-		s.lruSeq++
-		existing.lastUsed = s.lruSeq
-		closeDup = []*sql.DB{readDB, db}
-		s.mu.Unlock()
-		for _, cdb := range closeDup {
-			_ = cdb.Close()
-		}
-		return existing, nil
-	}
-	s.lruSeq++
-	h := &partitionHandle{
-		key:        dayKey,
-		isRecorder: true,
-		db:         db,
-		readDB:     readDB,
-		refs:       1,
-		lastUsed:   s.lruSeq,
-	}
-	s.recPartitions[dayKey] = h
-	toClose = s.evictOverflowLocked()
-	s.mu.Unlock()
-	for _, cdb := range toClose {
-		_ = cdb.Close()
-	}
-	return h, nil
+	return s.borrowPartition(dayKey, create, true, ddl)
 }
 
 func (s *Store) listRecorderPartitionKeysDesc() ([]string, error) {
@@ -866,6 +794,8 @@ func readRecordedRows[T any](ctx context.Context, s *Store, venues recordedVenue
 			}
 		}
 	}
+	// Days and all SQL tie breakers are newest first. Reverse once for replay.
+	slices.Reverse(out)
 	return out, nil
 }
 
@@ -880,28 +810,11 @@ func (s *Store) queryRecordedTrades(ctx context.Context, venues recordedVenues, 
 	} else if limit > 20000 {
 		limit = 20000
 	}
-	out, err := readRecordedRows(ctx, s, venues, symbol, base, fromMs, toMs, decisionMs, limit,
+	return readRecordedRows(ctx, s, venues, symbol, base, fromMs, toMs, decisionMs, limit,
 		"rec_trades", "venue, symbol, base, ts_ms, trade_id, price, size, notional_usd, side", ",trade_id DESC",
 		func(rows *sql.Rows, tr *RecordedTrade) error {
 			return rows.Scan(&tr.Venue, &tr.Symbol, &tr.Base, &tr.TimeMs, &tr.TradeID, &tr.Price, &tr.Size, &tr.NotionalUSD, &tr.Side, &tr.AvailableAtMs)
 		})
-	if err != nil {
-		return nil, err
-	}
-	sort.Slice(out, func(i, j int) bool {
-		a, b := out[i], out[j]
-		if a.TimeMs != b.TimeMs {
-			return a.TimeMs < b.TimeMs
-		}
-		if a.Venue != b.Venue {
-			return a.Venue < b.Venue
-		}
-		if a.Symbol != b.Symbol {
-			return a.Symbol < b.Symbol
-		}
-		return a.TradeID < b.TradeID
-	})
-	return out, nil
 }
 
 // QueryRecordedDerivatives returns recorded funding & open interest snapshots chronologically.
@@ -915,16 +828,11 @@ func (s *Store) queryRecordedDerivatives(ctx context.Context, venues recordedVen
 	} else if limit > 5000 {
 		limit = 5000
 	}
-	out, err := readRecordedRows(ctx, s, venues, symbol, base, fromSec, toSec, decisionMs, limit,
+	return readRecordedRows(ctx, s, venues, symbol, base, fromSec, toSec, decisionMs, limit,
 		"rec_derivatives", "venue, symbol, base, ts_sec, mark_price, index_price, funding_rate, next_funding_at, oi_usd, vol24h_usd, status", "",
 		func(rows *sql.Rows, d *DerivativeSnapshot) error {
 			return rows.Scan(&d.Venue, &d.Symbol, &d.Base, &d.Time, &d.MarkPrice, &d.IndexPrice, &d.FundingRate, &d.NextFundingAt, &d.OpenInterestUSD, &d.Volume24hUSD, &d.Status, &d.AvailableAtMs)
 		})
-	if err != nil {
-		return nil, err
-	}
-	sort.SliceStable(out, func(i, j int) bool { return out[i].Time < out[j].Time })
-	return out, nil
 }
 
 // QueryRecordedLiquidations returns recorded forced liquidations chronologically.
@@ -938,16 +846,22 @@ func (s *Store) queryRecordedLiquidations(ctx context.Context, venues recordedVe
 	} else if limit > 1000 {
 		limit = 1000
 	}
-	out, err := readRecordedRows(ctx, s, venues, symbol, base, fromMs, toMs, decisionMs, limit,
+	return readRecordedRows(ctx, s, venues, symbol, base, fromMs, toMs, decisionMs, limit,
 		"rec_liquidations", "id, venue, symbol, base, ts_ms, side, price, size, notional_usd", ",id DESC",
 		func(rows *sql.Rows, liq *LiquidationEvent) error {
 			return rows.Scan(&liq.ID, &liq.Venue, &liq.Symbol, &liq.Base, &liq.Time, &liq.Side, &liq.Price, &liq.Size, &liq.NotionalUSD, &liq.AvailableAtMs)
 		})
-	if err != nil {
-		return nil, err
+}
+
+func (s *Store) recordingBytes(dayKey string) int64 {
+	var total int64
+	path := filepath.Join(s.dir, recorderFileName(dayKey))
+	for _, suffix := range []string{"", "-wal", "-shm"} {
+		if st, err := os.Stat(path + suffix); err == nil {
+			total += st.Size()
+		}
 	}
-	sort.SliceStable(out, func(i, j int) bool { return out[i].Time < out[j].Time })
-	return out, nil
+	return total
 }
 
 // RecorderStorageStats computes daily partition count, disk bytes, and row totals across recorder partitions.
@@ -958,12 +872,7 @@ func (s *Store) RecorderStorageStats(ctx context.Context) (partitions int, diskB
 	}
 	partitions = len(keys)
 	for _, dayKey := range keys {
-		basePath := filepath.Join(s.dir, recorderFileName(dayKey))
-		for _, suffix := range []string{"", "-wal", "-shm"} {
-			if st, err := os.Stat(basePath + suffix); err == nil {
-				diskBytes += st.Size()
-			}
-		}
+		diskBytes += s.recordingBytes(dayKey)
 		h, err := s.borrowRecorderPartitionDB(dayKey, false)
 		if err != nil || h == nil {
 			continue
@@ -983,9 +892,9 @@ func (s *Store) RecorderStorageStats(ctx context.Context) (partitions int, diskB
 	return partitions, diskBytes, trades, snapshots, derivs, liqs
 }
 
-// PruneRecorderPartitions removes daily recorder SQLite partitions older than retentionDays
+// pruneRecorderPartitions removes daily recorder SQLite partitions older than retentionDays
 // and then deletes oldest remaining partitions until disk usage <= maxDiskBytes (when maxDiskBytes > 0).
-func (s *Store) PruneRecorderPartitions(retentionDays int, maxDiskBytes int64) (int, error) {
+func (s *Store) pruneRecorderPartitions(ctx context.Context, retentionDays int, maxDiskBytes int64) (int, error) {
 	keys, err := s.listRecorderPartitionKeysDesc()
 	if err != nil {
 		return 0, err
@@ -994,68 +903,53 @@ func (s *Store) PruneRecorderPartitions(retentionDays int, maxDiskBytes int64) (
 	sort.Strings(keys)
 	cutoff := s.now().UTC().AddDate(0, 0, -max(1, retentionDays)).Truncate(24 * time.Hour)
 
-	removeDay := func(dayKey string) bool {
-		var closeDBs []*sql.DB
-		s.mu.Lock()
-		if h, ok := s.recPartitions[dayKey]; ok {
-			delete(s.recPartitions, dayKey)
-			if h != nil {
-				h.closing = true
-				if h.refs <= 0 {
-					closeDBs = h.takeDBsLocked()
-				}
-			}
-		}
-		s.mu.Unlock()
-		for _, cdb := range closeDBs {
-			_ = cdb.Close()
-		}
-		basePath := filepath.Join(s.dir, recorderFileName(dayKey))
-		removed := false
-		for _, suffix := range []string{"", "-wal", "-shm"} {
-			if err := os.Remove(basePath + suffix); err == nil && suffix == "" {
-				removed = true
-			}
-		}
-		return removed
-	}
-
 	pruned := 0
-	remaining := make([]string, 0, len(keys))
-	for _, dayKey := range keys {
-		t, err := time.Parse("2006_01_02", dayKey)
+	removeDay := func(key string) error {
+		s.partitionIO.Lock()
+		defer s.partitionIO.Unlock()
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		removed, err := s.removePartitionLocked(s.recPartitions, key, recorderFileName(key))
+		if removed {
+			pruned++
+		}
+		return err
+	}
+	// Size each remaining partition once, keeping the newest day.
+	var total int64
+	sizes := make([]int64, 0, len(keys))
+	remaining := keys[:0]
+	for _, key := range keys {
+		if err := ctx.Err(); err != nil {
+			return pruned, err
+		}
+		day, err := time.Parse("2006_01_02", key)
 		if err != nil {
 			continue
 		}
-		if retentionDays > 0 && t.Before(cutoff) {
-			if removeDay(dayKey) {
-				pruned++
+		if retentionDays > 0 && day.Before(cutoff) {
+			if err := removeDay(key); err != nil {
+				return pruned, err
 			}
-			continue
+		} else if maxDiskBytes > 0 {
+			size := s.recordingBytes(key)
+			total += size
+			sizes = append(sizes, size)
+			remaining = append(remaining, key)
 		}
-		remaining = append(remaining, dayKey)
 	}
-
-	if maxDiskBytes > 0 && len(remaining) > 1 {
-		calcDisk := func(list []string) int64 {
-			var total int64
-			for _, dayKey := range list {
-				basePath := filepath.Join(s.dir, recorderFileName(dayKey))
-				for _, suffix := range []string{"", "-wal", "-shm"} {
-					if st, err := os.Stat(basePath + suffix); err == nil {
-						total += st.Size()
-					}
-				}
-			}
-			return total
+	for i, key := range remaining {
+		if total <= maxDiskBytes || i == len(remaining)-1 {
+			break
 		}
-		for len(remaining) > 1 && calcDisk(remaining) > maxDiskBytes {
-			oldest := remaining[0]
-			remaining = remaining[1:]
-			if removeDay(oldest) {
-				pruned++
-			}
+		if err := removeDay(key); err != nil {
+			return pruned, err
 		}
+		// A borrowed partition defers its share of cleanup to the next pass.
+		total -= sizes[i]
 	}
 	return pruned, nil
 }

@@ -45,12 +45,12 @@ func RecoverPassword(ctx context.Context, dir, password string) error {
 	if _, err = tx.ExecContext(ctx, "UPDATE instance SET password_salt=?,password_hash=?,password_kdf_time=?,password_kdf_memory=?,password_kdf_threads=? WHERE id=1", salt, hash, kdfTime, kdfMemory, kdfThreads); err != nil {
 		return metadataWriteError(err)
 	}
-	if _, err = tx.ExecContext(ctx, "DELETE FROM sessions"); err != nil {
+	if _, err = revokeSessionsExcept(ctx, tx, ""); err != nil {
 		return err
 	}
 	if err := tx.Commit(); err != nil {
 		return err
 	}
-	s.invalidateAllCachedSessions("")
+	s.sessions.InvalidateExcept("")
 	return nil
 }

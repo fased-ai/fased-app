@@ -3,13 +3,10 @@ package hub
 import (
 	"cmp"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
 	"strings"
-
-	"github.com/fased-ai/fased-app/internal/tasks"
 )
 
 func roundProof2(v float64) float64 {
@@ -91,80 +88,17 @@ func (s *Deployment) ForkTask(ctx context.Context, packageID, name, authorName, 
 		return nil, fmt.Errorf("only task_flow packages can be forked (got %q)", src.Kind)
 	}
 
-	var flow TaskFlowPayload
-	if err := json.Unmarshal([]byte(src.Payload), &flow); err != nil {
-		return nil, fmt.Errorf("invalid task_flow payload: %w", err)
+	draft, err := taskFlowDraft(src, bindings)
+	if err != nil {
+		return nil, err
 	}
-	if flow.WorkflowGraph != nil {
-		if err := tasks.ValidateWorkflowGraph(flow.WorkflowGraph); err != nil {
-			return nil, err
-		}
-	}
-
 	eng, err := s.Tasks()
 	if err != nil {
 		return nil, err
 	}
-
-	domain := tasks.GoalDomain(strings.TrimSpace(flow.GoalDomain))
-	if domain == "" {
-		domain = tasks.GoalTrading
-	}
-	schedKind := tasks.ScheduleKind(strings.TrimSpace(flow.ScheduleKind))
-	if schedKind == "" {
-		schedKind = tasks.ScheduleInterval
-	}
-	execMode := tasks.ExecMode(strings.TrimSpace(flow.ExecMode))
-	if execMode == "" {
-		execMode = tasks.ExecHybrid
-	}
-	schedSpec := tasks.ScheduleSpec{
-		IntervalSec: flow.IntervalSec,
-		CronExpr:    flow.CronExpr,
-	}
-	if flow.ScheduleSpec != nil {
-		schedSpec = *flow.ScheduleSpec
-		if schedSpec.IntervalSec <= 0 {
-			schedSpec.IntervalSec = flow.IntervalSec
-		}
-		if strings.TrimSpace(schedSpec.CronExpr) == "" {
-			schedSpec.CronExpr = flow.CronExpr
-		}
-		schedSpec.RunAt = 0
-	}
-	var att tasks.TaskAttachments
-	if flow.Attachments != nil {
-		att = *flow.Attachments
-	}
-	var con tasks.TaskConstraints
-	if flow.Constraints != nil {
-		con = *flow.Constraints
-	}
-	var ref tasks.ReflectionPolicy
-	if flow.ReflectionPolicy != nil {
-		ref = *flow.ReflectionPolicy
-	}
-
-	boundVenue := flow.Venue
-	boundSymbol := flow.Symbol
-	if bindings != nil {
-		if v := strings.TrimSpace(bindings.Venue); v != "" {
-			boundVenue = v
-		}
-		if sym := strings.ToUpper(strings.TrimSpace(bindings.Symbol)); sym != "" {
-			boundSymbol = sym
-		}
-		if bindings.MaxSpendUSD > 0 {
-			con.MaxSpendUSD = bindings.MaxSpendUSD
-		}
-		if bindings.DailyLossCapUSD > 0 {
-			con.DailyLossCapUSD = bindings.DailyLossCapUSD
-		}
-	}
-
 	forkName := strings.TrimSpace(name)
 	if forkName == "" {
-		baseName := cmp.Or(strings.TrimSpace(flow.Name), src.Name)
+		baseName := draft.Name
 		forkName = baseName + " Fork"
 	}
 
@@ -177,34 +111,15 @@ func (s *Deployment) ForkTask(ctx context.Context, packageID, name, authorName, 
 			}
 			candidate := hubTaskFlowSlug(forkName)
 			for i := 2; i <= 50 && existingIDs[candidate]; i++ {
-				forkName = fmt.Sprintf("%s Fork %d", cmp.Or(strings.TrimSpace(flow.Name), src.Name), i)
+				forkName = fmt.Sprintf("%s Fork %d", draft.Name, i)
 				candidate = hubTaskFlowSlug(forkName)
 			}
 		}
 	}
 
-	created, err := eng.CreateTask(ctx, tasks.Task{
-		Name:           forkName,
-		GoalDomain:     domain,
-		GoalObjective:  cmp.Or(strings.TrimSpace(flow.GoalObjective), src.Description),
-		ScheduleKind:   schedKind,
-		ScheduleSpec:   schedSpec,
-		ExecMode:       execMode,
-		ApprovalPolicy: tasks.ApprovalManual,
-		ExecutionBinding: tasks.ExecutionBinding{
-			Venue:   boundVenue,
-			Symbol:  boundSymbol,
-			Cluster: flow.Cluster,
-		},
-		Attachments:      att,
-		Constraints:      con,
-		ReflectionPolicy: ref,
-		WorkflowGraph:    SanitizeWorkflowGraphForExport(flow.WorkflowGraph),
-		TemplateID:       src.ID,
-		Status:           tasks.StatusDraft,
-		Tainted:          true,
-		CreatedVia:       "hub_fork",
-	})
+	draft.Name = forkName
+	draft.CreatedVia = "hub_fork"
+	created, err := eng.importDraft(ctx, src, draft, false)
 	if err != nil {
 		return nil, err
 	}
@@ -239,7 +154,7 @@ func (s *Deployment) ForkTask(ctx context.Context, packageID, name, authorName, 
 	}, nil
 }
 
-func hubTaskFlowSlug(name string) string {
+func packageSlug(name string, limit int) string {
 	slug := strings.ToLower(strings.TrimSpace(name))
 	var cleanSlug strings.Builder
 	lastDash := false
@@ -251,11 +166,15 @@ func hubTaskFlowSlug(name string) string {
 			cleanSlug.WriteByte('-')
 			lastDash = true
 		}
-		if cleanSlug.Len() >= 48 {
+		if cleanSlug.Len() >= limit {
 			break
 		}
 	}
-	pkgID := "flow-" + strings.Trim(cleanSlug.String(), "-")
+	return strings.Trim(cleanSlug.String(), "-")
+}
+
+func hubTaskFlowSlug(name string) string {
+	pkgID := "flow-" + packageSlug(name, 48)
 	if len(pkgID) < 8 {
 		pkgID = "flow-custom-task"
 	}

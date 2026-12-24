@@ -162,6 +162,8 @@ func NewWalletWindow(wallet, cluster string, ledger []custody.LedgerEntry, cache
 		if len(effect.Postings) == 0 {
 			continue
 		}
+		// RPCs may enumerate the same balances in different orders on retry.
+		sort.Slice(effect.Balances, func(i, j int) bool { return effect.Balances[i].Asset < effect.Balances[j].Asset })
 		sort.Slice(effect.Postings, func(i, j int) bool { return effect.Postings[i].Asset < effect.Postings[j].Asset })
 		out = append(out, effect)
 	}

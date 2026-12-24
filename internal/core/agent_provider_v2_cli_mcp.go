@@ -1,7 +1,6 @@
 package core
 
 import (
-	"context"
 	"errors"
 
 	"github.com/fased-ai/fased-app/internal/agents"
@@ -41,7 +40,7 @@ func (s *Store) mcpHost() *agents.BridgeHost {
 	return &agents.BridgeHost{
 		Version: Version, Now: s.now, Specs: s.Turns.Specs, Lookup: s.Turns.Lookup,
 		DefaultProfile: s.Profiles.DefaultProfileID,
-		ReadResource:   func(ctx context.Context, uri string) (any, error) { return readMCPResource(ctx, s, uri) },
+		Projections:    mcpProjections(s),
 		Queue:          s.History.QueueMCPReview,
 		CreateToolCall: s.History.CreateToolCall, UpdateToolCall: s.History.UpdateToolCall, CreateApproval: s.History.CreateApproval, MarkThreadTainted: s.History.MarkThreadTainted, Notify: s.notifyApprovalRequired,
 	}

@@ -360,9 +360,17 @@ type EvaluatorFeeds struct {
 	source      *Service
 	unsubscribe func()
 	leases      map[shardKey]func()
+	sequence    uint64
+	closed      bool
 }
 
-func (f *EvaluatorFeeds) Close() {
+// The evaluator loop owns this subscription. Close is terminal.
+func (f *EvaluatorFeeds) Close() { f.Attach(nil); f.closed = true }
+
+func (f *EvaluatorFeeds) Attach(s *Service) {
+	if f.closed || s == f.source {
+		return
+	}
 	if f.unsubscribe != nil {
 		f.unsubscribe()
 	}
@@ -370,13 +378,6 @@ func (f *EvaluatorFeeds) Close() {
 		release()
 	}
 	*f = EvaluatorFeeds{}
-}
-
-func (f *EvaluatorFeeds) Attach(s *Service) {
-	if s == f.source {
-		return
-	}
-	f.Close()
 	if s == nil {
 		return
 	}
@@ -385,8 +386,61 @@ func (f *EvaluatorFeeds) Attach(s *Service) {
 	f.Events, f.unsubscribe = s.SubscribeMulti([]Filter{{Type: "candle"}, {Type: "trade"}, {Type: "drawing"}, {Type: "allmids"}})
 }
 
+// EvaluatorUpdate carries only observed prices. Refresh requests a sweep
+// from current records and never supplies a substitute for a lost tick.
+type EvaluatorUpdate struct {
+	Venue, Symbol string
+	Price         float64
+	AtSec         int64
+	Mids          map[string]float64
+	Refresh       bool
+}
+
+func (f *EvaluatorFeeds) Observe(ctx context.Context, current *Service, ev Event, ok bool) (out EvaluatorUpdate) {
+	if f.closed || ctx.Err() != nil || f.Events == nil {
+		return
+	}
+	if current != f.source {
+		f.Attach(current)
+		return
+	}
+	if !ok {
+		f.Attach(nil)
+		f.source = current // suppress reattachment until a replacement is published
+		return
+	}
+	if ev.Delivery <= f.sequence {
+		return
+	}
+	missed := ev.Delivery != f.sequence+1 || ev.Gap
+	f.sequence = ev.Delivery
+	if missed {
+		out.Refresh = true
+		return
+	}
+	out.Refresh = ev.Type == "candle" || ev.Type == "drawing"
+	if ev.Venue == "" {
+		return
+	}
+	out.Venue, out.Symbol = ev.Venue, ev.Symbol
+	if ev.Type == "allmids" {
+		m, valid := ev.Payload.(AllMidsPayload)
+		if valid && m.Venue == ev.Venue && m.Timestamp >= 1000 && m.Timestamp <= ev.Timestamp && len(m.Mids) > 0 {
+			for sym, px := range m.Mids {
+				if sym == "" || !isFinitePositive(px) {
+					return
+				}
+			}
+			out.Mids, out.AtSec = m.Mids, m.Timestamp/1000
+		}
+	} else if ev.Symbol != "" {
+		out.Price, out.AtSec = ev.ObservedTick()
+	}
+	return
+}
+
 func (f *EvaluatorFeeds) Reconcile(ctx context.Context, alerts, paper [][2]string) {
-	if f.source == nil {
+	if f.Events == nil {
 		return
 	}
 	enabled := f.source.providerPolicy()
@@ -429,4 +483,36 @@ func (f *EvaluatorFeeds) Reconcile(ctx context.Context, alerts, paper [][2]strin
 			f.leases[k] = f.source.hub.acquire(ctx, k.venue, symbol)
 		}
 	}
+}
+
+// TargetQuery reads a durable snapshot of one evaluator consumer's targets.
+type TargetQuery func(context.Context) ([][2]string, error)
+
+// RefreshTargets keeps the previous leases if either snapshot is unavailable.
+// An empty successful pair releases all leases without starting a new service.
+func (f *EvaluatorFeeds) RefreshTargets(ctx context.Context, open func() (*Service, error), alerts, paper TargetQuery) {
+	var targets [2][][2]string
+	for i, read := range []TargetQuery{alerts, paper} {
+		if read == nil {
+			continue
+		}
+		c, cancel := context.WithTimeout(ctx, 3*time.Second)
+		rows, err := read(c)
+		cancel()
+		if err != nil || ctx.Err() != nil {
+			return
+		}
+		targets[i] = rows
+	}
+	if ctx.Err() != nil || f.closed {
+		return
+	}
+	if len(targets[0])+len(targets[1]) > 0 {
+		md, err := open()
+		if err != nil || md == nil {
+			return
+		}
+		f.Attach(md)
+	}
+	f.Reconcile(ctx, targets[0], targets[1])
 }

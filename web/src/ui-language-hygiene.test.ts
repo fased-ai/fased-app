@@ -172,6 +172,7 @@ describe("UI translation catalog hygiene", () => {
       "components/tasks/WorkflowNodeInspector.tsx",
       "components/trade/TradeActivityPanes.tsx",
       "components/trade/TradeIntelPanes.tsx",
+      "components/terminal/WorkspaceWirePane.tsx",
       "components/trade/JournalEntryDrawer.tsx",
       "components/trade/TradeDrawdownPane.tsx",
       "components/trade/StrategyStudies.tsx",
@@ -242,4 +243,42 @@ describe("UI translation catalog hygiene", () => {
     expect(missing).toEqual([]);
     expect(missingTr).toEqual([]);
   });
+});
+
+it("keeps one owner for allocation labels, reader controls and script downloads", () => {
+  for (const [files, key] of [
+    [
+      [
+        "wallets/WalletOverviewTab",
+        "wallets/WalletPortfolioTab",
+        "wallets/WalletDonutChart",
+      ],
+      "const usedPct =",
+    ],
+    [
+      ["news/NewsReaderPane", "news/NewsWirePane", "news/NewsVisualAtoms"],
+      'className="nws-reader-view-seg is-icon-seg"',
+    ],
+    [
+      [
+        "trade/TradeIndicatorsTab",
+        "trade/TradeStrategiesTab",
+        "../hub-library",
+      ],
+      ".fasedscript.json`",
+    ],
+  ] as const) {
+    const hits = files.flatMap((file) =>
+      readFileSync(
+        new URL(
+          "./components/" + file + (file.startsWith("..") ? ".ts" : ".tsx"),
+          import.meta.url,
+        ),
+        "utf8",
+      )
+        .split(key)
+        .slice(1),
+    );
+    expect.soft(hits.length, key).toBe(1);
+  }
 });

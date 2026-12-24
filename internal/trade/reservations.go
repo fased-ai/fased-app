@@ -298,15 +298,12 @@ func (st *store) commitRiskTx(ctx context.Context, tx *sql.Tx, p OrderPlan, raw 
 		}
 	}
 	if kind == "plan" || kind == "reduce" || kind == "amend" || kind == "prediction" {
-		var policyJSON string
-		if err := tx.QueryRowContext(ctx, "SELECT payload_json FROM trade_policy WHERE id=1").Scan(&policyJSON); err != nil {
+		pol, err := readPolicy(ctx, tx)
+		if err != nil {
 			return err
 		}
-		var pol RiskPolicy
-		if err := json.Unmarshal([]byte(policyJSON), &pol); err != nil {
-			return err
-		}
-		rollPolicyDay(&pol, st.now().UTC().Format(time.DateOnly))
+		now := st.now().UTC()
+		rollPolicyDay(&pol, now.Format(time.DateOnly))
 		if time.Unix(p.UpdatedAt, 0).UTC().Format(time.DateOnly) == pol.DailyLossDay {
 			if u := pol.sandbox(p.Venue, p.ExecutionNetwork, p.Simulated); u != nil {
 				u.DailyNotionalUSD = roundUSD(u.DailyNotionalUSD + amount)
@@ -314,11 +311,7 @@ func (st *store) commitRiskTx(ctx context.Context, tx *sql.Tx, p OrderPlan, raw 
 				pol.DailyNotionalUSD = roundUSD(pol.DailyNotionalUSD + amount)
 			}
 		}
-		data, err := json.Marshal(pol)
-		if err != nil {
-			return err
-		}
-		if _, err := tx.ExecContext(ctx, "UPDATE trade_policy SET payload_json=?,updated_at=? WHERE id=1", string(data), st.now().Unix()); err != nil {
+		if err := writePolicy(ctx, tx, pol, now); err != nil {
 			return err
 		}
 	}

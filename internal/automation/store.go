@@ -624,7 +624,10 @@ func (st *store) writeNotification(ctx context.Context, db interface {
 
 	if n.DedupeKey != "" {
 		cutoff := n.CreatedAt - 120
-		if strings.HasPrefix(n.DedupeKey, "system:update:") || strings.HasPrefix(n.DedupeKey, "task-run:") || strings.HasPrefix(n.DedupeKey, "mine:reveal:") || strings.HasPrefix(n.DedupeKey, "mine:settled:") || strings.HasPrefix(n.DedupeKey, "news:") {
+		if n.EventKey == "helius_low_credits" && strings.HasPrefix(n.DedupeKey, "helius-low:") {
+			cutoff = 0 // The key already includes project and UTC date.
+		}
+		if strings.HasPrefix(n.DedupeKey, "system:update:") || strings.HasPrefix(n.DedupeKey, "task-run:") || strings.HasPrefix(n.DedupeKey, "tasks-killed:") || strings.HasPrefix(n.DedupeKey, "mine:reveal:") || strings.HasPrefix(n.DedupeKey, "mine:settled:") || strings.HasPrefix(n.DedupeKey, "news:") {
 			cutoff = 0
 		}
 		row := db.QueryRowContext(ctx,

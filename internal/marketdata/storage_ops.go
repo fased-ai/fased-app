@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -201,42 +202,83 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	return totalInserted, nil
 }
 
-// DeleteCandleSeries removes all stored candles for one (venue, symbol, interval) across all monthly partitions
-// and cleans up any matching custom_feeds metadata row.
-func (s *Store) DeleteCandleSeries(ctx context.Context, venue, symbol, interval string) (int64, error) {
+var ErrCustomFeedNotFound = errors.New("custom feed not found")
+
+func normalizeSeries(venue, symbol, interval string) (string, string, string, error) {
 	v, err := NormalizeVenue(venue)
 	if err != nil {
-		return 0, err
+		return "", "", "", err
 	}
 	sym, err := NormalizeSymbol(symbol)
 	if err != nil {
-		return 0, err
+		return "", "", "", err
 	}
 	iv, err := NormalizeInterval(interval)
+	return v, sym, iv, err
+}
+
+func (svc *Service) deleteSeries(ctx context.Context, venue, symbol, interval string, customOnly bool) (int64, error) {
+	if svc == nil || svc.store == nil {
+		return 0, errors.New("marketdata store unavailable")
+	}
+	v, sym, iv, err := normalizeSeries(venue, symbol, interval)
 	if err != nil {
 		return 0, err
 	}
-	monthKeys, err := s.listCandlePartitionKeys()
+	if svc.candleCache != nil {
+		defer svc.candleCache.deletePrefix("candles:" + v + ":")
+	}
+	return svc.store.deleteSeries(ctx, v, sym, iv, customOnly)
+}
+
+// Keep the metadata until all monthly deletes succeed. After interruption,
+// retrying the same key safely revisits already-cleared partitions.
+func (s *Store) deleteSeries(ctx context.Context, v, sym, iv string, customOnly bool) (int64, error) {
+	s.customFeedMu.Lock()
+	defer s.customFeedMu.Unlock()
+	s.mu.RLock()
+	db := s.metaDB
+	closed := s.closed
+	s.mu.RUnlock()
+	if closed || db == nil {
+		return 0, errors.New("marketdata store closed")
+	}
+	if customOnly {
+		var exists bool
+		err := db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM custom_feeds WHERE venue=? AND symbol=? AND interval=?)", v, sym, iv).Scan(&exists)
+		if err != nil {
+			return 0, err
+		}
+		if !exists {
+			return 0, ErrCustomFeedNotFound
+		}
+	}
+	keys, err := s.listCandlePartitionKeys()
 	if err != nil {
 		return 0, err
 	}
 	var deleted int64
-	for _, key := range monthKeys {
-		h, bErr := s.borrowPartitionDB(key, false)
-		if bErr != nil || h == nil {
+	for _, key := range keys {
+		h, err := s.borrowPartitionDB(key, false)
+		if err != nil {
+			return deleted, err
+		}
+		if h == nil {
 			continue
 		}
-		res, dErr := h.db.ExecContext(ctx, `DELETE FROM candles WHERE venue = ? AND symbol = ? AND interval = ?`, v, sym, iv)
+		res, err := h.db.ExecContext(ctx, "DELETE FROM candles WHERE venue=? AND symbol=? AND interval=?", v, sym, iv)
 		s.releasePartitionDB(h)
-		if dErr != nil {
-			return deleted, dErr
+		if err != nil {
+			return deleted, err
 		}
-		if n, rErr := res.RowsAffected(); rErr == nil {
-			deleted += n
+		n, err := res.RowsAffected()
+		if err != nil {
+			return deleted, err
 		}
+		deleted += n
 	}
-	_, _ = s.metaDB.ExecContext(ctx, `DELETE FROM custom_feeds WHERE venue = ? AND symbol = ? AND interval = ?`, v, sym, iv)
-	return deleted, nil
+	_, err = db.ExecContext(ctx, "DELETE FROM custom_feeds WHERE venue=? AND symbol=? AND interval=?", v, sym, iv)
+	return deleted, err
 }
 
 // StorageInventory scans monthly candle partitions and aggregates coverage per exchange and series.
@@ -255,14 +297,16 @@ func (s *Store) StorageInventory(ctx context.Context, venueFilter string) (Stora
 	}
 
 	customMap := make(map[string]bool)
-	if cf, cfErr := s.ListCustomFeeds(ctx); cfErr == nil {
-		for _, f := range cf {
-			v := strings.ToLower(strings.TrimSpace(f.Venue))
-			if v == "" {
-				v = VenueCustom
-			}
-			customMap[v+"|"+f.Symbol+"|"+f.Interval] = true
+	cf, err := s.ListCustomFeeds(ctx)
+	if err != nil {
+		return StorageInventory{}, err
+	}
+	for _, f := range cf {
+		v := strings.ToLower(strings.TrimSpace(f.Venue))
+		if v == "" {
+			v = VenueCustom
 		}
+		customMap[v+"|"+f.Symbol+"|"+f.Interval] = true
 	}
 
 	type seriesKey struct {
@@ -285,7 +329,10 @@ func (s *Store) StorageInventory(ctx context.Context, venueFilter string) (Stora
 			return StorageInventory{}, ctx.Err()
 		}
 		h, bErr := s.borrowPartitionDB(key, false)
-		if bErr != nil || h == nil {
+		if bErr != nil {
+			return StorageInventory{}, bErr
+		}
+		if h == nil {
 			continue
 		}
 		var rows *sql.Rows
@@ -310,7 +357,8 @@ GROUP BY venue, symbol, interval
 				var cnt int
 				var minTs, maxTs int64
 				if scanErr := rows.Scan(&v, &sym, &iv, &cnt, &minTs, &maxTs); scanErr != nil {
-					continue
+					qErr = scanErr
+					break
 				}
 				sk := seriesKey{venue: v, symbol: sym, interval: iv}
 				cur, exists := agg[sk]
@@ -334,9 +382,12 @@ GROUP BY venue, symbol, interval
 					}
 				}
 			}
-			_ = rows.Close()
+			qErr = errors.Join(qErr, rows.Err(), rows.Close())
 		}
 		s.releasePartitionDB(h)
+		if qErr != nil {
+			return StorageInventory{}, qErr
+		}
 	}
 
 	series := make([]StoredSeriesSummary, 0, len(agg))
@@ -434,7 +485,10 @@ func (s *Store) StreamExportCandles(ctx context.Context, venue, symbol, interval
 			return ctx.Err()
 		}
 		h, bErr := s.borrowPartitionDB(key, false)
-		if bErr != nil || h == nil {
+		if bErr != nil {
+			return bErr
+		}
+		if h == nil {
 			continue
 		}
 		var rows *sql.Rows
@@ -469,13 +523,13 @@ ORDER BY ts_sec ASC
 				break
 			}
 		}
-		_ = rows.Close()
+		cbErr = errors.Join(cbErr, rows.Err(), rows.Close())
 		s.releasePartitionDB(h)
 		if cbErr != nil {
 			return cbErr
 		}
 	}
-	return nil
+	return ctx.Err()
 }
 
 // querySeriesTimestamps loads sorted ascending timestamps for one stored series (for gap detection).
@@ -491,7 +545,10 @@ func (s *Store) querySeriesTimestamps(ctx context.Context, venue, symbol, interv
 			return nil, ctx.Err()
 		}
 		h, bErr := s.borrowPartitionDB(key, false)
-		if bErr != nil || h == nil {
+		if bErr != nil {
+			return nil, bErr
+		}
+		if h == nil {
 			continue
 		}
 		rows, qErr := h.reader().QueryContext(ctx, `
@@ -502,15 +559,19 @@ ORDER BY ts_sec ASC
 		if qErr == nil {
 			for rows.Next() {
 				var ts int64
-				if rows.Scan(&ts) == nil {
-					out = append(out, ts)
+				if qErr = rows.Scan(&ts); qErr != nil {
+					break
 				}
+				out = append(out, ts)
 			}
-			_ = rows.Close()
+			qErr = errors.Join(qErr, rows.Err(), rows.Close())
 		}
 		s.releasePartitionDB(h)
+		if qErr != nil {
+			return nil, qErr
+		}
 	}
-	return out, nil
+	return out, ctx.Err()
 }
 
 func isTradFiSessionAsset(venue, symbol string) bool {
@@ -606,19 +667,7 @@ func (s *Service) StorageInventory(ctx context.Context, venueFilter string) (Sto
 
 // DeleteStoredSeries deletes one cached candle series from SQLite partitions.
 func (s *Service) DeleteStoredSeries(ctx context.Context, venue, symbol, interval string) (int64, error) {
-	if s == nil || s.store == nil {
-		return 0, errors.New("marketdata store unavailable")
-	}
-	deleted, err := s.store.DeleteCandleSeries(ctx, venue, symbol, interval)
-	if err != nil {
-		return 0, err
-	}
-	if s.candleCache != nil {
-		if v, vErr := NormalizeVenue(venue); vErr == nil {
-			s.candleCache.deletePrefix(fmt.Sprintf("candles:%s:", v))
-		}
-	}
-	return deleted, nil
+	return s.deleteSeries(ctx, venue, symbol, interval, false)
 }
 
 // ScanStorageGaps scans stored SQLite candle series for missing interior or tail windows.
@@ -664,7 +713,10 @@ func (s *Service) ScanStorageGaps(ctx context.Context, req GapScanRequest) (GapS
 		}
 		res.ScannedSeries++
 		ts, qErr := s.store.querySeriesTimestamps(ctx, ser.Venue, ser.Symbol, ser.Interval)
-		if qErr != nil || len(ts) == 0 {
+		if qErr != nil {
+			return res, qErr
+		}
+		if len(ts) == 0 {
 			continue
 		}
 		gaps := detectTimestampGaps(ser.Venue, ser.Symbol, ts, stepSec, nowSec)
@@ -689,7 +741,7 @@ func (s *Service) ScanStorageGaps(ctx context.Context, req GapScanRequest) (GapS
 			Gaps:        gaps,
 		})
 	}
-	return res, nil
+	return res, ctx.Err()
 }
 
 // RepairStorageGaps fetches only the missing candle windows detected in SQLite and inserts them
@@ -716,7 +768,7 @@ func (s *Service) RepairStorageGaps(ctx context.Context, req GapRepairRequest) (
 		GapsFound:     scanRes.TotalGaps,
 	}
 	if len(scanRes.Reports) == 0 {
-		return out, nil
+		return out, ctx.Err()
 	}
 
 	processedGaps := 0
@@ -859,7 +911,7 @@ func (s *Service) RepairStorageGaps(ctx context.Context, req GapRepairRequest) (
 				}
 				select {
 				case <-ctx.Done():
-					return out, nil
+					return out, ctx.Err()
 				case <-time.After(pace):
 				}
 			}
@@ -868,7 +920,70 @@ func (s *Service) RepairStorageGaps(ctx context.Context, req GapRepairRequest) (
 			out.RepairedSeries++
 		}
 	}
-	return out, nil
+	return out, ctx.Err()
+}
+
+// HistoryExport binds the attachment name and encoder to one validated selection.
+type HistoryExport struct {
+	Filename, Format string
+	Write            func(context.Context, io.Writer) error
+}
+
+func (s *Service) PrepareHistoryExport(q url.Values) (HistoryExport, error) {
+	from, to, err := ParseHistoryWindow(q)
+	if err != nil {
+		return HistoryExport{}, err
+	}
+	venue := strings.TrimSpace(q.Get("venue"))
+	if venue == "" {
+		return HistoryExport{}, errors.New("venue query parameter required")
+	}
+	v, err := NormalizeVenue(venue)
+	if err != nil {
+		return HistoryExport{}, err
+	}
+	sym := strings.TrimSpace(q.Get("symbol"))
+	iv := strings.TrimSpace(q.Get("interval"))
+	format := strings.ToLower(strings.TrimSpace(q.Get("format")))
+	if format == "" {
+		format = "csv"
+		if sym == "" {
+			format = "zip"
+		}
+	}
+	name := "fased-" + sanitizeArchiveFilename(venue)
+	if format == "zip" {
+		if iv != "" {
+			if _, err := NormalizeInterval(iv); err != nil {
+				return HistoryExport{}, err
+			}
+		}
+		return HistoryExport{Filename: name + "-history.zip", Format: format, Write: func(ctx context.Context, w io.Writer) error {
+			_, err := s.ExportVenueZip(ctx, w, v, iv, from, to)
+			return err
+		}}, nil
+	}
+	if format != "csv" && format != "json" {
+		return HistoryExport{}, errors.New("format must be csv, json, or zip")
+	}
+	if sym == "" {
+		return HistoryExport{}, fmt.Errorf("symbol query parameter required for %s export (use format=zip for whole venue)", format)
+	}
+	if iv == "" {
+		iv = "1h"
+	}
+	if _, _, _, err := normalizeSeries(v, sym, iv); err != nil {
+		return HistoryExport{}, err
+	}
+	encode := s.ExportCandlesCSV
+	if format == "json" {
+		encode = s.ExportCandlesJSON
+	}
+	name += "-" + sanitizeArchiveFilename(sym) + "-" + sanitizeArchiveFilename(iv) + "." + format
+	return HistoryExport{Filename: name, Format: format, Write: func(ctx context.Context, w io.Writer) error {
+		_, err := encode(ctx, w, v, sym, iv, from, to)
+		return err
+	}}, nil
 }
 
 // ExportCandlesCSV streams a single stored candle series as RFC-4180 CSV.
@@ -876,15 +991,7 @@ func (s *Service) ExportCandlesCSV(ctx context.Context, w io.Writer, venue, symb
 	if s == nil || s.store == nil {
 		return 0, errors.New("marketdata store unavailable")
 	}
-	v, err := NormalizeVenue(venue)
-	if err != nil {
-		return 0, err
-	}
-	sym, err := NormalizeSymbol(symbol)
-	if err != nil {
-		return 0, err
-	}
-	iv, err := NormalizeInterval(interval)
+	v, sym, iv, err := normalizeSeries(venue, symbol, interval)
 	if err != nil {
 		return 0, err
 	}
@@ -919,15 +1026,7 @@ func (s *Service) ExportCandlesJSON(ctx context.Context, w io.Writer, venue, sym
 	if s == nil || s.store == nil {
 		return 0, errors.New("marketdata store unavailable")
 	}
-	v, err := NormalizeVenue(venue)
-	if err != nil {
-		return 0, err
-	}
-	sym, err := NormalizeSymbol(symbol)
-	if err != nil {
-		return 0, err
-	}
-	iv, err := NormalizeInterval(interval)
+	v, sym, iv, err := normalizeSeries(venue, symbol, interval)
 	if err != nil {
 		return 0, err
 	}

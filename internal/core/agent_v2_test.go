@@ -2304,3 +2304,154 @@ func TestAgentV2HiddenChartContextInjectedWithoutPollutingUserMessage(t *testing
 		t.Fatalf("expected hidden context <= %d bytes, got %d", agents.MaxHiddenContextBytes, len(got))
 	}
 }
+
+func TestE4AgentAdmission(t *testing.T) {
+	s := fixtureStore(t)
+	ts, token, csrf := startV2HTTPTestServer(t, s)
+	base := ts.URL + "/api/v1/agents/v2/"
+	for _, raw := range []string{"0", "201", "oops"} {
+		r := doV2JSONRequest(t, "GET", base+"approvals?limit="+raw, ts.URL, token, csrf, "", "application/json")
+		r.Body.Close()
+		if r.StatusCode != 400 {
+			t.Errorf("limit %s returned %d", raw, r.StatusCode)
+		}
+	}
+	th, err := s.History.CreateThread(t.Context(), "operator", "E4", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range []int{-1, 201} {
+		if _, err := s.History.CompactThread(t.Context(), th.ID, n); err == nil {
+			t.Errorf("history accepted keepRecent=%d", n)
+		}
+	}
+	ap := createPendingApprovalFixture(t, s, th.ID, "request_secret", json.RawMessage(`{"kind":"provider_api_key","provider":"anthropic","label":"Fixture","reason":"Local regression"}`))
+	secret := &AgentV2SecretSubmission{Value: testAPIKey, Passphrase: testVaultPassword}
+	if _, err := s.Turns.ResolveApproval(t.Context(), ap.ID, "approve", strings.Repeat("x", 1001), secret, false, nil); err == nil {
+		t.Fatal("invalid note accepted")
+	}
+	v, err := s.AI.AIConnection()
+	if err != nil || len(v.Connections) != 0 {
+		t.Errorf("invalid decision wrote %d connections: %v", len(v.Connections), err)
+	}
+	r := doV2JSONRequest(t, "POST", base+"approvals/"+ap.ID, ts.URL, token, csrf, `{"decision":"approve"}`, "text/event-stream")
+	r.Body.Close()
+	if r.StatusCode != 400 {
+		t.Errorf("invalid approval opened stream: %d", r.StatusCode)
+	}
+}
+
+func TestE4ApprovalRecovery(t *testing.T) {
+	for _, mode := range []string{"concurrent", "lost-confirmation", "wrong-thread"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx := t.Context()
+			s := fixtureStore(t)
+			th, err := s.History.CreateThread(ctx, "operator", "Review", "", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			ap := createPendingApprovalFixture(t, s, th.ID, "request_secret", json.RawMessage(`{"kind":"provider_api_key","provider":"anthropic","label":"Fixture","reason":"Local regression"}`))
+			if mode == "wrong-thread" {
+				other, err := s.History.CreateThread(ctx, "operator", "Other", "", "")
+				if err != nil {
+					t.Fatal(err)
+				}
+				ap.ThreadID = other.ID
+				if _, _, err = s.History.ApprovalContext(ctx, ap); !errors.Is(err, ErrConflict) {
+					t.Errorf("foreign call: %v", err)
+				}
+				return
+			}
+			secret := &AgentV2SecretSubmission{Value: testAPIKey, Passphrase: testVaultPassword}
+			submit := func(s *Store) error {
+				_, err := s.Turns.ResolveApproval(ctx, ap.ID, "approve", "", secret, false, nil)
+				return err
+			}
+			if mode == "lost-confirmation" {
+				write := s.AI.WritePrivateJSON
+				s.AI.WritePrivateJSON = func(path string, v any) error {
+					if err := write(path, v); err != nil {
+						return err
+					}
+					return errors.New("lost confirmation")
+				}
+				if err := submit(s); err == nil {
+					t.Error("uncertain save reported success")
+				}
+			} else {
+				done := make(chan error, 2)
+				for range 2 {
+					go func() { done <- submit(s) }()
+				}
+				a, b := <-done, <-done
+				if !(a == nil && errors.Is(b, ErrConflict) || b == nil && errors.Is(a, ErrConflict)) {
+					t.Fatalf("concurrent decisions: %v, %v", a, b)
+				}
+			}
+			if err := s.Close(); err != nil {
+				t.Fatal(err)
+			}
+			fresh := reopenFixtureStore(t, s.dir)
+			fresh.providerFixture = true
+			if err := submit(fresh); !errors.Is(err, ErrConflict) {
+				t.Fatalf("replay: %v", err)
+			}
+			v, err := fresh.AI.AIConnection()
+			if err != nil || len(v.Connections) != 1 {
+				t.Errorf("restart: %d connections, %v", len(v.Connections), err)
+			}
+		})
+	}
+}
+
+func TestE4ConcurrentSessionTurns(t *testing.T) {
+	h, err := NewHTTPHandler(fixtureStore(t), "http://127.0.0.1:8181", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	started := make(chan struct{}, 2)
+	done := make(chan string, 2)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	for _, token := range []string{"one", "two"} {
+		go func() {
+			r := httptest.NewRequestWithContext(ctx, "POST", "/?stream=1", nil)
+			h.serveAgentPrompt(httptest.NewRecorder(), r, token, token, func(turn context.Context, emit func(AgentStreamEvent)) (any, error) {
+				emit(AgentStreamEvent{Type: "run_started", ThreadID: token})
+				started <- struct{}{}
+				<-turn.Done()
+				return nil, turn.Err()
+			})
+			done <- token
+		}()
+	}
+	for range 2 {
+		select {
+		case <-started:
+		case <-ctx.Done():
+			t.Fatal("turn admission timeout")
+		}
+	}
+	for _, token := range []string{"one", "two"} {
+		h.closeSessionStreams(func(hash string) bool { return hash == tokenHash(token) })
+		select {
+		case got := <-done:
+			if got != token {
+				t.Fatal("wrong session cancelled")
+			}
+		case <-ctx.Done():
+			t.Fatal("turn cancellation timeout")
+		}
+	}
+	w := &failedStreamWriter{ResponseRecorder: httptest.NewRecorder()}
+	h.serveAgentPrompt(w, httptest.NewRequest("POST", "/?stream=1", nil), "three", "thread", func(turn context.Context, emit func(AgentStreamEvent)) (any, error) {
+		emit(AgentStreamEvent{Type: "run_started"})
+		if !w.failed || turn.Err() == nil {
+			t.Error("failed flush did not cancel")
+		}
+		return nil, turn.Err()
+	})
+	if len(h.aiSlots) != 0 || len(h.activeStreams) != 0 {
+		t.Error("leaked turn slot or subscription")
+	}
+}

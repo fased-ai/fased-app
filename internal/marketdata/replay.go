@@ -131,6 +131,9 @@ func (s *Service) ReviewCandles(ctx context.Context, venue, symbol, interval str
 // ObservedTick excludes transformed chart prices and bounds a candle's
 // observation by its publication and close times, not the bar's opening time.
 func (ev Event) ObservedTick() (float64, int64) {
+	if ev.Gap {
+		return 0, 0
+	}
 	received := ev.Timestamp / 1000
 	var bar Candle
 	switch v := ev.Payload.(type) {
@@ -148,7 +151,7 @@ func (ev Event) ObservedTick() (float64, int64) {
 		ev.Payload = *v
 		return ev.ObservedTick()
 	case TradeTick:
-		if v.Time <= 0 || v.Time > ev.Timestamp || !isFinitePositive(v.Price) {
+		if ev.Type != "trade" || v.Time <= 0 || v.Time > ev.Timestamp || !isFinitePositive(v.Price) {
 			return 0, 0
 		}
 		return v.Price, v.Time / 1000
@@ -156,7 +159,7 @@ func (ev Event) ObservedTick() (float64, int64) {
 		return 0, 0
 	}
 	step, err := IntervalSeconds(ev.Interval)
-	if err != nil || ev.Style != "" && ev.Style != StyleStandard || bar.Time <= 0 || bar.Time > received || !isFinitePositive(bar.Close) {
+	if ev.Type != "candle" || err != nil || ev.Style != "" && ev.Style != StyleStandard || bar.Time <= 0 || bar.Time > received || !isFinitePositive(bar.Close) {
 		return 0, 0
 	}
 	if bar.AvailableAt != 0 {

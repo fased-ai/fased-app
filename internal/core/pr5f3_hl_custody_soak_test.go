@@ -432,7 +432,7 @@ func TestPR5F3HyperliquidMainnetCustodyV2GateAndBuilderFee(t *testing.T) {
 	if acctLive.CheckLiveEnabled() == nil {
 		t.Fatal("global unlock enabled an account")
 	}
-	if _, err := sLive.accounts.SetLive(acctLive, true); err != nil {
+	if _, err := sLive.accounts.SetLive(acctLive, true, func() error { return nil }); err != nil {
 		t.Fatal(err)
 	}
 	approveResp := doV2JSONRequest(t, http.MethodPost, tsLive.URL+"/api/v1/wallets/venues/"+acctLive.ID+"/approve-builder-fee", tsLive.URL, tokenLive, csrfLive, `{"useLocalWallet":true}`, "application/json")

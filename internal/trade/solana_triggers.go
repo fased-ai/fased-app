@@ -1385,9 +1385,10 @@ func (s *Service) EvaluateSolanaTriggers(
 		if err := s.finishTriggerAttempt(ctx, tr, id, true); err != nil {
 			return sum, err
 		}
-		if s.cfg.OnAlert != nil {
-			s.cfg.OnAlert(ctx, "info", "Solana trigger executed", fmt.Sprintf("%s (%s) leg=%s tx=%s", tr.Kind, tr.WalletHandle, leg, txSig))
-		}
+		s.emitTradeAlert(ctx, TradeNotification{
+			Category: "order", EventKey: "fills", Title: "Solana trigger executed",
+			Body: fmt.Sprintf("%s (%s) leg=%s tx=%s", tr.Kind, tr.WalletHandle, leg, txSig),
+		})
 	}
 
 	return sum, nil

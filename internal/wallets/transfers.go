@@ -17,14 +17,8 @@ func (s *Service) ManualReview(ctx context.Context, svc custody.Backend, id stri
 	if in.IsBotOrAuto || in.AgentID != "" || in.SkillGrantID != "" {
 		return custody.WalletReview{}, fmt.Errorf("%w: manual wallet reviews cannot request automation grants", custody.ErrPolicyDenied)
 	}
-	w, err := Lookup(ctx, svc, id)
+	w, err := s.fundingSource(ctx, svc, id, true)
 	if err != nil {
-		return custody.WalletReview{}, err
-	}
-	if err = transferSource(w, true); err != nil {
-		return custody.WalletReview{}, err
-	}
-	if err = s.checkNetwork(w); err != nil {
 		return custody.WalletReview{}, err
 	}
 	in.WalletID = w.ID
@@ -48,28 +42,46 @@ func (s *Service) ManualReview(ctx context.Context, svc custody.Backend, id stri
 			in.EstimatedUSD = max(in.EstimatedUSD, float64(amount)/1e9*px)
 		}
 	}
-	return svc.PrepareReview(ctx, in)
+	return prepareTransfer(ctx, svc, w, in)
 }
 
-func (s *Service) ExecutionReview(ctx context.Context, svc custody.Backend, id, review string) (custody.WalletReview, bool, error) {
+func prepareTransfer(ctx context.Context, svc custody.Backend, w custody.WalletPublic, in custody.PrepareReviewRequest) (custody.WalletReview, error) {
+	rev, err := svc.PrepareReview(ctx, in)
+	if err != nil {
+		return custody.WalletReview{}, err
+	}
+	if !rev.BoundTo(w) || rev.IsBotOrAuto != in.IsBotOrAuto {
+		return custody.WalletReview{}, custody.ErrPolicyConflict
+	}
+	return rev, nil
+}
+
+// ManualProof checks the requested signer against the prepared source.
+// An empty digest means hardware signing or an existing interactive grant.
+func (s *Service) ManualProof(ctx context.Context, svc custody.Backend, id, review string, hardware bool) (string, error) {
+	w, err := s.fundingSource(ctx, svc, id, true)
+	if err != nil {
+		return "", err
+	}
 	rev, err := svc.GetReview(ctx, id, review)
 	if err != nil {
-		return rev, false, err
+		return "", err
 	}
-	w, err := Lookup(ctx, svc, id)
-	if err != nil {
-		return custody.WalletReview{}, false, err
+	if rev.ID != review || !rev.BoundTo(w) {
+		return "", custody.ErrPolicyConflict
 	}
-	if err = transferSource(w, true); err != nil {
-		return custody.WalletReview{}, false, err
+	if hardware != (w.Custody == custody.CustodyHardware) {
+		return "", custody.ErrRoleDenied
 	}
-	if rev.WalletID != w.ID || rev.ID != review || rev.GenesisHash != w.RPC.GenesisHash || rev.Role != w.Role || rev.Custody != w.Custody || rev.PolicyHash != w.Policy.PolicyHash {
-		return custody.WalletReview{}, false, custody.ErrPolicyConflict
+	if hardware || custody.AllowInteractiveAutoExecution(w, rev, "owner") {
+		return "", nil
 	}
-	if err = s.checkNetwork(w); err != nil {
-		return custody.WalletReview{}, false, err
-	}
-	return rev, custody.AllowInteractiveAutoExecution(w, rev, "owner"), nil
+	return rev.TxDigest, nil
+}
+
+// Only a signed, attributable receipt can reach downstream projections.
+func receiptFor(entry custody.LedgerEntry, wallet string) bool {
+	return wallet != "" && entry.WalletID == wallet && entry.ID != "" && entry.ReviewID != "" && entry.Cluster != "" && entry.TxSignature != ""
 }
 
 // Recheck authority after preparation. Only custody may sign or broadcast.
@@ -78,23 +90,17 @@ func (s *Service) dispatch(ctx context.Context, svc custody.Backend, id, review,
 	if s.Stopped(ctx) {
 		return entry, tradeexec.ErrGlobalKillSwitchActive
 	}
-	w, err := Lookup(ctx, svc, id)
+	if grant != nil {
+		if err := grant(ctx); err != nil {
+			return entry, err
+		}
+	}
+	w, err := s.fundingSource(ctx, svc, id, actor == "owner" || actor == "batch-disperse")
 	if err != nil {
 		return entry, err
 	}
 	if (hardware != nil) != (w.Custody == custody.CustodyHardware) {
 		return entry, custody.ErrRoleDenied
-	}
-	if err = transferSource(w, actor == "owner" || actor == "batch-disperse"); err != nil {
-		return entry, err
-	}
-	if err = s.checkNetwork(w); err != nil {
-		return entry, err
-	}
-	if grant != nil {
-		if err = grant(ctx); err != nil {
-			return entry, err
-		}
 	}
 	if s.Stopped(ctx) {
 		return entry, tradeexec.ErrGlobalKillSwitchActive
@@ -111,7 +117,7 @@ func (s *Service) dispatch(ctx context.Context, svc custody.Backend, id, review,
 	if err != nil && entry.ID == "" {
 		return custody.LedgerEntry{}, err
 	}
-	if entry.ID == "" || entry.WalletID != w.ID || review == "" || entry.ReviewID != review || entry.Cluster != w.RPC.Cluster || entry.PolicyHash != w.Policy.PolicyHash || entry.TxSignature == "" {
+	if !receiptFor(entry, w.ID) || entry.ReviewID != review || entry.Cluster != w.RPC.Cluster || entry.PolicyHash != w.Policy.PolicyHash {
 		return custody.LedgerEntry{}, custody.ErrAmbiguousState
 	}
 	if err == nil && entry.State != custody.LedgerConfirmed && entry.State != custody.LedgerBroadcast {
@@ -156,7 +162,7 @@ func (s *Service) Reconcile(ctx context.Context, svc custody.Backend, id, ledger
 	if err != nil {
 		return custody.LedgerEntry{}, err
 	}
-	if id == "" || ledger == "" || entry.ID != ledger || entry.WalletID != id {
+	if !receiptFor(entry, id) || entry.ID != ledger {
 		return custody.LedgerEntry{}, custody.ErrAmbiguousState
 	}
 	s.Invalidate("")
@@ -188,7 +194,7 @@ func (s *Service) SignTypedData(ctx context.Context, svc custody.Backend, id str
 
 func (s *Service) SweepPlan(ctx context.Context, svc custody.Backend, id string) (custody.SweepPlan, error) {
 	plan, err := svc.PlanWalletSweep(ctx, id)
-	if err == nil && plan.Eligible && (plan.WalletID != id || plan.Destination == "") {
+	if err == nil && plan.Eligible && (!matchesSelector(id, plan.WalletID, "") || strings.TrimSpace(plan.Destination) == "") {
 		return custody.SweepPlan{}, custody.ErrPolicyDenied
 	}
 	return plan, err
@@ -208,20 +214,35 @@ func sweepLegs(plan custody.SweepPlan, auto bool) []custody.PrepareReviewRequest
 	return legs
 }
 
+func (s *Service) sweepReview(ctx context.Context, svc custody.Backend, in custody.PrepareReviewRequest) (custody.WalletReview, error) {
+	w, err := s.fundingSource(ctx, svc, in.WalletID, false)
+	if err != nil {
+		return custody.WalletReview{}, err
+	}
+	if w.Custody != custody.CustodyNativeSigner {
+		return custody.WalletReview{}, custody.ErrRoleDenied
+	}
+	rev, err := prepareTransfer(ctx, svc, w, in)
+	if err != nil {
+		return custody.WalletReview{}, err
+	}
+	if rev.Operation != in.Operation || rev.Destination != in.Destination || rev.AmountRaw != in.AmountRaw || rev.Mint != in.Mint {
+		return custody.WalletReview{}, custody.ErrPolicyConflict
+	}
+	return rev, nil
+}
+
 func (s *Service) PrepareSweep(ctx context.Context, svc custody.Backend, id string) (custody.SweepPlan, []custody.WalletReview, error) {
 	plan, err := s.SweepPlan(ctx, svc, id)
 	if err != nil {
 		return plan, nil, err
 	}
-	if !plan.Eligible {
+	if !plan.Enabled || !plan.Eligible {
 		return plan, nil, errors.New(nonEmpty(plan.Reason, "Wallet is not eligible for sweep"))
-	}
-	if err = s.CheckMainnetCustodyAllowed(ctx, svc, id); err != nil {
-		return plan, nil, err
 	}
 	var reviews []custody.WalletReview
 	for _, in := range sweepLegs(plan, false) {
-		rev, err := svc.PrepareReview(ctx, in)
+		rev, err := s.sweepReview(ctx, svc, in)
 		if err != nil {
 			return plan, nil, err
 		}
@@ -265,7 +286,7 @@ func (s *Service) RunSweep(ctx context.Context, plan custody.SweepPlan, task str
 		return nil, custody.ErrPolicyDenied
 	}
 	for _, in := range legs {
-		rev, err := svc.PrepareReview(ctx, in)
+		rev, err := s.sweepReview(ctx, svc, in)
 		if err != nil {
 			return sent, err
 		}
@@ -279,72 +300,6 @@ func (s *Service) RunSweep(ctx context.Context, plan custody.SweepPlan, task str
 		sent = append(sent, entry.TxSignature)
 	}
 	return sent, nil
-}
-
-type PolicyChange struct {
-	Policy             custody.WalletPolicy       `json:"policy"`
-	Connections        *custody.WalletConnections `json:"connections,omitempty"`
-	ConfirmLoosen      bool                       `json:"confirmLoosen"`
-	ExpectedPolicyHash string                     `json:"expectedPolicyHash"`
-}
-
-// SettingsProof reserves archiving and starting a drain for their own commands.
-// The existing Resume action clears draining with a bound owner proof.
-func (p PolicyChange) SettingsProof(cur custody.WalletPublic) (string, error) {
-	if p.Policy.Archived != cur.Policy.Archived || (p.Policy.Draining && !cur.Policy.Draining) {
-		return "", fmt.Errorf("%w: use the wallet lifecycle command", custody.ErrPolicyDenied)
-	}
-	return custody.PolicyProof(cur, p.Policy, p.Connections), nil
-}
-
-func (p PolicyChange) Apply(ctx context.Context, svc custody.Backend, id string) (custody.WalletPublic, error) {
-	if p.Connections != nil {
-		return svc.UpdatePolicyAndConnections(ctx, id, p.Policy, *p.Connections, p.ConfirmLoosen, p.ExpectedPolicyHash, "owner")
-	}
-	return svc.UpdatePolicy(ctx, id, p.Policy, p.ConfirmLoosen, p.ExpectedPolicyHash, "owner")
-}
-
-type Lifecycle uint8
-
-const (
-	Drain Lifecycle = iota + 1
-	Archive
-	Reactivate
-)
-
-// Change builds the exact terms used by both step-up and the conditional write.
-func (op Lifecycle) Change(cur custody.WalletPublic) (PolicyChange, bool) {
-	p := PolicyChange{Policy: cur.Policy, ExpectedPolicyHash: cur.Policy.PolicyHash}
-	switch op {
-	case Drain:
-		if cur.Role != custody.RoleMining || cur.Policy.Archived || cur.Policy.Draining {
-			return PolicyChange{}, false
-		}
-		p.Policy.Draining = true
-	case Archive:
-		if cur.Policy.Archived {
-			return PolicyChange{}, false
-		}
-		p.Policy.Archived = true
-		p.Policy.Draining = false
-	case Reactivate:
-		if !cur.Policy.Archived && !cur.Policy.Draining {
-			return PolicyChange{}, false
-		}
-		p.Policy.Archived = false
-		p.Policy.Draining = false
-		p.ConfirmLoosen = true
-	default:
-		return PolicyChange{}, false
-	}
-	return p, true
-}
-func SetLifecycle(ctx context.Context, svc custody.Backend, cur custody.WalletPublic, op Lifecycle) (custody.WalletPublic, error) {
-	p, changed := op.Change(cur)
-	if !changed {
-		return cur, nil
-	}
-	return p.Apply(ctx, svc, cur.ID)
 }
 
 type EVMPolicyChange struct {

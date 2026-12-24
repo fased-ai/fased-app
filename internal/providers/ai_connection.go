@@ -26,27 +26,28 @@ import (
 )
 
 type AIConnectionCommand struct {
-	Workspace      string `json:"workspace,omitempty"`
-	GoogleProject  string `json:"googleProject,omitempty"`
-	Server         string `json:"server,omitempty"`
-	Endpoint       string `json:"endpoint,omitempty"`
-	SignInID       string `json:"signInId,omitempty"`
-	Callback       string `json:"callback,omitempty"`
-	Remote         bool   `json:"remote,omitempty"`
-	Provider       string `json:"provider,omitempty"`
-	Binary         string `json:"binary,omitempty"`
-	BinaryPath     string `json:"binaryPath,omitempty"`
-	ConfigDir      string `json:"configDir,omitempty"`
-	ShadowHome     string `json:"shadowHome,omitempty"`
-	LaunchArgs     string `json:"launchArgs,omitempty"`
-	AccentColor    string `json:"accentColor,omitempty"`
-	Disabled       *bool  `json:"disabled,omitempty"`
-	Name           string `json:"name,omitempty"`
-	CredentialMode string `json:"credentialMode,omitempty"`
-	Action         string `json:"action"`
-	Ref            string `json:"ref,omitempty"`
-	Key            string `json:"key,omitempty"`
-	Passphrase     string `json:"passphrase,omitempty"`
+	claimApproval  func() error // Local Agent V2 callback only. Never decoded from the wire.
+	Workspace      string       `json:"workspace,omitempty"`
+	GoogleProject  string       `json:"googleProject,omitempty"`
+	Server         string       `json:"server,omitempty"`
+	Endpoint       string       `json:"endpoint,omitempty"`
+	SignInID       string       `json:"signInId,omitempty"`
+	Callback       string       `json:"callback,omitempty"`
+	Remote         bool         `json:"remote,omitempty"`
+	Provider       string       `json:"provider,omitempty"`
+	Binary         string       `json:"binary,omitempty"`
+	BinaryPath     string       `json:"binaryPath,omitempty"`
+	ConfigDir      string       `json:"configDir,omitempty"`
+	ShadowHome     string       `json:"shadowHome,omitempty"`
+	LaunchArgs     string       `json:"launchArgs,omitempty"`
+	AccentColor    string       `json:"accentColor,omitempty"`
+	Disabled       *bool        `json:"disabled,omitempty"`
+	Name           string       `json:"name,omitempty"`
+	CredentialMode string       `json:"credentialMode,omitempty"`
+	Action         string       `json:"action"`
+	Ref            string       `json:"ref,omitempty"`
+	Key            string       `json:"key,omitempty"`
+	Passphrase     string       `json:"passphrase,omitempty"`
 }
 type AIConnectionView struct {
 	Workspace                     string              `json:"workspace,omitempty"`
@@ -908,6 +909,11 @@ func (s *Connections) PersistAIConnectionLocked(ctx context.Context, c AIConnect
 	}
 	if col.Default == c.Ref && c.Action != "add" {
 		col.Default = env.Ref
+	}
+	if c.claimApproval != nil {
+		if err := c.claimApproval(); err != nil {
+			return v, err
+		}
 	}
 	if e = s.WriteAIVaultCollection(col); e != nil {
 		return v, errors.New("credential storage failed; inspect vault before retry")

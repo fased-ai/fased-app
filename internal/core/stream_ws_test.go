@@ -534,13 +534,15 @@ func TestRecoveryRejectsUncommittedNotice(t *testing.T) {
 	done := make(chan struct{})
 	go func() { defer close(done); s.runNotificationsBridge(ctx) }()
 	defer func() { cancel(); <-done }()
-	// A valid-looking hint cannot replace a committed task run. Send a kill
-	// notice after it as an ordered barrier for this single subscriber.
+	// Establish attachment before checking the ordered hints, then use a
+	// second committed stop as the barrier. Synthetic stops have no authority.
+	if _, err = e.KillAll(ctx, "attached", "owner"); err != nil {
+		t.Fatal(err)
+	}
 	fake := tasks.TaskEvent{Event: "task.run.completed", TaskID: "missing", Task: &tasks.Task{ID: "missing", Name: "unknown"}, Run: &tasks.TaskRun{TaskID: "missing", ID: "uncommitted", Status: "failed"}}
 	deadline := time.Now().Add(2 * time.Second)
+	sent := false
 	for time.Now().Before(deadline) {
-		e.PublishEvent(fake)
-		e.PublishEvent(tasks.TaskEvent{Event: "tasks.killed", Timestamp: 100000})
 		list, err := auto.ListNotifications(ctx, automation.NotificationFilter{Source: automation.SourceTasks})
 		if err != nil {
 			t.Fatal(err)
@@ -551,7 +553,21 @@ func TestRecoveryRejectsUncommittedNotice(t *testing.T) {
 				t.Fatal("published an uncommitted task notification")
 			}
 			if n.Kind == "kill_switch" {
-				ready = true
+				switch n.Body {
+				case "attached":
+					if !sent {
+						sent = true
+						e.PublishEvent(fake)
+						e.PublishEvent(tasks.TaskEvent{Event: tasks.TasksKilled, Reason: "forged"})
+						if _, err = e.KillAll(ctx, "barrier", "owner"); err != nil {
+							t.Fatal(err)
+						}
+					}
+				case "barrier":
+					ready = true
+				default:
+					t.Fatal("uncommitted task stop alert")
+				}
 			}
 		}
 		if ready {
@@ -621,6 +637,164 @@ func TestStreamControllerReplayCutoff(t *testing.T) {
 		resp.Body.Close()
 		if resp.StatusCode != http.StatusBadRequest {
 			t.Errorf("%s returned %d", path, resp.StatusCode)
+		}
+	}
+}
+
+func TestStopNoticeCommittedIdentity(t *testing.T) {
+	s := fixtureStore(t)
+	ctx := t.Context()
+	now := time.Now()
+	s.now = func() time.Time { return now }
+	engine, err := s.tasksEngine()
+	if err != nil {
+		t.Fatal(err)
+	}
+	auto, err := s.automationService()
+	if err != nil {
+		t.Fatal(err)
+	}
+	hint := tasks.TaskEvent{Event: tasks.TasksKilled, Reason: "forged"}
+	project := s.workflows().ProjectRunNotice
+	if err = engine.DeliverNotices(ctx, &hint, project); err != nil {
+		t.Fatal(err)
+	}
+	for _, reason := range []string{"one", "two"} {
+		if _, err = engine.KillAll(ctx, reason, "owner"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	err = engine.DeliverNotices(ctx, &hint, func(ctx context.Context, ev tasks.TaskEvent, recovered bool) error {
+		if err := project(ctx, ev, recovered); err != nil {
+			return err
+		}
+		return context.DeadlineExceeded
+	})
+	if err != context.DeadlineExceeded {
+		t.Fatal("did not interrupt acknowledgement", err)
+	}
+	now = now.Add(5 * time.Minute)
+	if err = engine.DeliverNotices(ctx, nil, project); err != nil {
+		t.Fatal(err)
+	}
+	list, err := auto.ListNotifications(ctx, automation.NotificationFilter{Source: automation.SourceTasks})
+	if err != nil || list.Total != 2 {
+		t.Fatalf("want exactly two stops: %d %v", list.Total, err)
+	}
+	bodies := map[string]bool{}
+	for _, n := range list.Notifications {
+		if n.Severity != automation.SeverityCritical || n.Kind != "kill_switch" {
+			t.Fatal("lost critical stop")
+		}
+		bodies[n.Body] = true
+	}
+	if !bodies["one"] || !bodies["two"] {
+		t.Fatal("did not use committed stop reasons")
+	}
+}
+
+func TestD6UnsubscribeDuringFraming(t *testing.T) {
+	h := &HTTPHandler{store: fixtureStore(t)}
+	mux, out := h.streamSession(t.Context())
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	lease := &streamLease{cancel: cancel, release: cancel}
+	mux.activeTopics["tasks"] = lease
+	ch := make(chan int, 1)
+	ch <- 1
+	close(ch)
+	forwardTopic(mux, ctx, "tasks", lease, ch, func() {}, func(int) streamOutboundFrame {
+		mux.unsubscribe([]string{"tasks"})
+		return streamOutboundFrame{Event: "task.updated"}
+	})
+	mux.wait()
+	if len(out) != 0 {
+		t.Fatal("detached reader delivered a late frame")
+	}
+}
+
+func TestD6TicketExpiryAndIsolation(t *testing.T) {
+	now := time.Unix(123, 0)
+	h := &HTTPHandler{store: &Store{now: func() time.Time { return now }}}
+	issue := func(session string) string {
+		key, _, err := h.issueStreamTicket(session)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return key
+	}
+	a, b, c := issue("a"), issue("b"), issue("c")
+	h.closeSessionStreams(func(hash string) bool { return hash == tokenHash("a") })
+	if h.consumeStreamTicket(a) != "" || h.consumeStreamTicket(b) != "b" {
+		t.Fatal("ticket isolation")
+	}
+	now = now.Add(streamTicketTTL)
+	if h.consumeStreamTicket(c) != "" {
+		t.Fatal("accepted at expiry")
+	}
+}
+
+func TestD6TaskScopeAndResync(t *testing.T) {
+	e := tasks.TaskEvent{TaskID: "other", Event: tasks.RunCompleted}
+	if kind, payload := e.ForSubscriber("mine"); kind != "" || payload != nil {
+		t.Fatal("unrelated task forwarded")
+	}
+	e.Gap = true
+	if kind, payload := e.ForSubscriber("mine"); kind != "tasks.resync" || payload != nil {
+		t.Fatal("missed event did not request a private rescan")
+	}
+	e.Event = tasks.TasksKilled
+	if kind, payload := e.ForSubscriber("mine"); kind != tasks.TasksKilled || payload == nil {
+		t.Fatal("global stop filtered")
+	}
+}
+
+func TestD6TicketCapacity(t *testing.T) {
+	now := time.Unix(456, 0)
+	h := &HTTPHandler{store: &Store{now: func() time.Time { return now }}}
+	var oldest, newest string
+	for i := 0; i <= maxStreamTickets; i++ {
+		key, _, err := h.issueStreamTicket("session")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if i == 0 {
+			oldest = key
+		}
+		newest = key
+		now = now.Add(time.Millisecond)
+	}
+	if len(h.streamTickets) != maxStreamTickets || h.consumeStreamTicket(oldest) != "" || h.consumeStreamTicket(newest) != "session" {
+		t.Fatal("wrong ticket eviction")
+	}
+}
+
+func TestD6TaskResyncWire(t *testing.T) {
+	h := &HTTPHandler{store: fixtureStore(t)}
+	mux, out := h.streamSession(t.Context())
+	defer mux.wait()
+	defer mux.stopAll()
+	if err := mux.subscribe("task:visible"); err != nil {
+		t.Fatal(err)
+	}
+	eng, err := h.store.tasksEngine()
+	if err != nil {
+		t.Fatal(err)
+	}
+	eng.PublishEvent(tasks.TaskEvent{TaskID: "other", Event: tasks.RunCompleted, Gap: true})
+	eng.PublishEvent(tasks.TaskEvent{TaskID: "visible", Event: tasks.RunCompleted})
+	for _, want := range []string{"tasks.resync", string(tasks.RunCompleted)} {
+		select {
+		case raw := <-out:
+			var f streamOutboundFrame
+			if json.Unmarshal(raw, &f) != nil || f.Topic != "task:visible" || f.Event != want || strings.Contains(string(raw), "other") {
+				t.Fatalf("unexpected frame %s", raw)
+			}
+			if f.Gap != (want == "tasks.resync") || f.Gap != (f.Payload == nil) {
+				t.Fatalf("invalid resync %s", raw)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("missing task frame")
 		}
 	}
 }

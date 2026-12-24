@@ -121,7 +121,7 @@ func TestPRS3bPolymarketNoiseFilterDeadbandAndBusThrottle(t *testing.T) {
 	}
 
 	// Verify SQLite already has 0.62 persisted immediately without waiting for the 2s ticker.
-	preds, err := svc.store.listPredictions(ctx, PredictionFilter{Limit: 10})
+	preds, err := svc.store.listPredictions(ctx, PredictionFilter{Limit: 10}, nil)
 	if err != nil {
 		t.Fatalf("listPredictions: %v", err)
 	}

@@ -2,7 +2,6 @@ package core
 
 import (
 	"context"
-	"errors"
 	"mime"
 	"net/http"
 	"strings"
@@ -60,44 +59,25 @@ func (h *HTTPHandler) mcpAPI(w http.ResponseWriter, r *http.Request, token strin
 	}
 }
 
-func readMCPResource(ctx context.Context, s *Store, uri string) (any, error) {
-	if s == nil {
-		return nil, errors.New("workspace store unavailable")
-	}
-	switch uri {
-	case "fased://memories":
-		rows, err := s.Memory.SharedSearch(ctx, "", "", 50)
-		if err != nil {
-			return nil, err
-		}
-		return map[string]any{"memories": rows, "count": len(rows)}, nil
-	case "fased://market/watchlists":
-		svc, err := s.marketDataService()
-		if err != nil {
-			return nil, err
-		}
-		lists, err := svc.ListWatchlists(ctx)
-		if err != nil {
-			return nil, err
-		}
-		return map[string]any{"watchlists": lists, "count": len(lists)}, nil
-	case "fased://mcp/clients":
-		svc, err := s.mcpClientService()
-		if err != nil {
-			return nil, err
-		}
-		clients, err := svc.ListServers(ctx)
-		if err != nil {
-			return nil, err
-		}
-		return map[string]any{"clients": clients, "count": len(clients)}, nil
-	case "fased://intel/events":
-		svc, err := s.worldIntelService()
-		if err != nil {
-			return nil, err
-		}
-		return svc.EventResource(ctx)
-	default:
-		return s.mcpHost().ReadToolResource(ctx, uri)
+func mcpProjections(s *Store) map[string]func(context.Context) (any, error) {
+	return map[string]func(context.Context) (any, error){
+		"fased://memories": s.Memory.SharedResource,
+		"fased://market/watchlists": func(ctx context.Context) (any, error) {
+			return toolListWatchlists(ctx, s, "", nil)
+		},
+		"fased://mcp/clients": func(ctx context.Context) (any, error) {
+			svc, err := s.mcpClientService()
+			if err != nil {
+				return nil, err
+			}
+			return svc.ClientListing(ctx)
+		},
+		"fased://intel/events": func(ctx context.Context) (any, error) {
+			svc, err := s.worldIntelService()
+			if err != nil {
+				return nil, err
+			}
+			return svc.EventResource(ctx)
+		},
 	}
 }

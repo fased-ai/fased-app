@@ -1,4 +1,4 @@
-import { saveTaskDraft, listTaskLibraries } from "../../tasks";
+import { handoffTaskDraftToTasks, listTaskLibraries } from "../../tasks";
 import { cleanDisplayTicker, watchlistKey } from "../../unified-markets";
 import { listEVMWallets } from "../../evm-wallets";
 import { listWalletClusters } from "../../wallets";
@@ -92,18 +92,21 @@ export function useTradeWorkspace() {
   }
 
   function handleCreateTaskFromEvent(ev: IntelEvent) {
-    try {
-      saveTaskDraft({
-        name: `${ev.tickers?.[0] || ev.category.toUpperCase()} Catalyst Watch`,
-        goalDomain: "news",
-        goalObjective: `React to ${ev.sentiment} ${ev.category} catalyst: ${ev.title.slice(0, 140)}`,
-        scheduleKind: "event",
-        eventFilter: "world.urgent",
-        venue: chartTiles.activeTile?.venue || "hyperliquid",
-        symbol: ev.tickers?.[0] || chartTiles.activeTile?.symbol || "BTC",
-      });
-    } catch {}
-    session.navigate("tasks");
+    if (
+      !handoffTaskDraftToTasks(
+        {
+          name: `${ev.tickers?.[0] || ev.category.toUpperCase()} Catalyst Watch`,
+          goalDomain: "news",
+          goalObjective: `React to ${ev.sentiment} ${ev.category} catalyst: ${ev.title.slice(0, 140)}`,
+          scheduleKind: "event",
+          eventFilter: "world.urgent",
+          venue: chartTiles.activeTile?.venue || "hyperliquid",
+          symbol: ev.tickers?.[0] || chartTiles.activeTile?.symbol || "BTC",
+        },
+        () => session.navigate("tasks"),
+      )
+    )
+      session.setTradeError(session.t("Unavailable"));
   }
 
   const activeWatchlist = session.watchlists[0] ?? {

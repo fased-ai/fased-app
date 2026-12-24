@@ -101,7 +101,8 @@ func TestFetchClosableTokenAccountsAndPrivacyRecordsOnMockRPC(t *testing.T) {
 
 func TestToken2022ManualSendBatchOpsAndPanicEvacuateToVault(t *testing.T) {
 	t.Parallel()
-	svc, err := NewService(Config{DataDir: t.TempDir(), FixtureMode: true})
+	cfg := Config{DataDir: t.TempDir(), FixtureMode: true}
+	svc, err := NewService(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -179,6 +180,32 @@ func TestToken2022ManualSendBatchOpsAndPanicEvacuateToVault(t *testing.T) {
 	}
 	if _, err := svc.ExecuteNativeReview(t.Context(), trader.ID, closeRev.ID, "owner"); err != nil {
 		t.Fatalf("batchCloseTokenAccount execute failed: %v", err)
+	}
+
+	// A duplicate after reopening must not reserve or broadcast a second transfer.
+	if err := svc.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := NewService(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc = reopened
+	if _, err := svc.ExecuteNativeReview(t.Context(), trader.ID, batchRev.ID, "owner"); err == nil {
+		t.Fatal("duplicate batch accepted after restart")
+	}
+	_, ledger, _, err := svc.ListActivity(t.Context(), trader.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	matches := 0
+	for _, row := range ledger {
+		if row.ReviewID == batchRev.ID && row.State == LedgerConfirmed {
+			matches++
+		}
+	}
+	if matches != 1 || len(ledger) != 3 {
+		t.Fatalf("duplicate retry: %d matched in %d rows", matches, len(ledger))
 	}
 
 	// A global freeze applies even to an owned vault destination.

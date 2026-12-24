@@ -2,9 +2,12 @@ package core
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -175,7 +178,7 @@ func TestUpdatePreferencesNotifyPinBoundsAndSetupCannotForgeReview(t *testing.T)
 	if _, e = s.UpdateSetup(t.Context(), setup.Revision, setup.Settings); e == nil {
 		t.Fatal("generic setup forged review")
 	}
-	for n := 1; n < maxUpdateProposals; n++ {
+	for n := 1; n < update.MaxProposals; n++ {
 		next := c
 		next.Sequence = strconv.Itoa(n + 10)
 		v, e = s.ChangeUpdatePreferences(t.Context(), UpdatePreferencesRequest{Revision: v.Revision, Action: "propose", Candidate: &next})
@@ -188,7 +191,7 @@ func TestUpdatePreferencesNotifyPinBoundsAndSetupCannotForgeReview(t *testing.T)
 		t.Fatal("unbounded proposals")
 	}
 	for _, bad := range []string{"0", "01", "+1", "18446744073709551616"} {
-		if validPin(UpdatePin{bad, c.ManifestSHA256}) {
+		if (UpdatePin{Sequence: bad, ManifestSHA256: c.ManifestSHA256}).Valid() {
 			t.Fatal(bad)
 		}
 	}
@@ -299,5 +302,112 @@ func TestStep8PreferenceInterruptionAndRollback(t *testing.T) {
 				t.Fatal("rollback discarded later pin")
 			}
 		})
+	}
+}
+
+func TestF6ProposalIdentityAcrossReload(t *testing.T) {
+	s := fixtureStore(t)
+	ctx := t.Context()
+	c := candidateFixture()
+	req := UpdatePreferencesRequest{Action: "propose", Candidate: &c}
+	v, err := s.ChangeUpdatePreferences(ctx, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Revision = v.Revision
+	c.Release = "replacement"
+	if _, err = s.ChangeUpdatePreferences(ctx, req); err == nil {
+		t.Fatal("accepted conflicting metadata")
+	}
+	if current, err := s.UpdatePreferences(ctx); err != nil || current.Revision != v.Revision || !reflectJSON(current.Proposals, v.Proposals) {
+		t.Fatal("conflict mutated stored metadata", err)
+	}
+	record, err := s.Setup(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := record.Settings.Updates.Proposals[0]
+	other.Candidate = c
+	other.Digest = update.SnapshotDigest("review-only-update-proposal-v1", c)
+	record.Settings.Updates.Proposals = append(record.Settings.Updates.Proposals, other)
+	raw, err := json.Marshal(record.Settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.db.Exec("UPDATE instance SET setup=? WHERE id=1", string(raw)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.UpdatePreferences(ctx); err == nil {
+		t.Error("reload accepted conflicting proposals for the same pin")
+	}
+	if _, err = s.ChangeUpdatePreferences(ctx, UpdatePreferencesRequest{Revision: v.Revision, Action: "review", Digest: other.Digest}); err == nil {
+		t.Error("review accepted ambiguous stored identity")
+	}
+}
+
+func TestF6PolicyPublishRetry(t *testing.T) {
+	s := fixtureStore(t)
+	path := filepath.Join(s.dir, "policy.json")
+	if err := os.Mkdir(path, 0700); err != nil {
+		t.Fatal(err)
+	}
+	ctrl := &SelfUpdateController{store: s, cfg: SelfUpdateConfig{PolicySyncPath: path, Now: time.Now}}
+	req := UpdatePreferencesRequest{Action: "policy", Policy: &UpdatePolicy{Mode: "manual"}}
+	v, err := s.ChangeUpdatePreferences(t.Context(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ctrl.SyncPolicy(t.Context()) == nil {
+		t.Fatal("invalid publication destination succeeded")
+	}
+	if err = os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	ctrl.cfg.Now = func() time.Time { cancel(); return time.Now() }
+	if ctrl.SyncPolicy(ctx) == nil {
+		t.Error("published canceled snapshot")
+	}
+	if _, err = os.Stat(path); !os.IsNotExist(err) {
+		t.Error("canceled sync left a policy file")
+	}
+	ctrl.cfg.Now = time.Now
+	req.Revision = v.Revision
+	retry, err := s.ChangeUpdatePreferences(t.Context(), req)
+	if err != nil || retry.Revision != v.Revision {
+		t.Fatal("retry changed revision", err)
+	}
+	if err = ctrl.SyncPolicy(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := ReadPrivateFile(path)
+	var snap ExternalUpdatePolicySnapshot
+	if err != nil || json.Unmarshal(raw, &snap) != nil || snap.Mode != "manual" || !reflectJSON(snap.Policy, v.Policy) {
+		t.Fatal("wrong policy published", err)
+	}
+}
+
+func TestF6ReplacementNeverInheritsReview(t *testing.T) {
+	s := fixtureStore(t)
+	ctx := t.Context()
+	c := candidateFixture()
+	v, err := s.ChangeUpdatePreferences(ctx, UpdatePreferencesRequest{Action: "propose", Candidate: &c})
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := v.Proposals[0].Digest
+	for _, action := range []string{"review", "dismiss", "remove"} {
+		v, err = s.ChangeUpdatePreferences(ctx, UpdatePreferencesRequest{Revision: v.Revision, Action: action, Digest: old})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	c.Release = "replacement"
+	v, err = s.ChangeUpdatePreferences(ctx, UpdatePreferencesRequest{Revision: v.Revision, Action: "propose", Candidate: &c})
+	if err != nil || len(v.Proposals) != 1 || v.Proposals[0].Digest == old || v.Proposals[0].State != "pending" || v.InstallAllowed || v.Proposals[0].Verified {
+		t.Fatal("replacement inherited a decision", err)
+	}
+	if _, err = s.ChangeUpdatePreferences(ctx, UpdatePreferencesRequest{Revision: v.Revision, Action: "review", Digest: old}); err == nil {
+		t.Fatal("retired digest accepted")
 	}
 }

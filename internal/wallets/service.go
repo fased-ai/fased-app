@@ -26,12 +26,12 @@ type Service struct {
 	Trading                        func() (*trade.Service, error)
 	Stop                           func(context.Context, bool, string, string) (trade.KillState, error)
 	Tokens                         func() (*soltokens.Engine, error)
-	AccountReader                  func(custody.Backend, string) soltokens.AccountReader
+	AccountReader                  func(custody.Backend, string) *soltokens.AccountReader
 	QuoteSwap                      func(context.Context, string, tradeexec.JupiterSwapQuoteRequest) (tradeexec.JupiterSwapQuoteResponse, error)
 	Client                         func(time.Duration, func(*http.Request, []*http.Request) error) *http.Client
 	Endpoint                       func(string, string) string
 	PublicWatch                    func(context.Context, *http.Client, string) (tradeexec.PublicWatchSnapshot, error)
-	PublishWatch                   func(context.Context, []WatchedWallet, []WatchedWalletCheckEvent)
+	PublishWatch                   func(context.Context, []WatchedWalletCheckEvent)
 	EVMQuota                       func() error
 	EVMUsage, SolanaUsage          func(string, string, int64)
 	Quota                          func(context.Context, string, string) string
@@ -41,6 +41,7 @@ type Service struct {
 	WritePrivate         func(string, any) error
 	InvalidatePrediction func()
 	configMu             sync.Mutex
+	clusterOps           sync.Mutex // serialize signer changes through metadata commit
 	balances             snapshots
 	quotes               quoteBook
 }

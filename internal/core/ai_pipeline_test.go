@@ -3,10 +3,13 @@ package core
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"io"
 	"net/http"
+	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -135,7 +138,7 @@ func TestAgentScopeIsolation(t *testing.T) {
 	if rows := s.Memory.Recall(ctx, "", "private"); len(rows) != 0 {
 		t.Error("unscoped prompt recalled another profile")
 	}
-	res, err := readMCPResource(ctx, s, "fased://memories")
+	res, err := s.mcpHost().ReadToolResource(ctx, "fased://memories")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -207,8 +210,12 @@ func TestAgentMemoryExpiryAndTrust(t *testing.T) {
 
 func TestAgentToolBindingAuthority(t *testing.T) {
 	seen := map[string]bool{}
-	for _, e := range agentV2ToolRegistry() {
-		n := e.spec.Name
+	for _, spec := range agentV2ToolSpecs() {
+		n := spec.Name
+		e, ok := lookupAgentV2Tool(n)
+		if !ok || !reflect.DeepEqual(spec, e.spec) {
+			t.Fatalf("listing and lookup disagree on %q", n)
+		}
 		if n == "" || seen[n] || e.execute == nil {
 			t.Fatalf("invalid binding for %q", n)
 		}
@@ -431,5 +438,155 @@ func TestAgentBoundaryTrigger(t *testing.T) {
 	d, err := s.History.GetThread(ctx, th.ID)
 	if err != nil || len(d.Messages) != 2 || d.Messages[0].Role != "user" || d.Messages[1].Status != "error" {
 		t.Errorf("expected one event and a failure, got %d messages, %v", len(d.Messages), err)
+	}
+}
+
+func TestAgentMCPMemoryRequiresLiveRead(t *testing.T) {
+	s := fixtureStore(t)
+	ctx := t.Context()
+	if _, err := s.Memory.CreateMemory(ctx, MemoryInput{Title: "shared", Content: "workspace note"}); err != nil {
+		t.Fatal(err)
+	}
+	denied := context.WithValue(ctx, agents.TokenScopesKey{}, map[string]bool{"draft": true})
+	if v, err := s.mcpHost().ReadToolResource(denied, "fased://memories"); err == nil || v != nil {
+		t.Error("draft scope received memory")
+	}
+	s.Turns.Lookup = func(string) (agents.ToolBinding, bool) { return agents.ToolBinding{}, false }
+	if v, err := s.mcpHost().ReadToolResource(ctx, "fased://memories"); err == nil || v != nil {
+		t.Error("memory available after tool removal")
+	}
+}
+
+func TestAgentMCPMemoryProjectionLimits(t *testing.T) {
+	s := fixtureStore(t)
+	ctx := t.Context()
+	for i := 0; i < 51; i++ {
+		if _, err := s.Memory.CreateMemory(ctx, MemoryInput{Title: "shared", Content: "shared note"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	v, err := s.mcpHost().ReadToolResource(ctx, "fased://memories")
+	if err != nil || v.(map[string]any)["count"] != 50 {
+		t.Fatalf("resource limit: %v", err)
+	}
+	v, err = s.Memory.SearchTool(ctx, "", json.RawMessage(`{"limit":51}`))
+	if err != nil || v.(map[string]any)["count"] != 20 {
+		t.Fatalf("tool limit: %v", err)
+	}
+}
+
+func TestG4ScopedCatalog(t *testing.T) {
+	specs := agentV2ToolSpecs()
+	if len(specs) < 70 {
+		t.Fatalf("only %d total tools", len(specs))
+	}
+	raw, err := json.Marshal(specs[:70])
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("ordered catalog %x", sha256.Sum256(raw))
+	if !reflect.DeepEqual(specs[:70], agents.Catalog()) {
+		t.Fatal("scoped list differs from the Agents catalog")
+	}
+	reads, actions := 0, 0
+	for _, spec := range specs[:70] {
+		switch spec.Tier {
+		case agents.ToolTierRead:
+			reads++
+		case agents.ToolTierAction:
+			actions++
+		}
+	}
+	if reads != 50 || actions != 20 {
+		t.Fatalf("unexpected tiers: %d reads, %d actions", reads, actions)
+	}
+}
+
+func TestG4RejectInvalidCatalog(t *testing.T) {
+	read := AgentToolSpec{Name: "read", Tier: agents.ToolTierRead}
+	action := AgentToolSpec{Name: "draft", Tier: agents.ToolTierAction}
+	handler := agentToolEntry{execute: toolWorkspaceStatus}
+	for _, tc := range []struct {
+		name     string
+		specs    []AgentToolSpec
+		bindings map[string]agentToolEntry
+		extra    []agentToolEntry
+	}{
+		{"missing", []AgentToolSpec{read}, nil, nil},
+		{"stale", []AgentToolSpec{read}, map[string]agentToolEntry{"old": handler}, nil},
+		{"duplicate", []AgentToolSpec{read, read}, map[string]agentToolEntry{"read": handler, "old": handler}, nil},
+		{"no execute", []AgentToolSpec{read}, map[string]agentToolEntry{"read": {}}, nil},
+		{"no preview", []AgentToolSpec{action}, map[string]agentToolEntry{"draft": handler}, nil},
+		{"read preview", []AgentToolSpec{read}, map[string]agentToolEntry{"read": actionTool(previewDraftTradeCancel, toolWorkspaceStatus)}, nil},
+		{"collision", []AgentToolSpec{read}, map[string]agentToolEntry{"read": handler}, []agentToolEntry{{spec: read, execute: toolWorkspaceStatus}}},
+	} {
+		if list, index := bindToolCatalog(tc.specs, tc.bindings, tc.extra); list != nil || index != nil {
+			t.Errorf("published %s catalog", tc.name)
+		}
+	}
+}
+
+func TestG4ConcurrentReads(t *testing.T) {
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() {
+			for _, spec := range agentV2ToolSpecs()[:70] {
+				entry, ok := lookupAgentV2Tool(spec.Name)
+				if !ok || !reflect.DeepEqual(entry.spec, spec) {
+					t.Errorf("mismatched lookup %q", spec.Name)
+					return
+				}
+				delete(spec.Parameters, "properties")
+				delete(entry.spec.Parameters, "type")
+			}
+		})
+	}
+	wg.Wait()
+	if !reflect.DeepEqual(agentV2ToolSpecs()[:70], agents.Catalog()) {
+		t.Fatal("caller modified registry")
+	}
+}
+
+func TestG4ToolSchemaIsolation(t *testing.T) {
+	first, ok := lookupAgentV2Tool("save_memory")
+	if !ok {
+		t.Fatal("missing tool")
+	}
+	params := first.spec.Parameters
+	params["properties"].(map[string]any)["title"].(map[string]any)["type"] = "changed"
+	params["required"].([]string)[0] = "changed"
+	second, ok := lookupAgentV2Tool("save_memory")
+	if !ok || second.spec.Parameters["required"].([]string)[0] != "title" ||
+		second.spec.Parameters["properties"].(map[string]any)["title"].(map[string]any)["type"] != "string" {
+		t.Fatal("lookup leaked a caller mutation into the shared catalog")
+	}
+	if _, ok := lookupAgentV2Tool("unknown-g4-tool"); ok {
+		t.Fatal("unknown tool resolved")
+	}
+}
+
+func TestG5ActionBounds(t *testing.T) {
+	for _, name := range []string{"draft_lab_script", "save_desk_lesson", "sync_world_intel", "draft_live_trade_order", "draft_event_trigger", "edit_workflow_graph", "draft_task_control"} {
+		e, ok := lookupAgentV2Tool(name)
+		if !ok || e.preview == nil || e.execute == nil {
+			t.Fatal(name)
+		}
+		raw := json.RawMessage(`{"unexpected":true}`)
+		if _, err := e.preview(t.Context(), nil, "", raw); err == nil {
+			t.Errorf("%s preview accepted unknown field", name)
+		}
+		if _, err := e.execute(t.Context(), nil, "", raw); err == nil {
+			t.Errorf("%s execution accepted unknown field", name)
+		}
+	}
+	e, _ := lookupAgentV2Tool("draft_lab_script")
+	script := func(description string) json.RawMessage {
+		return json.RawMessage(`{"id":"bounded","name":"Bounded","source":"plot(\"p\", close);","description":"` + description + `"}`)
+	}
+	if d, err := e.preview(t.Context(), nil, "", script("<")); err != nil || !json.Valid([]byte(d.PayloadJSON)) {
+		t.Fatal("valid script", err)
+	}
+	if d, err := e.preview(t.Context(), nil, "", script(strings.Repeat("<", 6000))); err == nil || d.PayloadJSON != "" {
+		t.Fatalf("oversized normalized preview returned %d bytes, %v", len(d.PayloadJSON), err)
 	}
 }

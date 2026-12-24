@@ -45,6 +45,23 @@ type Health = {
 type Mode = "loading" | "unclaimed" | "locked" | "ready" | "error";
 const sessionKey = "fased.core.session.v1";
 export class CoreError extends Error {
+  static fromResponse(
+    status: number,
+    result: Record<string, unknown> | null,
+    fallback = "Core request failed",
+  ) {
+    const text = (field: string) =>
+      typeof result?.[field] === "string" ? result[field] : undefined;
+    return new CoreError(
+      text("error") || fallback,
+      status,
+      text("code"),
+      text("bindingDigest"),
+      text("action"),
+      text("walletId"),
+    );
+  }
+
   constructor(
     message: string,
     readonly status: number,
@@ -175,19 +192,7 @@ function useCoreState() {
       if (!response.headers.get("content-type")?.includes("application/json"))
         throw new CoreError("Core API is unavailable", 0);
       const result = await response.json();
-      if (!response.ok)
-        throw new CoreError(
-          typeof result.error === "string"
-            ? result.error
-            : "Core request failed",
-          response.status,
-          typeof result.code === "string" ? result.code : undefined,
-          typeof result.bindingDigest === "string"
-            ? result.bindingDigest
-            : undefined,
-          typeof result.action === "string" ? result.action : undefined,
-          typeof result.walletId === "string" ? result.walletId : undefined,
-        );
+      if (!response.ok) throw CoreError.fromResponse(response.status, result);
       if (
         route !== "health" &&
         route !== "auth/state" &&

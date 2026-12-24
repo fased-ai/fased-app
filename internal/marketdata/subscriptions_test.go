@@ -234,12 +234,16 @@ func TestMarketEvaluatorTargetsAndReplacement(t *testing.T) {
 	if len(f.leases) != 2 {
 		t.Fatal("paper targets retained")
 	}
-	f.Attach(b)
+	if u := f.Observe(t.Context(), b, Event{}, false); u.Price != 0 || f.source != b {
+		t.Fatal("closed old market feed stalled replacement")
+	}
 	if len(f.leases) != 0 || a.bus.SubscriberCount() != 0 || b.bus.SubscriberCount() != 1 {
 		t.Fatal("old target or bus still attached")
 	}
 	f.Attach(b)
 	f.Close()
+	f.Close()
+	f.Attach(b)
 	if b.bus.SubscriberCount() != 0 {
 		t.Fatal("replacement subscription leaked")
 	}
@@ -777,5 +781,99 @@ func TestMarketPaneSnapshotOrdering(t *testing.T) {
 	s.topics.mu.Unlock()
 	if len(frames) != 0 {
 		t.Error("stale snapshot after live update")
+	}
+}
+
+func TestMarketEvaluatorDelivery(t *testing.T) {
+	s, err := NewService(Config{DataDir: t.TempDir(), FixtureMode: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	var f EvaluatorFeeds
+	f.Attach(s)
+	defer f.Close()
+	ctx := t.Context()
+	ev := Event{Type: "trade", Venue: VenueLighter, Symbol: "BTC", Timestamp: 5000, Payload: TradeTick{Time: 4000, Price: 12}}
+	s.bus.Publish(ev)
+	select {
+	case ev = <-f.Events:
+	case <-time.After(time.Second):
+		t.Fatal("missing tick")
+	}
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	if f.Observe(canceled, s, ev, true).Price != 0 {
+		t.Fatal("stale tick")
+	}
+	if u := f.Observe(ctx, s, ev, true); u.Price != 12 || u.AtSec != 4 {
+		t.Fatalf("valid tick %+v", u)
+	}
+	if f.Observe(ctx, s, ev, true).Price != 0 {
+		t.Fatal("duplicate")
+	}
+	ev.Delivery += 2
+	if u := f.Observe(ctx, s, ev, true); u.Price != 0 || !u.Refresh {
+		t.Fatal("missing delivery must refresh without price")
+	}
+	ev.Type = "allmids"
+	m := AllMidsPayload{Venue: VenueHyperliquid, Timestamp: 4000, Mids: map[string]float64{"BTC": 12}}
+	ev.Payload = m
+	ev.Delivery++
+	if f.Observe(ctx, s, ev, true).Mids != nil {
+		t.Fatal("wrong venue")
+	}
+	m.Venue = ev.Venue
+	ev.Payload = m
+	ev.Delivery++
+	ev.Gap = true
+	if u := f.Observe(ctx, s, ev, true); u.Mids != nil || !u.Refresh {
+		t.Fatal("mid gap")
+	}
+	ev.Delivery++
+	ev.Gap = false
+	if u := f.Observe(ctx, s, ev, true); u.Mids["BTC"] != 12 || u.AtSec != 4 {
+		t.Fatal("missing mids after gap")
+	}
+	f.Observe(ctx, s, Event{}, false)
+	f.Attach(s)
+	if f.Events != nil || s.bus.SubscriberCount() != 0 {
+		t.Fatal("closed source reattached")
+	}
+}
+
+func BenchmarkEvaluatorTick(b *testing.B) {
+	s := new(Service)
+	f := EvaluatorFeeds{source: s, Events: make(chan Event)}
+	ev := Event{Type: "trade", Venue: VenueLighter, Symbol: "BTC", Timestamp: 5000, Payload: TradeTick{Time: 4000, Price: 12}}
+	ctx := b.Context()
+	b.ReportAllocs()
+	for b.Loop() {
+		ev.Delivery++
+		if f.Observe(ctx, s, ev, true).Price != 12 {
+			b.Fatal("tick dropped")
+		}
+	}
+}
+
+func TestD3IncompleteSnapshotKeepsLeases(t *testing.T) {
+	svc, err := NewService(Config{DataDir: t.TempDir(), FixtureMode: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+	var f EvaluatorFeeds
+	defer f.Close()
+	opens := 0
+	open := func() (*Service, error) { opens++; return svc, nil }
+	alerts := func(context.Context) ([][2]string, error) { return [][2]string{{VenueHyperliquid, "BTC"}}, nil }
+	f.RefreshTargets(t.Context(), open, alerts, nil)
+	f.RefreshTargets(t.Context(), open, alerts, func(context.Context) ([][2]string, error) { return nil, context.DeadlineExceeded })
+	if len(f.leases) != 1 || opens != 1 {
+		t.Fatal("partial snapshot changed leases")
+	}
+	f.RefreshTargets(t.Context(), open, nil, nil)
+	if len(f.leases) != 0 || opens != 1 {
+		t.Fatal("empty snapshot did not release leases")
 	}
 }

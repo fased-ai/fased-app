@@ -221,3 +221,17 @@ func TestSafeDialInterleavesIPv4AndIPv6(t *testing.T) {
 		t.Fatalf("expected IPv6 interleaved on attempt 2, got %v", tried)
 	}
 }
+
+func TestD7DownloadPolicy(t *testing.T) {
+	for _, raw := range []string{"2001:2::", "2001:2:0:ffff:ffff:ffff:ffff:ffff", "2001:10::", "2001:1f:ffff::1", "2001:20::", "2001:2f:ffff::1"} {
+		ip := netip.MustParseAddr(raw)
+		if !IsPublicUnicastIP(ip) || IsPublicDownloadIP(ip) {
+			t.Errorf("download exclusion %s changed general or desktop policy", ip)
+		}
+	}
+	for _, raw := range []string{"2001:2:1::1", "2001:f:ffff::1", "2001:30::1", "::ffff:1.1.1.1", "2606:4700::1"} {
+		if !IsPublicDownloadIP(netip.MustParseAddr(raw)) {
+			t.Errorf("public %s refused", raw)
+		}
+	}
+}

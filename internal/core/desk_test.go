@@ -156,6 +156,24 @@ func TestDeskJournalImportAnnotateAndSync(t *testing.T) {
 		t.Fatalf("POST /api/v1/desk/journal/sync failed (%d): %s", syncResp.StatusCode, syncRaw)
 	}
 
+	// A retry must preserve both the identity and the PnL of the single closed position.
+	paper := func() desk.JournalEntry {
+		t.Helper()
+		resp := doV2JSONRequest(t, http.MethodGet, ts.URL+"/api/v1/desk/journal?source=paper", "", token, "", "", "application/json")
+		defer resp.Body.Close()
+		var page struct{ Journal []desk.JournalEntry }
+		if err := json.NewDecoder(resp.Body).Decode(&page); err != nil || len(page.Journal) != 1 {
+			t.Fatalf("expected one paper row, got %d: %v", len(page.Journal), err)
+		}
+		return page.Journal[0]
+	}
+	before := paper()
+	retry := doV2JSONRequest(t, http.MethodPost, ts.URL+"/api/v1/desk/journal/sync", ts.URL, token, csrf, "{}", "application/json")
+	retry.Body.Close()
+	if after := paper(); retry.StatusCode != 200 || after.ID != before.ID || after.PnLUSD != before.PnLUSD {
+		t.Fatalf("sync retry changed the paper result: status %d", retry.StatusCode)
+	}
+
 	// Verify POST /api/v1/desk/journal creates a manual/replay journal entry directly, and DELETE removes it cleanly.
 	createResp := doV2JSONRequest(t, http.MethodPost, ts.URL+"/api/v1/desk/journal", ts.URL, token, csrf, `{"source":"replay","venue":"paper","symbol":"SOL","side":"long","entryPrice":150,"exitPrice":162,"stopPrice":145,"targetPrice":165,"quantity":10,"pnlUsd":120,"setupTag":"replay-session","notes":"Replay breakout trade"}`, "application/json")
 	createRaw, _ := io.ReadAll(createResp.Body)
@@ -174,5 +192,72 @@ func TestDeskJournalImportAnnotateAndSync(t *testing.T) {
 	delResp.Body.Close()
 	if delResp.StatusCode != http.StatusOK || !strings.Contains(string(delRaw), `"deleted":true`) {
 		t.Fatalf("DELETE /api/v1/desk/journal/{id} failed (%d): %s", delResp.StatusCode, delRaw)
+	}
+}
+
+func TestDeskCollectionsRestart(t *testing.T) {
+	t.Parallel()
+	dir := fixtureDir(t)
+	for _, restart := range []bool{false, true} {
+		s, err := openStoreWithTaskSecrets(dir, fixtureTaskSecrets{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = s.Close() })
+		s.providerFixture = true
+		ts, token, csrf := startV2HTTPTestServer(t, s)
+		request := func(method, path, proof, body string, want int) string {
+			t.Helper()
+			resp := doV2JSONRequest(t, method, ts.URL+"/api/v1/desk/"+path, ts.URL, token, proof, body, "application/json")
+			defer resp.Body.Close()
+			data, err := io.ReadAll(resp.Body)
+			if err != nil || resp.StatusCode != want {
+				t.Fatalf("%s %s: got %d, want %d: %s (%v)", method, path, resp.StatusCode, want, data, err)
+			}
+			return string(data)
+		}
+		for _, c := range []struct {
+			name, max, over, body, field string
+			size                         int
+		}{
+			{"lessons", "100", "101", `{"id":"shared","rule":"Review risk"}`, "Review risk", 64 << 10},
+			{"ideas", "500", "501", `{"id":"shared","symbol":"BTC","title":"Review BTC"}`, "Review BTC", 1 << 20},
+		} {
+			if !restart {
+				empty := request("GET", c.name, "", "", 200)
+				if !strings.Contains(empty, `"`+c.name+`":[]`) || !strings.Contains(empty, `"count":0`) {
+					t.Fatalf("empty list: %s", empty)
+				}
+				request("GET", c.name+"?limit="+c.over, "", "", 400)
+				request("POST", c.name, csrf, c.body, 405)
+				request("PUT", c.name, "", c.body, 403)
+				request("PUT", c.name, csrf, "{", 400)
+				request("PUT", c.name, csrf, c.body+strings.Repeat(" ", c.size-len(c.body)), 200)
+				request("PUT", c.name, csrf, c.body, 200)
+				request("PUT", c.name, csrf, strings.Repeat(" ", c.size)+c.body, 400)
+				request("PUT", c.name, csrf, `{"id":"shared","unknown":true}`, 400)
+				request("DELETE", c.name+"/shared", "", "", 403)
+				request("DELETE", c.name+"/shared/extra", csrf, "", 404)
+			}
+			list := request("GET", c.name+"?limit="+c.max, "", "", 200)
+			if !strings.Contains(list, c.field) || !strings.Contains(list, `"count":1`) {
+				t.Fatalf("restart=%t unexpected list: %s", restart, list)
+			}
+			if c.name == "ideas" {
+				for _, query := range []string{"status=active", "symbol=ETH"} {
+					if !strings.Contains(request("GET", "ideas?"+query, "", "", 200), `"count":0`) {
+						t.Fatalf("idea filter ignored: %s", query)
+					}
+				}
+			}
+			if restart {
+				request("DELETE", c.name+"/shared", csrf, "", 200)
+				request("DELETE", c.name+"/shared", csrf, "", 404)
+			}
+		}
+		ts.Close()
+		if err := s.Close(); err != nil {
+			t.Fatal(err)
+		}
 	}
 }

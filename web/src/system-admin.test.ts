@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { CoreError } from "./core";
 import {
+  downloadSystemBackup,
   formatBackupAge,
   parseAttachmentFilename,
   restoreSystemBackupFile,
@@ -8,6 +9,83 @@ import {
 } from "./system-admin";
 
 describe("system-admin portable backup helpers", () => {
+  it("rejects unsuccessful archive results even with HTTP 200", async () => {
+    const rawFetch = vi.fn(async () =>
+      Response.json({ valid: false, restored: false }),
+    );
+    const core = { rawFetch };
+    const file = new Blob(["fixture"]);
+    await expect(verifySystemBackupFile(core, file, "test")).rejects.toThrow();
+    await expect(restoreSystemBackupFile(core, file, "test")).rejects.toThrow();
+  });
+
+  it.each([
+    ["JSON error", "application/json", "", "{}", "2"],
+    [
+      "empty archive",
+      "application/gzip",
+      "fased-backup/1-zero-secrets",
+      "",
+      "0",
+    ],
+    [
+      "partial archive",
+      "application/gzip",
+      "fased-backup/1-zero-secrets",
+      "abc",
+      "4",
+    ],
+    ["wrong mode", "application/octet-stream", "fased-backup/2", "abc", "3"],
+  ])(
+    "rejects a successful response containing a %s",
+    async (_, type, format, body, length) => {
+      const rawFetch = async () =>
+        new Response(body, {
+          headers: {
+            "Content-Type": type,
+            "Content-Length": length,
+            "X-Fased-Backup-Format": format,
+          },
+        });
+      const core = { rawFetch };
+      await expect(
+        downloadSystemBackup(core, { mode: "zero_secrets" }),
+      ).rejects.toThrow("Invalid backup download");
+    },
+  );
+
+  it("sends step-up only in the full export header and keeps zero-secret requests separate", async () => {
+    const rawFetch = vi.fn(async (_route: string, _init?: RequestInit) =>
+      Response.json({ error: "fixture" }, { status: 400 }),
+    );
+    const core = { rawFetch };
+    await expect(
+      downloadSystemBackup(core, {
+        mode: "full",
+        passphrase: "fixture",
+        includeCustody: true,
+        stepUpToken: "proof",
+      }),
+    ).rejects.toThrow("fixture");
+    await expect(
+      downloadSystemBackup(core, { mode: "zero_secrets" }),
+    ).rejects.toThrow("fixture");
+    const [full, plain] = rawFetch.mock.calls.map(([, init]) => init!);
+    expect(new Headers(full.headers).get("X-Fased-Step-Up")).toBe("proof");
+    expect(JSON.parse(String(full.body))).toEqual({
+      mode: "full",
+      passphrase: "fixture",
+      includeCustody: true,
+      includeMarketData: false,
+      excludeVaultKeys: false,
+    });
+    expect(new Headers(plain.headers).has("X-Fased-Step-Up")).toBe(false);
+    expect(JSON.parse(String(plain.body))).toEqual({
+      mode: "zero_secrets",
+      includeMarketData: false,
+    });
+  });
+
   it("parses Content-Disposition attachment filenames cleanly", () => {
     expect(
       parseAttachmentFilename(
@@ -46,12 +124,7 @@ describe("system-admin portable backup helpers", () => {
 
     const blob = new Blob([new Uint8Array([1, 2, 3, 4])]);
     await expect(
-      verifySystemBackupFile(
-        { request: vi.fn(), rawFetch },
-        blob,
-        "wrong-pass-123",
-        "claim-abc",
-      ),
+      verifySystemBackupFile({ rawFetch }, blob, "wrong-pass-123", "claim-abc"),
     ).rejects.toSatisfy(
       (err: unknown) =>
         err instanceof CoreError &&
@@ -80,7 +153,7 @@ describe("system-admin portable backup helpers", () => {
 
     const blob = new Blob([new Uint8Array([1, 2, 3, 4])]);
     const res = await restoreSystemBackupFile(
-      { request: vi.fn(), rawFetch },
+      { rawFetch },
       blob,
       "valid-recovery-key",
       { stepUpToken: "step-tok-123" },

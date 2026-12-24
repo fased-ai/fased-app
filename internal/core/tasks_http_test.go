@@ -56,7 +56,7 @@ func TestTaskCommandBoundaries(t *testing.T) {
 	if _, err := toolTasksList(ctx, s, "", json.RawMessage(`{"status":7}`)); err == nil {
 		t.Error("invalid tool filter was ignored")
 	}
-	if _, err := toolTasksRuns(ctx, s, "", json.RawMessage(`{"taskId":"`+parent.ID+`","limit":"bad"}`)); err == nil {
+	if _, err := registeredTaskTool(t, "tasks_runs").execute(ctx, s, "", json.RawMessage(`{"taskId":"`+parent.ID+`","limit":"bad"}`)); err == nil {
 		t.Error("invalid tool limit was ignored")
 	}
 	rev, err := e.Store().CreateRevision(ctx, tasks.TaskRevision{TaskID: parent.ID})
@@ -235,7 +235,7 @@ func TestUniversalTaskEngineCoreRoutesWSKillAndAgentDraft(t *testing.T) {
 	if err := json.Unmarshal(runResp.Body.Bytes(), &manual); err != nil || manual.Run.ID == "" {
 		t.Fatalf("missing manual run (%v)", err)
 	}
-	report, err := toolTasksRuns(t.Context(), srv.Store, "", json.RawMessage(`{"taskId":"`+created.ID+`","limit":1}`))
+	report, err := registeredTaskTool(t, "tasks_runs").execute(t.Context(), srv.Store, "", json.RawMessage(`{"taskId":"`+created.ID+`","limit":1}`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -640,6 +640,13 @@ func TestStopTaskSurvivorBlocksResume(t *testing.T) {
 	if _, err := s.syncGlobalKill(ctx, false, "resume", "owner"); err == nil || !s.isGlobalKillActive(ctx) {
 		t.Error("resumed before local task reconciliation")
 	}
+	if _, err = s.syncGlobalKill(ctx, true, "reconcile", "owner"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.syncGlobalKill(ctx, false, "resume", "owner"); err != nil || s.isGlobalKillActive(ctx) {
+		t.Fatalf("reconciled resume: %v", err)
+	}
+
 }
 
 type failedStreamWriter struct {
@@ -687,5 +694,182 @@ func TestSSEModuleStreamsBoundWritesAndReleaseOnFlushFailure(t *testing.T) {
 				t.Errorf("status=%d deadlines=%v flush failure observed=%t ctx=%v active=%d", w.Code, w.deadlines, w.failed, ctx.Err(), h.activeSSEConns.Load())
 			}
 		})
+	}
+}
+
+func TestC2AbsentStopAndBridgeRestart(t *testing.T) {
+	s := fixtureStore(t)
+	ctx := t.Context()
+	for _, active := range []bool{true, false} {
+		if ids, err := s.syncTasksKill(ctx, active, "test", "owner"); err != nil || len(ids) != 0 || s.loadedTasksEngine() != nil {
+			t.Fatalf("absent engine: %v %v", ids, err)
+		}
+	}
+	e, err := s.tasksEngine()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		s.startTaskEventBridge(ctx, e)
+		s.busNotifyMu.Lock()
+		first := s.taskBridge
+		s.busNotifyMu.Unlock()
+		s.startTaskEventBridge(ctx, e)
+		s.busNotifyMu.Lock()
+		same := s.taskBridge == first
+		s.busNotifyMu.Unlock()
+		if first == nil || !same {
+			t.Fatal("expected one active bridge")
+		}
+		s.stopTaskEventBridge()
+		select {
+		case <-first.done:
+		default:
+			t.Fatal("bridge not drained")
+		}
+	}
+}
+
+func TestC3TaskDraftContract(t *testing.T) {
+	ctx, s := t.Context(), fixtureStore(t)
+	tool, ok := lookupAgentV2Tool("draft_task_v2")
+	if !ok {
+		t.Fatal("missing task draft")
+	}
+	for name, raw := range map[string]string{
+		"unknown":  `{"name":"Injected","goalDomain":"news","status":"active"}`,
+		"oversize": `{"name":"Large","goalDomain":"news","goalObjective":"` + strings.Repeat("x", 32768) + `"}`,
+		"trailing": `{"name":"Two","goalDomain":"news"} {}`,
+	} {
+		if _, err := tool.preview(ctx, s, "", json.RawMessage(raw)); err == nil {
+			t.Errorf("preview accepted %s", name)
+		}
+		if _, err := tool.execute(ctx, s, "", json.RawMessage(raw)); err == nil {
+			t.Errorf("commit accepted %s", name)
+		}
+	}
+	if s.loadedTasksEngine() != nil {
+		t.Error("invalid draft opened Tasks")
+	}
+	draft, err := tool.preview(ctx, s, "", json.RawMessage(`{"name":"  proposal  ","goalDomain":"news","approvalPolicy":"auto"}`))
+	if err != nil || draft.Title != "Draft Task: proposal" {
+		t.Fatal(draft.Title, err)
+	}
+	if s.loadedTasksEngine() != nil {
+		t.Error("preview opened Tasks")
+	}
+	out, err := tool.execute(ctx, s, "", json.RawMessage(draft.PayloadJSON))
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := out.(map[string]any)["task"].(tasks.Task)
+	if a.Name != "proposal" || a.Status != tasks.StatusDraft || a.ApprovalPolicy != tasks.ApprovalManual {
+		t.Error("draft identity or authority changed")
+	}
+}
+
+func TestC3ControlTaintAfterPreview(t *testing.T) {
+	ctx, s := t.Context(), fixtureStore(t)
+	th, err := s.History.CreateThread(ctx, "trading-analyst", "control", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	e, err := s.tasksEngine()
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err := e.CreateTask(ctx, tasks.Task{Name: "control", GoalDomain: tasks.GoalTrading, Status: tasks.StatusDraft, ApprovalPolicy: tasks.ApprovalManual})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tool, ok := lookupAgentV2Tool("draft_task_control")
+	if !ok {
+		t.Fatal("missing task control")
+	}
+	d, err := tool.preview(ctx, s, th.ID, json.RawMessage(`{"taskId":"`+a.ID+`","action":"activate"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.History.MarkThreadTainted(ctx, th.ID, "external read")
+	if _, err = tool.execute(ctx, s, th.ID, json.RawMessage(d.PayloadJSON)); err == nil {
+		t.Error("activated after thread taint changed")
+	}
+	if cur, err := e.GetTask(ctx, a.ID); err != nil || cur.Status != tasks.StatusDraft {
+		t.Fatal("changed reviewed draft", err)
+	}
+}
+
+func registeredTaskTool(t *testing.T, name string) agentToolEntry {
+	t.Helper()
+	tool, ok := lookupAgentV2Tool(name)
+	if !ok || tool.execute == nil {
+		t.Fatalf("missing tool %s", name)
+	}
+	return tool
+}
+
+func TestC3PreviewPayloadFitsCommit(t *testing.T) {
+	s := fixtureStore(t)
+	tool := registeredTaskTool(t, "draft_task_v2")
+	raw, _ := json.Marshal(map[string]string{"name": "near limit", "goalDomain": "news", "goalObjective": strings.Repeat("a", 32600)})
+	d, err := tool.preview(t.Context(), s, "", raw)
+	if err == nil {
+		var a tasks.DraftInput
+		if err := decodeToolArgs(json.RawMessage(d.PayloadJSON), &a); err != nil {
+			t.Fatalf("preview yielded uncommittable arguments: %v", err)
+		}
+	}
+}
+
+func TestC3ReportsAndStop(t *testing.T) {
+	ctx, s := t.Context(), fixtureStore(t)
+	e, err := s.tasksEngine()
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err := e.CreateTask(ctx, tasks.Task{Name: "Report", GoalDomain: tasks.GoalNews, Status: tasks.StatusDraft})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 1; i <= 51; i++ {
+		if _, err := e.Store().RecordRun(ctx, tasks.TaskRun{ID: "report" + strconv.Itoa(i), TaskID: a.ID, Status: "completed", StartedAt: int64(i), FinishedAt: int64(i)}, 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	runs := registeredTaskTool(t, "tasks_runs")
+	for limit, want := range map[int]int{0: 20, 1: 1, 51: 50} {
+		args, _ := json.Marshal(map[string]any{"taskId": " " + a.ID + " ", "limit": limit})
+		got, err := runs.execute(ctx, s, "", args)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := got.(map[string]any)
+		if r["count"] != want || len(r["runs"].([]tasks.TaskRun)) != want || r["taskId"] != a.ID {
+			t.Errorf("incorrect scoped result for limit %d", limit)
+		}
+	}
+	list, err := registeredTaskTool(t, "tasks_list").execute(ctx, s, "", json.RawMessage(`{"goal":" news ","status":" draft "}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows := list.(map[string]any)["tasks"].([]tasks.Task)
+	if len(rows) != 1 || rows[0].ID != a.ID {
+		t.Fatal("filtered task mismatch")
+	}
+	stop := registeredTaskTool(t, "draft_kill_switch")
+	for _, raw := range []string{`{}`, `{"engaged":false}`, `{"engaged":true,"extra":1}`} {
+		if _, err := stop.preview(ctx, s, "", json.RawMessage(raw)); err == nil {
+			t.Error("invalid stop preview")
+		}
+		if _, err := stop.execute(ctx, s, "", json.RawMessage(raw)); err == nil {
+			t.Error("invalid stop commit")
+		}
+	}
+	d, err := stop.preview(ctx, s, "", json.RawMessage(`{"engaged":true,"reason":"  hold  "}`))
+	if err != nil || s.isGlobalKillActive(ctx) {
+		t.Fatal("stop preview changed state", err)
+	}
+	if _, err := stop.execute(ctx, s, "", json.RawMessage(d.PayloadJSON)); err != nil || !s.isGlobalKillActive(ctx) {
+		t.Fatal("approved stop not applied", err)
 	}
 }

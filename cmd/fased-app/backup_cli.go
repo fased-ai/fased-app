@@ -1,19 +1,14 @@
 package main
 
 import (
-	"archive/tar"
-	"compress/gzip"
 	"context"
-	"crypto/sha256"
 	"database/sql"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"os"
-	"path"
 	"path/filepath"
 	"runtime"
 	"sort"
@@ -28,19 +23,9 @@ import (
 )
 
 const (
-	maxRestoreArchiveFileBytes = 2 * 1024 * 1024 * 1024
 	custodyBackupArchiveEntry  = backup.CustodyArchiveEntry
 	custodyBackupExclusionNote = "Custody wallet vault (custody.sqlite) is not included in app-state backups by default. Run `fased-app backup --full --out <file.fasedbackup>` for a complete encrypted portable backup, or re-run with --include-custody."
 )
-
-type stateBackupManifest struct {
-	Schema               int               `json:"schema"`
-	Version              string            `json:"version"`
-	CreatedAt            int64             `json:"createdAt"`
-	Files                map[string]string `json:"files"`
-	HasAIVault           bool              `json:"hasAiVault"`
-	CustodyVaultIncluded bool              `json:"custodyVaultIncluded"`
-}
 
 func locateCustodySQLite(absData, explicitSignerDir string, srvCfg *serverConfig) string {
 	var candidates []string
@@ -139,32 +124,24 @@ func stateBackupCommand(action string, args []string, out, errOut io.Writer) err
 	return runStateRestore(args, defaultData, out, errOut)
 }
 
-func fileSHA256(filePath string) (string, int64, error) {
-	return backup.FileSHA256(filePath)
-}
-
-func writeTarFile(tw *tar.Writer, name, srcPath string) error {
-	info, err := os.Stat(srcPath)
+// Publish only after the stream, sync and close have succeeded.
+func publishBackup(ctx context.Context, dst string, write func(io.Writer) error) error {
+	if err := os.MkdirAll(filepath.Dir(dst), 0700); err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(filepath.Dir(dst), ".fased-backup-*")
 	if err != nil {
 		return err
 	}
-	hdr := &tar.Header{
-		Name:    name,
-		Mode:    0o600,
-		Size:    info.Size(),
-		ModTime: info.ModTime().UTC(),
+	defer os.Remove(f.Name())
+	err = write(f)
+	if err == nil {
+		err = f.Sync()
 	}
-	if err := tw.WriteHeader(hdr); err != nil {
+	if err = errors.Join(err, f.Close(), ctx.Err()); err != nil {
 		return err
 	}
-	f, err := os.Open(srcPath)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	buf := make([]byte, 32*1024)
-	_, err = io.CopyBuffer(tw, f, buf)
-	return err
+	return os.Rename(f.Name(), dst)
 }
 
 func runStateBackupVerify(args []string, out, errOut io.Writer) error {
@@ -288,47 +265,20 @@ func runStateBackup(args []string, defaultData string, out, errOut io.Writer) er
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
 
-	stageDir, err := os.MkdirTemp(absData, ".fased-backup-*")
+	stageDir, cleanup, err := backup.NewStage(absData)
 	if err != nil {
 		return err
 	}
-	defer os.RemoveAll(stageDir)
-	_ = os.Chmod(stageDir, 0o700)
+	defer cleanup()
 
 	// Legacy .tar.gz or --zero-secrets mode.
 	includeSealed := !*zeroSecrets
 	// Keep backwards compat: legacy tar.gz includes marketdata unless --zero-secrets and not requested.
 	includeMD := *includeMarketData || (!*zeroSecrets && !visited["include-marketdata"])
-	stagedFiles, hasAIVault, err := core.StageStateFilesForBackup(ctx, absData, stageDir, includeMD, includeSealed, fallbackServerCfg)
+	stagedFiles, err := core.StageStateFilesForBackup(ctx, absData, stageDir, includeMD, includeSealed, fallbackServerCfg)
 	if err != nil {
 		return err
 	}
-	if *zeroSecrets {
-		if err := backup.ScrubZeroSecretsSnapshot(ctx, stageDir); err != nil {
-			return err
-		}
-		hasAIVault = false
-	}
-
-	manifest := stateBackupManifest{
-		Schema:     1,
-		Version:    core.Version,
-		CreatedAt:  time.Now().UTC().Unix(),
-		Files:      map[string]string{},
-		HasAIVault: hasAIVault,
-	}
-	for rel := range stagedFiles {
-		p := filepath.Join(stageDir, filepath.FromSlash(rel))
-		if _, sErr := os.Stat(p); errors.Is(sErr, os.ErrNotExist) {
-			continue
-		}
-		sum, _, hErr := fileSHA256(p)
-		if hErr != nil {
-			return hErr
-		}
-		manifest.Files[rel] = sum
-	}
-
 	custodyPath := locateCustodySQLite(absData, *signerDataDir, srvCfg)
 	if *includeCustody && !*zeroSecrets {
 		if custodyPath == "" {
@@ -341,65 +291,19 @@ func runStateBackup(args []string, defaultData string, out, errOut io.Writer) er
 		if err := core.SnapshotSQLite(ctx, custodyPath, dst); err != nil {
 			return err
 		}
-		sum, _, err := fileSHA256(dst)
-		if err != nil {
-			return err
-		}
-		manifest.Files[custodyBackupArchiveEntry] = sum
-		manifest.CustodyVaultIncluded = true
-	}
-
-	manifestBytes, err := json.MarshalIndent(manifest, "", "  ")
-	if err != nil {
-		return err
-	}
-	manifestPath := filepath.Join(stageDir, "backup-manifest.json")
-	if err := os.WriteFile(manifestPath, append(manifestBytes, '\n'), 0o600); err != nil {
-		return err
-	}
-
-	if err := os.MkdirAll(filepath.Dir(absOut), 0o700); err != nil {
-		return err
-	}
-	tmpArchive, err := os.CreateTemp(filepath.Dir(absOut), ".fased-backup-*.tar.gz")
-	if err != nil {
-		return err
-	}
-	tmpPath := tmpArchive.Name()
-	defer func() {
-		if tmpPath != "" {
-			_ = os.Remove(tmpPath)
-		}
-	}()
-	if err := tmpArchive.Chmod(0o600); err != nil {
-		tmpArchive.Close()
-		return err
-	}
-	gz := gzip.NewWriter(tmpArchive)
-	tw := tar.NewWriter(gz)
-
-	names := make([]string, 0, len(manifest.Files)+1)
-	names = append(names, "backup-manifest.json")
-	for k := range manifest.Files {
-		names = append(names, k)
-	}
-	sort.Strings(names)
-	for _, name := range names {
-		if err := writeTarFile(tw, name, filepath.Join(stageDir, filepath.FromSlash(name))); err != nil {
-			_ = tw.Close()
-			_ = gz.Close()
-			_ = tmpArchive.Close()
+		if err := stagedFiles.Record(stageDir, custodyBackupArchiveEntry); err != nil {
 			return err
 		}
 	}
-	if err := errors.Join(tw.Close(), gz.Close(), tmpArchive.Sync(), tmpArchive.Close()); err != nil {
+	var manifest backup.ManifestV1
+	if err := publishBackup(ctx, absOut, func(w io.Writer) error {
+		var streamErr error
+		_, manifest, streamErr = backup.StreamPlainArchive(ctx, w, stageDir, stagedFiles, core.Version, time.Now().Unix(), *zeroSecrets)
+		return streamErr
+	}); err != nil {
 		return err
 	}
-	if err := os.Rename(tmpPath, absOut); err != nil {
-		return err
-	}
-	tmpPath = ""
-	archiveSum, archiveBytes, err := fileSHA256(absOut)
+	archiveSum, archiveBytes, err := backup.FileSHA256(absOut)
 	if err != nil {
 		return err
 	}
@@ -466,20 +370,19 @@ func runFullEncryptedCLIBackup(opts fullCLIBackupOpts, out, errOut io.Writer) er
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 
-	stageDir, err := os.MkdirTemp(opts.absData, ".fased-backup-v2-*")
+	stageDir, cleanup, err := backup.NewStage(opts.absData)
 	if err != nil {
 		return err
 	}
-	defer os.RemoveAll(stageDir)
-	_ = os.Chmod(stageDir, 0o700)
+	defer cleanup()
 
-	files, hasAIVault, err := core.StageStateFilesForBackup(ctx, opts.absData, stageDir, opts.includeMarketData, true, opts.fallbackServerCfg)
+	files, err := core.StageStateFilesForBackup(ctx, opts.absData, stageDir, opts.includeMarketData, true, opts.fallbackServerCfg)
 	if err != nil {
 		return err
 	}
 
 	var instanceID string
-	if hasAIVault {
+	if _, ok := files["ai-credentials.json"]; ok {
 		instanceID = readCoreInstanceIDOffline(ctx, filepath.Join(stageDir, "core.sqlite"))
 	}
 	keybag, err := core.PreparePortableKeybag(ctx, opts.absData, stageDir, instanceID, providersecrets.Native{}, files)
@@ -487,18 +390,7 @@ func runFullEncryptedCLIBackup(opts fullCLIBackupOpts, out, errOut io.Writer) er
 		return err
 	}
 	defer keybag.Clear()
-	manifest := backup.ManifestV2{
-		Format:             backup.FormatV2,
-		Schema:             2,
-		Version:            core.Version,
-		CreatedAt:          time.Now().UTC().Unix(),
-		Mode:               "full",
-		HasAIVault:         hasAIVault,
-		VaultKeysExcluded:  opts.excludeVaultKeys,
-		MarketDataIncluded: opts.includeMarketData,
-		Files:              files,
-	}
-
+	manifest := files.FullManifest(core.Version, time.Now().Unix(), opts.excludeVaultKeys, opts.includeMarketData)
 	custodyPath := locateCustodySQLite(opts.absData, opts.explicitSignerDir, opts.srvCfg)
 	if opts.wantCustody && custodyPath != "" {
 		signerRoot := signerRootFromCustodyPath(custodyPath)
@@ -516,27 +408,17 @@ func runFullEncryptedCLIBackup(opts fullCLIBackupOpts, out, errOut io.Writer) er
 			return err
 		}
 		if opts.excludeVaultKeys {
-			scrubDB, sErr := sql.Open("sqlite", dstCustody)
-			if sErr != nil {
-				return sErr
-			}
-			_, e1 := scrubDB.ExecContext(ctx, `UPDATE wallet_keys SET key_nonce = X'', key_ciphertext = X'' WHERE wallet_id IN (SELECT id FROM wallets WHERE role = 'vault')`)
-			_, e2 := scrubDB.ExecContext(ctx, `UPDATE evm_wallets SET key_nonce = X'', key_ciphertext = X'' WHERE role = 'vault'`)
-			_, e3 := scrubDB.ExecContext(ctx, `VACUUM`)
-			cErr := scrubDB.Close()
-			if err := errors.Join(e1, e2, e3, cErr); err != nil {
-				return fmt.Errorf("scrub vault keys from custody snapshot: %w", err)
+			if err := custody.ExcludeVaultKeysFromSnapshot(ctx, dstCustody); err != nil {
+				return err
 			}
 		}
 		cMeta, vErr := custody.VerifyCustodySnapshotWithMasterKey(ctx, dstCustody, masterKey)
 		if vErr != nil {
 			return vErr
 		}
-		sum, size, hErr := fileSHA256(dstCustody)
-		if hErr != nil {
-			return hErr
+		if err := files.Record(stageDir, custodyBackupArchiveEntry); err != nil {
+			return err
 		}
-		manifest.Files[custodyBackupArchiveEntry] = backup.FileRecord{SHA256: sum, Size: size}
 		manifest.CustodyVaultIncluded = true
 		cMeta.VaultKeysExcluded = opts.excludeVaultKeys
 		manifest.CustodyMeta = (*backup.CustodyMeta)(&cMeta)
@@ -545,43 +427,15 @@ func runFullEncryptedCLIBackup(opts fullCLIBackupOpts, out, errOut io.Writer) er
 		return errors.New("--include-custody requested, but custody.sqlite was not found (specify --signer-data-dir if stored separately)")
 	}
 
-	if err := os.MkdirAll(filepath.Dir(opts.absOut), 0o700); err != nil {
+	var written int64
+	if err := publishBackup(ctx, opts.absOut, func(w io.Writer) error {
+		var streamErr error
+		written, streamErr = backup.StreamEncryptedArchive(ctx, w, stageDir, manifest, passphrase, &keybag)
+		return streamErr
+	}); err != nil {
 		return err
 	}
-	tmpArchive, err := os.CreateTemp(filepath.Dir(opts.absOut), ".fased-backup-*.fasedbackup")
-	if err != nil {
-		return err
-	}
-	tmpPath := tmpArchive.Name()
-	defer func() {
-		if tmpPath != "" {
-			_ = os.Remove(tmpPath)
-		}
-	}()
-	if err := tmpArchive.Chmod(0o600); err != nil {
-		_ = tmpArchive.Close()
-		return err
-	}
-
-	hdr := backup.ArchiveHeader{
-		AppVersion:        core.Version,
-		CreatedAt:         manifest.CreatedAt,
-		Mode:              "full",
-		CustodyIncluded:   manifest.CustodyVaultIncluded,
-		VaultKeysExcluded: manifest.VaultKeysExcluded,
-		MarketDataHistory: manifest.MarketDataIncluded,
-	}
-	written, err := backup.StreamEncryptedArchive(ctx, tmpArchive, stageDir, hdr, manifest, passphrase, &keybag)
-	syncErr := tmpArchive.Sync()
-	closeErr := tmpArchive.Close()
-	if err := errors.Join(err, syncErr, closeErr); err != nil {
-		return err
-	}
-	if err := os.Rename(tmpPath, opts.absOut); err != nil {
-		return err
-	}
-	tmpPath = ""
-	archiveSum, _, err := fileSHA256(opts.absOut)
+	archiveSum, _, err := backup.FileSHA256(opts.absOut)
 	if err != nil {
 		return err
 	}
@@ -688,12 +542,11 @@ func runStateRestore(args []string, defaultData string, out, errOut io.Writer) e
 		return err
 	}
 
-	stageDir, err := os.MkdirTemp(absData, ".fased-restore-*")
+	stageDir, cleanup, err := backup.NewStage(absData)
 	if err != nil {
 		return err
 	}
-	defer os.RemoveAll(stageDir)
-	_ = os.Chmod(stageDir, 0o700)
+	defer cleanup()
 
 	existingSrvCfg, _ := loadDoctorServerConfig(absData)
 	resolveSignerRoot := func(stagedDir string) string {
@@ -809,97 +662,22 @@ func runStateRestore(args []string, defaultData string, out, errOut io.Writer) e
 		return err
 	}
 	defer archiveFile.Close()
-	gz, err := gzip.NewReader(archiveFile)
-	if err != nil {
-		return fmt.Errorf("invalid gzip backup archive: %w", err)
-	}
-	defer gz.Close()
-	tr := tar.NewReader(gz)
-
-	// Schema 1 backups may include this retired store. Verify it in staging
-	// only, preserving the original archive and any existing target files.
+	// The retired schema 1 store is checked in staging and never installed.
 	const retiredDecisionStore = "integrations/decision.sqlite"
-	isAllowedArchiveEntry := func(rel string) bool {
-		return rel == "backup-manifest.json" || rel == retiredDecisionStore || core.IsAllowedBackupStatePath(rel)
-	}
-	extracted := map[string]string{}
-	copyBuf := make([]byte, 32*1024)
-	for {
-		hdr, nextErr := tr.Next()
-		if errors.Is(nextErr, io.EOF) {
-			break
-		}
-		if nextErr != nil {
-			return fmt.Errorf("corrupt tar backup archive: %w", nextErr)
-		}
-		if hdr.Typeflag != tar.TypeReg {
-			return fmt.Errorf("refusing non-regular archive entry: %s", hdr.Name)
-		}
-		if strings.Contains(hdr.Name, "\\") {
-			return fmt.Errorf("unexpected archive entry: %s", hdr.Name)
-		}
-		name := path.Clean(hdr.Name)
-		if name != hdr.Name || strings.HasPrefix(name, "/") || strings.HasPrefix(name, "..") || !isAllowedArchiveEntry(name) {
-			return fmt.Errorf("unexpected archive entry: %s", hdr.Name)
-		}
-		if hdr.Size < 0 || hdr.Size > maxRestoreArchiveFileBytes {
-			return fmt.Errorf("archive entry exceeds size bound: %s", name)
-		}
-		dst := filepath.Join(stageDir, filepath.FromSlash(name))
-		if mkErr := os.MkdirAll(filepath.Dir(dst), 0o700); mkErr != nil {
-			return mkErr
-		}
-		w, err := os.OpenFile(dst, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
-		if err != nil {
-			return err
-		}
-		h := sha256.New()
-		n, copyErr := io.CopyBuffer(io.MultiWriter(w, h), io.LimitReader(tr, maxRestoreArchiveFileBytes+1), copyBuf)
-		closeErr := w.Close()
-		if err := errors.Join(copyErr, closeErr); err != nil {
-			return err
-		}
-		if n != hdr.Size {
-			return fmt.Errorf("truncated archive entry: %s", name)
-		}
-		extracted[name] = hex.EncodeToString(h.Sum(nil))
-	}
-
-	manifestRaw, err := os.ReadFile(filepath.Join(stageDir, "backup-manifest.json"))
+	manifest, err := backup.ExtractAndVerifyPlain(context.Background(), archiveFile, stageDir, func(rel string) bool {
+		return rel == retiredDecisionStore || core.IsAllowedBackupStatePath(rel)
+	})
 	if err != nil {
-		return errors.New("backup archive is missing backup-manifest.json")
+		return err
 	}
-	var manifest stateBackupManifest
-	if err := json.Unmarshal(manifestRaw, &manifest); err != nil || manifest.Schema != 1 || manifest.Files["core.sqlite"] == "" {
-		return errors.New("invalid backup-manifest.json")
-	}
-	_, hasRetiredStore := extracted[retiredDecisionStore]
-	if hasRetiredStore {
-		if _, listed := manifest.Files[retiredDecisionStore]; !listed {
-			return fmt.Errorf("%s missing from backup manifest", retiredDecisionStore)
-		}
-	}
-	var dbNames []string
-	hasCustody := false
-	for name, wantSum := range manifest.Files {
-		if !isAllowedArchiveEntry(name) || name == "backup-manifest.json" {
-			return fmt.Errorf("disallowed file in backup manifest: %s", name)
-		}
-		gotSum, ok := extracted[name]
-		if !ok || gotSum != wantSum {
-			return fmt.Errorf("checksum mismatch for %s in backup archive", name)
-		}
-		if name == retiredDecisionStore || core.IsSQLiteStateRelPath(name) {
-			dbNames = append(dbNames, name)
-		}
-		if name == custodyBackupArchiveEntry {
-			hasCustody = true
-		}
-	}
-
+	_, hasRetiredStore := manifest.Files[retiredDecisionStore]
+	_, hasCustody := manifest.Files[custodyBackupArchiveEntry]
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	for _, dbName := range dbNames {
+	for dbName := range manifest.Files {
+		if dbName != retiredDecisionStore && !core.IsSQLiteStateRelPath(dbName) {
+			continue
+		}
 		rep := core.InspectSQLiteHealth(ctx, filepath.Join(stageDir, filepath.FromSlash(dbName)))
 		if !rep.Healthy {
 			return fmt.Errorf("staged %s failed integrity check: %s", dbName, rep.QuickCheck)

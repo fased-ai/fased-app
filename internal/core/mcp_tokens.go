@@ -1,28 +1,19 @@
 package core
 
 import (
-	"github.com/fased-ai/fased-app/internal/agents"
 	"net/http"
 	"strings"
 
+	"github.com/fased-ai/fased-app/internal/agents"
 	"github.com/fased-ai/fased-app/internal/httpapi"
 )
 
 func (h *HTTPHandler) mcpAPIWithScopedToken(w http.ResponseWriter, r *http.Request) {
-	// Dedicated MCP tokens are strictly non-browser Bearer credentials confined to /api/v1/mcp.
 	if r.Header.Get("Origin") != "" || r.Header.Get("Sec-Fetch-Site") != "" {
 		writeError(w, http.StatusForbidden, "browser requests cannot use MCP bearer tokens")
 		return
 	}
-	if r.Method == http.MethodGet {
-		h.mcpAPI(w, r, "")
-		return
-	}
-	// Delegate JSON-RPC execution directly without requiring owner session token.
-	rCopy := r.Clone(r.Context())
-	rCopy.Header = r.Header.Clone()
-	rCopy.Header.Del("Origin")
-	h.mcpAPI(w, rCopy, mcpScopedSessionSentinel)
+	h.mcpAPI(w, r, mcpScopedSessionSentinel)
 }
 
 const mcpScopedSessionSentinel = "__fased_mcp_scoped_token__"

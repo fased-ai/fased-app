@@ -11,6 +11,14 @@ import (
 )
 
 func (s Runtime) Notify(ctx context.Context, task tasks.Task, run tasks.TaskRun) {
+	if id := run.PendingApprovalID(); id != "" && s.AlertApproval != nil && run.TaskID == task.ID && run.ID != "" {
+		if ap, err := s.Lookup(ctx, id); err == nil && ap.ID == id && ap.Status == "pending" {
+			if order, ok := s.currentOrder(ap); ok && order.TaskID == task.ID && order.RunID == run.ID {
+				ap.Tainted = ap.Tainted || task.Tainted || run.Tainted
+				s.AlertApproval(ctx, ap)
+			}
+		}
+	}
 	if len(task.ExecutionBinding.NotificationChannels) == 0 {
 		return
 	}
@@ -21,8 +29,38 @@ func (s Runtime) Notify(ctx context.Context, task tasks.Task, run tasks.TaskRun)
 	}
 }
 
-// ProjectRunNotice uses one incident identity for live completion and catch-up.
+// ProjectRunNotice uses one incident identity for completion, emergency stop and catch-up.
 func (s Runtime) ProjectRunNotice(ctx context.Context, ev tasks.TaskEvent, recovery bool) error {
+	if ev.Event == tasks.TasksKilled {
+		if ev.StopID == "" {
+			return errors.New("missing committed stop identity")
+		}
+		autoSvc, err := s.Notifications()
+		if err != nil {
+			return err
+		}
+		reason := strings.TrimSpace(ev.Reason)
+		if reason == "" {
+			reason = "Emergency tasks kill switch activated"
+		}
+
+		_, err = autoSvc.RecordNotification(ctx, automation.Notification{
+			Source:      automation.SourceTasks,
+			Category:    "security",
+			EventKey:    "kill_switch",
+			Kind:        "kill_switch",
+			Severity:    automation.SeverityCritical,
+			Tone:        "error",
+			Sound:       "error",
+			Title:       "Tasks stopped",
+			Body:        reason,
+			ActionRoute: "tasks",
+			ActionLabel: "Open Tasks",
+			DedupeKey:   "tasks-killed:" + ev.StopID,
+			Urgency:     1.0,
+		})
+		return err
+	}
 	if ev.Task == nil || ev.Run == nil || ev.Run.ID == "" || ev.Run.TaskID != ev.Task.ID {
 		return errors.New("invalid task notification identity")
 	}
@@ -36,7 +74,7 @@ func (s Runtime) ProjectRunNotice(ctx context.Context, ev tasks.TaskEvent, recov
 	category := "task_run"
 	urgency := 0.55
 	sound := ""
-	if ev.Run.Status == "failed" {
+	if ev.Run.Status == "failed" || ev.Run.Status == "uncertain" {
 		sev = automation.SeverityCritical
 		tone = "error"
 		eventKey = "failures"

@@ -159,6 +159,29 @@ func TestEVMWalletsHTTPEndpointsAndSecurity(t *testing.T) {
 	}
 	_ = json.Unmarshal(rawVl, &vlOut)
 
+	// A default RPC approval cannot update one wallet, or vice versa.
+	item := ts.URL + "/api/v1/evm/wallets/" + vlOut.Wallet.ID
+	rpcBody := `{"primaryRpcUrl":"` + rpcSrv.URL + `"}`
+	for _, test := range []struct{ path, proof, body string }{
+		{item + "/rpc", getStepUp("default-rpc", "*"), rpcBody},
+		{ts.URL + "/api/v1/evm/rpc/default", getStepUp("rpc", vlOut.Wallet.ID), string(defBody)},
+	} {
+		resp := doV2JSONWithStepUp(t, http.MethodPut, test.path, ts.URL, token, csrf, test.proof, test.body)
+		resp.Body.Close()
+		if resp.StatusCode != 403 {
+			t.Fatalf("wrong RPC scope accepted: %d", resp.StatusCode)
+		}
+	}
+	renamed := doV2JSONRequest(t, http.MethodPatch, item, ts.URL, token, csrf, `{"name":"Renamed Vault"}`, "application/json")
+	var updated struct {
+		Wallet custody.EVMWalletPublic `json:"wallet"`
+	}
+	err := json.NewDecoder(renamed.Body).Decode(&updated)
+	renamed.Body.Close()
+	if err != nil || renamed.StatusCode != 200 || updated.Wallet.Name != "Renamed Vault" || updated.Wallet.ID != vlOut.Wallet.ID {
+		t.Fatalf("rename: %v %d", err, renamed.StatusCode)
+	}
+
 	// 3. Fetch Balance (fund 1.5 ETH on mock RPC)
 	ethBal, _ := custody.ParseDecimalToBaseUnits("1.5", 18)
 	balances[strings.ToLower(trOut.Wallet.Address)] = ethBal
@@ -234,6 +257,15 @@ func TestEVMWalletsHTTPEndpointsAndSecurity(t *testing.T) {
 	if err := json.Unmarshal(rawSignChal, &signChal); err != nil || signChal.BindingDigest == "" {
 		t.Fatalf("expected bindingDigest on evm-sign challenge: %s", rawSignChal)
 	}
+	changed := strings.Replace(string(signBody), zeroHash, strings.Repeat("1", 64), 1)
+	if changed == string(signBody) {
+		t.Fatal("test did not alter the signed input")
+	}
+	rejected := doV2JSONWithStepUp(t, http.MethodPost, ts.URL+"/api/v1/evm/wallets/"+trOut.Wallet.ID+"/sign-typed-data", ts.URL, token, csrf, getStepUpBound("evm-sign", trOut.Wallet.ID, signChal.BindingDigest), changed)
+	rejected.Body.Close()
+	if rejected.StatusCode != 403 {
+		t.Fatalf("changed signing payload: %d", rejected.StatusCode)
+	}
 	signResp := doV2JSONWithStepUp(t, http.MethodPost, ts.URL+"/api/v1/evm/wallets/"+trOut.Wallet.ID+"/sign-typed-data", ts.URL, token, csrf,
 		getStepUpBound("evm-sign", trOut.Wallet.ID, signChal.BindingDigest), string(signBody))
 	rawSign, _ := io.ReadAll(signResp.Body)
@@ -291,4 +323,49 @@ func TestEVMWalletsHTTPEndpointsAndSecurity(t *testing.T) {
 	if !foundTrading {
 		t.Fatalf("expected %s in toolListWallets evmAccounts, got %+v", trOut.Wallet.ID, toolOut.EVMAccounts)
 	}
+}
+
+func TestH3EVMRouteControls(t *testing.T) {
+	s := fixtureStore(t)
+	s.providerFixture = true
+	ts, token, csrf := startV2HTTPTestServer(t, s)
+	check := func(method, path, body string, want int) {
+		t.Helper()
+		r := doV2JSONRequest(t, method, ts.URL+"/api/v1/evm/"+path, ts.URL, token, csrf, body, "application/json")
+		r.Body.Close()
+		if r.StatusCode != want {
+			t.Errorf("%s %s: got %d want %d", method, path, r.StatusCode, want)
+		}
+	}
+	for _, path := range []string{"/wallets", "wallets//", "wallets//balance", "wallets/id/ledger/extra", "wallets/id/ledger//", "wallets/id/export-key"} {
+		check("GET", path, "", 404)
+	}
+	for _, path := range []string{"wallets/id/rpc", "wallets/id/sign-typed-data", "wallets/id/backup", "wallets/id/policy", "wallets/id/freeze"} {
+		check("GET", path, "", 405)
+	}
+	for _, tc := range []struct {
+		method, path string
+		kb           int
+	}{{"PUT", "rpc/default", 16}, {"POST", "wallets", 64}, {"PATCH", "wallets/id", 4}, {"POST", "wallets/id/sign-typed-data", 32}} {
+		for _, body := range []string{`{"extra":1}`, "{} {}", "{}" + strings.Repeat(" ", tc.kb*1024)} {
+			check(tc.method, tc.path, body, 400)
+		}
+	}
+	check("POST", "wallets", `{"mode":"restore"}`, 403)
+	check("DELETE", "wallets/id", "{}", 403)
+	check("PUT", "rpc/default", `{"primaryRpcUrl":"wrong"}`, 400)
+	check("PUT", "wallets/id/rpc", `{"primaryUrl":"wrong"}`, 400)
+	svc, err := s.custodyBackend()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = svc.SetGlobalFreeze(t.Context(), true, "test", "owner"); err != nil {
+		t.Fatal(err)
+	}
+	check("POST", "wallets/id/sign-typed-data", "invalid", 403)
+	s.custodyMu.Lock()
+	s.custodyUnavailableReason = "fixture signer offline"
+	s.custodyMu.Unlock()
+	check("GET", "wallets", "", 503)
+
 }

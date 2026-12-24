@@ -430,10 +430,11 @@ func TestMCPDiscoveryIsNotPermission(t *testing.T) {
 	off := false
 	in.ReadOnly = &off
 	in.AllowedTools = []string{"submit_order"}
-	if _, err := svc.SaveServer(ctx, in); err != nil {
+	saved, err := svc.SaveServer(ctx, in)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.store.updateCapabilities(ctx, in.ID, in.Endpoint, []RemoteTool{{Name: "submit_order"}}, nil, 1, ""); err != nil {
+	if _, err := svc.store.updateCapabilities(ctx, saved, []RemoteTool{{Name: "submit_order"}}, nil, 1, ""); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = svc.CallReadTool(ctx, in.ID, "submit_order", nil); err == nil {
@@ -470,10 +471,11 @@ func TestMCPOutboundRecheckAfterRead(t *testing.T) {
 	}))
 	defer srv.Close()
 	in := ServerInput{ID: "review", Name: "Review", Endpoint: srv.URL, AllowLocalhost: true, AllowedTools: []string{"quote_lookup"}}
-	if _, err = svc.SaveServer(ctx, in); err != nil {
+	saved, err := svc.SaveServer(ctx, in)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = svc.store.updateCapabilities(ctx, in.ID, in.Endpoint, []RemoteTool{{Name: "quote_lookup"}}, nil, 1, ""); err != nil {
+	if _, err = svc.store.updateCapabilities(ctx, saved, []RemoteTool{{Name: "quote_lookup"}}, nil, 1, ""); err != nil {
 		t.Fatal(err)
 	}
 	svc.setSession(in.ID, "", true)
@@ -483,5 +485,126 @@ func TestMCPOutboundRecheckAfterRead(t *testing.T) {
 	}
 	if err == nil || len(result.Content) != 0 {
 		t.Fatal("returned data after server revocation")
+	}
+}
+
+func TestI1SyncReplacementAndRecovery(t *testing.T) {
+	ctx := t.Context()
+	cfg := Config{DataDir: t.TempDir(), FixtureMode: true}
+	svc, err := NewService(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+	in := ServerInput{ID: "lab", Name: "Lab", Endpoint: "https://first.invalid/mcp"}
+	if _, err := svc.SaveServer(ctx, in); err != nil {
+		t.Fatal(err)
+	}
+	// Pause after the initial read, before applying the discovery result.
+	svc.now = func() time.Time {
+		in.Endpoint = "https://second.invalid/mcp"
+		if _, err := svc.SaveServer(ctx, in); err != nil {
+			t.Fatal(err)
+		}
+		return time.Unix(1, 0)
+	}
+	if _, err := svc.SyncServer(ctx, in.ID); err == nil {
+		t.Error("stale endpoint reported success")
+	}
+	svc.now = time.Now
+	synced, err := svc.SyncServer(ctx, in.ID)
+	if err != nil || len(synced.Tools) != 1 {
+		t.Fatalf("new endpoint sync: %v", err)
+	}
+	// A second sync can change resources without changing tools or the timestamp.
+	newer := []RemoteResource{{URI: "fixture://newer"}}
+	if _, err := svc.store.updateCapabilities(ctx, synced, synced.Tools, newer, synced.LastSyncAt, ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.store.updateCapabilities(ctx, synced, synced.Tools, synced.Resources, synced.LastSyncAt, "stale"); err == nil {
+		t.Error("stale completion overwrote newer resources")
+	}
+	in.Name = "Renamed"
+	synced, err = svc.SaveServer(ctx, in)
+	if err != nil || len(synced.Resources) != 1 || synced.Resources[0].URI != newer[0].URI || synced.LastError != "" || len(synced.Tools) != 1 {
+		t.Fatal("same-endpoint save lost current capabilities", err)
+	}
+	// Model a pending schema that the owner accepts during the next sync.
+	tool := synced.Tools[0]
+	approved := hashRemoteToolSchema(tool)
+	tool.SchemaSHA256, tool.PendingSchemaSHA256, tool.SchemaDrift = "previous", approved, true
+	if _, err := svc.store.updateCapabilities(ctx, synced, []RemoteTool{tool}, synced.Resources, 1, "pending"); err != nil {
+		t.Fatal(err)
+	}
+	svc.now = func() time.Time {
+		if _, err := svc.ApproveToolSchema(ctx, in.ID, "fixture_quote_lookup"); err != nil {
+			t.Fatal(err)
+		}
+		return time.Unix(2, 0)
+	}
+	if _, err := svc.SyncServer(ctx, in.ID); err == nil {
+		t.Error("stale sync replaced a newer schema approval")
+	}
+	svc.now = time.Now
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, err := svc.DeleteServer(cancelled, in.ID); err == nil {
+		t.Error("canceled delete succeeded")
+	}
+	if _, err := svc.store.db.Exec("PRAGMA query_only=ON"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.SyncServer(ctx, in.ID); err == nil {
+		t.Fatal("failed write reported success")
+	}
+	if err := svc.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := NewService(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	got, err := reopened.ListServers(ctx)
+	if err != nil || len(got) != 1 || got[0].Endpoint != in.Endpoint || len(got[0].Tools) != 1 || got[0].Tools[0].SchemaSHA256 != approved || got[0].Tools[0].SchemaDrift {
+		t.Errorf("approved replacement not preserved after restart: %v", err)
+	}
+	if retry, err := reopened.SyncServer(ctx, in.ID); err != nil || len(retry.Tools) != 1 || retry.Tools[0].SchemaSHA256 != approved || retry.Tools[0].SchemaDrift {
+		t.Fatalf("retry lost approved schema: %v", err)
+	}
+	if ok, err := reopened.DeleteServer(ctx, in.ID); err != nil || !ok {
+		t.Fatal("delete retry failed")
+	}
+}
+
+func TestI1NoWriteReplay(t *testing.T) {
+	ctx := t.Context()
+	calls := 0
+	svc, err := NewService(Config{DataDir: t.TempDir(), HTTPTransport: rtFunc(func(r *http.Request) (*http.Response, error) {
+		var req rpcRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			return nil, err
+		}
+		if req.Method == "tools/call" {
+			calls++
+			return jsonResponse(404, nil), nil
+		}
+		return jsonResponse(200, map[string]any{"jsonrpc": "2.0", "id": 1, "result": map[string]any{}}), nil
+	})})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+	in := ServerInput{ID: "write", Name: "Write", Endpoint: "http://127.0.0.1:12345/mcp", AllowLocalhost: true, ReadOnly: new(false), AllowedTools: []string{"submit_order"}}
+	saved, err := svc.SaveServer(ctx, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.store.updateCapabilities(ctx, saved, []RemoteTool{{Name: "submit_order"}}, nil, 1, ""); err != nil {
+		t.Fatal(err)
+	}
+	svc.setSession(in.ID, "expired", true)
+	if _, err := svc.CallTool(ctx, in.ID, "submit_order", nil); err == nil || calls != 1 {
+		t.Fatalf("uncertain write sent %d times, err=%v", calls, err)
 	}
 }

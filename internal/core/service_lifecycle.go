@@ -6,19 +6,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/fased-ai/fased-app/internal/hub"
 	"github.com/fased-ai/fased-app/internal/venuecrypto"
 )
-
-// Install factories during preparation, before any HTTP, tool or worker entry
-// point runs. Opening a store must not create optional databases or keys.
-type serviceFactories struct {
-	catalog func(serviceInputs) (*hub.Service, error)
-}
-
-func defaultServiceFactories() serviceFactories {
-	return serviceFactories{catalog: openHubService}
-}
 
 // Read configuration on first use: the launcher finishes configuring the
 // execution profile after PrepareInstalled, before StartBackground.

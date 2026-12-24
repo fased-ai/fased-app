@@ -3,7 +3,6 @@ package core
 import (
 	"context"
 	"errors"
-	"fmt"
 	"time"
 
 	"github.com/fased-ai/fased-app/internal/portfolio/margin"
@@ -28,58 +27,45 @@ func (s *Store) notifyLossGap(ctx context.Context, venue, scope string, err erro
 		DedupeKey: "external-loss:" + venue + ":" + scope})
 }
 
-// ComputePortfolioEquitySnapshot covers connected production margin accounts.
-// The account registry determines membership, never the current chart selection.
-// Missing evidence cannot be used as zero equity or as a new reset baseline.
-func (s *Store) ComputePortfolioEquitySnapshot(ctx context.Context) (float64, float64, []trade.DrawdownVenueBreakdown, error) {
+func (s *Store) portfolioDrawdown(ctx context.Context, mode trade.DrawdownMode, svc *trade.Service) (trade.PortfolioDrawdownStatus, error) {
+	var status trade.PortfolioDrawdownStatus
 	accounts, err := s.accounts.List()
 	if err != nil {
-		return 0, 0, nil, err
+		return status, errors.New("portfolio accounts unavailable")
 	}
-	return margin.Live(accounts, s.now().UnixMilli(), &s.hl, &s.lt)
+	now := s.now()
+	total, pnl, venues, err := margin.Live(accounts, now.UnixMilli(), &s.hl, &s.lt)
+	if err = errors.Join(err, ctx.Err()); err != nil {
+		return status, err
+	}
+	if mode == trade.DrawdownRead {
+		return trade.ReadDrawdown(ctx, s.loadedTradeService(), s.dir, now, total, pnl, venues)
+	}
+	if svc == nil {
+		if svc, err = s.tradeService(); err != nil {
+			return status, errors.New("trade service unavailable")
+		}
+	}
+	switch mode {
+	case trade.DrawdownReset:
+		return svc.ResetDrawdownBreaker(ctx, total, pnl, venues)
+	case trade.DrawdownEvaluate:
+		status, _, err = svc.EvaluateDrawdown(ctx, total, pnl, venues)
+		return status, err
+	default:
+		return status, errors.New("invalid drawdown operation")
+	}
 }
 
-// EvaluatePortfolioDrawdown checks combined portfolio equity against the Portfolio Drawdown Circuit Breaker
-// and executes configured defensive actions (pause trading tasks, halve sizing, or flatten positions) on trip.
 func (s *Store) EvaluatePortfolioDrawdown(ctx context.Context) (trade.PortfolioDrawdownStatus, error) {
-	ts, err := s.tradeService()
-	if err != nil || ts == nil {
-		return trade.PortfolioDrawdownStatus{}, fmt.Errorf("trade service unavailable")
-	}
-	totalEq, totalUPnL, venues, err := s.ComputePortfolioEquitySnapshot(ctx)
-	if err != nil {
-		return trade.PortfolioDrawdownStatus{}, err
-	}
-	status, _, err := ts.EvaluateDrawdown(ctx, totalEq, totalUPnL, venues)
-	return status, err
+	return s.portfolioDrawdown(ctx, trade.DrawdownEvaluate, nil)
 }
 
-// ResetPortfolioDrawdownBreaker clears a tripped breaker and re-anchors the daily peak watermark to current equity.
-func (s *Store) ResetPortfolioDrawdownBreaker(ctx context.Context) (trade.PortfolioDrawdownStatus, error) {
-	ts, err := s.tradeService()
-	if err != nil || ts == nil {
-		return trade.PortfolioDrawdownStatus{}, fmt.Errorf("trade service unavailable")
-	}
-	totalEq, totalUPnL, venues, err := s.ComputePortfolioEquitySnapshot(ctx)
-	if err != nil {
-		return trade.PortfolioDrawdownStatus{}, err
-	}
-	status, err := ts.ResetDrawdownBreaker(ctx, totalEq, venues...)
-	if err != nil {
-		return trade.PortfolioDrawdownStatus{}, err
-	}
-	status.UnrealizedPnLUSD = totalUPnL
-	status.Venues = venues
-	return status, nil
-}
-
-// runPortfolioDrawdownMonitor runs a lightweight 10s check that enforces the cross-wallet
-// Portfolio Drawdown Circuit Breaker whenever enabled. Exits deterministically on ctx.Done().
+// The monitor never starts Trade. Policy and valuation share one tick deadline.
 func (s *Store) runPortfolioDrawdownMonitor(ctx context.Context) {
 	if s == nil || s.dir == "" || ctx == nil {
 		return
 	}
-
 	defer recoverBackgroundPanic("portfolio-drawdown-monitor")
 	ticker := time.NewTicker(10 * time.Second)
 	defer ticker.Stop()
@@ -88,18 +74,16 @@ func (s *Store) runPortfolioDrawdownMonitor(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			ts := s.loadedTradeService()
-			if ts == nil {
-				continue
+		}
+		if svc := s.loadedTradeService(); svc != nil {
+			tick, cancel := context.WithTimeout(ctx, 5*time.Second)
+			enabled, err := svc.DrawdownEnabled(tick)
+			var status trade.PortfolioDrawdownStatus
+			if err == nil && enabled {
+				status, err = s.portfolioDrawdown(tick, trade.DrawdownEvaluate, svc)
 			}
-			snap, err := ts.GetSnapshot(ctx)
-			if err != nil || !snap.Policy.DrawdownBreakerEnabled {
-				continue
-			}
-			evalCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-			status, err := s.EvaluatePortfolioDrawdown(evalCtx)
 			cancel()
-			if err != nil && status.Tripped && ctx.Err() == nil {
+			if err != nil && (!enabled || status.Tripped) && ctx.Err() == nil {
 				coreLogger.Warn("drawdown protection incomplete, retrying on next evaluation")
 			}
 		}

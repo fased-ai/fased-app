@@ -502,8 +502,10 @@ func TestJournalLiveScopeBeforeLimit(t *testing.T) {
 	if err != nil || len(live) != 1 || live[0].Source != "solana" {
 		t.Error("observations displaced live receipt", live, err)
 	}
-	if _, err := s.AnalyzeJournal(ctx, JournalFilter{}); err == nil {
-		t.Error("analytics mixed observations with live")
+	for _, mode := range []string{"", "  "} {
+		if _, err := s.AnalyzeJournal(ctx, JournalFilter{Mode: mode}); err == nil {
+			t.Errorf("analytics mixed observations with live for %q", mode)
+		}
 	}
 }
 

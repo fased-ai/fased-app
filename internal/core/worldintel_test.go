@@ -73,6 +73,15 @@ func TestWorldIntelHTTPAndAgentMCPIntegration(t *testing.T) {
 	}
 	putResp.Body.Close()
 
+	for _, enabled := range []string{"false", "true", "true"} {
+		resp := doV2JSONRequest(t, http.MethodPost, ts.URL+"/api/v1/intel/sources/custom-news/toggle", ts.URL, token, csrf, `{"enabled":`+enabled+`}`, "application/json")
+		var row worldintel.SourceConfig
+		err := json.NewDecoder(resp.Body).Decode(&row)
+		resp.Body.Close()
+		if err != nil || resp.StatusCode != 200 || row.ID != "custom-news" || row.Enabled != (enabled == "true") {
+			t.Fatalf("toggle %s: %d %v", enabled, resp.StatusCode, err)
+		}
+	}
 	syncResp := doV2JSONRequest(t, http.MethodPost, ts.URL+"/api/v1/intel/sync", ts.URL, token, csrf, `{"sourceId":"custom-news"}`, "application/json")
 	if syncResp.StatusCode != http.StatusOK {
 		syncResp.Body.Close()
@@ -99,27 +108,25 @@ func TestWorldIntelHTTPAndAgentMCPIntegration(t *testing.T) {
 		t.Fatalf("expected 404 deleting already-deleted source, got %d", missingDel.StatusCode)
 	}
 
-	// SSE stream emits initial snapshot event cleanly.
-	streamCtx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
-	defer cancel()
-	req, _ := http.NewRequestWithContext(streamCtx, http.MethodGet, ts.URL+"/api/v1/intel/stream?region=global", nil)
-	req.Header.Set("Authorization", "Bearer "+token)
-	streamResp, err := ts.Client().Do(req)
-	if err != nil || streamResp.StatusCode != http.StatusOK {
-		t.Fatalf("GET /api/v1/intel/stream failed: err=%v resp=%v", err, streamResp)
-	}
-	defer streamResp.Body.Close()
-	sc := bufio.NewScanner(streamResp.Body)
-	sawSnapshot := false
-	for sc.Scan() {
-		line := sc.Text()
-		if strings.HasPrefix(line, "event: snapshot") {
-			sawSnapshot = true
-			break
+	// Disconnect and reconnect with the same session. Each stream needs its own snapshot.
+	for attempt := range 2 {
+		streamCtx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+		req, _ := http.NewRequestWithContext(streamCtx, http.MethodGet, ts.URL+"/api/v1/intel/stream?region=global", nil)
+		req.Header.Set("Authorization", "Bearer "+token)
+		resp, err := ts.Client().Do(req)
+		if err != nil {
+			cancel()
+			t.Fatal(err)
 		}
-	}
-	if !sawSnapshot {
-		t.Fatalf("expected SSE snapshot event from /api/v1/intel/stream")
+		sc := bufio.NewScanner(resp.Body)
+		for sc.Scan() && !strings.HasPrefix(sc.Text(), "event:") {
+		}
+		event := sc.Text()
+		resp.Body.Close()
+		cancel()
+		if resp.StatusCode != http.StatusOK || event != "event: snapshot" {
+			t.Fatalf("stream %d got %d %q: %v", attempt, resp.StatusCode, event, sc.Err())
+		}
 	}
 
 	// MCP tools & fased://intel/events resource work cleanly.
@@ -353,5 +360,56 @@ func TestWorldIntelProjectionRetry(t *testing.T) {
 	}
 	if deleted, err := svc.DeleteSource(t.Context(), in.ID); err != nil || !deleted || lookup() {
 		t.Error("delete retry", deleted, err)
+	}
+}
+
+func TestE1IntelFiltersAndAdmission(t *testing.T) {
+	s := fixtureStore(t)
+	s.providerFixture = true
+	ts, token, csrf := startV2HTTPTestServer(t, s)
+	for _, tc := range []struct {
+		method, path, body string
+		status             int
+	}{
+		{"GET", "events?minUrgency=NaN", "", 400},
+		{"GET", "map?minUrgency=Inf", "", 400},
+		{"GET", "events?minUrgency=1.1", "", 400},
+		{"GET", "map?minUrgency=1", "", 200},
+		{"GET", "events?since=-1", "", 400},
+		{"GET", "predictions?limit=501", "", 400},
+		{"GET", "stories?minImportance=101", "", 400},
+		{"GET", "stories?minCredibility=0&hours=720", "", 200},
+		{"GET", "directory?tier=5", "", 400},
+		{"GET", "directory?offset=-1", "", 400},
+		{"GET", "sources/missing/retry", "", 405},
+		{"POST", "sources/a/b/toggle", "{}", 400},
+		{"POST", "sources/missing/toggle", "{}", 404},
+		{"POST", "sources/missing/retry", "", 404},
+		{"POST", "sync", `{"sourceId":"missing"}`, 404},
+		{"POST", "packs/missing/toggle", "{}", 404},
+		{"POST", "packs/activate", `{"packIds":[]}`, 400},
+		{"POST", "directory/toggle", `{"unknown":true}`, 400},
+	} {
+		resp := doV2JSONRequest(t, tc.method, ts.URL+"/api/v1/intel/"+tc.path, ts.URL, token, csrf, tc.body, "application/json")
+		resp.Body.Close()
+		if resp.StatusCode != tc.status {
+			t.Errorf("%s %s got %d, want %d", tc.method, tc.path, resp.StatusCode, tc.status)
+		}
+	}
+	for _, name := range []string{"get_world_intel", "get_prediction_markets"} {
+		tool, ok := lookupAgentV2Tool(name)
+		if !ok {
+			t.Fatal(name)
+		}
+		for _, raw := range []string{`{}`, `{"limit":500}`} {
+			if _, err := tool.execute(t.Context(), s, "", json.RawMessage(raw)); err != nil {
+				t.Errorf("%s rejected %s: %v", name, raw, err)
+			}
+		}
+		for _, raw := range []string{`{"limit":501}`, `{"limit":-1}`, `{"limit":0}`} {
+			if _, err := tool.execute(t.Context(), s, "", json.RawMessage(raw)); err == nil {
+				t.Errorf("%s accepted %s", name, raw)
+			}
+		}
 	}
 }

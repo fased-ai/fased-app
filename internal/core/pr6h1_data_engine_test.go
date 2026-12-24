@@ -175,3 +175,50 @@ func TestPR6H1FeedBootstrapScopesUserDisabledAndStorageEndpoints(t *testing.T) {
 	}
 	_ = syncResp.Body.Close()
 }
+
+func TestE2MarketAdmissionAndExport(t *testing.T) {
+	st := fixtureStore(t)
+	st.enforceDataPlugins = true
+	ts, token, csrf := startV2HTTPTestServer(t, st)
+	for _, raw := range []string{`{"scope":"trading"}{}`, `{"forceReset":true,"scope":1}`, `{"unknown":true}`, `{"scope":"trading"}` + strings.Repeat(" ", 8192)} {
+		r := doV2JSONRequest(t, "POST", ts.URL+"/api/v1/market/feeds/bootstrap", ts.URL, token, csrf, raw, "application/json")
+		r.Body.Close()
+		if r.StatusCode != 400 || st.feeds.EnabledMarketPluginIDs().Enabled("hyperliquid") {
+			t.Errorf("invalid bootstrap (%d bytes) got %d or changed feeds", len(raw), r.StatusCode)
+		}
+	}
+	reader, _, err := st.Tokens.CreateMCPTokenWithScopes(t.Context(), "market read", 0, []string{"read"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"storage/repair-gaps", "sync/trigger", "feeds/bootstrap", "ingest", "backfill"} {
+		r := doV2JSONRequest(t, "POST", ts.URL+"/api/v1/market/"+path, ts.URL, reader, csrf, "{}", "application/json")
+		r.Body.Close()
+		if r.StatusCode != 401 && r.StatusCode != 403 {
+			t.Errorf("scoped POST %s = %d", path, r.StatusCode)
+		}
+	}
+	for _, path := range []string{"custom-feeds/custom::MISSING::1h", "custom-feeds?venue=custom&symbol=MISSING&interval=1h", "drawings/missing", "watchlists/missing"} {
+		r := doV2JSONRequest(t, "DELETE", ts.URL+"/api/v1/market/"+path, ts.URL, token, csrf, "", "")
+		r.Body.Close()
+		if r.StatusCode != 404 {
+			t.Errorf("missing %s = %d", path, r.StatusCode)
+		}
+	}
+	base := ts.URL + "/api/v1/market/storage/export?"
+	for _, query := range []string{"venue=bad", "venue=hyperliquid&symbol=BTC&interval=bad", "venue=custom&interval=bad", "venue=custom&symbol=..&format=json", "venue=custom&to=0", "venue=custom&from=-1", "venue=custom&to=bad", "venue=custom&to=5&to=6", "venue=custom&from=6&to=5", "venue=custom&format=csv", "venue=custom&format=bad"} {
+		r := doV2JSONRequest(t, "GET", base+query, "", token, "", "", "")
+		r.Body.Close()
+		if r.StatusCode != 400 || r.Header.Get("Content-Disposition") != "" {
+			t.Errorf("invalid export %s returned %d or attachment", query, r.StatusCode)
+		}
+	}
+	for query, ext := range map[string]string{"venue=custom": "zip", "venue=custom&symbol=BTC": "csv", "venue=custom&symbol=BTC&format=json&from=1&to=2": "json"} {
+		r := doV2JSONRequest(t, "GET", base+query, "", token, "", "", "")
+		data, err := io.ReadAll(r.Body)
+		r.Body.Close()
+		if err != nil || r.StatusCode != 200 || len(data) == 0 || !strings.HasSuffix(r.Header.Get("Content-Disposition"), "."+ext+"\"") || r.Header.Get("Cache-Control") != "no-store" {
+			t.Errorf("valid export %s: %d %v", query, r.StatusCode, err)
+		}
+	}
+}

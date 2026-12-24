@@ -1,4 +1,3 @@
-import { saveTaskDraft } from "../tasks";
 import { useNewsSession } from "./news/useNewsSession";
 import { useNewsFeed } from "./news/useNewsFeed";
 import { useNewsFilters } from "./news/useNewsFilters";
@@ -9,10 +8,6 @@ import { NewsPanels } from "./news/NewsPanels";
 import { Database, Zap } from "../icons";
 import { NewsQuickTradeDrawer } from "../components/news/NewsQuickTradeDrawer";
 import { PolymarketTradeModal } from "../components/news/PolymarketTradeModal";
-import {
-  buildPolymarketWorkflowGraph,
-  buildStrategyWorkflowGraph,
-} from "../components/trade/strategy-workflow-templates";
 import { WorkspaceTelemetry } from "../components/WorkspaceTelemetry";
 import { StatusDotRail } from "../components/StatusDotRail";
 import "./NewsWorkspace.css";
@@ -160,48 +155,14 @@ export function NewsWorkspace() {
         market={session.tradePolyMarket}
         initialOutcome={session.tradePolyOutcome}
         onClose={() => session.setTradePolyMarket(null)}
-        onAutomate={(mkt) => {
-          try {
-            const workflowGraph = buildPolymarketWorkflowGraph(mkt);
-            saveTaskDraft({
-              name: `Polymarket · ${mkt.question.slice(0, 42)}`,
-              goalDomain: "news",
-              goalObjective: `Execute Polymarket YES/NO rule-audited order on: ${mkt.question}`,
-              scheduleKind: "event",
-              eventFilter: "prediction.odds_shift",
-              execMode: "hybrid",
-              approvalPolicy: "manual",
-              workflowGraph,
-            });
-          } catch {}
-          session.navigate("tasks");
-        }}
+        onAutomate={newsActions.createPredictionTask}
       />
 
       <NewsQuickTradeDrawer
         target={session.quickTradeTarget}
         onClose={() => session.setQuickTradeTarget(null)}
         onOpenFullChart={newsActions.openTickerChart}
-        onAutomateSymbol={(tgt) => {
-          try {
-            const workflowGraph = buildStrategyWorkflowGraph(
-              "wf-news-macro-geo-leadlag",
-              { venue: tgt.venue || "hyperliquid", symbol: tgt.symbol },
-            );
-            saveTaskDraft({
-              name: `${tgt.symbol} News Catalyst`,
-              goalDomain: "news",
-              goalObjective: tgt.headline
-                ? `Automate ${tgt.symbol} setup on: ${tgt.headline.slice(0, 120)}`
-                : `Monitor & execute ${tgt.symbol} news catalyst workflow`,
-              scheduleKind: "event",
-              eventFilter: "news.fast",
-              symbol: tgt.symbol,
-              workflowGraph,
-            });
-          } catch {}
-          session.navigate("tasks");
-        }}
+        onAutomateSymbol={newsActions.createSymbolTask}
       />
     </section>
   );

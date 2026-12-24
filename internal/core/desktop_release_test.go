@@ -261,7 +261,7 @@ func TestDesktopReleaseHTTPEndpointAuthAndCache(t *testing.T) {
 		t.Fatal(err)
 	}
 	h2.desktopRelease.fetcher = func(context.Context) (DesktopReleaseCheckView, error) {
-		return DesktopReleaseCheckView{}, errDesktopManifestNotPublished
+		return DesktopReleaseCheckView{}, update.ErrDesktopManifestNotPublished
 	}
 	req404 := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:7331/api/v1/updates/desktop-release", nil)
 	req404.Header.Set("Authorization", "Bearer "+token)
@@ -284,7 +284,7 @@ func TestDesktopReleaseTransportPresignedRedirectAndSSRF(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := validateDesktopReleaseRequestURL(presignedURL); err != nil {
+	if err := update.ValidateDesktopReleaseURL(presignedURL); err != nil {
 		t.Fatalf("expected valid presigned GitHub asset redirect URL, got error: %v", err)
 	}
 
@@ -299,15 +299,15 @@ func TestDesktopReleaseTransportPresignedRedirectAndSSRF(t *testing.T) {
 		"https://evil.example/manifest.json",
 		"https://github.com.evil.example/manifest.json",
 		"https://github.com.invalid/manifest.json",
-		"https://release-assets.githubusercontent.com/" + strings.Repeat("a", desktopReleaseMaxURLBytes),
+		"https://release-assets.githubusercontent.com/" + strings.Repeat("a", 4096),
 	}
 	for _, raw := range rejectedURLs {
 		u, parseErr := url.Parse(raw)
 		if parseErr != nil {
 			continue
 		}
-		if err := validateDesktopReleaseRequestURL(u); err == nil {
-			t.Fatalf("expected %q to be rejected by validateDesktopReleaseRequestURL", raw)
+		if err := update.ValidateDesktopReleaseURL(u); err == nil {
+			t.Fatalf("expected %q to be rejected by update.ValidateDesktopReleaseURL", raw)
 		}
 	}
 
@@ -341,6 +341,7 @@ func TestDesktopReleaseTransportPresignedRedirectAndSSRF(t *testing.T) {
 	}
 
 	disallowedIPs := []string{
+		"2001:2::1", "2001:2:0:ffff::1", "2001:10::1", "2001:1f::1", "2001:20::1", "2001:2f::1", "::ffff:192.0.2.10",
 		"127.0.0.1",
 		"10.0.0.1",
 		"100.64.0.1",
@@ -417,7 +418,7 @@ func TestUpdateSummaryAPIAlways200AndDetectsNewRelease(t *testing.T) {
 		t.Fatal(err)
 	}
 	h2.desktopRelease.fetcher = func(context.Context) (DesktopReleaseCheckView, error) {
-		return DesktopReleaseCheckView{}, errDesktopManifestNotPublished
+		return DesktopReleaseCheckView{}, update.ErrDesktopManifestNotPublished
 	}
 	rec2 := httptest.NewRecorder()
 	h2.ServeHTTP(rec2, req)
@@ -551,5 +552,127 @@ func TestFetchPublicDesktopReleaseCanonicalSingleTag(t *testing.T) {
 	}
 	if view.ReleaseURL != "https://github.com/fased-ai/fased-app/releases/tag/v0.8.0" {
 		t.Fatalf("unexpected canonical releaseURL: %q", view.ReleaseURL)
+	}
+}
+
+func TestF7DesktopInvalidation(t *testing.T) {
+	h := &HTTPHandler{}
+	var calls atomic.Int32
+	started, finish := make(chan struct{}), make(chan struct{})
+	h.desktopRelease.fetcher = func(context.Context) (DesktopReleaseCheckView, error) {
+		if calls.Add(1) == 1 {
+			close(started)
+			<-finish
+			return DesktopReleaseCheckView{LatestVersion: "old"}, nil
+		}
+		return DesktopReleaseCheckView{LatestVersion: "new", Assets: []DesktopReleaseAssetView{}}, nil
+	}
+	done := make(chan error, 1)
+	go func() { _, err := h.checkDesktopRelease(t.Context()); done <- err }()
+	<-started
+	h.desktopRelease.invalidate()
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	fresh, err := h.checkDesktopRelease(ctx)
+	close(finish)
+	if err != nil || fresh.LatestVersion != "new" {
+		t.Error("replacement blocked", err)
+	}
+	if <-done == nil {
+		t.Error("invalidated refresh returned stale result")
+	}
+	got, err := h.checkDesktopRelease(t.Context())
+	if err != nil || got.LatestVersion != "new" || calls.Load() != 2 {
+		t.Error("old refresh replaced current cache", got.LatestVersion, err)
+	}
+}
+
+func TestF7DesktopRefreshWaiter(t *testing.T) {
+	h := &HTTPHandler{}
+	var calls atomic.Int32
+	started, finish := make(chan struct{}), make(chan struct{})
+	h.desktopRelease.fetcher = func(ctx context.Context) (DesktopReleaseCheckView, error) {
+		if calls.Add(1) == 1 {
+			close(started)
+			<-finish
+		}
+		return DesktopReleaseCheckView{Assets: []DesktopReleaseAssetView{}}, nil
+	}
+	done := make(chan error, 1)
+	go func() { _, err := h.checkDesktopRelease(t.Context()); done <- err }()
+	<-started
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Millisecond)
+	defer cancel()
+	_, err := h.checkDesktopRelease(ctx)
+	close(finish)
+	if err != context.DeadlineExceeded || calls.Load() != 1 {
+		t.Error("waiting reader started another refresh or ignored timeout", err, calls.Load())
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	got, err := h.checkDesktopRelease(t.Context())
+	if err != nil || got.Assets == nil {
+		t.Error("cached empty assets must encode as []", err)
+	}
+}
+
+func TestF7CanceledDesktopRead(t *testing.T) {
+	h := &HTTPHandler{}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	h.desktopRelease.fetcher = func(context.Context) (DesktopReleaseCheckView, error) {
+		cancel()
+		return DesktopReleaseCheckView{LatestVersion: "canceled"}, nil
+	}
+	if _, err := h.checkDesktopRelease(ctx); err != context.Canceled || h.desktopRelease.cached != nil {
+		t.Fatal("canceled response published", err)
+	}
+}
+
+func TestF7DesktopConcurrentReaders(t *testing.T) {
+	h := &HTTPHandler{}
+	started, release := make(chan struct{}), make(chan struct{})
+	var calls atomic.Int32
+	h.desktopRelease.fetcher = func(context.Context) (DesktopReleaseCheckView, error) {
+		if calls.Add(1) == 1 {
+			close(started)
+		}
+		<-release
+		return DesktopReleaseCheckView{Assets: []DesktopReleaseAssetView{{Name: "original"}}}, nil
+	}
+	results := make(chan error, 12)
+	for range cap(results) {
+		go func() {
+			view, err := h.checkDesktopRelease(t.Context())
+			if err == nil {
+				view.Assets[0].Name = "caller copy"
+			}
+			results <- err
+		}()
+	}
+	<-started
+	close(release)
+	for range cap(results) {
+		if err := <-results; err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := h.checkDesktopRelease(t.Context())
+	if err != nil || calls.Load() != 1 || got.Assets[0].Name != "original" {
+		t.Fatal("concurrent refresh duplicated work or shared mutable assets", calls.Load(), err)
+	}
+}
+
+func TestF7DesktopWrongPlatform(t *testing.T) {
+	var m update.DesktopManifest
+	if err := json.Unmarshal(sampleDesktopManifestJSON(t, "0.8.0", true), &m); err != nil {
+		t.Fatal(err)
+	}
+	for _, target := range []update.Target{{OS: "windows", Arch: "amd64"}, {OS: "linux", Arch: "arm64"}} {
+		names := m.AssetsFor(target.OS, target.Arch)
+		if len(names) != 2 || names[0] != "install.sh" || names[1] != "SHA256SUMS.txt" {
+			t.Fatalf("wrong-platform assets %v for %v", names, target)
+		}
 	}
 }

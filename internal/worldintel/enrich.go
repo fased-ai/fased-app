@@ -6,7 +6,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"time"
 	"unicode"
 
 	"github.com/fased-ai/fased-app/internal/decision"
@@ -323,23 +322,9 @@ func ExtractTickers(text string) []string {
 	return out
 }
 
-// ScoreEvent annotates an IntelEvent with urgency, sentiment, and confidence using Scorer or offline fallback.
-// Any higher pre-computed domain urgency (such as fatality-weighted conflict severity) is preserved.
-func ScoreEvent(ctx context.Context, scorer Scorer, evt IntelEvent) IntelEvent {
-	evt.Untrusted = true
-	priorUrgency := clamp01(evt.Urgency)
-	stateText := strings.TrimSpace(evt.Title + " " + evt.Summary)
-	if stateText == "" {
-		if priorUrgency > 0.25 {
-			evt.Urgency = priorUrgency
-		} else {
-			evt.Urgency = 0.25
-		}
-		evt.Sentiment = "neutral"
-		evt.Confidence = 0.5
-		evt.ScoreProvider = "deterministic-fallback"
-		return evt
-	}
+// Only the text score is shared across sources. Domain urgency and topics
+// depend on the individual event and must be projected on every cache hit.
+func (s *Service) scoreText(ctx context.Context, stateText string) cachedEventScore {
 	req := decision.EvaluateRequest{
 		State: stateText,
 		Questions: map[string]decision.QuestionSpec{
@@ -356,35 +341,43 @@ func ScoreEvent(ctx context.Context, scorer Scorer, evt IntelEvent) IntelEvent {
 
 	var resp decision.EvaluateResponse
 	var err error
-	if scorer != nil {
-		resp, err = scorer(ctx, req)
+	if s.scorer != nil {
+		resp, err = s.scorer(ctx, req)
 	}
-	if scorer == nil || err != nil {
-		resp, err = decision.EvaluateFallback(req, time.Now())
+	if s.scorer == nil || err != nil {
+		resp, err = decision.EvaluateFallbackWithClock(req, s.now(), s.now)
 	}
-	if err == nil {
-		if urg, ok := resp.Answers["urgency"]; ok && urg.Noul != nil {
-			scoredUrg := clamp01(*urg.Noul)
-			if priorUrgency > scoredUrg {
-				evt.Urgency = priorUrgency
-			} else {
-				evt.Urgency = scoredUrg
-			}
-			evt.Confidence = clamp01(urg.Confidence)
-		}
-		if sent, ok := resp.Answers["sentiment"]; ok && sent.Choice != "" {
-			evt.Sentiment = sent.Choice
-			if sent.Confidence > evt.Confidence {
-				evt.Confidence = clamp01(sent.Confidence)
-			}
-		}
-		evt.ScoreProvider = resp.Provider
-	} else if priorUrgency > evt.Urgency {
-		evt.Urgency = priorUrgency
+	if err != nil {
+		return cachedEventScore{}
+	}
+	score := cachedEventScore{scoreProvider: resp.Provider}
+	if urg := resp.Answers["urgency"]; urg.Noul != nil {
+		score.hasUrgency = true
+		score.urgency = clamp01(*urg.Noul)
+		score.confidence = clamp01(urg.Confidence)
+	}
+	if sent := resp.Answers["sentiment"]; sent.Choice != "" {
+		score.sentiment = sent.Choice
+		score.confidence = max(score.confidence, clamp01(sent.Confidence))
+	}
+	return score
+}
+
+func (score cachedEventScore) apply(evt IntelEvent) IntelEvent {
+	evt.Untrusted = true
+	if score.hasUrgency {
+		evt.Urgency = max(clamp01(evt.Urgency), score.urgency)
+		evt.Confidence = score.confidence
+	} else {
+		evt.Confidence = max(evt.Confidence, score.confidence)
+	}
+	if score.sentiment != "" {
+		evt.Sentiment = score.sentiment
 	}
 	if evt.Sentiment == "" {
 		evt.Sentiment = "neutral"
 	}
+	evt.ScoreProvider = score.scoreProvider
 	if evt.ScoreProvider == "" {
 		evt.ScoreProvider = "deterministic-fallback"
 	}

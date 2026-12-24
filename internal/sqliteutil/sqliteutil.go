@@ -293,3 +293,97 @@ func CloseWithCheckpoint(db *sql.DB, dbPath string) error {
 	cancel()
 	return errors.Join(cpErr, db.Close())
 }
+
+// QuickCheck runs one bounded integrity check without changing the database.
+func QuickCheck(ctx context.Context, db *sql.DB) error {
+	if db == nil {
+		return errors.New("sqlite database is nil")
+	}
+	var result string
+	if err := db.QueryRowContext(ctx, "PRAGMA quick_check(1)").Scan(&result); err != nil {
+		return err
+	}
+	if !strings.EqualFold(strings.TrimSpace(result), "ok") {
+		return errors.New(result)
+	}
+	return nil
+}
+
+// Snapshot uses a read-only source connection. VACUUM INTO needs a writable
+// destination, so query_only cannot be used on this connection.
+func Snapshot(ctx context.Context, src, dst string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if dest, err := os.Lstat(dst); err == nil {
+		source, e := os.Stat(src)
+		if e != nil {
+			return e
+		}
+		if !dest.Mode().IsRegular() || os.SameFile(source, dest) {
+			return errors.New("invalid snapshot destination")
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	db, err := sql.Open("sqlite", FileURI(src, "mode=ro&_pragma=busy_timeout(5000)"))
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	tmp, err := os.CreateTemp(filepath.Dir(dst), ".snapshot-*")
+	if err != nil {
+		return err
+	}
+	path := tmp.Name()
+	defer os.Remove(path)
+	if err = tmp.Close(); err != nil {
+		return err
+	}
+	if _, err = db.ExecContext(ctx, "VACUUM INTO ?", path); err != nil {
+		return err
+	}
+	if err = ctx.Err(); err != nil {
+		return err
+	}
+	return os.Rename(path, dst)
+}
+
+// Checkpoint borrows live handles without closing them. For an offline file,
+// only open an existing database with a nonempty WAL and skip live maintenance.
+func Checkpoint(ctx context.Context, db *sql.DB, path string, shutdown bool) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if db == nil {
+		db = LookupRegisteredDB(path)
+	}
+	if db != nil {
+		return Maintain(ctx, db, path, MaintainOptions{
+			IncrementalPages: DefaultIncrementalPages,
+			ForceTruncate:    shutdown,
+			RunOptimize:      !shutdown,
+		})
+	}
+	for _, file := range []string{path, path + "-wal"} {
+		info, err := os.Lstat(file)
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if !info.Mode().IsRegular() {
+			return errors.New("non-regular SQLite database or WAL")
+		}
+		if file != path && info.Size() == 0 {
+			return nil
+		}
+	}
+	db, err := sql.Open("sqlite", FileURI(path, "mode=rw&_pragma=busy_timeout(3000)"))
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	return Maintain(ctx, db, path, MaintainOptions{ForceTruncate: shutdown})
+}

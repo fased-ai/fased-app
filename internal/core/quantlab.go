@@ -19,16 +19,15 @@ func (s *Store) quantLabService() (*quantlab.Service, error) {
 	if s == nil {
 		return nil, errors.New("workspace store unavailable")
 	}
-	return s.quantLabSvc.get(s, s.openQuantLabService)
-}
-
-func (s *Store) openQuantLabService(in serviceInputs) (*quantlab.Service, error) {
-	return quantlab.NewService(quantlab.Config{
-		DataDir:      in.dir,
-		FixtureMode:  in.fixture,
-		Now:          in.now,
-		MarketReader: marketdata.HistoryReader(s.marketDataService).Standard,
-		CandleReader: marketdata.HistoryReader(s.marketDataService).Read,
+	return s.quantLabSvc.get(s, func(in serviceInputs) (*quantlab.Service, error) {
+		history := marketdata.HistoryReader(s.marketDataService)
+		return quantlab.NewService(quantlab.Config{
+			DataDir:      in.dir,
+			FixtureMode:  in.fixture,
+			Now:          in.now,
+			MarketReader: history.Standard,
+			CandleReader: history.Read,
+		})
 	})
 }
 
@@ -152,119 +151,15 @@ func (h *HTTPHandler) quantLabAPI(w http.ResponseWriter, r *http.Request, token 
 		writeJSON(w, 200, map[string]any{"deleted": true, "id": id})
 
 	case rel == "evaluate":
-		if r.Method != http.MethodPost {
-			writeError(w, 405, "method not allowed")
-			return
-		}
-		if !h.v2Mutation(w, r, token, true) {
-			return
-		}
-		var req quantlab.EvalIndicatorRequest
-		if !httpapi.DecodeStrictJSON(w, r, 64*1024, &req) {
-			return
-		}
-		res, err := svc.EvaluateIndicator(ctx, req)
-		if err != nil {
-			if errors.Is(err, os.ErrNotExist) {
-				writeError(w, 404, "script not found")
-				return
-			}
-			writeError(w, 400, err.Error())
-			return
-		}
-		writeJSON(w, 200, res)
-
+		quantLabPost(ctx, h, w, r, token, svc.EvaluateIndicator)
 	case rel == "backtest":
-		if r.Method != http.MethodPost {
-			writeError(w, 405, "method not allowed")
-			return
-		}
-		if !h.v2Mutation(w, r, token, true) {
-			return
-		}
-		var req quantlab.BacktestRequest
-		if !httpapi.DecodeStrictJSON(w, r, 64*1024, &req) {
-			return
-		}
-		res, err := svc.RunBacktest(ctx, req)
-		if err != nil {
-			if errors.Is(err, os.ErrNotExist) {
-				writeError(w, 404, "script not found")
-				return
-			}
-			writeError(w, 400, err.Error())
-			return
-		}
-		writeJSON(w, 200, res)
-
+		quantLabPost(ctx, h, w, r, token, svc.RunBacktest)
 	case rel == "validate":
-		if r.Method != http.MethodPost {
-			writeError(w, 405, "method not allowed")
-			return
-		}
-		if !h.v2Mutation(w, r, token, true) {
-			return
-		}
-		var req quantlab.ValidateRequest
-		if !httpapi.DecodeStrictJSON(w, r, 64*1024, &req) {
-			return
-		}
-		rec, err := svc.RunValidation(ctx, req)
-		if err != nil {
-			if errors.Is(err, os.ErrNotExist) {
-				writeError(w, 404, "script not found")
-				return
-			}
-			writeError(w, 400, err.Error())
-			return
-		}
-		writeJSON(w, 200, rec)
-
+		quantLabPost(ctx, h, w, r, token, svc.RunValidation)
 	case rel == "walk-forward":
-		if r.Method != http.MethodPost {
-			writeError(w, 405, "method not allowed")
-			return
-		}
-		if !h.v2Mutation(w, r, token, true) {
-			return
-		}
-		var req quantlab.WalkForwardRequest
-		if !httpapi.DecodeStrictJSON(w, r, 64*1024, &req) {
-			return
-		}
-		res, err := svc.RunWalkForward(ctx, req)
-		if err != nil {
-			if errors.Is(err, os.ErrNotExist) {
-				writeError(w, 404, "script not found")
-				return
-			}
-			writeError(w, 400, err.Error())
-			return
-		}
-		writeJSON(w, 200, res)
-
+		quantLabPost(ctx, h, w, r, token, svc.RunWalkForward)
 	case rel == "monte-carlo":
-		if r.Method != http.MethodPost {
-			writeError(w, 405, "method not allowed")
-			return
-		}
-		if !h.v2Mutation(w, r, token, true) {
-			return
-		}
-		var req quantlab.MonteCarloRequest
-		if !httpapi.DecodeStrictJSON(w, r, 64*1024, &req) {
-			return
-		}
-		res, err := svc.RunMonteCarlo(ctx, req)
-		if err != nil {
-			if errors.Is(err, os.ErrNotExist) {
-				writeError(w, 404, "script not found")
-				return
-			}
-			writeError(w, 400, err.Error())
-			return
-		}
-		writeJSON(w, 200, res)
+		quantLabPost(ctx, h, w, r, token, svc.RunMonteCarlo)
 
 	case rel == "news-event-study":
 		if r.Method != http.MethodPost {
@@ -321,12 +216,44 @@ func (h *HTTPHandler) quantLabAPI(w http.ResponseWriter, r *http.Request, token 
 	}
 }
 
-func toolListLabScripts(ctx context.Context, s *Store, _ string, rawArgs json.RawMessage) (any, error) {
-	var args struct{}
-	if err := decodeToolArgs(rawArgs, &args); err != nil {
+// quantLabPost preserves each research method's request type and route deadline.
+func quantLabPost[Input, Output any](
+	ctx context.Context, h *HTTPHandler, w http.ResponseWriter, r *http.Request, token string,
+	run func(context.Context, Input) (Output, error),
+) {
+	if r.Method != http.MethodPost {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	var req Input
+	if !h.v2Mutation(w, r, token, true) || !httpapi.DecodeStrictJSON(w, r, 64*1024, &req) {
+		return
+	}
+	result, err := run(ctx, req)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		writeError(w, http.StatusNotFound, "script not found")
+	case err != nil:
+		writeError(w, http.StatusBadRequest, err.Error())
+	default:
+		writeJSON(w, http.StatusOK, result)
+	}
+}
+
+func researchService(s *Store, raw json.RawMessage, args any) (*quantlab.Service, error) {
+	if err := decodeToolArgs(raw, args); err != nil {
 		return nil, err
 	}
-	svc, err := s.quantLabService()
+	return s.quantLabService()
+}
+
+func recentResearchTrades(trades []quantlab.TradeFill) []quantlab.TradeFill {
+	return trades[max(0, len(trades)-10):]
+}
+
+func toolListLabScripts(ctx context.Context, s *Store, _ string, rawArgs json.RawMessage) (any, error) {
+	var args struct{}
+	svc, err := researchService(s, rawArgs, &args)
 	if err != nil {
 		return nil, err
 	}
@@ -338,32 +265,15 @@ func toolListLabScripts(ctx context.Context, s *Store, _ string, rawArgs json.Ra
 }
 
 func toolRunFasedScriptBacktest(ctx context.Context, s *Store, _ string, rawArgs json.RawMessage) (any, error) {
-	var args struct {
-		ScriptID string             `json:"scriptId"`
-		Source   string             `json:"source"`
-		Venue    string             `json:"venue"`
-		Symbol   string             `json:"symbol"`
-		Interval string             `json:"interval"`
-		Limit    int                `json:"limit"`
-		Params   map[string]float64 `json:"params"`
-	}
-	if err := decodeToolArgs(rawArgs, &args); err != nil {
-		return nil, err
-	}
-	svc, err := s.quantLabService()
+	var args quantlab.ResearchInput
+	svc, err := researchService(s, rawArgs, &args)
 	if err != nil {
 		return nil, err
 	}
 	res, err := svc.RunBacktest(ctx, quantlab.BacktestRequest{
 		ScriptID: args.ScriptID,
 		Source:   args.Source,
-		Config: quantlab.BacktestConfig{
-			Venue:    args.Venue,
-			Symbol:   args.Symbol,
-			Interval: args.Interval,
-			Limit:    args.Limit,
-			Params:   args.Params,
-		},
+		Config:   args.Config(),
 	})
 	if err != nil {
 		return nil, err
@@ -376,10 +286,6 @@ func toolRunFasedScriptBacktest(ctx context.Context, s *Store, _ string, rawArgs
 			"pane": p.Pane,
 		})
 	}
-	recentTrades := res.Trades
-	if len(recentTrades) > 10 {
-		recentTrades = recentTrades[len(recentTrades)-10:]
-	}
 	return map[string]any{
 		"scriptId":          res.ScriptID,
 		"config":            res.Config,
@@ -388,50 +294,32 @@ func toolRunFasedScriptBacktest(ctx context.Context, s *Store, _ string, rawArgs
 		"barCount":          res.BarCount,
 		"plotNames":         plotNames,
 		"equityPointsCount": len(res.Equity),
-		"recentTrades":      recentTrades,
+		"recentTrades":      recentResearchTrades(res.Trades),
 	}, nil
 }
 
 func toolRunFourGateValidation(ctx context.Context, s *Store, _ string, rawArgs json.RawMessage) (any, error) {
 	var args struct {
-		ScriptID       string             `json:"scriptId"`
-		Source         string             `json:"source"`
-		Venue          string             `json:"venue"`
-		Symbol         string             `json:"symbol"`
-		Interval       string             `json:"interval"`
-		Limit          int                `json:"limit"`
-		Seed           uint64             `json:"seed"`
-		Permutations   int                `json:"permutations"`
-		WFPermutations int                `json:"wfPermutations"`
-		Params         map[string]float64 `json:"params"`
+		quantlab.ResearchInput
+		Seed           uint64 `json:"seed"`
+		Permutations   int    `json:"permutations"`
+		WFPermutations int    `json:"wfPermutations"`
 	}
-	if err := decodeToolArgs(rawArgs, &args); err != nil {
-		return nil, err
-	}
-	svc, err := s.quantLabService()
+	svc, err := researchService(s, rawArgs, &args)
 	if err != nil {
 		return nil, err
 	}
-	rec, err := svc.EvaluateValidation(ctx, quantlab.ValidateRequest{
+	req := quantlab.ValidateRequest{
 		ScriptID: args.ScriptID,
 		Source:   args.Source,
-		Config: quantlab.BacktestConfig{
-			Venue:          args.Venue,
-			Symbol:         args.Symbol,
-			Interval:       args.Interval,
-			Limit:          args.Limit,
-			Seed:           args.Seed,
-			Permutations:   args.Permutations,
-			WFPermutations: args.WFPermutations,
-			Params:         args.Params,
-		},
-	})
+		Config:   args.Config(),
+	}
+	req.Config.Seed = args.Seed
+	req.Config.Permutations = args.Permutations
+	req.Config.WFPermutations = args.WFPermutations
+	rec, err := svc.EvaluateValidation(ctx, req)
 	if err != nil {
 		return nil, err
-	}
-	recentTrades := rec.Report.Trades
-	if len(recentTrades) > 10 {
-		recentTrades = recentTrades[len(recentTrades)-10:]
 	}
 	return map[string]any{
 		"scriptId":        rec.ScriptID,
@@ -471,28 +359,19 @@ func toolRunFourGateValidation(ctx context.Context, s *Store, _ string, rawArgs 
 			"pValue":     rec.Report.Gate4.PValue,
 			"beatCount":  rec.Report.Gate4.BeatCount,
 		},
-		"recentTrades": recentTrades,
+		"recentTrades": recentResearchTrades(rec.Report.Trades),
 	}, nil
 }
 
 func toolRunWalkForward(ctx context.Context, s *Store, _ string, rawArgs json.RawMessage) (any, error) {
 	var args struct {
-		ScriptID   string             `json:"scriptId"`
-		Source     string             `json:"source"`
-		Venue      string             `json:"venue"`
-		Symbol     string             `json:"symbol"`
-		Interval   string             `json:"interval"`
-		Limit      int                `json:"limit"`
-		Folds      int                `json:"folds"`
-		TrainRatio float64            `json:"trainRatio"`
-		Mode       string             `json:"mode"`
-		Objective  string             `json:"objective"`
-		Params     map[string]float64 `json:"params"`
+		quantlab.ResearchInput
+		Folds      int     `json:"folds"`
+		TrainRatio float64 `json:"trainRatio"`
+		Mode       string  `json:"mode"`
+		Objective  string  `json:"objective"`
 	}
-	if err := decodeToolArgs(rawArgs, &args); err != nil {
-		return nil, err
-	}
-	svc, err := s.quantLabService()
+	svc, err := researchService(s, rawArgs, &args)
 	if err != nil {
 		return nil, err
 	}
@@ -503,35 +382,20 @@ func toolRunWalkForward(ctx context.Context, s *Store, _ string, rawArgs json.Ra
 		TrainRatio: args.TrainRatio,
 		Mode:       args.Mode,
 		Objective:  args.Objective,
-		Config: quantlab.BacktestConfig{
-			Venue:    args.Venue,
-			Symbol:   args.Symbol,
-			Interval: args.Interval,
-			Limit:    args.Limit,
-			Params:   args.Params,
-		},
+		Config:     args.Config(),
 	})
 }
 
 func toolRunMonteCarlo(ctx context.Context, s *Store, _ string, rawArgs json.RawMessage) (any, error) {
 	var args struct {
-		ScriptID         string             `json:"scriptId"`
-		Source           string             `json:"source"`
-		Venue            string             `json:"venue"`
-		Symbol           string             `json:"symbol"`
-		Interval         string             `json:"interval"`
-		Limit            int                `json:"limit"`
-		Iterations       int                `json:"iterations"`
-		Method           string             `json:"method"`
-		BlockSize        int                `json:"blockSize"`
-		RuinThresholdPct float64            `json:"ruinThresholdPct"`
-		Seed             uint64             `json:"seed"`
-		Params           map[string]float64 `json:"params"`
+		quantlab.ResearchInput
+		Iterations       int     `json:"iterations"`
+		Method           string  `json:"method"`
+		BlockSize        int     `json:"blockSize"`
+		RuinThresholdPct float64 `json:"ruinThresholdPct"`
+		Seed             uint64  `json:"seed"`
 	}
-	if err := decodeToolArgs(rawArgs, &args); err != nil {
-		return nil, err
-	}
-	svc, err := s.quantLabService()
+	svc, err := researchService(s, rawArgs, &args)
 	if err != nil {
 		return nil, err
 	}
@@ -543,12 +407,6 @@ func toolRunMonteCarlo(ctx context.Context, s *Store, _ string, rawArgs json.Raw
 		BlockSize:        args.BlockSize,
 		RuinThresholdPct: args.RuinThresholdPct,
 		Seed:             args.Seed,
-		Config: quantlab.BacktestConfig{
-			Venue:    args.Venue,
-			Symbol:   args.Symbol,
-			Interval: args.Interval,
-			Limit:    args.Limit,
-			Params:   args.Params,
-		},
+		Config:           args.Config(),
 	})
 }

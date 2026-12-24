@@ -5,12 +5,34 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/fased-ai/fased-app/internal/custody"
 	"github.com/fased-ai/fased-app/internal/tradeaccounts"
 	"github.com/fased-ai/fased-app/internal/tradeexec"
 )
+
+// MainnetAccess is the effective host and signer decision, never an account grant.
+type MainnetAccess struct {
+	Enabled   bool   `json:"mainnetLiveEnabled"`
+	Source    string `json:"mainnetLiveSource"`
+	Forbidden bool   `json:"mainnetLiveForbidden"`
+}
+
+func Mainnet(sec custody.SecurityStatus, cli, forbidden bool) MainnetAccess {
+	switch {
+	case forbidden || sec.MainnetLiveForbidden:
+		return MainnetAccess{Source: "forbidden", Forbidden: true}
+	case sec.MainnetLiveEnabled:
+		return MainnetAccess{Enabled: true, Source: sec.MainnetLiveSource}
+	case cli:
+		return MainnetAccess{Enabled: true, Source: "cli"}
+	default:
+		return MainnetAccess{Source: "disabled"}
+	}
+}
 
 func (s *Service) CheckMainnetCustodyAllowed(ctx context.Context, svc custody.Backend, walletID string) error {
 	w, err := Lookup(ctx, svc, walletID)
@@ -30,24 +52,18 @@ func (s *Service) checkNetwork(w custody.WalletPublic) error {
 	return nil
 }
 
-func (s *Service) HasSigner(ctx context.Context, cs custody.Backend) bool {
-	wallets, err := listWallets(ctx, cs)
-	if err != nil {
-		return true
-	}
-	for _, w := range wallets {
-		if w.Custody == custody.CustodyNativeSigner {
+// HasSigner gates local auto-entry. Never initialize a new vault to answer
+// a read, and never treat unavailable custody or venue evidence as empty.
+func (s *Service) HasSigner(ctx context.Context, configured bool) bool {
+	if !configured {
+		if s.Dir == "" {
+			return false
+		}
+		_, err := os.Stat(filepath.Join(s.Dir, "signer-vault", "custody.sqlite"))
+		if err != nil && !os.IsNotExist(err) {
 			return true
 		}
-	}
-	evmWallets, eErr := listEVMWallets(ctx, cs)
-	if eErr != nil {
-		return true
-	}
-	for _, ew := range evmWallets {
-		if ew.Custody == custody.EVMCustodyNativeSigner {
-			return true
-		}
+		configured = err == nil
 	}
 	if s.Accounts == nil {
 		return true
@@ -57,7 +73,32 @@ func (s *Service) HasSigner(ctx context.Context, cs custody.Backend) bool {
 		return true
 	}
 	for _, v := range venues {
-		if v.HasCredentials || v.CustodyV2Managed {
+		if v.HasCredentials || v.CustodyV2Managed || v.RecoveryPending {
+			return true
+		}
+	}
+	if !configured {
+		return false
+	}
+	cs, err := s.Backend()
+	if err != nil || cs == nil {
+		return true
+	}
+	wallets, err := listWallets(ctx, cs)
+	if err != nil {
+		return true
+	}
+	for _, w := range wallets {
+		if w.Custody != custody.CustodyWatch && w.Custody != custody.CustodyHardware {
+			return true
+		}
+	}
+	evmWallets, eErr := listEVMWallets(ctx, cs)
+	if eErr != nil {
+		return true
+	}
+	for _, ew := range evmWallets {
+		if ew.Custody != custody.EVMCustodyWatchOnly {
 			return true
 		}
 	}
@@ -89,11 +130,26 @@ func transferSource(w custody.WalletPublic, manual bool) error {
 	}
 	return nil
 }
+
+// Resolve authority from the debit wallet, independently of the recipient.
+func (s *Service) fundingSource(ctx context.Context, svc custody.Backend, id string, manual bool) (custody.WalletPublic, error) {
+	w, err := Lookup(ctx, svc, id)
+	if err == nil {
+		err = transferSource(w, manual)
+	}
+	if err == nil {
+		err = s.checkNetwork(w)
+	}
+	return w, err
+}
+
 func manualSource(w custody.WalletPublic) bool {
 	return w.Custody == custody.CustodyNativeSigner && transferSource(w, true) == nil
 }
 
-func batchSource(w custody.WalletPublic) bool { return manualSource(w) && w.Role != custody.RoleVault }
+func batchSource(w custody.WalletPublic) bool {
+	return w.Custody == custody.CustodyNativeSigner && transferSource(w, false) == nil
+}
 
 func destination(raw string, list []custody.WalletPublic) (custody.WalletPublic, error) {
 	raw = strings.TrimSpace(raw)
@@ -196,15 +252,11 @@ func (s *Service) bridgeSource(ctx context.Context, id string) (custody.Backend,
 	if wid == "" {
 		return nil, custody.WalletPublic{}, errors.New("sourceWalletId required")
 	}
-	w, err := Lookup(ctx, svc, wid)
+	w, err := s.fundingSource(ctx, svc, wid, false)
 	if err != nil {
-		return nil, custody.WalletPublic{}, err
-	}
-
-	if err = s.checkNetwork(w); err != nil {
 		return nil, w, err
 	}
-	if !activeSource(w) || (w.Custody != custody.CustodyNativeSigner && w.Custody != custody.CustodyHardware) || (w.Role != custody.RoleTrading && w.Role != custody.RoleAgent) {
+	if w.Role != custody.RoleTrading && w.Role != custody.RoleAgent {
 		return nil, w, fmt.Errorf("%w: wallet cannot initiate bridge deposits", custody.ErrRoleDenied)
 	}
 	return svc, w, nil
@@ -349,6 +401,18 @@ func TokenReaderID(ctx context.Context, svc custody.Backend) string {
 		}
 	}
 	return fallback
+}
+
+// History keeps signer records available even if token metadata is offline.
+func (s *Service) History(ctx context.Context, svc custody.Backend, id string, limit int) ([]custody.OnchainTxRecord, error) {
+	txs, err := svc.FetchWalletHistory(ctx, id, limit)
+	if err != nil {
+		return nil, err
+	}
+	if eng, e := s.Tokens(); e == nil && eng != nil {
+		txs = eng.EnrichHistory(ctx, txs, s.AccountReader(svc, id))
+	}
+	return txs, nil
 }
 
 func Discovery(ctx context.Context, svc custody.Backend) (map[string]any, error) {
@@ -549,4 +613,13 @@ func (in EVMEnrollment) Enroll(ctx context.Context, svc custody.Backend) (custod
 	default:
 		return custody.EVMWalletPublic{}, errors.New("mode must be create, watch, or restore")
 	}
+}
+
+// Reactivation must confirm exactly the revision that will be written.
+func Reactivation(cur custody.WalletPublic) (PolicyChange, string, bool) {
+	change, ok := Reactivate.Change(cur)
+	if !ok {
+		return PolicyChange{}, "", false
+	}
+	return change, custody.PolicyProof(cur, change.Policy, nil), true
 }

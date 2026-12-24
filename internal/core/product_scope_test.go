@@ -118,7 +118,7 @@ func TestPublicScopeSavedProviders(t *testing.T) {
 
 func TestPublicScopeNoRetiredProof(t *testing.T) {
 	for _, action := range []string{"panic-evacuate", "export-raw-key"} {
-		if act, _ := custody.NormalizeOwnerScope(action, "fixture"); act != "" || signerActionRequiresOwnerProof(action) {
+		if act, _ := custody.NormalizeOwnerScope(action, "fixture"); act != "" || custody.RequiresOwnerProof(action) {
 			t.Errorf("retired step-up still available: %s", action)
 		}
 	}

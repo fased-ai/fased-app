@@ -355,3 +355,52 @@ func TestWaveS1SSRFHardeningAndMultiIPCDN(t *testing.T) {
 		t.Fatal("expected production CreateNativeWallet to reject loopback RPC URL")
 	}
 }
+
+func TestC7ProofScope(t *testing.T) {
+	now := time.Unix(10, 0)
+	s := &Service{now: func() time.Time { return now }}
+	mint := func(action, wallet, digest string) string {
+		p, _, err := s.mintOwnerProof(action, wallet, digest)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	d := strings.Repeat("a", 64)
+	p := mint("execute", "A", d)
+	for _, wrong := range [][3]string{{"execute", "B", d}, {"policy", "A", d}, {"execute", "A", ""}, {"execute", "A", strings.Repeat("b", 64)}} {
+		if s.ConsumeOwnerProofBound(wrong[0], wrong[1], wrong[2], p) == nil {
+			t.Fatal("accepted changed scope")
+		}
+	}
+	var wg sync.WaitGroup
+	wins := make(chan bool, 12)
+	for range 12 {
+		wg.Go(func() {
+			if s.ConsumeOwnerProofBound(" EXECUTE ", "@wallet:A", strings.ToUpper(d), p) == nil {
+				wins <- true
+			}
+		})
+	}
+	wg.Wait()
+	if len(wins) != 1 {
+		t.Fatal("consumers", len(wins))
+	}
+	key := mint("lighter-key", "A", "")
+	if s.ConsumeOwnerProofAnyWallet("lighter-key", []string{"*", "B"}, key) == nil || s.ConsumeOwnerProofAnyWallet("lighter-key", []string{"@wallet:A"}, key) != nil || s.ConsumeOwnerProof("lighter-key", "A", key) == nil {
+		t.Fatal("explicit account set")
+	}
+	group := mint("unfreeze-cluster", "*", "")
+	for range 2 {
+		if s.VerifyReusableOwnerProof("unfreeze-cluster", "A", group) != nil {
+			t.Fatal("group rejected")
+		}
+	}
+	if s.VerifyReusableOwnerProof("execute", "A", group) == nil {
+		t.Fatal("wrong reusable action")
+	}
+	now = now.Add(ownerProofTTL)
+	if s.VerifyReusableOwnerProof("unfreeze-cluster", "A", group) == nil {
+		t.Fatal("expiry")
+	}
+}

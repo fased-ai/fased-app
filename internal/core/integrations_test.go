@@ -1,10 +1,14 @@
 package core
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
+	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/fased-ai/fased-app/internal/mcpclient"
 )
 
 type coreRTFunc func(*http.Request) (*http.Response, error)
@@ -43,6 +47,36 @@ func TestExternalMCPClientIntegrationAndRetiredJevRoutes(t *testing.T) {
 	if call404.StatusCode != http.StatusNotFound {
 		t.Fatalf("expected 404 calling missing server, got %d", call404.StatusCode)
 	}
+
+	checkListing := func(count int) {
+		t.Helper()
+		resp := doV2JSONRequest(t, http.MethodGet, ts.URL+"/api/v1/mcp/clients", ts.URL, token, csrf, "", "application/json")
+		defer resp.Body.Close()
+		var listing, resource map[string]any
+		if err := json.NewDecoder(resp.Body).Decode(&listing); err != nil || resp.StatusCode != 200 {
+			t.Fatalf("list clients: %d %v", resp.StatusCode, err)
+		}
+		mcpResResp := doV2JSONRequest(t, http.MethodPost, ts.URL+"/api/v1/mcp", ts.URL, token, csrf, `{"jsonrpc":"2.0","id":21,"method":"resources/read","params":{"uri":"fased://mcp/clients"}}`, "application/json")
+		if mcpResResp.StatusCode != http.StatusOK {
+			mcpResResp.Body.Close()
+			t.Fatalf("MCP resource fased://mcp/clients failed: %d", mcpResResp.StatusCode)
+		}
+		var resRPC map[string]any
+		_ = json.NewDecoder(mcpResResp.Body).Decode(&resRPC)
+		mcpResResp.Body.Close()
+		text := resRPC["result"].(map[string]any)["contents"].([]any)[0].(map[string]any)["text"].(string)
+		if err := json.Unmarshal([]byte(text), &resource); err != nil || !reflect.DeepEqual(listing, resource) {
+			t.Fatal("HTTP and MCP client listings differ")
+		}
+		clients, ok := listing["clients"].([]any)
+		if !ok || len(clients) != count || listing["count"] != float64(count) || strings.Contains(text, "ext-tok-1") || strings.Contains(text, `"authToken"`) {
+			t.Fatal("unexpected client listing or exposed credential")
+		}
+		if count > 0 && (!strings.Contains(text, "ext-py") || !strings.Contains(text, "fixture_quote_lookup") || !strings.Contains(text, `"hasAuthToken":true`)) {
+			t.Fatal("missing discovered client metadata")
+		}
+	}
+	checkListing(0)
 
 	// External MCP Client CRUD + sync + call (fixture endpoint -> zero outbound network).
 	putClient := doV2JSONRequest(t, http.MethodPut, ts.URL+"/api/v1/mcp/clients", ts.URL, token, csrf, `{"id":"ext-py","name":"Python Lab","allowedTools":["fixture_quote_lookup"],"endpoint":"https://lab.mcp.invalid/mcp","authToken":"ext-tok-1"}`, "application/json")
@@ -87,18 +121,7 @@ func TestExternalMCPClientIntegrationAndRetiredJevRoutes(t *testing.T) {
 	}
 	mcpToolsResp.Body.Close()
 
-	mcpResResp := doV2JSONRequest(t, http.MethodPost, ts.URL+"/api/v1/mcp", ts.URL, token, csrf, `{"jsonrpc":"2.0","id":21,"method":"resources/read","params":{"uri":"fased://mcp/clients"}}`, "application/json")
-	if mcpResResp.StatusCode != http.StatusOK {
-		mcpResResp.Body.Close()
-		t.Fatalf("MCP resource fased://mcp/clients failed: %d", mcpResResp.StatusCode)
-	}
-	var resRPC map[string]any
-	_ = json.NewDecoder(mcpResResp.Body).Decode(&resRPC)
-	mcpResResp.Body.Close()
-	text := resRPC["result"].(map[string]any)["contents"].([]any)[0].(map[string]any)["text"].(string)
-	if !strings.Contains(text, "ext-py") || !strings.Contains(text, "fixture_quote_lookup") {
-		t.Fatalf("unexpected fased://mcp/clients content: %s", text)
-	}
+	checkListing(1)
 
 	// Delete client.
 	delResp := doV2JSONRequest(t, http.MethodDelete, ts.URL+"/api/v1/mcp/clients/ext-py", ts.URL, token, csrf, "", "")
@@ -107,4 +130,92 @@ func TestExternalMCPClientIntegrationAndRetiredJevRoutes(t *testing.T) {
 		t.Fatalf("DELETE /api/v1/mcp/clients/ext-py expected 200, got %d", delResp.StatusCode)
 	}
 	delResp.Body.Close()
+	checkListing(0)
+}
+
+func TestI1ClientRoutes(t *testing.T) {
+	s := fixtureStore(t)
+	s.providerFixture = true
+	ts, token, csrf := startV2HTTPTestServer(t, s)
+	check := func(method, path, body string, want int) map[string]any {
+		t.Helper()
+		r := doV2JSONRequest(t, method, ts.URL+"/api/v1/mcp/clients"+path, ts.URL, token, csrf, body, "application/json")
+		defer r.Body.Close()
+		var got map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&got); err != nil || r.StatusCode != want {
+			t.Errorf("%s %s: status %d, want %d, decode %v", method, path, r.StatusCode, want, err)
+		}
+		return got
+	}
+	check("POST", "", "", 405)
+	check("PUT", "", `{"id":"lab","name":"Lab","endpoint":"https://lab.invalid/mcp"}`, 200)
+	if list := check("GET", "/", "", 200); list["count"] != float64(1) || list["clients"] == nil {
+		t.Fatal("missing client list")
+	}
+	for _, p := range []string{"//lab/sync", "/lab//sync", "/lab%2Fsync", "/lab/sync/extra", "/lab/unknown"} {
+		check("POST", p, "", 404)
+	}
+	check("GET", "/lab/sync", "", 405)
+	check("DELETE", "/lab/call", "", 405)
+	check("POST", "/missing/approve-schema", `{"tool":"quote"}`, 404)
+	check("POST", "/lab/approve-schema", `{"tool":"x","arguments":{}}`, 400)
+	check("POST", "/lab/call", `{"tool":"`+strings.Repeat("a", 16<<10)+`"}`, 400)
+	if got := check("POST", "/%6Cab/sync", "", 200); got["id"] != "lab" {
+		t.Error("encoded client ID not resolved")
+	}
+	check("POST", "/lab/approve-schema", `{"tool":"fixture_quote_lookup"}`, 200)
+	check("DELETE", "/lab//", "", 404)
+	if got := check("DELETE", "/lab", "", 200); got["deleted"] != true || got["id"] != "lab" {
+		t.Error("wrong delete envelope")
+	}
+	check("DELETE", "/lab", "", 404)
+	svc, err := s.mcpClientService()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.Close(); err != nil {
+		t.Fatal(err)
+	}
+	check("GET", "", "", 500)
+	if data, err := s.mcpHost().ReadToolResource(t.Context(), "fased://mcp/clients"); err == nil || data != nil {
+		t.Fatal("unavailable MCP client service must return an error without a payload")
+	}
+}
+
+func TestI2ClientListingLifetime(t *testing.T) {
+	s := fixtureStore(t)
+	ctx := t.Context()
+	const uri = "fased://mcp/clients"
+	host := s.mcpHost()
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	if data, err := host.ReadToolResource(cancelled, uri); err == nil || data != nil || s.mcpClientSvc.current.Load() != nil {
+		t.Fatal("cancelled read opened a service or returned data")
+	}
+	svc, err := s.mcpClientService()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.SaveServer(ctx, mcpclient.ServerInput{ID: "lab", Name: "Lab", Endpoint: "https://lab.invalid/mcp"}); err != nil {
+		t.Fatal(err)
+	}
+	before, err := host.ReadToolResource(ctx, uri)
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- s.Close() }()
+	if data, err := host.ReadToolResource(ctx, uri); err == nil && !reflect.DeepEqual(data, before) {
+		t.Error("partial list during shutdown")
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if data, err := host.ReadToolResource(ctx, uri); err == nil || data != nil || s.mcpClientSvc.current.Load() != nil {
+		t.Fatal("closed store reopened or returned stale data")
+	}
+	after, err := reopenFixtureStore(t, s.dir).mcpHost().ReadToolResource(ctx, uri)
+	if err != nil || !reflect.DeepEqual(before, after) {
+		t.Fatal("reopened client list changed", err)
+	}
 }

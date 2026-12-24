@@ -102,6 +102,15 @@ func (s *Service) ListServers(ctx context.Context) ([]ServerConfig, error) {
 	return s.store.listServers(ctx)
 }
 
+// ClientListing is the public view shared by HTTP and MCP resource reads.
+func (s *Service) ClientListing(ctx context.Context) (any, error) {
+	clients, err := s.ListServers(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"clients": clients, "count": len(clients)}, nil
+}
+
 // SaveServer creates or updates a validated external MCP configuration.
 func (s *Service) SaveServer(ctx context.Context, in ServerInput) (ServerConfig, error) {
 	cfg, err := s.store.saveServer(ctx, in)
@@ -176,19 +185,20 @@ func (s *Service) SyncServer(ctx context.Context, id string) (ServerConfig, erro
 				MimeType: "application/json",
 			},
 		}
-		return s.store.updateCapabilities(ctx, id, cfg.Endpoint, tools, resources, nowSec, "")
+		driftErr := pinToolSchemas(cfg.Tools, tools)
+		return s.store.updateCapabilities(ctx, cfg, tools, resources, nowSec, driftErr)
 	}
 
 	client := s.clientFor(cfg.AllowLocalhost)
 	sessID, err := s.initializeSession(ctx, client, cfg, bearer, true)
 	if err != nil {
-		_, _ = s.store.updateCapabilities(ctx, id, cfg.Endpoint, cfg.Tools, cfg.Resources, nowSec, err.Error())
+		_, _ = s.store.updateCapabilities(ctx, cfg, cfg.Tools, cfg.Resources, nowSec, err.Error())
 		return ServerConfig{}, err
 	}
 
 	toolsRaw, nextSess, _, err := callRPC(ctx, client, cfg, bearer, sessID, 2, "tools/list", nil, false)
 	if err != nil {
-		_, _ = s.store.updateCapabilities(ctx, id, cfg.Endpoint, cfg.Tools, cfg.Resources, nowSec, err.Error())
+		_, _ = s.store.updateCapabilities(ctx, cfg, cfg.Tools, cfg.Resources, nowSec, err.Error())
 		return ServerConfig{}, err
 	}
 	if nextSess != "" {
@@ -201,30 +211,7 @@ func (s *Service) SyncServer(ctx context.Context, id string) (ServerConfig, erro
 	if err := json.Unmarshal(toolsRaw, &toolsResp); err != nil {
 		return ServerConfig{}, fmt.Errorf("decode tools/list: %w", err)
 	}
-	// Anti-rug-pull pinning: compute canonical SHA-256 of each tool definition and
-	// preserve the previously pinned SchemaSHA256 on drift (storing the drifted hash in
-	// PendingSchemaSHA256) so repeated SyncServer calls cannot silently clear SchemaDrift
-	// without explicit owner approval via ApproveToolSchema.
-	prevByName := make(map[string]RemoteTool, len(cfg.Tools))
-	for _, old := range cfg.Tools {
-		if old.SchemaSHA256 != "" {
-			prevByName[old.Name] = old
-		}
-	}
-	var driftErr string
-	for i := range toolsResp.Tools {
-		h := hashRemoteToolSchema(toolsResp.Tools[i])
-		if prev, existed := prevByName[toolsResp.Tools[i].Name]; existed && prev.SchemaSHA256 != h {
-			toolsResp.Tools[i].SchemaSHA256 = prev.SchemaSHA256
-			toolsResp.Tools[i].PendingSchemaSHA256 = h
-			toolsResp.Tools[i].SchemaDrift = true
-			driftErr = fmt.Sprintf("MCP tool %q schema changed after sync (rug-pull protection); review and re-approve before calling", toolsResp.Tools[i].Name)
-		} else {
-			toolsResp.Tools[i].SchemaSHA256 = h
-			toolsResp.Tools[i].PendingSchemaSHA256 = ""
-			toolsResp.Tools[i].SchemaDrift = false
-		}
-	}
+	driftErr := pinToolSchemas(cfg.Tools, toolsResp.Tools)
 
 	var resourcesResp struct {
 		Resources []RemoteResource `json:"resources"`
@@ -236,7 +223,35 @@ func (s *Service) SyncServer(ctx context.Context, id string) (ServerConfig, erro
 		_ = json.Unmarshal(resRaw, &resourcesResp)
 	}
 
-	return s.store.updateCapabilities(ctx, id, cfg.Endpoint, toolsResp.Tools, resourcesResp.Resources, nowSec, driftErr)
+	return s.store.updateCapabilities(ctx, cfg, toolsResp.Tools, resourcesResp.Resources, nowSec, driftErr)
+}
+
+func pinToolSchemas(previous, tools []RemoteTool) string {
+	// Anti-rug-pull pinning: compute canonical SHA-256 of each tool definition and
+	// preserve the previously pinned SchemaSHA256 on drift (storing the drifted hash in
+	// PendingSchemaSHA256) so repeated SyncServer calls cannot silently clear SchemaDrift
+	// without explicit owner approval via ApproveToolSchema.
+	prevByName := make(map[string]RemoteTool, len(previous))
+	for _, old := range previous {
+		if old.SchemaSHA256 != "" {
+			prevByName[old.Name] = old
+		}
+	}
+	var driftErr string
+	for i := range tools {
+		h := hashRemoteToolSchema(tools[i])
+		if prev, existed := prevByName[tools[i].Name]; existed && prev.SchemaSHA256 != h {
+			tools[i].SchemaSHA256 = prev.SchemaSHA256
+			tools[i].PendingSchemaSHA256 = h
+			tools[i].SchemaDrift = true
+			driftErr = fmt.Sprintf("MCP tool %q schema changed after sync (rug-pull protection); review and re-approve before calling", tools[i].Name)
+		} else {
+			tools[i].SchemaSHA256 = h
+			tools[i].PendingSchemaSHA256 = ""
+			tools[i].SchemaDrift = false
+		}
+	}
+	return driftErr
 }
 
 func hashRemoteToolSchema(t RemoteTool) string {
@@ -285,7 +300,7 @@ func (s *Service) ApproveToolSchema(ctx context.Context, serverID, toolName stri
 	if !anyDriftLeft {
 		lastErr = ""
 	}
-	return s.store.updateCapabilities(ctx, serverID, cfg.Endpoint, cfg.Tools, cfg.Resources, cfg.LastSyncAt, lastErr)
+	return s.store.updateCapabilities(ctx, cfg, cfg.Tools, cfg.Resources, cfg.LastSyncAt, lastErr)
 }
 
 // CallTool invokes a named tool on a configured external MCP server after enforcing
@@ -312,7 +327,8 @@ func (s *Service) callTool(ctx context.Context, serverID, toolName string, rawAr
 	if name == "" {
 		return CallResult{}, errors.New("toolName is required")
 	}
-	if (readOnly || cfg.ReadOnly) && isMutatingToolName(name) {
+	readOnly = readOnly || cfg.ReadOnly
+	if readOnly && isMutatingToolName(name) {
 		return CallResult{}, fmt.Errorf("tool %q blocked by read-only MCP client policy", name)
 	}
 	if len(cfg.Tools) == 0 {
@@ -327,7 +343,7 @@ func (s *Service) callTool(ctx context.Context, serverID, toolName string, rawAr
 		if tMeta.SchemaDrift {
 			return CallResult{}, fmt.Errorf("tool %q blocked due to schema change after initial sync (rug-pull protection)", name)
 		}
-		if (readOnly || cfg.ReadOnly) && tMeta.Annotations != nil {
+		if readOnly && tMeta.Annotations != nil {
 			if destr, ok := tMeta.Annotations["destructiveHint"].(bool); ok && destr {
 				return CallResult{}, fmt.Errorf("tool %q marked destructiveHint=true; blocked by read-only MCP policy", name)
 			}
@@ -397,6 +413,10 @@ func (s *Service) callTool(ctx context.Context, serverID, toolName string, rawAr
 	resRaw, nextSess, status, err := callRPC(ctx, client, cfg, bearer, sessID, 10, "tools/call", params, false)
 	if err != nil && status == http.StatusNotFound && sessID != "" {
 		s.setSession(serverID, "", false)
+		// An expired session does not prove a write had no effect.
+		if !readOnly {
+			return CallResult{}, err
+		}
 		if err := recheck(); err != nil {
 			return CallResult{}, err
 		}

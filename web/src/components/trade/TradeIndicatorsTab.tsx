@@ -47,7 +47,7 @@ import {
   listHubSources,
   MAX_SCRIPT_IMPORT_BYTES,
   parseScriptBundle,
-  serializeScriptBundle,
+  downloadScriptBundle,
   type HubInstallPin,
   type HubPackage,
   type HubSource,
@@ -419,20 +419,13 @@ export function TradeIndicatorsTab({
   }
 
   function handleExportJson() {
-    const content = serializeScriptBundle({
+    downloadScriptBundle({
       id: scriptIdInput || scriptNameInput,
       name: scriptNameInput,
       category: "indicator",
       description: scriptDescInput,
       source: scriptSourceInput,
     });
-    const blob = new Blob([content], { type: "application/json" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `${slugifyScriptId(scriptIdInput || scriptNameInput)}.fasedscript.json`;
-    a.click();
-    URL.revokeObjectURL(url);
   }
 
   function handleImportFile(e: ChangeEvent<HTMLInputElement>) {

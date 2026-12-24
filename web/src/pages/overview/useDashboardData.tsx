@@ -136,29 +136,29 @@ export function useDashboardData(
       ]);
       if (cancelled) return;
 
-      let walletList: SolanaWallet[] = [];
-      let hadCriticalFailure = false;
-
-      if (walletsRes.status === "fulfilled") {
-        walletList = walletsRes.value.wallets ?? [];
-        session.setWallets(walletList);
-      } else {
-        hadCriticalFailure = true;
+      const walletList: SolanaWallet[] =
+        walletsRes.status === "fulfilled"
+          ? (walletsRes.value.wallets ?? [])
+          : [];
+      session.setWallets(walletList);
+      if (!walletList.length) {
+        session.setBalances({});
+        session.lastBalanceFetchRef.current = 0;
       }
-
-      if (tasksRes.status === "fulfilled") {
-        session.setTasks(tasksRes.value ?? []);
-      } else {
-        hadCriticalFailure = true;
-      }
-
-      if (autoRes.status === "fulfilled") session.setAutoState(autoRes.value);
+      session.setTasks(
+        tasksRes.status === "fulfilled" ? (tasksRes.value ?? []) : [],
+      );
+      session.setAutoState(
+        autoRes.status === "fulfilled" ? autoRes.value : null,
+      );
       if (ntfRes.status === "fulfilled")
         session.setUnreadAlerts(ntfRes.value.unreadCount ?? 0);
-
-      if (hadCriticalFailure && walletList.length === 0) {
+      if (
+        [walletsRes, tasksRes, autoRes].some(
+          (result) => result.status === "rejected",
+        )
+      )
         session.setLoadError("Dashboard data unavailable");
-      }
 
       // Wave 2 (Trading & News)
       const [tradeRes, intelRes] = await Promise.allSettled([
@@ -167,7 +167,11 @@ export function useDashboardData(
       ]);
       if (cancelled) return;
 
-      if (tradeRes.status === "fulfilled") session.setTradeSnap(tradeRes.value);
+      session.setTradeSnap(
+        tradeRes.status === "fulfilled" ? tradeRes.value : null,
+      );
+      if (tradeRes.status === "rejected")
+        session.setLoadError("Dashboard data unavailable");
       if (intelRes.status === "fulfilled")
         session.setHeadlines(intelRes.value.events ?? []);
 
@@ -179,8 +183,9 @@ export function useDashboardData(
       if (cancelled) return;
 
       if (miningRes.status === "fulfilled") session.setMining(miningRes.value);
-      if (botsRes.status === "fulfilled")
-        session.setTradeBots(botsRes.value ?? []);
+      session.setTradeBots(
+        botsRes.status === "fulfilled" ? (botsRes.value ?? []) : [],
+      );
 
       if (
         walletList.length > 0 &&
@@ -271,8 +276,13 @@ export function useDashboardData(
     session.autoState?.killSwitchActive || session.tradeSnap?.killSwitchActive,
   );
 
+  const controlDisabled =
+    !session.isReady ||
+    session.controlBusy ||
+    !session.autoState ||
+    !session.tradeSnap;
   async function toggleAutomationState() {
-    if (!session.isReady || session.controlBusy) return;
+    if (controlDisabled) return;
     session.setControlBusy(true);
     session.setLoadError("");
     try {
@@ -316,9 +326,12 @@ export function useDashboardData(
   );
 
   const round = session.mining?.round;
-  const automationLabel = automationStateLabel(session.autoState);
+  const automationLabel = session.autoState
+    ? automationStateLabel(session.autoState)
+    : "—";
 
   return {
+    controlDisabled,
     toggleAutomationState,
     reload,
     totalSol,

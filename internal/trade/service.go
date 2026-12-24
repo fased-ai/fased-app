@@ -52,7 +52,7 @@ type Config struct {
 	ScriptRevision        func(context.Context, string) (string, error)
 	ScriptEvaluator       func(ctx context.Context, bot TradeBot, candles []marketdata.Candle) (signal string, side string, note string, err error)
 	AgentEvaluator        func(ctx context.Context, bot TradeBot, candles []marketdata.Candle) (signal string, side string, note string, err error)
-	OnAlert               func(ctx context.Context, severity, title, body string)
+	LookupPrediction      func(context.Context, string) (PredictionRisk, string, bool, error)
 	OnTradeNotification   func(ctx context.Context, n TradeNotification)
 	OnPaperPositionClosed func(ctx context.Context, pos PaperPosition, exitPrice float64, reason string) error
 	OnPaperFill           func(ctx context.Context, fill PaperFill) error
@@ -126,6 +126,16 @@ func NewService(cfg Config) (*Service, error) {
 		_ = st.close()
 		return nil, err
 	}
+	// Only consult the local projection for outstanding reservation digests.
+	if cfg.LookupPrediction != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		err := svc.RecoverPredictions(ctx, cfg.LookupPrediction)
+		cancel()
+		if err != nil {
+			_ = svc.Close()
+			return nil, err
+		}
+	}
 	return svc, nil
 }
 
@@ -177,12 +187,19 @@ func (s *Service) refreshPolicyDay(ctx context.Context) (RiskPolicy, error) {
 	return pol, nil
 }
 
+func (p *RiskPolicy) clearDrawdownTrip() {
+	p.DrawdownTripped = false
+	p.DrawdownTrippedAt = 0
+	p.DrawdownTrippedReason = ""
+	p.DrawdownSizingScale = 1
+}
+
 // rollPolicyDay is shared by the ordinary refresh and the loss transaction.
 func rollPolicyDay(pol *RiskPolicy, today string) bool {
 	if strings.TrimSpace(pol.DrawdownAction) == "" {
 		pol.DrawdownAction = DrawdownActionPauseAll
 	}
-	if pol.DrawdownSizingScale <= 0 {
+	if !pol.DrawdownTripped && pol.DrawdownSizingScale <= 0 {
 		pol.DrawdownSizingScale = 1
 	}
 	if pol.DailyLossDay == today {
@@ -194,10 +211,7 @@ func rollPolicyDay(pol *RiskPolicy, today string) bool {
 	pol.DailyNotionalUSD = 0
 	pol.DailyPeakEquityUSD = 0
 	pol.DrawdownMembership = ""
-	pol.DrawdownTripped = false
-	pol.DrawdownTrippedAt = 0
-	pol.DrawdownTrippedReason = ""
-	pol.DrawdownSizingScale = 1
+	pol.clearDrawdownTrip()
 	return true
 }
 
@@ -297,12 +311,16 @@ func rememberOrderID(plan *OrderPlan, clean string) {
 func uniquePlanVenueOrderIDs(plan OrderPlan) []string {
 	seen := make(map[string]struct{}, len(plan.VenueOrderIDs)+1)
 	out := make([]string, 0, len(plan.VenueOrderIDs)+1)
-	for _, id := range plan.VenueOrderIDs {
-		clean := strings.TrimSpace(id)
+	primary := strings.TrimSpace(plan.VenueOrderID)
+	for i := 0; i <= len(plan.VenueOrderIDs); i++ {
+		clean := primary
+		if i < len(plan.VenueOrderIDs) {
+			clean = strings.TrimSpace(plan.VenueOrderIDs[i])
+		}
 		if clean == "" {
 			continue
 		}
-		if (plan.Strategy == StrategyIceberg || plan.Strategy == StrategyTWAP || plan.Strategy == StrategyDCA || plan.Strategy == StrategyGrid) && clean != plan.VenueOrderID {
+		if (plan.Strategy == StrategyIceberg || plan.Strategy == StrategyTWAP || plan.Strategy == StrategyDCA || plan.Strategy == StrategyGrid) && clean != primary {
 			continue
 		}
 		if _, replaced := plan.ReplacedOrderIDs[clean]; replaced {
@@ -313,11 +331,6 @@ func uniquePlanVenueOrderIDs(plan OrderPlan) []string {
 		}
 		seen[clean] = struct{}{}
 		out = append(out, clean)
-	}
-	if clean := strings.TrimSpace(plan.VenueOrderID); clean != "" {
-		if _, ok := seen[clean]; !ok {
-			out = append(out, clean)
-		}
 	}
 	return out
 }
@@ -345,6 +358,59 @@ func (s *Service) cancelAllLiveLegs(ctx context.Context, p OrderPlan) error {
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// Only the rung transition is shared with deferred receipts. Price selection,
+// partial quantities and realized P&L belong to their respective fill paths.
+func (p *OrderPlan) advanceGrid(idx int, side string) {
+	p.GridLevelFilled[idx] = true
+	p.GridFills++
+	next, other := idx+1, SideSell
+	if side == SideSell {
+		next, other = idx-1, SideBuy
+	}
+	if next >= 0 && next < len(p.GridLevelSides) {
+		p.GridLevelSides[next] = other
+		p.GridLevelFilled[next] = false
+	}
+	if p.GridFills >= p.GridLevels {
+		p.Status = StatusCompleted
+	}
+}
+
+func (p *OrderPlan) gridReady(mark float64) bool {
+	if len(p.GridLevelPrices) != p.GridLevels || len(p.GridLevelSides) != p.GridLevels || len(p.GridLevelFilled) != p.GridLevels {
+		ref := p.EntryPrice
+		if ref <= 0 {
+			ref = mark
+		}
+		initGridLevels(p, ref)
+	}
+	return p.GridFills < p.GridLevels && p.GridLevels > 0 && len(p.GridLevelPrices) == p.GridLevels && len(p.GridLevelSides) == p.GridLevels && len(p.GridLevelFilled) == p.GridLevels
+}
+
+func (p *OrderPlan) gridFill(idx int, side string, qty, price, mark, realized float64, reduce bool) *TradeNotification {
+	if reduce {
+		p.RealizedPnLUSD = roundUSD(p.RealizedPnLUSD + realized)
+		p.FilledQty = math.Max(0, p.FilledQty-qty)
+		if p.FilledQty == 0 {
+			p.AvgFillPrice = 0
+		}
+	} else {
+		prev := p.FilledQty * p.AvgFillPrice
+		p.FilledQty = math.Min(p.Quantity, p.FilledQty+qty)
+		if p.FilledQty > 0 {
+			p.AvgFillPrice = (prev + qty*price) / p.FilledQty
+		}
+	}
+	p.advanceGrid(idx, side)
+	p.UnrealizedPnLUSD = 0
+	if p.FilledQty > 0 && p.AvgFillPrice > 0 {
+		p.UnrealizedPnLUSD = calcUnrealizedPnL(p.Side, p.FilledQty, p.AvgFillPrice, mark)
+	}
+	return &TradeNotification{Severity: "info", Tone: "success", Category: "fill", EventKey: "fills", Sound: "fill", Venue: p.Venue, Symbol: p.Symbol,
+		Title: fmt.Sprintf("Grid %s filled: %s (%d/%d)", strings.ToUpper(side), p.Symbol, p.GridFills, p.GridLevels),
+		Body:  fmt.Sprintf("%.6g @ %.4f", qty, price)}
 }
 
 func initGridLevels(plan *OrderPlan, refPrice float64) {
@@ -514,7 +580,7 @@ func (s *Service) SubmitOrder(ctx context.Context, rawReq OrderRequest) (OrderPl
 			if errors.Is(cause, ErrExecutionUncertain) {
 				title = "Order awaiting reconciliation"
 			}
-			s.emitTradeAlert(ctx, tradeAlert{severity: "warn", tone: "error", category: "reject", eventKey: "rejections", sound: "error", venue: req.Venue, symbol: req.Symbol, title: fmt.Sprintf("%s: %s %s", title, strings.ToUpper(req.Side), req.Symbol), body: cause.Error()})
+			s.emitTradeAlert(ctx, TradeNotification{Severity: "warn", Tone: "error", Category: "reject", EventKey: "rejections", Sound: "error", Venue: req.Venue, Symbol: req.Symbol, Title: fmt.Sprintf("%s: %s %s", title, strings.ToUpper(req.Side), req.Symbol), Body: cause.Error()})
 		}
 		return OrderPlan{}, cause
 	}
@@ -551,17 +617,17 @@ func (s *Service) SubmitOrder(ctx context.Context, rawReq OrderRequest) (OrderPl
 			px = savedPlan.EntryPrice
 		}
 		if !strings.EqualFold(savedPlan.Venue, "hyperliquid") && !strings.EqualFold(savedPlan.Venue, "lighter") {
-			s.emitTradeAlert(ctx, tradeAlert{
-				severity:  "info",
-				tone:      "success",
-				category:  "fill",
-				eventKey:  "fills",
-				sound:     "fill",
-				venue:     savedPlan.Venue,
-				symbol:    savedPlan.Symbol,
-				title:     fmt.Sprintf("%s %s: %s", strings.ToUpper(savedPlan.Side), statusWord, savedPlan.Symbol),
-				body:      fmt.Sprintf("%.6g @ %.4f (%s)", savedPlan.Quantity, px, savedPlan.Strategy),
-				dedupeKey: "live-plan:" + savedPlan.ID + ":" + savedPlan.VenueOrderID,
+			s.emitTradeAlert(ctx, TradeNotification{
+				Severity:  "info",
+				Tone:      "success",
+				Category:  "fill",
+				EventKey:  "fills",
+				Sound:     "fill",
+				Venue:     savedPlan.Venue,
+				Symbol:    savedPlan.Symbol,
+				Title:     fmt.Sprintf("%s %s: %s", strings.ToUpper(savedPlan.Side), statusWord, savedPlan.Symbol),
+				Body:      fmt.Sprintf("%.6g @ %.4f (%s)", savedPlan.Quantity, px, savedPlan.Strategy),
+				DedupeKey: "live-plan:" + savedPlan.ID + ":" + savedPlan.VenueOrderID,
 			})
 		}
 		return savedPlan, nil
@@ -840,45 +906,15 @@ func (s *Service) RecordExternalDailyLoss(ctx context.Context, event ExternalLos
 
 type tradeFeedKey struct{ v, sym, iv string }
 
-type tradeAlert struct {
-	severity  string
-	tone      string
-	category  string
-	eventKey  string
-	sound     string
-	venue     string
-	symbol    string
-	title     string
-	body      string
-	dedupeKey string
-}
-
-func (s *Service) emitTradeAlert(ctx context.Context, a tradeAlert) {
-	if s == nil || strings.TrimSpace(a.title) == "" {
+func (s *Service) emitTradeAlert(ctx context.Context, n TradeNotification) {
+	if s == nil || s.cfg.OnTradeNotification == nil || strings.TrimSpace(n.Title) == "" {
 		return
 	}
-	sev := strings.TrimSpace(a.severity)
-	if sev == "" {
-		sev = "info"
+	n.Severity = strings.TrimSpace(n.Severity)
+	if n.Severity == "" {
+		n.Severity = "info"
 	}
-	if s.cfg.OnTradeNotification != nil {
-		s.cfg.OnTradeNotification(ctx, TradeNotification{
-			Severity:  sev,
-			Tone:      a.tone,
-			Category:  a.category,
-			EventKey:  a.eventKey,
-			Sound:     a.sound,
-			Venue:     a.venue,
-			Symbol:    a.symbol,
-			Title:     a.title,
-			Body:      a.body,
-			DedupeKey: a.dedupeKey,
-		})
-		return
-	}
-	if s.cfg.OnAlert != nil {
-		s.cfg.OnAlert(ctx, sev, a.title, a.body)
-	}
+	s.cfg.OnTradeNotification(ctx, n)
 }
 
 func (s *Service) fetchCandlesMap(ctx context.Context, plans []OrderPlan) map[tradeFeedKey][]marketdata.Candle {
@@ -914,7 +950,7 @@ func (s *Service) readEvalSnapshot(ctx context.Context) (bool, KillState, []Orde
 	if err != nil {
 		return false, KillState{}, nil, err
 	}
-	active, err := s.store.listPlans(ctx, StatusActive, 200)
+	active, err := s.store.activePlans(ctx)
 	if err != nil {
 		return false, KillState{}, nil, err
 	}
@@ -943,7 +979,7 @@ func (s *Service) EvaluateActive(ctx context.Context) (EvaluateSummary, error) {
 
 	candleCache := s.fetchCandlesMap(ctx, active)
 	var totalLossDelta float64
-	var pendingAlerts []tradeAlert
+	var pendingAlerts []TradeNotification
 	var pendingCloses []paperCloseEvent
 	var pendingFills []PaperFill
 	var held error
@@ -1115,7 +1151,7 @@ func (s *Service) EvaluateActive(ctx context.Context) (EvaluateSummary, error) {
 	return sum, held
 }
 
-func (s *Service) stepPlanUnlocked(ctx context.Context, p OrderPlan, candles []marketdata.Candle, nowSec int64, attempt *legAttempt) (OrderPlan, bool, float64, bool, bool, *tradeAlert) {
+func (s *Service) stepPlanUnlocked(ctx context.Context, p OrderPlan, candles []marketdata.Candle, nowSec int64, attempt *legAttempt) (OrderPlan, bool, float64, bool, bool, *TradeNotification) {
 	liveLeg := func(side string, qty, price float64, reduce bool) (LiveExecReceipt, error) {
 
 		r, err := attempt.dispatch(ctx, s, p, func() (LiveExecReceipt, error) {
@@ -1140,7 +1176,7 @@ func (s *Service) stepPlanUnlocked(ctx context.Context, p OrderPlan, candles []m
 	changed := false
 	var lossDelta float64
 	var completed, triggered bool
-	var alert *tradeAlert
+	var alert *TradeNotification
 
 	switch p.Strategy {
 	case StrategyLimit:
@@ -1318,16 +1354,16 @@ func (s *Service) stepPlanUnlocked(ctx context.Context, p OrderPlan, candles []m
 					if lErr != nil {
 						p.LastError = lErr.Error()
 						changed = true
-						alert = &tradeAlert{
-							severity: "warn",
-							tone:     "error",
-							category: "reject",
-							eventKey: "rejections",
-							sound:    "error",
-							venue:    p.Venue,
-							symbol:   p.Symbol,
-							title:    fmt.Sprintf("Bracket entry failed: %s", p.Symbol),
-							body:     lErr.Error(),
+						alert = &TradeNotification{
+							Severity: "warn",
+							Tone:     "error",
+							Category: "reject",
+							EventKey: "rejections",
+							Sound:    "error",
+							Venue:    p.Venue,
+							Symbol:   p.Symbol,
+							Title:    fmt.Sprintf("Bracket entry failed: %s", p.Symbol),
+							Body:     lErr.Error(),
 						}
 						break
 					}
@@ -1346,16 +1382,16 @@ func (s *Service) stepPlanUnlocked(ctx context.Context, p OrderPlan, candles []m
 				p.FilledQty = p.Quantity
 				p.AvgFillPrice = fillPx
 				changed = true
-				alert = &tradeAlert{
-					severity: "info",
-					tone:     "success",
-					category: "fill",
-					eventKey: "fills",
-					sound:    "fill",
-					venue:    p.Venue,
-					symbol:   p.Symbol,
-					title:    fmt.Sprintf("Bracket entry filled: %s %s", strings.ToUpper(p.Side), p.Symbol),
-					body:     fmt.Sprintf("%.6g @ %.4f", p.FilledQty, fillPx),
+				alert = &TradeNotification{
+					Severity: "info",
+					Tone:     "success",
+					Category: "fill",
+					EventKey: "fills",
+					Sound:    "fill",
+					Venue:    p.Venue,
+					Symbol:   p.Symbol,
+					Title:    fmt.Sprintf("Bracket entry filled: %s %s", strings.ToUpper(p.Side), p.Symbol),
+					Body:     fmt.Sprintf("%.6g @ %.4f", p.FilledQty, fillPx),
 				}
 			}
 		}
@@ -1416,16 +1452,16 @@ func (s *Service) stepPlanUnlocked(ctx context.Context, p OrderPlan, candles []m
 					stopTone = "success"
 					stopSound = "win"
 				}
-				alert = &tradeAlert{
-					severity: stopSev,
-					tone:     stopTone,
-					category: "stop",
-					eventKey: "stops",
-					sound:    stopSound,
-					venue:    p.Venue,
-					symbol:   p.Symbol,
-					title:    fmt.Sprintf("%s %s bracket %s", hitReason, p.Symbol, p.Side),
-					body:     fmt.Sprintf("Closed @ %.4f (PnL $%.2f)", exitPrice, realized),
+				alert = &TradeNotification{
+					Severity: stopSev,
+					Tone:     stopTone,
+					Category: "stop",
+					EventKey: "stops",
+					Sound:    stopSound,
+					Venue:    p.Venue,
+					Symbol:   p.Symbol,
+					Title:    fmt.Sprintf("%s %s bracket %s", hitReason, p.Symbol, p.Side),
+					Body:     fmt.Sprintf("Closed @ %.4f (PnL $%.2f)", exitPrice, realized),
 				}
 			} else {
 				uPnL := calcUnrealizedPnL(p.Side, p.FilledQty, p.AvgFillPrice, latest.Close)
@@ -1470,16 +1506,16 @@ func (s *Service) stepPlanUnlocked(ctx context.Context, p OrderPlan, candles []m
 					}
 					triggered = true
 					changed = true
-					alert = &tradeAlert{
-						severity: "warn",
-						tone:     "warn",
-						category: "stop",
-						eventKey: "stops",
-						sound:    "fill",
-						venue:    p.Venue,
-						symbol:   p.Symbol,
-						title:    fmt.Sprintf("Trailing ATR triggered: %s", p.Symbol),
-						body:     fmt.Sprintf("Exited @ %.4f (PnL $%.2f)", exitPrice, realized),
+					alert = &TradeNotification{
+						Severity: "warn",
+						Tone:     "warn",
+						Category: "stop",
+						EventKey: "stops",
+						Sound:    "fill",
+						Venue:    p.Venue,
+						Symbol:   p.Symbol,
+						Title:    fmt.Sprintf("Trailing ATR triggered: %s", p.Symbol),
+						Body:     fmt.Sprintf("Exited @ %.4f (PnL $%.2f)", exitPrice, realized),
 					}
 				} else {
 					cand := math.Max(p.EntryPrice*0.1, latest.Close-offset)
@@ -1524,16 +1560,16 @@ func (s *Service) stepPlanUnlocked(ctx context.Context, p OrderPlan, candles []m
 					}
 					triggered = true
 					changed = true
-					alert = &tradeAlert{
-						severity: "warn",
-						tone:     "warn",
-						category: "stop",
-						eventKey: "stops",
-						sound:    "fill",
-						venue:    p.Venue,
-						symbol:   p.Symbol,
-						title:    fmt.Sprintf("Trailing ATR triggered: %s", p.Symbol),
-						body:     fmt.Sprintf("Short exited @ %.4f (PnL $%.2f)", exitPrice, realized),
+					alert = &TradeNotification{
+						Severity: "warn",
+						Tone:     "warn",
+						Category: "stop",
+						EventKey: "stops",
+						Sound:    "fill",
+						Venue:    p.Venue,
+						Symbol:   p.Symbol,
+						Title:    fmt.Sprintf("Trailing ATR triggered: %s", p.Symbol),
+						Body:     fmt.Sprintf("Short exited @ %.4f (PnL $%.2f)", exitPrice, realized),
 					}
 				} else {
 					cand := latest.Close + offset
@@ -1551,14 +1587,7 @@ func (s *Service) stepPlanUnlocked(ctx context.Context, p OrderPlan, candles []m
 		}
 
 	case StrategyGrid:
-		if len(p.GridLevelPrices) != p.GridLevels || len(p.GridLevelSides) != p.GridLevels || len(p.GridLevelFilled) != p.GridLevels {
-			refPx := p.EntryPrice
-			if refPx <= 0 {
-				refPx = latest.Close
-			}
-			initGridLevels(&p, refPx)
-		}
-		if p.GridFills < p.GridLevels && len(p.GridLevelPrices) > 0 {
+		if p.gridReady(latest.Close) {
 			sliceQty := p.Quantity / float64(p.GridLevels)
 			n := len(p.GridLevelPrices)
 			filledIdx := -1
@@ -1578,12 +1607,7 @@ func (s *Service) stepPlanUnlocked(ctx context.Context, p OrderPlan, candles []m
 				}
 			}
 			if filledIdx >= 0 {
-				reduceOnly := false
-				if p.Side == SideBuy && fillSide == SideSell && p.FilledQty > 0 {
-					reduceOnly = true
-				} else if p.Side == SideSell && fillSide == SideBuy && p.FilledQty > 0 {
-					reduceOnly = true
-				}
+				reduceOnly := p.FilledQty > 0 && ((p.Side == SideBuy && fillSide == SideSell) || (p.Side == SideSell && fillSide == SideBuy))
 				if !p.Simulated {
 					p.PendingGrid = filledIdx + 1
 					receipt, lErr := liveLeg(fillSide, sliceQty, fillPx, reduceOnly)
@@ -1607,53 +1631,15 @@ func (s *Service) stepPlanUnlocked(ctx context.Context, p OrderPlan, candles []m
 					}
 					p.LastError = ""
 				}
-				p.GridLevelFilled[filledIdx] = true
-				p.GridFills++
+				var realized float64
 				if reduceOnly {
-					closeQty := math.Min(sliceQty, p.FilledQty)
-					realized := calcRealizedPnL(p.Side, closeQty, p.AvgFillPrice, fillPx)
-					p.RealizedPnLUSD = roundUSD(p.RealizedPnLUSD + realized)
+					realized = calcRealizedPnL(p.Side, math.Min(sliceQty, p.FilledQty), p.AvgFillPrice, fillPx)
 					if realized < 0 {
 						lossDelta = -realized
 					}
-					p.FilledQty = math.Max(0, p.FilledQty-closeQty)
-					if p.FilledQty == 0 {
-						p.AvgFillPrice = 0
-					}
-				} else {
-					prevNotional := p.FilledQty * p.AvgFillPrice
-					p.FilledQty = math.Min(p.Quantity, p.FilledQty+sliceQty)
-					if p.FilledQty > 0 {
-						p.AvgFillPrice = (prevNotional + sliceQty*fillPx) / p.FilledQty
-					}
 				}
-				if fillSide == SideBuy && filledIdx+1 < n {
-					p.GridLevelSides[filledIdx+1] = SideSell
-					p.GridLevelFilled[filledIdx+1] = false
-				} else if fillSide == SideSell && filledIdx-1 >= 0 {
-					p.GridLevelSides[filledIdx-1] = SideBuy
-					p.GridLevelFilled[filledIdx-1] = false
-				}
-				if p.GridFills >= p.GridLevels {
-					p.Status = StatusCompleted
-					completed = true
-				}
-				if p.FilledQty > 0 && p.AvgFillPrice > 0 {
-					p.UnrealizedPnLUSD = calcUnrealizedPnL(p.Side, p.FilledQty, p.AvgFillPrice, latest.Close)
-				} else {
-					p.UnrealizedPnLUSD = 0
-				}
-				alert = &tradeAlert{
-					severity: "info",
-					tone:     "success",
-					category: "fill",
-					eventKey: "fills",
-					sound:    "fill",
-					venue:    p.Venue,
-					symbol:   p.Symbol,
-					title:    fmt.Sprintf("Grid %s filled: %s (%d/%d)", strings.ToUpper(fillSide), p.Symbol, p.GridFills, p.GridLevels),
-					body:     fmt.Sprintf("%.6g @ %.4f", sliceQty, fillPx),
-				}
+				alert = p.gridFill(filledIdx, fillSide, sliceQty, fillPx, latest.Close, realized, reduceOnly)
+				completed = p.Status == StatusCompleted
 				changed = true
 				break
 			}
@@ -1706,16 +1692,16 @@ func (s *Service) stepPlanUnlocked(ctx context.Context, p OrderPlan, candles []m
 			}
 			p.LastEvaluatedAt = nowSec
 			p.UnrealizedPnLUSD = calcUnrealizedPnL(p.Side, p.FilledQty, p.AvgFillPrice, latest.Close)
-			alert = &tradeAlert{
-				severity: "info",
-				tone:     "success",
-				category: "fill",
-				eventKey: "fills",
-				sound:    "fill",
-				venue:    p.Venue,
-				symbol:   p.Symbol,
-				title:    fmt.Sprintf("%s slice %d/%d filled: %s", strings.ToUpper(p.Strategy), p.SlicesFilled, p.Slices, p.Symbol),
-				body:     fmt.Sprintf("%s %.6g @ %.4f", strings.ToUpper(p.Side), execQty, fillPx),
+			alert = &TradeNotification{
+				Severity: "info",
+				Tone:     "success",
+				Category: "fill",
+				EventKey: "fills",
+				Sound:    "fill",
+				Venue:    p.Venue,
+				Symbol:   p.Symbol,
+				Title:    fmt.Sprintf("%s slice %d/%d filled: %s", strings.ToUpper(p.Strategy), p.SlicesFilled, p.Slices, p.Symbol),
+				Body:     fmt.Sprintf("%s %.6g @ %.4f", strings.ToUpper(p.Side), execQty, fillPx),
 			}
 			changed = true
 		} else if p.FilledQty > 0 {
@@ -1765,17 +1751,17 @@ func (s *Service) CancelPlan(ctx context.Context, id string) (OrderPlan, error) 
 	}
 	cancelledPlan := cur
 	s.opMu.Unlock()
-	s.emitTradeAlert(ctx, tradeAlert{
-		severity:  "info",
-		tone:      "info",
-		category:  "cancel",
-		eventKey:  "cancels",
-		sound:     "fill",
-		venue:     cancelledPlan.Venue,
-		symbol:    cancelledPlan.Symbol,
-		title:     fmt.Sprintf("Order cancelled: %s %s", strings.ToUpper(cancelledPlan.Side), cancelledPlan.Symbol),
-		body:      fmt.Sprintf("%s order cancelled", cancelledPlan.Strategy),
-		dedupeKey: "cancel:" + cancelledPlan.ID,
+	s.emitTradeAlert(ctx, TradeNotification{
+		Severity:  "info",
+		Tone:      "info",
+		Category:  "cancel",
+		EventKey:  "cancels",
+		Sound:     "fill",
+		Venue:     cancelledPlan.Venue,
+		Symbol:    cancelledPlan.Symbol,
+		Title:     fmt.Sprintf("Order cancelled: %s %s", strings.ToUpper(cancelledPlan.Side), cancelledPlan.Symbol),
+		Body:      fmt.Sprintf("%s order cancelled", cancelledPlan.Strategy),
+		DedupeKey: "cancel:" + cancelledPlan.ID,
 	})
 	if cancelledPlan.Simulated {
 		s.notifyPaperStateChanged()
@@ -2027,16 +2013,16 @@ func (s *Service) moveBreakevenStop(ctx context.Context, p OrderPlan) {
 	if err != nil {
 		return
 	}
-	s.emitTradeAlert(ctx, tradeAlert{
-		severity: "info",
-		tone:     "info",
-		category: "stop",
-		eventKey: "stops",
-		sound:    "fill",
-		venue:    p.Venue,
-		symbol:   p.Symbol,
-		title:    fmt.Sprintf("Auto-breakeven moved: %s", p.Symbol),
-		body:     fmt.Sprintf("TP1 filled · SL moved to entry %.4f", p.EntryPrice),
+	s.emitTradeAlert(ctx, TradeNotification{
+		Severity: "info",
+		Tone:     "info",
+		Category: "stop",
+		EventKey: "stops",
+		Sound:    "fill",
+		Venue:    p.Venue,
+		Symbol:   p.Symbol,
+		Title:    fmt.Sprintf("Auto-breakeven moved: %s", p.Symbol),
+		Body:     fmt.Sprintf("TP1 filled · SL moved to entry %.4f", p.EntryPrice),
 	})
 }
 
@@ -2329,7 +2315,7 @@ func (s *Service) ChangeStop(ctx context.Context, active bool, reason, actor str
 	s.opMu.Unlock()
 	if state.Active {
 		s.notifyPaperStateChanged()
-		s.emitTradeAlert(ctx, tradeAlert{severity: "critical", tone: "error", category: "kill_switch", eventKey: "kill_switch", sound: "error", title: "Trading kill switch activated", body: fmt.Sprintf("Halted by %s: %s", k.UpdatedBy, k.Reason), dedupeKey: fmt.Sprintf("trade-kill:%d", k.UpdatedAt/60)})
+		s.emitTradeAlert(ctx, TradeNotification{Severity: "critical", Tone: "error", Category: "kill_switch", EventKey: "kill_switch", Sound: "error", Title: "Trading kill switch activated", Body: fmt.Sprintf("Halted by %s: %s", k.UpdatedBy, k.Reason), DedupeKey: fmt.Sprintf("trade-kill:%d", k.UpdatedAt/60)})
 	}
 	return state, errors.Join(localErr, controlErr, errors.Join(errs...), err)
 }
@@ -2357,25 +2343,16 @@ func (s *Service) UpdatePolicy(ctx context.Context, in RiskPolicy) (RiskPolicy, 
 	in.DrawdownMembership = cur.DrawdownMembership
 	if strings.TrimSpace(in.DrawdownAction) == "" {
 		in.DrawdownAction = cur.DrawdownAction
-		if strings.TrimSpace(in.DrawdownAction) == "" {
-			in.DrawdownAction = DrawdownActionPauseAll
-		}
 	} else {
 		in.DrawdownAction = strings.ToLower(strings.TrimSpace(in.DrawdownAction))
 	}
 	if !in.DrawdownBreakerEnabled {
-		in.DrawdownTripped = false
-		in.DrawdownTrippedAt = 0
-		in.DrawdownTrippedReason = ""
-		in.DrawdownSizingScale = 1.0
+		in.clearDrawdownTrip()
 	} else {
 		in.DrawdownTripped = cur.DrawdownTripped
 		in.DrawdownTrippedAt = cur.DrawdownTrippedAt
 		in.DrawdownTrippedReason = cur.DrawdownTrippedReason
 		in.DrawdownSizingScale = cur.DrawdownSizingScale
-		if in.DrawdownSizingScale <= 0 {
-			in.DrawdownSizingScale = 1.0
-		}
 	}
 	if err := ValidateRiskPolicy(in); err != nil {
 		return RiskPolicy{}, err
@@ -2403,7 +2380,7 @@ func drawdownMembership(rows []DrawdownVenueBreakdown) string {
 // and trips the Portfolio Drawdown Circuit Breaker when enabled thresholds are breached.
 // Returns (status, newlyTripped, error).
 func (s *Service) EvaluateDrawdown(ctx context.Context, totalEquityUSD, unrealizedPnLUSD float64, venues []DrawdownVenueBreakdown) (PortfolioDrawdownStatus, bool, error) {
-	status, trip, err := s.drawdown(ctx, totalEquityUSD, unrealizedPnLUSD, venues, true)
+	status, trip, err := s.drawdown(ctx, totalEquityUSD, unrealizedPnLUSD, venues, DrawdownEvaluate)
 	if err != nil || !status.Enabled || !status.Tripped {
 		return status, trip, err
 	}
@@ -2427,62 +2404,99 @@ func (s *Service) EvaluateDrawdown(ctx context.Context, totalEquityUSD, unrealiz
 	return status, trip, err
 }
 
+// DrawdownEnabled reads only the stored switch, without refreshing the policy day.
+func (s *Service) DrawdownEnabled(ctx context.Context) (bool, error) {
+	pol, err := s.store.getPolicy(ctx)
+	return pol.DrawdownBreakerEnabled, err
+}
+
 // ReadDrawdown projects a snapshot without rolling persisted policy or invoking any breaker.
 func (s *Service) ReadDrawdown(ctx context.Context, total, unrealized float64, venues []DrawdownVenueBreakdown) (PortfolioDrawdownStatus, error) {
-	status, _, err := s.drawdown(ctx, total, unrealized, venues, false)
+	status, _, err := s.drawdown(ctx, total, unrealized, venues, DrawdownRead)
 	return status, err
 }
 
-func (s *Service) drawdown(ctx context.Context, totalEquityUSD, unrealizedPnLUSD float64, venues []DrawdownVenueBreakdown, apply bool) (PortfolioDrawdownStatus, bool, error) {
+// ResetDrawdownBreaker re-anchors the peak without enforcing or forgiving daily losses.
+func (s *Service) ResetDrawdownBreaker(ctx context.Context, total, unrealized float64, venues []DrawdownVenueBreakdown) (PortfolioDrawdownStatus, error) {
+	status, _, err := s.drawdown(ctx, total, unrealized, venues, DrawdownReset)
+	return status, err
+}
+
+var ErrDrawdownMembership = errors.New("portfolio membership changed, review and reset the daily peak")
+
+type DrawdownMode uint8
+
+const (
+	DrawdownRead DrawdownMode = iota
+	DrawdownEvaluate
+	DrawdownReset
+)
+
+func (s *Service) drawdown(ctx context.Context, totalEquityUSD, unrealizedPnLUSD float64, venues []DrawdownVenueBreakdown, mode DrawdownMode) (PortfolioDrawdownStatus, bool, error) {
 	s.opMu.Lock()
-	var pol RiskPolicy
-	var err error
-	if apply {
-		pol, err = s.refreshPolicyDay(ctx)
-	} else {
-		pol, err = s.store.getPolicy(ctx)
-		rollPolicyDay(&pol, s.now().UTC().Format(time.DateOnly))
-	}
+	pol, err := s.store.getPolicy(ctx)
 	if err != nil {
 		s.opMu.Unlock()
 		return PortfolioDrawdownStatus{}, false, err
 	}
+	status, newlyTripped, dirty, err := pol.projectDrawdown(s.now().UTC(), totalEquityUSD, unrealizedPnLUSD, venues, mode)
+	if err == nil && mode != DrawdownRead && dirty {
+		err = s.store.savePolicy(ctx, pol)
+	}
+	s.opMu.Unlock()
+	if err != nil {
+		return PortfolioDrawdownStatus{}, false, err
+	}
 
-	if math.IsNaN(totalEquityUSD) || math.IsInf(totalEquityUSD, 0) || math.IsNaN(unrealizedPnLUSD) || math.IsInf(unrealizedPnLUSD, 0) {
-		s.opMu.Unlock()
-		return PortfolioDrawdownStatus{}, false, errors.New("invalid portfolio valuation")
+	if newlyTripped {
+		s.emitTradeAlert(ctx, TradeNotification{
+			Severity:  "critical",
+			Tone:      "error",
+			Category:  "drawdown",
+			EventKey:  "drawdown",
+			Sound:     "error",
+			Title:     "Portfolio Drawdown Circuit Breaker Tripped",
+			Body:      fmt.Sprintf("%s · Action: %s", status.TrippedReason, status.Action),
+			DedupeKey: fmt.Sprintf("drawdown-breaker:%s", status.Day),
+		})
 	}
-	membership := drawdownMembership(venues)
-	if pol.DailyPeakEquityUSD > 0 && pol.DrawdownMembership != membership {
-		s.opMu.Unlock()
-		return PortfolioDrawdownStatus{}, false, errors.New("portfolio membership changed, review and reset the daily peak")
-	}
+	return status, newlyTripped, nil
+}
+
+func (pol *RiskPolicy) projectDrawdown(now time.Time, totalEquityUSD, unrealizedPnLUSD float64, venues []DrawdownVenueBreakdown, mode DrawdownMode) (PortfolioDrawdownStatus, bool, bool, error) {
+	dirty := rollPolicyDay(pol, now.Format(time.DateOnly))
 	effectiveEquity := totalEquityUSD
 	if !pol.DrawdownIncludeUnrealized {
-		effectiveEquity = totalEquityUSD - unrealizedPnLUSD
+		effectiveEquity -= unrealizedPnLUSD
 	}
-
-	dirty := false
-	if effectiveEquity > pol.DailyPeakEquityUSD {
+	for _, amount := range []float64{totalEquityUSD, unrealizedPnLUSD, effectiveEquity} {
+		if math.IsNaN(amount) || math.IsInf(amount*100, 0) {
+			return PortfolioDrawdownStatus{}, false, false, errors.New("invalid portfolio valuation")
+		}
+	}
+	membership := drawdownMembership(venues)
+	if mode == DrawdownReset {
+		if totalEquityUSD < 0 || effectiveEquity < 0 {
+			return PortfolioDrawdownStatus{}, false, false, errors.New("cannot reset breaker without non-negative equity")
+		}
+		pol.clearDrawdownTrip()
+	} else if pol.DailyPeakEquityUSD > 0 && pol.DrawdownMembership != membership {
+		return PortfolioDrawdownStatus{}, false, false, ErrDrawdownMembership
+	}
+	if mode == DrawdownReset || effectiveEquity > pol.DailyPeakEquityUSD {
 		pol.DrawdownMembership = membership
 		pol.DailyPeakEquityUSD = roundUSD(effectiveEquity)
 		dirty = true
 	}
 
-	ddUSD := 0.0
-	if pol.DailyPeakEquityUSD > effectiveEquity {
-		ddUSD = roundUSD(pol.DailyPeakEquityUSD - effectiveEquity)
-	}
-	if pol.DailyLossUSD > ddUSD {
-		ddUSD = roundUSD(pol.DailyLossUSD)
-	}
+	ddUSD := max(0, roundUSD(pol.DailyPeakEquityUSD-effectiveEquity), roundUSD(pol.DailyLossUSD))
 	ddPct := 0.0
 	if pol.DailyPeakEquityUSD > 1e-6 {
 		ddPct = math.Round((ddUSD/pol.DailyPeakEquityUSD)*10000) / 100
 	}
 
 	newlyTripped := false
-	if apply && pol.DrawdownBreakerEnabled && !pol.DrawdownTripped {
+	if mode == DrawdownEvaluate && pol.DrawdownBreakerEnabled && !pol.DrawdownTripped {
 		var reason string
 		if pol.MaxDailyDrawdownPct > 0 && ddPct >= pol.MaxDailyDrawdownPct {
 			reason = fmt.Sprintf("Portfolio daily drawdown %.2f%% breached %.2f%% cap ($%.2f off $%.2f peak)", ddPct, pol.MaxDailyDrawdownPct, ddUSD, pol.DailyPeakEquityUSD)
@@ -2491,7 +2505,7 @@ func (s *Service) drawdown(ctx context.Context, totalEquityUSD, unrealizedPnLUSD
 		}
 		if reason != "" {
 			pol.DrawdownTripped = true
-			pol.DrawdownTrippedAt = s.now().UTC().Unix()
+			pol.DrawdownTrippedAt = now.Unix()
 			pol.DrawdownTrippedReason = reason
 			if strings.EqualFold(pol.DrawdownAction, DrawdownActionHalveSizing) {
 				pol.DrawdownSizingScale = 0.5
@@ -2503,13 +2517,6 @@ func (s *Service) drawdown(ctx context.Context, totalEquityUSD, unrealizedPnLUSD
 		}
 	}
 
-	if apply && dirty {
-		if err := s.store.savePolicy(ctx, pol); err != nil {
-			s.opMu.Unlock()
-			return PortfolioDrawdownStatus{}, false, err
-		}
-	}
-	nowSec := s.now().UTC().Unix()
 	status := PortfolioDrawdownStatus{
 		Enabled:             pol.DrawdownBreakerEnabled,
 		Tripped:             pol.DrawdownTripped,
@@ -2527,68 +2534,10 @@ func (s *Service) drawdown(ctx context.Context, totalEquityUSD, unrealizedPnLUSD
 		UnrealizedPnLUSD:    roundUSD(unrealizedPnLUSD),
 		SizingScale:         pol.DrawdownSizingScale,
 		Day:                 pol.DailyLossDay,
-		UpdatedAt:           nowSec,
+		UpdatedAt:           now.Unix(),
 		Venues:              venues,
 	}
-	s.opMu.Unlock()
-
-	if newlyTripped {
-		s.emitTradeAlert(ctx, tradeAlert{
-			severity:  "critical",
-			tone:      "error",
-			category:  "drawdown",
-			eventKey:  "drawdown",
-			sound:     "error",
-			title:     "Portfolio Drawdown Circuit Breaker Tripped",
-			body:      fmt.Sprintf("%s · Action: %s", status.TrippedReason, status.Action),
-			dedupeKey: fmt.Sprintf("drawdown-breaker:%s", status.Day),
-		})
-	}
-	return status, newlyTripped, nil
-}
-
-// ResetDrawdownBreaker clears a tripped Portfolio Drawdown Circuit Breaker and re-anchors
-// the daily peak watermark to currentEquityUSD.
-func (s *Service) ResetDrawdownBreaker(ctx context.Context, currentEquityUSD float64, venues ...DrawdownVenueBreakdown) (PortfolioDrawdownStatus, error) {
-	s.opMu.Lock()
-	pol, err := s.refreshPolicyDay(ctx)
-	if err != nil {
-		s.opMu.Unlock()
-		return PortfolioDrawdownStatus{}, err
-	}
-	if math.IsNaN(currentEquityUSD) || math.IsInf(currentEquityUSD, 0) || currentEquityUSD < 0 {
-		s.opMu.Unlock()
-		return PortfolioDrawdownStatus{}, errors.New("cannot reset breaker without non-negative equity")
-	}
-	pol.DrawdownTripped = false
-	pol.DrawdownTrippedAt = 0
-	pol.DrawdownTrippedReason = ""
-	pol.DrawdownSizingScale = 1.0
-	pol.DailyPeakEquityUSD = roundUSD(currentEquityUSD)
-	pol.DrawdownMembership = drawdownMembership(venues)
-	if err := s.store.savePolicy(ctx, pol); err != nil {
-		s.opMu.Unlock()
-		return PortfolioDrawdownStatus{}, err
-	}
-	nowSec := s.now().UTC().Unix()
-	status := PortfolioDrawdownStatus{
-		Enabled:             pol.DrawdownBreakerEnabled,
-		Tripped:             false,
-		Action:              pol.DrawdownAction,
-		IncludeUnrealized:   pol.DrawdownIncludeUnrealized,
-		MaxDailyDrawdownPct: pol.MaxDailyDrawdownPct,
-		MaxDailyDrawdownUSD: pol.MaxDailyDrawdownUSD,
-		TotalEquityUSD:      roundUSD(currentEquityUSD),
-		DailyPeakEquityUSD:  roundUSD(currentEquityUSD),
-		DrawdownUSD:         0,
-		DrawdownPct:         0,
-		DailyRealizedLoss:   roundUSD(pol.DailyLossUSD),
-		SizingScale:         1.0,
-		Day:                 pol.DailyLossDay,
-		UpdatedAt:           nowSec,
-	}
-	s.opMu.Unlock()
-	return status, nil
+	return status, newlyTripped, dirty, nil
 }
 
 // FlattenAllPaperPositions closes every open paper position at its current mark price (used by drawdown breaker).
@@ -2755,15 +2704,21 @@ func (s *Service) ListPaperFunding(ctx context.Context, limit int) ([]PaperFundi
 
 // ActivePaperFeedTargets returns unique (venue, symbol) pairs needed to keep all open
 // paper positions and active simulated plans streaming live ticks.
-func (s *Service) ActivePaperFeedTargets(ctx context.Context) [][2]string {
+func (s *Service) ActivePaperFeedTargets(ctx context.Context) ([][2]string, error) {
 	if s == nil || s.store == nil {
-		return nil
+		return nil, errors.New("paper feed unavailable")
 	}
 	s.opMu.Lock()
-	openPos, _ := s.store.openPaperPositions(ctx)
-	activePlans, _ := s.store.listPlans(ctx, StatusActive, 200)
+	openPos, err := s.store.openPaperPositions(ctx)
+	if err != nil {
+		s.opMu.Unlock()
+		return nil, err
+	}
+	activePlans, err := s.store.activePlans(ctx)
 	s.opMu.Unlock()
-
+	if err != nil {
+		return nil, err
+	}
 	seen := make(map[string]struct{})
 	out := make([][2]string, 0, len(openPos)+len(activePlans))
 	add := func(venue, symbol string) {
@@ -2792,7 +2747,7 @@ func (s *Service) ActivePaperFeedTargets(ctx context.Context) [][2]string {
 		}
 		add(v, pl.Symbol)
 	}
-	return out
+	return out, nil
 }
 
 func applyAmendment(p *OrderPlan, ref VenueOrderRef, newID string, price, qty float64) {

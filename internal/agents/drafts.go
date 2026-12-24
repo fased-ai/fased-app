@@ -156,12 +156,26 @@ func ParseStrategyDraft(raw json.RawMessage, decode func(json.RawMessage, any) e
 	return a, nil
 }
 
+const maxToolArgs = 32 * 1024
+
+// Reviewed arguments must fit the same limit when submitted for execution.
+func NewDraft(title, summary string, args any) (Draft, error) {
+	payload, err := json.Marshal(args)
+	if err != nil {
+		return Draft{}, err
+	}
+	if len(payload) > maxToolArgs {
+		return Draft{}, errors.New("tool arguments exceed size limit")
+	}
+	return Draft{Title: title, Summary: summary, PayloadJSON: string(payload)}, nil
+}
+
 func DecodeToolArgs(raw json.RawMessage, dst any) error {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
 		trimmed = []byte("{}")
 	}
-	if len(trimmed) > 32*1024 {
+	if len(trimmed) > maxToolArgs {
 		return errors.New("tool arguments exceed size limit")
 	}
 	dec := json.NewDecoder(bytes.NewReader(trimmed))
@@ -204,7 +218,16 @@ func (s *Memory) SearchTool(ctx context.Context, profileID string, rawArgs json.
 	if limit > 20 {
 		limit = 20
 	}
-	rows, err := s.SharedSearch(ctx, profileID, args.Query, limit)
+	return s.memoryResult(ctx, profileID, args.Query, limit)
+}
+
+// SharedResource never inherits a default or CLI profile.
+func (s *Memory) SharedResource(ctx context.Context) (any, error) {
+	return s.memoryResult(ctx, "", "", 50)
+}
+
+func (s *Memory) memoryResult(ctx context.Context, profileID, query string, limit int) (any, error) {
+	rows, err := s.SharedSearch(ctx, profileID, query, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -219,17 +242,14 @@ func PreviewSaveMemory(rawArgs json.RawMessage) (Draft, error) {
 	if err != nil {
 		return Draft{}, err
 	}
-	payload, _ := json.Marshal(a)
 	preview := MemorySnippet(a.Content, 240)
 	pinLabel := "unpinned"
 	if a.Pinned {
 		pinLabel = "PINNED (injected into future prompts)"
 	}
-	return Draft{
-		Title:       "Save memory: " + SanitizeTitle(a.Title, "Memory"),
-		Summary:     fmt.Sprintf("[%s] %s", pinLabel, preview),
-		PayloadJSON: string(payload),
-	}, nil
+	title := "Save memory: " + SanitizeTitle(a.Title, "Memory")
+	summary := fmt.Sprintf("[%s] %s", pinLabel, preview)
+	return NewDraft(title, summary, a)
 }
 
 func (s *Memory) SaveMemory(ctx context.Context, profileID string, rawArgs json.RawMessage) (any, error) {
@@ -264,12 +284,9 @@ func PreviewDraftTask(rawArgs json.RawMessage) (Draft, error) {
 	if err != nil {
 		return Draft{}, err
 	}
-	payload, _ := json.Marshal(a)
-	return Draft{
-		Title:       "Draft task: " + SanitizeTitle(a.Name, "Task draft"),
-		Summary:     fmt.Sprintf("%s (every %ds, non-custodial draft)", SanitizeTitle(a.Description, a.Name), a.IntervalSeconds),
-		PayloadJSON: string(payload),
-	}, nil
+	title := "Draft task: " + SanitizeTitle(a.Name, "Task draft")
+	summary := fmt.Sprintf("%s (every %ds, non-custodial draft)", SanitizeTitle(a.Description, a.Name), a.IntervalSeconds)
+	return NewDraft(title, summary, a)
 }
 
 func (s *Memory) DraftTask(ctx context.Context, profileID string, rawArgs json.RawMessage) (any, error) {
@@ -314,13 +331,9 @@ func PreviewDraftSwap(rawArgs json.RawMessage) (Draft, error) {
 	if err != nil {
 		return Draft{}, err
 	}
-	payloadMap := a.record()
-	payload, _ := json.Marshal(payloadMap)
-	return Draft{
-		Title:       fmt.Sprintf("Swap draft: %s %s -> %s", a.Amount, a.FromToken, a.ToToken),
-		Summary:     fmt.Sprintf("%s | max slippage %d bps | review-only (no signing)", a.Network, a.MaxSlippageBps),
-		PayloadJSON: string(payload),
-	}, nil
+	title := fmt.Sprintf("Swap draft: %s %s -> %s", a.Amount, a.FromToken, a.ToToken)
+	summary := fmt.Sprintf("%s | max slippage %d bps | review-only (no signing)", a.Network, a.MaxSlippageBps)
+	return NewDraft(title, summary, a.record())
 }
 
 func (s *Memory) DraftSwap(ctx context.Context, profileID string, rawArgs json.RawMessage) (any, error) {
@@ -351,12 +364,9 @@ func PreviewDraftStrategy(rawArgs json.RawMessage) (Draft, error) {
 	if err != nil {
 		return Draft{}, err
 	}
-	payload, _ := json.Marshal(a)
-	return Draft{
-		Title:       fmt.Sprintf("Strategy draft: %s (%s)", SanitizeTitle(a.Name, "Strategy"), a.AssetPair),
-		Summary:     SanitizeTitle(a.Thesis, a.EntryRule),
-		PayloadJSON: string(payload),
-	}, nil
+	title := fmt.Sprintf("Strategy draft: %s (%s)", SanitizeTitle(a.Name, "Strategy"), a.AssetPair)
+	summary := SanitizeTitle(a.Thesis, a.EntryRule)
+	return NewDraft(title, summary, a)
 }
 
 func (s *Memory) DraftStrategy(ctx context.Context, profileID string, rawArgs json.RawMessage) (any, error) {
@@ -389,4 +399,31 @@ func (s *Memory) DraftStrategy(ctx context.Context, profileID string, rawArgs js
 	}
 	record["id"] = mem.ID
 	return record, nil
+}
+
+// ParseEmergencyStop is used at proposal and again at execution.
+func ParseEmergencyStop(raw json.RawMessage) (string, error) {
+	var a struct {
+		Engaged bool   `json:"engaged"`
+		Reason  string `json:"reason"`
+	}
+	if err := DecodeToolArgs(raw, &a); err != nil {
+		return "", err
+	}
+	if !a.Engaged {
+		return "", errors.New("resume requires owner step-up in the local UI")
+	}
+	return strings.TrimSpace(a.Reason), nil
+}
+
+func PreviewEmergencyStop(raw json.RawMessage) (Draft, error) {
+	reason, err := ParseEmergencyStop(raw)
+	if err != nil {
+		return Draft{}, err
+	}
+	summary := "Halt trading orders, tasks, and automated strategies immediately"
+	if reason != "" {
+		summary += " — " + reason
+	}
+	return NewDraft("Engage Emergency Stop", summary, map[string]any{"engaged": true, "reason": reason})
 }

@@ -1,9 +1,7 @@
 package core
 
 import (
-	"archive/tar"
 	"bytes"
-	"compress/gzip"
 	"context"
 	"crypto/subtle"
 	"database/sql"
@@ -112,7 +110,7 @@ func IsSQLiteStateRelPath(relPath string) bool {
 
 // PreparePortableKeybag binds the staged credential file to its updated
 // manifest digest for both HTTP and offline backups.
-func PreparePortableKeybag(ctx context.Context, dataDir, stageDir, instanceID string, src providersecrets.Source, files map[string]backup.FileRecord) (backup.PortableKeybag, error) {
+func PreparePortableKeybag(ctx context.Context, dataDir, stageDir, instanceID string, src providersecrets.Source, files backup.Inventory) (backup.PortableKeybag, error) {
 	deks, err := collectPortableAppDEKs(ctx, dataDir, src)
 	if err != nil {
 		return backup.PortableKeybag{}, err
@@ -123,12 +121,10 @@ func PreparePortableKeybag(ctx context.Context, dataDir, stageDir, instanceID st
 			bag.Clear()
 			return backup.PortableKeybag{}, fmt.Errorf("normalize staged ai vault: %w", err)
 		}
-		sum, size, err := backup.FileSHA256(filepath.Join(stageDir, "ai-credentials.json"))
-		if err != nil {
+		if err := files.Record(stageDir, "ai-credentials.json"); err != nil {
 			bag.Clear()
 			return backup.PortableKeybag{}, err
 		}
-		files["ai-credentials.json"] = backup.FileRecord{SHA256: sum, Size: size}
 	}
 	return bag, nil
 }
@@ -198,68 +194,18 @@ func collectPortableAppDEKs(ctx context.Context, dataDir string, src providersec
 
 // StageStateFilesForBackup snapshots all SQLite state databases (via VACUUM INTO) and copies
 // allowed JSON config files into stageDir, returning SHA-256 + size records.
-func StageStateFilesForBackup(ctx context.Context, dataDir, stageDir string, includeMarketData, includeSealedJSONs bool, fallbackServerConfigPath string) (map[string]backup.FileRecord, bool, error) {
+func StageStateFilesForBackup(ctx context.Context, dataDir, stageDir string, includeMarketData, includeSealedJSONs bool, fallbackServerConfigPath string) (backup.Inventory, error) {
 	absData, err := filepath.Abs(dataDir)
 	if err != nil {
-		return nil, false, err
+		return nil, err
 	}
-	files := make(map[string]backup.FileRecord)
-	hasAIVault := false
-
-	dbPaths := append([]string{"core.sqlite", "agents.sqlite"}, DiscoverOptionalStateSQLitePaths(absData)...)
-	for _, relPath := range dbPaths {
-		if !includeMarketData && isMarketDataPartitionRelPath(relPath) {
-			continue
+	dbs := []string{"core.sqlite", "agents.sqlite"}
+	for _, rel := range DiscoverOptionalStateSQLitePaths(absData) {
+		if includeMarketData || !isMarketDataPartitionRelPath(rel) {
+			dbs = append(dbs, rel)
 		}
-		src := filepath.Join(absData, filepath.FromSlash(relPath))
-		if _, statErr := os.Stat(src); errors.Is(statErr, os.ErrNotExist) {
-			continue
-		}
-		dst := filepath.Join(stageDir, filepath.FromSlash(relPath))
-		if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
-			return nil, false, err
-		}
-		if err := SnapshotSQLite(ctx, src, dst); err != nil {
-			return nil, false, err
-		}
-		sum, size, err := backup.FileSHA256(dst)
-		if err != nil {
-			return nil, false, err
-		}
-		files[relPath] = backup.FileRecord{SHA256: sum, Size: size}
 	}
-
-	jsonList := append([]string(nil), backup.NonSecretUserJSONFiles...)
-	if includeSealedJSONs {
-		jsonList = append(jsonList, backup.SealedSecretJSONFiles...)
-	}
-	for _, relPath := range jsonList {
-		src := filepath.Join(absData, filepath.FromSlash(relPath))
-		info, statErr := os.Lstat(src)
-		if (statErr != nil || !info.Mode().IsRegular()) && relPath == "server-config.json" && strings.TrimSpace(fallbackServerConfigPath) != "" {
-			if hInfo, hErr := os.Lstat(fallbackServerConfigPath); hErr == nil && hInfo.Mode().IsRegular() {
-				src = fallbackServerConfigPath
-				info = hInfo
-				statErr = nil
-			}
-		}
-		if statErr != nil || !info.Mode().IsRegular() {
-			continue
-		}
-		if relPath == "ai-credentials.json" {
-			hasAIVault = true
-		}
-		dst := filepath.Join(stageDir, filepath.FromSlash(relPath))
-		if err := backup.CopyFileAtomicStreaming(src, dst, -1, -1); err != nil {
-			return nil, false, err
-		}
-		sum, size, err := backup.FileSHA256(dst)
-		if err != nil {
-			return nil, false, err
-		}
-		files[relPath] = backup.FileRecord{SHA256: sum, Size: size}
-	}
-	return files, hasAIVault, nil
+	return backup.StageState(ctx, absData, stageDir, dbs, includeSealedJSONs, fallbackServerConfigPath, SnapshotSQLite)
 }
 
 func (s *Store) loadBackupMetaRecord(ctx context.Context) (BackupMetaRecord, bool) {
@@ -276,6 +222,24 @@ func (s *Store) loadBackupMetaRecord(ctx context.Context) (BackupMetaRecord, boo
 		return BackupMetaRecord{}, false
 	}
 	return rec, true
+}
+
+// Capture inventory before the transfer, but publish freshness only after delivery.
+func fullBackupRecord(ctx context.Context, s *Store, manifest backup.ManifestV2) BackupMetaRecord {
+	walletCount := 0
+	if manifest.CustodyMeta != nil {
+		walletCount = manifest.CustodyMeta.SolanaWallets + manifest.CustodyMeta.EVMWallets + manifest.CustodyMeta.HyperliquidKeys + manifest.CustodyMeta.LighterKeys
+	} else {
+		walletCount, _, _, _ = s.funds.BackupInventory(ctx)
+	}
+	return BackupMetaRecord{
+		LastBackupAt:      s.now().UTC().UnixMilli(),
+		Mode:              "full",
+		CustodyIncluded:   manifest.CustodyVaultIncluded,
+		VaultKeysExcluded: manifest.VaultKeysExcluded,
+		WalletCount:       walletCount,
+		Version:           Version,
+	}
 }
 
 func (s *Store) saveBackupMetaRecord(ctx context.Context, rec BackupMetaRecord) {
@@ -357,14 +321,13 @@ func (s *Store) CreateFullEncryptedBackupStream(ctx context.Context, w io.Writer
 		return 0, backup.ManifestV2{}, backup.ErrWeakPassphrase
 	}
 
-	stageDir, err := os.MkdirTemp(s.dir, ".fased-backup-v2-*")
+	stageDir, cleanup, err := backup.NewStage(s.dir)
 	if err != nil {
 		return 0, backup.ManifestV2{}, err
 	}
-	defer os.RemoveAll(stageDir)
-	_ = os.Chmod(stageDir, 0o700)
+	defer cleanup()
 
-	files, hasAIVault, err := StageStateFilesForBackup(ctx, s.dir, stageDir, opts.IncludeMarketData, true, "")
+	files, err := StageStateFilesForBackup(ctx, s.dir, stageDir, opts.IncludeMarketData, true, "")
 	if err != nil {
 		return 0, backup.ManifestV2{}, err
 	}
@@ -375,18 +338,7 @@ func (s *Store) CreateFullEncryptedBackupStream(ctx context.Context, w io.Writer
 	}
 	defer keybag.Clear()
 
-	manifest := backup.ManifestV2{
-		Format:             backup.FormatV2,
-		Schema:             2,
-		Version:            Version,
-		CreatedAt:          s.now().UTC().Unix(),
-		Mode:               "full",
-		HasAIVault:         hasAIVault,
-		VaultKeysExcluded:  opts.ExcludeVaultKeys,
-		MarketDataIncluded: opts.IncludeMarketData,
-		Files:              files,
-	}
-
+	manifest := files.FullManifest(Version, s.now().Unix(), opts.ExcludeVaultKeys, opts.IncludeMarketData)
 	if opts.IncludeCustody {
 		cs, cErr := s.custodyBackend()
 		if cErr != nil || cs == nil {
@@ -403,55 +355,22 @@ func (s *Store) CreateFullEncryptedBackupStream(ctx context.Context, w io.Writer
 		bundle, eErr := cs.ExportCustodyBackup(ctx, f, custody.CustodyBackupOptions{
 			ExcludeVaultKeys: opts.ExcludeVaultKeys,
 		}, actor)
-		closeErr := f.Close()
-		if eErr != nil {
-			if bundle.MasterKey != nil {
-				clear(bundle.MasterKey)
-			}
-			return 0, backup.ManifestV2{}, eErr
+		keybag.SignerMasterKey = bundle.MasterKey
+		if err := errors.Join(eErr, f.Close()); err != nil {
+			return 0, backup.ManifestV2{}, err
 		}
-		defer clear(bundle.MasterKey)
-		if closeErr != nil {
-			return 0, backup.ManifestV2{}, closeErr
+		if err := files.Record(stageDir, backup.CustodyArchiveEntry); err != nil {
+			return 0, backup.ManifestV2{}, err
 		}
-		sum, size, hErr := backup.FileSHA256(custodyDst)
-		if hErr != nil {
-			return 0, backup.ManifestV2{}, hErr
-		}
-		manifest.Files[backup.CustodyArchiveEntry] = backup.FileRecord{SHA256: sum, Size: size}
 		manifest.CustodyVaultIncluded = true
 		manifest.CustodyMeta = (*backup.CustodyMeta)(&bundle.Meta)
-		keybag.SignerMasterKey = bundle.MasterKey
 	}
 
-	hdr := backup.ArchiveHeader{
-		AppVersion:        Version,
-		CreatedAt:         manifest.CreatedAt,
-		Mode:              "full",
-		CustodyIncluded:   manifest.CustodyVaultIncluded,
-		VaultKeysExcluded: manifest.VaultKeysExcluded,
-		MarketDataHistory: manifest.MarketDataIncluded,
-	}
-
-	written, err := backup.StreamEncryptedArchive(ctx, w, stageDir, hdr, manifest, opts.Passphrase, &keybag)
+	written, err := backup.StreamEncryptedArchive(ctx, w, stageDir, manifest, opts.Passphrase, &keybag)
 	if err != nil {
 		return 0, backup.ManifestV2{}, err
 	}
 
-	walletCount := 0
-	if manifest.CustodyMeta != nil {
-		walletCount = manifest.CustodyMeta.SolanaWallets + manifest.CustodyMeta.EVMWallets + manifest.CustodyMeta.HyperliquidKeys + manifest.CustodyMeta.LighterKeys
-	} else {
-		walletCount, _, _, _ = s.funds.BackupInventory(ctx)
-	}
-	s.saveBackupMetaRecord(ctx, BackupMetaRecord{
-		LastBackupAt:      s.now().UTC().UnixMilli(),
-		Mode:              "full",
-		CustodyIncluded:   manifest.CustodyVaultIncluded,
-		VaultKeysExcluded: manifest.VaultKeysExcluded,
-		WalletCount:       walletCount,
-		Version:           Version,
-	})
 	return written, manifest, nil
 }
 
@@ -461,130 +380,18 @@ func (s *Store) CreateZeroSecretsBackupStream(ctx context.Context, w io.Writer, 
 	if s == nil || strings.TrimSpace(s.dir) == "" {
 		return 0, errors.New("state directory unavailable")
 	}
-	stageDir, err := os.MkdirTemp(s.dir, ".fased-zerosecrets-*")
+	stageDir, cleanup, err := backup.NewStage(s.dir)
 	if err != nil {
 		return 0, err
 	}
-	defer os.RemoveAll(stageDir)
-	_ = os.Chmod(stageDir, 0o700)
+	defer cleanup()
 
-	files, _, err := StageStateFilesForBackup(ctx, s.dir, stageDir, includeMarketData, false, "")
+	files, err := StageStateFilesForBackup(ctx, s.dir, stageDir, includeMarketData, false, "")
 	if err != nil {
 		return 0, err
 	}
-	if err := backup.ScrubZeroSecretsSnapshot(ctx, stageDir); err != nil {
-		return 0, err
-	}
-	// Recompute checksums after scrubbing + VACUUM.
-	manifestFiles := make(map[string]string, len(files))
-	for rel := range files {
-		p := filepath.Join(stageDir, filepath.FromSlash(rel))
-		if _, sErr := os.Stat(p); errors.Is(sErr, os.ErrNotExist) {
-			continue
-		}
-		sum, _, hErr := backup.FileSHA256(p)
-		if hErr != nil {
-			return 0, hErr
-		}
-		manifestFiles[rel] = sum
-	}
-	manifest := coreBackupManifest{
-		Schema:               1,
-		Version:              Version,
-		CreatedAt:            s.now().UTC().Unix(),
-		Files:                manifestFiles,
-		HasAIVault:           false,
-		CustodyVaultIncluded: false,
-	}
-	manifestRaw, err := json.MarshalIndent(manifest, "", "  ")
-	if err != nil {
-		return 0, err
-	}
-	if err := os.WriteFile(filepath.Join(stageDir, "backup-manifest.json"), append(manifestRaw, '\n'), 0o600); err != nil {
-		return 0, err
-	}
-
-	cw := &countingWriter{w: w}
-	gz, err := gzip.NewWriterLevel(cw, gzip.BestSpeed)
-	if err != nil {
-		return 0, err
-	}
-	tw := tar.NewWriter(gz)
-	names := make([]string, 0, len(manifestFiles)+1)
-	names = append(names, "backup-manifest.json")
-	for name := range manifestFiles {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-	copyBuf := make([]byte, 32*1024)
-	for _, name := range names {
-		srcPath := filepath.Join(stageDir, filepath.FromSlash(name))
-		info, sErr := os.Stat(srcPath)
-		if sErr != nil {
-			_ = tw.Close()
-			_ = gz.Close()
-			return 0, sErr
-		}
-		if err := tw.WriteHeader(&tar.Header{
-			Name:    name,
-			Mode:    0o600,
-			Size:    info.Size(),
-			ModTime: info.ModTime().UTC(),
-		}); err != nil {
-			_ = tw.Close()
-			_ = gz.Close()
-			return 0, err
-		}
-		f, oErr := os.Open(srcPath)
-		if oErr != nil {
-			_ = tw.Close()
-			_ = gz.Close()
-			return 0, oErr
-		}
-		_, cErr := io.CopyBuffer(tw, f, copyBuf)
-		_ = f.Close()
-		if cErr != nil {
-			_ = tw.Close()
-			_ = gz.Close()
-			return 0, cErr
-		}
-	}
-	if err := errors.Join(tw.Close(), gz.Close()); err != nil {
-		return 0, err
-	}
-	return cw.n, nil
-}
-
-type countingWriter struct {
-	w io.Writer
-	n int64
-}
-
-func (c *countingWriter) Write(p []byte) (int, error) {
-	n, err := c.w.Write(p)
-	c.n += int64(n)
-	return n, err
-}
-
-func stageAndVerifyEncryptedStream(ctx context.Context, baseDir string, src io.Reader, passphrase string) (string, *backup.VerifiedArchive, BackupVerifyResult, error) {
-	stageDir, err := os.MkdirTemp(baseDir, ".fased-verify-v2-*")
-	if err != nil {
-		return "", nil, BackupVerifyResult{}, err
-	}
-	_ = os.Chmod(stageDir, 0o700)
-	cleanupOnErr := true
-	defer func() {
-		if cleanupOnErr {
-			_ = os.RemoveAll(stageDir)
-		}
-	}()
-
-	verified, res, err := ExtractVerifiedBackup(ctx, src, stageDir, passphrase)
-	if err != nil {
-		return "", nil, BackupVerifyResult{}, err
-	}
-	cleanupOnErr = false
-	return stageDir, verified, res, nil
+	written, _, err := backup.StreamPlainArchive(ctx, w, stageDir, files, Version, s.now().Unix(), true)
+	return written, err
 }
 
 // ExtractVerifiedBackup validates an encrypted archive in a private staging
@@ -600,10 +407,6 @@ func ExtractVerifiedBackup(ctx context.Context, src io.Reader, stageDir, passphr
 			verified.Keybag.Clear()
 		}
 	}()
-	if verified.Manifest.Files["core.sqlite"].SHA256 == "" {
-		return nil, BackupVerifyResult{}, fmt.Errorf("%w: backup missing core.sqlite", backup.ErrArchiveCorrupt)
-	}
-
 	if _, present := verified.Manifest.Files[backup.CustodyArchiveEntry]; present != verified.Manifest.CustodyVaultIncluded {
 		return nil, BackupVerifyResult{}, fmt.Errorf("%w: inconsistent custody entry", backup.ErrArchiveCorrupt)
 	}
@@ -674,12 +477,16 @@ func (s *Store) VerifyEncryptedBackupStream(ctx context.Context, src io.Reader, 
 }
 
 func verifyBackup(ctx context.Context, baseDir string, src io.Reader, passphrase string) (BackupVerifyResult, error) {
-	stageDir, verified, res, err := stageAndVerifyEncryptedStream(ctx, baseDir, src, passphrase)
+	stageDir, cleanup, err := backup.NewStage(baseDir)
+	if err != nil {
+		return BackupVerifyResult{}, err
+	}
+	defer cleanup()
+	verified, res, err := ExtractVerifiedBackup(ctx, src, stageDir, passphrase)
 	if err != nil {
 		return BackupVerifyResult{}, err
 	}
 	verified.Keybag.Clear()
-	_ = os.RemoveAll(stageDir)
 	return res, nil
 }
 
@@ -743,13 +550,10 @@ func (s *Store) closeNonCustodyEnginesLocked() {
 
 	s.Tokens.ResetSchema()
 
-	s.authMu.Lock()
-	s.sessionAutoLockLoaded = false
-	s.authMu.Unlock()
 }
 
 func (s *Store) closeRestoreDB() {
-	s.invalidateAllCachedSessions("")
+	s.sessions.InvalidateExcept("")
 	sqliteutil.UnregisterDB(s.db)
 	if s.readDB != nil {
 		_ = s.readDB.Close()
@@ -808,11 +612,15 @@ func (s *Store) ApplyEncryptedBackupRestore(ctx context.Context, src io.Reader, 
 	if s == nil || strings.TrimSpace(s.dir) == "" {
 		return BackupRestoreResult{}, errors.New("state directory unavailable")
 	}
-	stageDir, verified, summary, err := stageAndVerifyEncryptedStream(ctx, s.dir, src, passphrase)
+	stageDir, cleanup, err := backup.NewStage(s.dir)
 	if err != nil {
 		return BackupRestoreResult{}, err
 	}
-	defer os.RemoveAll(stageDir)
+	defer cleanup()
+	verified, summary, err := ExtractVerifiedBackup(ctx, src, stageDir, passphrase)
+	if err != nil {
+		return BackupRestoreResult{}, err
+	}
 	defer verified.Keybag.Clear()
 
 	var restoreCustody func() error

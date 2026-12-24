@@ -2606,37 +2606,28 @@ export interface HeliusUsageReport {
   error?: string;
 }
 
-export async function fetchHeliusAdminUsage(
-  core: CoreRequestOnly,
-): Promise<HeliusUsageReport> {
-  return core.request("wallets/rpc/helius-usage", "GET");
-}
+export type HeliusChange =
+  | {
+      action: "upsert";
+      projectId: string;
+      apiKey: string;
+      label: string;
+      lowCreditPct: number;
+    }
+  | { action: "delete"; id: string }
+  | { action: "clear" };
 
-export async function saveHeliusAdminCredentials(
+export function requestHeliusUsage(
   core: CoreRequestOnly,
-  projectId: string,
-  apiKey: string,
-  stepUpToken?: string,
-  opts?: {
-    action?: "upsert" | "delete" | "clear";
-    id?: string;
-    label?: string;
-    lowCreditPct?: number;
-  },
+  change?: HeliusChange,
+  token?: string,
 ): Promise<HeliusUsageReport> {
   return core.request(
     "wallets/rpc/helius-usage",
-    "PUT",
-    {
-      action: opts?.action,
-      id: opts?.id,
-      label: opts?.label,
-      projectId,
-      apiKey,
-      lowCreditPct: opts?.lowCreditPct,
-    },
+    change ? "PUT" : "GET",
+    change,
     undefined,
-    stepUpToken ? { "X-Fased-Step-Up": stepUpToken } : undefined,
+    token ? { "X-Fased-Step-Up": token } : undefined,
   );
 }
 
@@ -2776,7 +2767,7 @@ export async function checkWatchedWallets(
   return core.request(
     "wallets/watch/check",
     "POST",
-    ids && ids.length > 0 ? { ids } : {},
+    ids === undefined ? {} : { ids },
   );
 }
 

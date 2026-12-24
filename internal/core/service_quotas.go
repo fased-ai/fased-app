@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/fased-ai/fased-app/internal/custody"
-	"github.com/fased-ai/fased-app/internal/httpapi"
 )
 
 // ServiceQuotaRule governs daily spend, credit budgets, RPM ceilings, and failover for AI Providers & Data/RPC APIs.
@@ -752,11 +751,8 @@ func (h *HTTPHandler) handleServiceQuotasAPI(w http.ResponseWriter, r *http.Requ
 		}
 		writeJSON(w, 200, map[string]any{"quotas": list, "count": len(list)})
 	case http.MethodPut:
-		if !h.v2Mutation(w, r, token, true) {
-			return
-		}
 		var in ServiceQuotaRule
-		if !httpapi.DecodeStrictJSON(w, r, 16*1024, &in) {
+		if !h.decodeMutation(w, r, token, true, 16*1024, &in) {
 			return
 		}
 		saved, err := h.store.UpsertServiceQuota(ctx, in)

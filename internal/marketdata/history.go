@@ -567,6 +567,14 @@ func (open HistoryReader) Depth(ctx context.Context, venue, symbol string) (Inst
 // LoadedFeed reads optional quotes without starting a workspace service.
 type LoadedFeed func() *Service
 
+// Aliases only consults an already loaded catalog during order evaluation.
+func (loaded LoadedFeed) Aliases(venue, symbol string) []string {
+	if md := loaded(); md != nil {
+		return md.ResolveSymbolAliases(venue, symbol)
+	}
+	return nil
+}
+
 func (loaded LoadedFeed) Top(ctx context.Context, venue, symbol string) (float64, float64, bool) {
 	s := loaded()
 	if s == nil || ctx.Err() != nil {

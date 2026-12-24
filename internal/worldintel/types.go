@@ -331,6 +331,7 @@ type SourceScorecard struct {
 
 // StoryFilter narrows CanonicalStory queries from the hot ring or SQLite store.
 type StoryFilter struct {
+	Hours          int
 	Category       string
 	Catalyst       string
 	Region         string
@@ -401,11 +402,11 @@ type EventFilter struct {
 
 // PredictionFilter narrows PredictionMarket queries.
 type PredictionFilter struct {
-	Venue         string
-	Category      string
-	Query         string
-	Limit         int
-	IncludeSports bool
+	Venue         string `json:"venue"`
+	Category      string `json:"category"`
+	Query         string `json:"query"`
+	Limit         int    `json:"limit"`
+	IncludeSports bool   `json:"-"`
 }
 
 // PredictionList bundles active Polymarket observations.

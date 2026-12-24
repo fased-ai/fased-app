@@ -2,6 +2,7 @@ package agents
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -80,5 +81,29 @@ func TestFetchJSONAndSearchParsers(t *testing.T) {
 	)
 	if err != nil || len(wikiHits) != 1 || wikiHits[0].url != "https://en.wikipedia.org/wiki/Proof_of_History" {
 		t.Fatalf("ParseWikipedia unexpected hits=%+v err=%v", wikiHits, err)
+	}
+}
+
+func TestG5MemoryPreviewBounds(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		preview func(json.RawMessage) (Draft, error)
+		input   string
+	}{
+		{"memory", PreviewSaveMemory, `{"title":"note","content":"VALUE"}`},
+		{"task", PreviewDraftTask, `{"name":"watch","description":"check","profileId":"VALUE"}`},
+		{"strategy", PreviewDraftStrategy, `{"name":"check","assetPair":"BTC","thesis":"VALUE","entryRule":"a","exitRule":"b"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := func(n int) json.RawMessage {
+				return json.RawMessage(strings.Replace(tc.input, "VALUE", strings.Repeat("<", n), 1))
+			}
+			if d, err := tc.preview(raw(1)); err != nil || !json.Valid([]byte(d.PayloadJSON)) {
+				t.Fatalf("small preview failed: %v", err)
+			}
+			if d, err := tc.preview(raw(6000)); err == nil || d != (Draft{}) {
+				t.Fatalf("oversized review returned %d bytes, err=%v", len(d.PayloadJSON), err)
+			}
+		})
 	}
 }

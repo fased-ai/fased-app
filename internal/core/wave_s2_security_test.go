@@ -12,6 +12,7 @@ import (
 
 	"github.com/fased-ai/fased-app/internal/agents"
 	"github.com/fased-ai/fased-app/internal/auth"
+	"github.com/fased-ai/fased-app/internal/httpapi"
 	"github.com/fased-ai/fased-app/internal/providers"
 )
 
@@ -116,8 +117,8 @@ func TestWaveS2RateLimiterFailClosedAndIPv6Slash64(t *testing.T) {
 	}
 
 	// H13: IPv6 addresses in the same /64 MUST normalize to the identical rate-limit key.
-	k1 := normalizeRateIP("2001:db8:abcd:0012::1")
-	k2 := normalizeRateIP("2001:db8:abcd:0012:ffff:ffff:ffff:9999")
+	k1 := httpapi.RateIP("2001:db8:abcd:0012::1")
+	k2 := httpapi.RateIP("2001:db8:abcd:0012:ffff:ffff:ffff:9999")
 	if k1 != k2 || !strings.HasSuffix(k1, "/64") {
 		t.Fatalf("expected identical /64 IPv6 normalization, got %q vs %q", k1, k2)
 	}

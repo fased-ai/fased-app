@@ -41,6 +41,13 @@ func TestPortfolioScope(t *testing.T) {
 	if eq != 95 || up != -4 || len(rows) != 2 {
 		t.Errorf("live equity %v, uPnL %v rows %+v", eq, up, rows)
 	}
+	alias := hl.hlUserStreams["alias|mainnet|"+addr].lastWebData2
+	original := alias.Data
+	alias.Data = []byte(`{"clearinghouseState":{"marginSummary":{"accountValue":"101"},"assetPositions":[]}}`)
+	if _, _, _, err := margin.Live(accounts, now, hl, lt); err == nil {
+		t.Error("conflicting account aliases accepted")
+	}
+	alias.Data = original
 	bad := append([]tradeaccounts.VenueAccountPublic(nil), accounts...)
 	bad[len(bad)-1].Venue = "hyperliquid"
 	if _, _, _, err := margin.Live(bad, now, hl, lt); err == nil {

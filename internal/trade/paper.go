@@ -272,7 +272,7 @@ type paperFillResult struct {
 	PositionID      string
 	LossDelta       float64
 	ClosedPositions []paperCloseEvent
-	Alerts          []tradeAlert
+	Alerts          []TradeNotification
 	Fills           []PaperFill
 }
 
@@ -929,9 +929,9 @@ func (s *Service) accruePaperFundingLocked(ctx context.Context, nowSec int64, ra
 	return nil
 }
 
-func (s *Service) checkAttachedTPSLAndLiquidationsLocked(ctx context.Context, nowSec int64, ticks []paperMarkTick) ([]paperCloseEvent, []tradeAlert, []PaperFill, float64) {
+func (s *Service) checkAttachedTPSLAndLiquidationsLocked(ctx context.Context, nowSec int64, ticks []paperMarkTick) ([]paperCloseEvent, []TradeNotification, []PaperFill, float64) {
 	var closes []paperCloseEvent
-	var alerts []tradeAlert
+	var alerts []TradeNotification
 	var fills []PaperFill
 	var lossDelta float64
 
@@ -1030,16 +1030,16 @@ func (s *Service) checkAttachedTPSLAndLiquidationsLocked(ctx context.Context, no
 			lossDelta += res.LossDelta
 			closes = append(closes, res.ClosedPositions...)
 			fills = append(fills, res.Fills...)
-			alerts = append(alerts, tradeAlert{
-				severity: "warn",
-				tone:     "warn",
-				category: "stop",
-				eventKey: "stops",
-				sound:    "fill",
-				venue:    p.Venue,
-				symbol:   p.Symbol,
-				title:    fmt.Sprintf("%s: %s", hitReason, p.Symbol),
-				body:     fmt.Sprintf("Closed @ %.4f (PnL $%.2f)", res.FillPrice, res.RealizedPnLUSD),
+			alerts = append(alerts, TradeNotification{
+				Severity: "warn",
+				Tone:     "warn",
+				Category: "stop",
+				EventKey: "stops",
+				Sound:    "fill",
+				Venue:    p.Venue,
+				Symbol:   p.Symbol,
+				Title:    fmt.Sprintf("%s: %s", hitReason, p.Symbol),
+				Body:     fmt.Sprintf("Closed @ %.4f (PnL $%.2f)", res.FillPrice, res.RealizedPnLUSD),
 			})
 			continue
 		}
@@ -1102,16 +1102,16 @@ func (s *Service) checkAttachedTPSLAndLiquidationsLocked(ctx context.Context, no
 				lossDelta += res.LossDelta
 				closes = append(closes, res.ClosedPositions...)
 				fills = append(fills, res.Fills...)
-				alerts = append(alerts, tradeAlert{
-					severity: "info",
-					tone:     "success",
-					category: "stop",
-					eventKey: "stops",
-					sound:    "win",
-					venue:    curPos.Venue,
-					symbol:   curPos.Symbol,
-					title:    fmt.Sprintf("%s: %s", tpNote, curPos.Symbol),
-					body:     fmt.Sprintf("Filled %.6g @ %.4f (PnL $%.2f)", res.FilledQty, res.FillPrice, res.RealizedPnLUSD),
+				alerts = append(alerts, TradeNotification{
+					Severity: "info",
+					Tone:     "success",
+					Category: "stop",
+					EventKey: "stops",
+					Sound:    "win",
+					Venue:    curPos.Venue,
+					Symbol:   curPos.Symbol,
+					Title:    fmt.Sprintf("%s: %s", tpNote, curPos.Symbol),
+					Body:     fmt.Sprintf("Filled %.6g @ %.4f (PnL $%.2f)", res.FilledQty, res.FillPrice, res.RealizedPnLUSD),
 				})
 				if curPos.BreakevenOnTP1 && !curPos.BreakevenMoved {
 					if afterPos, aOK, aErr := s.store.getPaperPosition(ctx, p.ID); aErr == nil && aOK && afterPos.Status == "open" && afterPos.Quantity > 1e-12 {
@@ -1119,16 +1119,16 @@ func (s *Service) checkAttachedTPSLAndLiquidationsLocked(ctx context.Context, no
 						afterPos.BreakevenMoved = true
 						afterPos.UpdatedAt = nowSec
 						_ = s.store.savePaperPosition(ctx, afterPos)
-						alerts = append(alerts, tradeAlert{
-							severity: "info",
-							tone:     "info",
-							category: "stop",
-							eventKey: "stops",
-							sound:    "fill",
-							venue:    afterPos.Venue,
-							symbol:   afterPos.Symbol,
-							title:    fmt.Sprintf("Auto-breakeven moved: %s", afterPos.Symbol),
-							body:     fmt.Sprintf("TP1 filled @ %.4f · SL moved to entry %.4f", leg.Price, afterPos.EntryPrice),
+						alerts = append(alerts, TradeNotification{
+							Severity: "info",
+							Tone:     "info",
+							Category: "stop",
+							EventKey: "stops",
+							Sound:    "fill",
+							Venue:    afterPos.Venue,
+							Symbol:   afterPos.Symbol,
+							Title:    fmt.Sprintf("Auto-breakeven moved: %s", afterPos.Symbol),
+							Body:     fmt.Sprintf("TP1 filled @ %.4f · SL moved to entry %.4f", leg.Price, afterPos.EntryPrice),
 						})
 					}
 				}
@@ -1159,16 +1159,16 @@ func (s *Service) checkAttachedTPSLAndLiquidationsLocked(ctx context.Context, no
 		lossDelta += res.LossDelta
 		closes = append(closes, res.ClosedPositions...)
 		fills = append(fills, res.Fills...)
-		alerts = append(alerts, tradeAlert{
-			severity: "info",
-			tone:     "success",
-			category: "stop",
-			eventKey: "stops",
-			sound:    "win",
-			venue:    p.Venue,
-			symbol:   p.Symbol,
-			title:    fmt.Sprintf("Take profit: %s", p.Symbol),
-			body:     fmt.Sprintf("Closed @ %.4f (PnL $%.2f)", res.FillPrice, res.RealizedPnLUSD),
+		alerts = append(alerts, TradeNotification{
+			Severity: "info",
+			Tone:     "success",
+			Category: "stop",
+			EventKey: "stops",
+			Sound:    "win",
+			Venue:    p.Venue,
+			Symbol:   p.Symbol,
+			Title:    fmt.Sprintf("Take profit: %s", p.Symbol),
+			Body:     fmt.Sprintf("Closed @ %.4f (PnL $%.2f)", res.FillPrice, res.RealizedPnLUSD),
 		})
 	}
 
@@ -1215,16 +1215,16 @@ func (s *Service) checkAttachedTPSLAndLiquidationsLocked(ctx context.Context, no
 		lossDelta += res.LossDelta
 		closes = append(closes, res.ClosedPositions...)
 		fills = append(fills, res.Fills...)
-		alerts = append(alerts, tradeAlert{
-			severity: "critical",
-			tone:     "error",
-			category: "liquidation",
-			eventKey: "liquidations",
-			sound:    "error",
-			venue:    p.Venue,
-			symbol:   p.Symbol,
-			title:    fmt.Sprintf("Liquidation: %s", p.Symbol),
-			body:     fmt.Sprintf("Isolated %dx %s liquidated @ %.4f", p.Leverage, p.Symbol, res.FillPrice),
+		alerts = append(alerts, TradeNotification{
+			Severity: "critical",
+			Tone:     "error",
+			Category: "liquidation",
+			EventKey: "liquidations",
+			Sound:    "error",
+			Venue:    p.Venue,
+			Symbol:   p.Symbol,
+			Title:    fmt.Sprintf("Liquidation: %s", p.Symbol),
+			Body:     fmt.Sprintf("Isolated %dx %s liquidated @ %.4f", p.Leverage, p.Symbol, res.FillPrice),
 		})
 	}
 
@@ -1279,16 +1279,16 @@ func (s *Service) checkAttachedTPSLAndLiquidationsLocked(ctx context.Context, no
 			lossDelta += res.LossDelta
 			closes = append(closes, res.ClosedPositions...)
 			fills = append(fills, res.Fills...)
-			alerts = append(alerts, tradeAlert{
-				severity: "critical",
-				tone:     "error",
-				category: "liquidation",
-				eventKey: "liquidations",
-				sound:    "error",
-				venue:    p.Venue,
-				symbol:   p.Symbol,
-				title:    fmt.Sprintf("Cross liquidation: %s", p.Symbol),
-				body:     fmt.Sprintf("Cross account liquidated %s @ %.4f", p.Symbol, res.FillPrice),
+			alerts = append(alerts, TradeNotification{
+				Severity: "critical",
+				Tone:     "error",
+				Category: "liquidation",
+				EventKey: "liquidations",
+				Sound:    "error",
+				Venue:    p.Venue,
+				Symbol:   p.Symbol,
+				Title:    fmt.Sprintf("Cross liquidation: %s", p.Symbol),
+				Body:     fmt.Sprintf("Cross account liquidated %s @ %.4f", p.Symbol, res.FillPrice),
 			})
 		}
 	} else {
@@ -1300,7 +1300,7 @@ func (s *Service) checkAttachedTPSLAndLiquidationsLocked(ctx context.Context, no
 	return closes, alerts, fills, lossDelta
 }
 
-func (s *Service) dispatchPaperSideEffects(ctx context.Context, closes []paperCloseEvent, alerts []tradeAlert, fills []PaperFill, lossDelta float64) {
+func (s *Service) dispatchPaperSideEffects(ctx context.Context, closes []paperCloseEvent, alerts []TradeNotification, fills []PaperFill, lossDelta float64) {
 	if lossDelta > 0 {
 		s.opMu.Lock()
 		if pol, pErr := s.refreshPolicyDay(ctx); pErr == nil {
@@ -1352,74 +1352,10 @@ func (s *Service) ProcessTick(ctx context.Context, venue, symbol string, price f
 	if handled, fErr := s.fastProcessTick(ctx, normVenue, normSym, price, tsSec); fErr != nil || handled {
 		return 0, fErr
 	}
-	candle := marketdata.Candle{
-		Time:  tsSec,
-		Open:  price,
-		High:  price,
-		Low:   price,
-		Close: price,
+	lookup := func(symbol string) (float64, bool) {
+		return price, s.paperSymbolMatches(normVenue, symbol, normSym)
 	}
-
-	s.paperTickSlowPath.Add(1)
-	s.opMu.Lock()
-	s.flushDirtyPaperMarksLocked(ctx)
-	if halted, _, kErr := s.isKillHalted(ctx); kErr != nil || halted {
-		s.opMu.Unlock()
-		return 0, kErr
-	}
-
-	updates := 0
-	var totalLoss float64
-	var pendingAlerts []tradeAlert
-	var pendingCloses []paperCloseEvent
-	var pendingFills []PaperFill
-
-	if active, lErr := s.store.listPlans(ctx, StatusActive, 200); lErr == nil {
-		for _, cur := range active {
-			if !cur.Simulated || !paperVenueMatches(cur.Venue, cur.MarketVenue, normVenue) || !s.paperSymbolMatches(normVenue, cur.Symbol, normSym) {
-				continue
-			}
-			// DCA/TWAP/TrailingATR rely on bar intervals & ATR history in EvaluateActive,
-			// while price-triggered paper orders execute on ticks immediately.
-			if cur.Strategy == StrategyTrailingATR || cur.Strategy == StrategyDCA || cur.Strategy == StrategyTWAP {
-				continue
-			}
-			next, changed, lossDelta, _, _, alert, closes, fills := s.stepPaperPlanLocked(ctx, cur, []marketdata.Candle{candle}, tsSec)
-			if !changed {
-				continue
-			}
-			next.UpdatedAt = tsSec
-			if next.LastEvaluatedAt == 0 {
-				next.LastEvaluatedAt = tsSec
-			}
-			if s.store.savePlan(ctx, next) == nil {
-				updates++
-				totalLoss += lossDelta
-				if alert != nil {
-					pendingAlerts = append(pendingAlerts, *alert)
-				}
-				pendingCloses = append(pendingCloses, closes...)
-				pendingFills = append(pendingFills, fills...)
-			}
-		}
-	}
-
-	markCloses, markAlerts, markFills, markLoss := s.checkAttachedTPSLAndLiquidationsLocked(ctx, tsSec, []paperMarkTick{{venue: normVenue, symbol: normSym, price: price}})
-	pendingCloses = append(pendingCloses, markCloses...)
-	pendingAlerts = append(pendingAlerts, markAlerts...)
-	pendingFills = append(pendingFills, markFills...)
-	totalLoss += markLoss
-	if len(markCloses) > 0 || len(markAlerts) > 0 {
-		updates++
-	}
-	_, _ = s.rebuildPaperWatchLocked(ctx)
-	s.opMu.Unlock()
-
-	s.dispatchPaperSideEffects(ctx, pendingCloses, pendingAlerts, pendingFills, totalLoss)
-	if len(pendingCloses) > 0 || updates > 0 {
-		s.notifyPaperStateChanged()
-	}
-	return updates, nil
+	return s.evaluatePaperTicks(ctx, normVenue, tsSec, lookup, []paperMarkTick{{venue: normVenue, symbol: normSym, price: price}})
 }
 
 // ProcessAllMids batch-evaluates open paper positions and active simulated plans against
@@ -1472,6 +1408,12 @@ func (s *Service) ProcessAllMids(ctx context.Context, venue string, mids map[str
 		return 0, false
 	}
 
+	return s.evaluatePaperTicks(ctx, normVenue, tsSec, lookupMid, nil)
+}
+
+// A single tick supplies its mark directly. For a batch, resolve open positions
+// after stepping plans so positions opened on this tick are included.
+func (s *Service) evaluatePaperTicks(ctx context.Context, normVenue string, tsSec int64, lookupMid func(string) (float64, bool), markTicks []paperMarkTick) (int, error) {
 	s.paperTickSlowPath.Add(1)
 	s.opMu.Lock()
 	s.flushDirtyPaperMarksLocked(ctx)
@@ -1482,51 +1424,55 @@ func (s *Service) ProcessAllMids(ctx context.Context, venue string, mids map[str
 
 	updates := 0
 	var totalLoss float64
-	var pendingAlerts []tradeAlert
+	var pendingAlerts []TradeNotification
 	var pendingCloses []paperCloseEvent
 	var pendingFills []PaperFill
 
-	if active, lErr := s.store.listPlans(ctx, StatusActive, 200); lErr == nil {
-		for _, cur := range active {
-			if !cur.Simulated || !paperVenueMatches(cur.Venue, cur.MarketVenue, normVenue) {
-				continue
+	active, lErr := s.store.activePlans(ctx)
+	if lErr != nil {
+		s.opMu.Unlock()
+		return 0, lErr
+	}
+	for _, cur := range active {
+		if !cur.Simulated || !paperVenueMatches(cur.Venue, cur.MarketVenue, normVenue) {
+			continue
+		}
+		if cur.Strategy == StrategyTrailingATR || cur.Strategy == StrategyDCA || cur.Strategy == StrategyTWAP {
+			continue
+		}
+		px, ok := lookupMid(cur.Symbol)
+		if !ok {
+			continue
+		}
+		candle := marketdata.Candle{Time: tsSec, Open: px, High: px, Low: px, Close: px}
+		next, changed, lossDelta, _, _, alert, closes, fills := s.stepPaperPlanLocked(ctx, cur, []marketdata.Candle{candle}, tsSec)
+		if !changed {
+			continue
+		}
+		next.UpdatedAt = tsSec
+		if next.LastEvaluatedAt == 0 {
+			next.LastEvaluatedAt = tsSec
+		}
+		if s.store.savePlan(ctx, next) == nil {
+			updates++
+			totalLoss += lossDelta
+			if alert != nil {
+				pendingAlerts = append(pendingAlerts, *alert)
 			}
-			if cur.Strategy == StrategyTrailingATR || cur.Strategy == StrategyDCA || cur.Strategy == StrategyTWAP {
-				continue
-			}
-			px, ok := lookupMid(cur.Symbol)
-			if !ok {
-				continue
-			}
-			candle := marketdata.Candle{Time: tsSec, Open: px, High: px, Low: px, Close: px}
-			next, changed, lossDelta, _, _, alert, closes, fills := s.stepPaperPlanLocked(ctx, cur, []marketdata.Candle{candle}, tsSec)
-			if !changed {
-				continue
-			}
-			next.UpdatedAt = tsSec
-			if next.LastEvaluatedAt == 0 {
-				next.LastEvaluatedAt = tsSec
-			}
-			if s.store.savePlan(ctx, next) == nil {
-				updates++
-				totalLoss += lossDelta
-				if alert != nil {
-					pendingAlerts = append(pendingAlerts, *alert)
-				}
-				pendingCloses = append(pendingCloses, closes...)
-				pendingFills = append(pendingFills, fills...)
-			}
+			pendingCloses = append(pendingCloses, closes...)
+			pendingFills = append(pendingFills, fills...)
 		}
 	}
 
-	var markTicks []paperMarkTick
-	if openPos, pErr := s.store.openPaperPositions(ctx); pErr == nil {
-		for _, pos := range openPos {
-			if !paperVenueMatches(pos.Venue, "", normVenue) {
-				continue
-			}
-			if px, ok := lookupMid(pos.Symbol); ok {
-				markTicks = append(markTicks, paperMarkTick{venue: pos.Venue, symbol: pos.Symbol, price: px})
+	if markTicks == nil {
+		if openPos, pErr := s.store.openPaperPositions(ctx); pErr == nil {
+			for _, pos := range openPos {
+				if !paperVenueMatches(pos.Venue, "", normVenue) {
+					continue
+				}
+				if px, ok := lookupMid(pos.Symbol); ok {
+					markTicks = append(markTicks, paperMarkTick{venue: pos.Venue, symbol: pos.Symbol, price: px})
+				}
 			}
 		}
 	}
@@ -1690,16 +1636,16 @@ func (s *Service) ClosePaperPosition(ctx context.Context, idOrSymbol string, par
 	updatedPos, found, _ := s.store.getPaperPosition(ctx, pos.ID)
 	s.opMu.Unlock()
 
-	closeAlert := []tradeAlert{{
-		severity: "info",
-		tone:     "success",
-		category: "fill",
-		eventKey: "fills",
-		sound:    "fill",
-		venue:    pos.Venue,
-		symbol:   pos.Symbol,
-		title:    fmt.Sprintf("Position closed: %s", pos.Symbol),
-		body:     fmt.Sprintf("%.6g @ %.4f (PnL $%.2f)", res.FilledQty, res.FillPrice, res.RealizedPnLUSD),
+	closeAlert := []TradeNotification{{
+		Severity: "info",
+		Tone:     "success",
+		Category: "fill",
+		EventKey: "fills",
+		Sound:    "fill",
+		Venue:    pos.Venue,
+		Symbol:   pos.Symbol,
+		Title:    fmt.Sprintf("Position closed: %s", pos.Symbol),
+		Body:     fmt.Sprintf("%.6g @ %.4f (PnL $%.2f)", res.FilledQty, res.FillPrice, res.RealizedPnLUSD),
 	}}
 	s.dispatchPaperSideEffects(ctx, res.ClosedPositions, closeAlert, res.Fills, res.LossDelta)
 	s.notifyPaperStateChanged()
@@ -1783,16 +1729,16 @@ func (s *Service) ReversePaperPosition(ctx context.Context, idOrSymbol string) (
 	newPos, found, _ := s.store.getPaperPosition(ctx, res.PositionID)
 	s.opMu.Unlock()
 
-	revAlert := []tradeAlert{{
-		severity: "info",
-		tone:     "success",
-		category: "fill",
-		eventKey: "fills",
-		sound:    "fill",
-		venue:    pos.Venue,
-		symbol:   pos.Symbol,
-		title:    fmt.Sprintf("Position reversed: %s → %s", pos.Symbol, strings.ToUpper(oppositeSide(pos.Side))),
-		body:     fmt.Sprintf("@ %.4f (PnL $%.2f)", res.FillPrice, res.RealizedPnLUSD),
+	revAlert := []TradeNotification{{
+		Severity: "info",
+		Tone:     "success",
+		Category: "fill",
+		EventKey: "fills",
+		Sound:    "fill",
+		Venue:    pos.Venue,
+		Symbol:   pos.Symbol,
+		Title:    fmt.Sprintf("Position reversed: %s → %s", pos.Symbol, strings.ToUpper(oppositeSide(pos.Side))),
+		Body:     fmt.Sprintf("@ %.4f (PnL $%.2f)", res.FillPrice, res.RealizedPnLUSD),
 	}}
 	s.dispatchPaperSideEffects(ctx, res.ClosedPositions, revAlert, res.Fills, res.LossDelta)
 	s.notifyPaperStateChanged()
@@ -2016,14 +1962,16 @@ func (s *Service) ResetPaperAccount(ctx context.Context, initialCapital float64)
 	}
 	nowSec := s.now().UTC().Unix()
 	var cancelledPlans []OrderPlan
-	if activePlans, lErr := s.store.listPlans(ctx, StatusActive, 200); lErr == nil {
-		for _, p := range activePlans {
-			if p.Simulated {
-				p.Status = StatusCancelled
-				p.LastError = "Paper account reset"
-				p.UpdatedAt = nowSec
-				cancelledPlans = append(cancelledPlans, p)
-			}
+	activePlans, lErr := s.store.activePlans(ctx)
+	if lErr != nil {
+		return PaperAccount{}, lErr
+	}
+	for _, p := range activePlans {
+		if p.Simulated {
+			p.Status = StatusCancelled
+			p.LastError = "Paper account reset"
+			p.UpdatedAt = nowSec
+			cancelledPlans = append(cancelledPlans, p)
 		}
 	}
 	acc.InitialCapitalUSD = capUSD
@@ -2163,16 +2111,16 @@ func (s *Service) commitPaperPlanOnSubmitLocked(ctx context.Context, plan *Order
 		if math.Abs(res.RealizedPnLUSD) >= 0.01 {
 			fillBody = fmt.Sprintf("%s (PnL $%.2f)", fillBody, res.RealizedPnLUSD)
 		}
-		totalRes.Alerts = append(totalRes.Alerts, tradeAlert{
-			severity: "info",
-			tone:     "success",
-			category: "fill",
-			eventKey: "fills",
-			sound:    "fill",
-			venue:    plan.Venue,
-			symbol:   plan.Symbol,
-			title:    fmt.Sprintf("%s filled: %s", strings.ToUpper(side), plan.Symbol),
-			body:     fillBody,
+		totalRes.Alerts = append(totalRes.Alerts, TradeNotification{
+			Severity: "info",
+			Tone:     "success",
+			Category: "fill",
+			EventKey: "fills",
+			Sound:    "fill",
+			Venue:    plan.Venue,
+			Symbol:   plan.Symbol,
+			Title:    fmt.Sprintf("%s filled: %s", strings.ToUpper(side), plan.Symbol),
+			Body:     fillBody,
 		})
 		return res, nil
 	}
@@ -2237,16 +2185,16 @@ func (s *Service) commitPaperPlanOnSubmitLocked(ctx context.Context, plan *Order
 		} else if tif == "ioc" || tif == "fok" {
 			plan.Status = StatusCancelled
 			plan.LastError = fmt.Sprintf("Paper %s limit order did not cross market price %.4f", strings.ToUpper(tif), markPrice)
-			totalRes.Alerts = append(totalRes.Alerts, tradeAlert{
-				severity: "info",
-				tone:     "info",
-				category: "cancel",
-				eventKey: "cancels",
-				sound:    "fill",
-				venue:    plan.Venue,
-				symbol:   plan.Symbol,
-				title:    fmt.Sprintf("Order cancelled (%s): %s", strings.ToUpper(tif), plan.Symbol),
-				body:     plan.LastError,
+			totalRes.Alerts = append(totalRes.Alerts, TradeNotification{
+				Severity: "info",
+				Tone:     "info",
+				Category: "cancel",
+				EventKey: "cancels",
+				Sound:    "fill",
+				Venue:    plan.Venue,
+				Symbol:   plan.Symbol,
+				Title:    fmt.Sprintf("Order cancelled (%s): %s", strings.ToUpper(tif), plan.Symbol),
+				Body:     plan.LastError,
 			})
 		} else {
 			plan.Status = StatusActive
@@ -2430,7 +2378,7 @@ func (s *Service) commitPaperPlanOnSubmitLocked(ctx context.Context, plan *Order
 	return totalRes, nil
 }
 
-func (s *Service) stepPaperPlanLocked(ctx context.Context, p OrderPlan, candles []marketdata.Candle, nowSec int64) (OrderPlan, bool, float64, bool, bool, *tradeAlert, []paperCloseEvent, []PaperFill) {
+func (s *Service) stepPaperPlanLocked(ctx context.Context, p OrderPlan, candles []marketdata.Candle, nowSec int64) (OrderPlan, bool, float64, bool, bool, *TradeNotification, []paperCloseEvent, []PaperFill) {
 	if nowSec < max(p.CreatedAt, p.UpdatedAt) {
 		return p, false, 0, false, false, nil, nil, nil
 	}
@@ -2448,7 +2396,7 @@ func (s *Service) stepPaperPlanLocked(ctx context.Context, p OrderPlan, candles 
 	changed := false
 	var lossDelta float64
 	var completed, triggered bool
-	var alert *tradeAlert
+	var alert *TradeNotification
 	var closes []paperCloseEvent
 	var fills []PaperFill
 
@@ -2497,16 +2445,16 @@ func (s *Service) stepPaperPlanLocked(ctx context.Context, p OrderPlan, candles 
 			res, ok := fillPaperWithExtras(p.Side, p.Quantity, p.EntryPrice, true, p.ReduceOnly, p.StopPrice, p.TargetPrice, p.TakeProfitLegs, p.BreakevenOnTP1, p.TrailPercent, "limit")
 			if !ok {
 				p.Status = StatusCancelled
-				alert = &tradeAlert{
-					severity: "warn",
-					tone:     "error",
-					category: "reject",
-					eventKey: "rejections",
-					sound:    "error",
-					venue:    p.Venue,
-					symbol:   p.Symbol,
-					title:    fmt.Sprintf("Limit rejected: %s", p.Symbol),
-					body:     p.LastError,
+				alert = &TradeNotification{
+					Severity: "warn",
+					Tone:     "error",
+					Category: "reject",
+					EventKey: "rejections",
+					Sound:    "error",
+					Venue:    p.Venue,
+					Symbol:   p.Symbol,
+					Title:    fmt.Sprintf("Limit rejected: %s", p.Symbol),
+					Body:     p.LastError,
 				}
 				break
 			}
@@ -2517,16 +2465,16 @@ func (s *Service) stepPaperPlanLocked(ctx context.Context, p OrderPlan, candles 
 			p.UnrealizedPnLUSD = calcUnrealizedPnL(p.Side, p.FilledQty, p.AvgFillPrice, latest.Close)
 			completed = true
 			changed = true
-			alert = &tradeAlert{
-				severity: "info",
-				tone:     "success",
-				category: "fill",
-				eventKey: "fills",
-				sound:    "fill",
-				venue:    p.Venue,
-				symbol:   p.Symbol,
-				title:    fmt.Sprintf("Limit %s filled: %s", strings.ToUpper(p.Side), p.Symbol),
-				body:     fmt.Sprintf("%.6g @ %.4f", res.FilledQty, res.FillPrice),
+			alert = &TradeNotification{
+				Severity: "info",
+				Tone:     "success",
+				Category: "fill",
+				EventKey: "fills",
+				Sound:    "fill",
+				Venue:    p.Venue,
+				Symbol:   p.Symbol,
+				Title:    fmt.Sprintf("Limit %s filled: %s", strings.ToUpper(p.Side), p.Symbol),
+				Body:     fmt.Sprintf("%.6g @ %.4f", res.FilledQty, res.FillPrice),
 			}
 		}
 
@@ -2535,16 +2483,16 @@ func (s *Service) stepPaperPlanLocked(ctx context.Context, p OrderPlan, candles 
 			res, ok := fillPaperWithExtras(p.Side, p.Quantity, p.EntryPrice, true, p.ReduceOnly, p.StopPrice, p.TargetPrice, p.TakeProfitLegs, p.BreakevenOnTP1, p.TrailPercent, "chase_limit")
 			if !ok {
 				p.Status = StatusCancelled
-				alert = &tradeAlert{
-					severity: "warn",
-					tone:     "error",
-					category: "reject",
-					eventKey: "rejections",
-					sound:    "error",
-					venue:    p.Venue,
-					symbol:   p.Symbol,
-					title:    fmt.Sprintf("Chase limit rejected: %s", p.Symbol),
-					body:     p.LastError,
+				alert = &TradeNotification{
+					Severity: "warn",
+					Tone:     "error",
+					Category: "reject",
+					EventKey: "rejections",
+					Sound:    "error",
+					Venue:    p.Venue,
+					Symbol:   p.Symbol,
+					Title:    fmt.Sprintf("Chase limit rejected: %s", p.Symbol),
+					Body:     p.LastError,
 				}
 				break
 			}
@@ -2555,16 +2503,16 @@ func (s *Service) stepPaperPlanLocked(ctx context.Context, p OrderPlan, candles 
 			p.UnrealizedPnLUSD = calcUnrealizedPnL(p.Side, p.FilledQty, p.AvgFillPrice, latest.Close)
 			completed = true
 			changed = true
-			alert = &tradeAlert{
-				severity: "info",
-				tone:     "success",
-				category: "fill",
-				eventKey: "fills",
-				sound:    "fill",
-				venue:    p.Venue,
-				symbol:   p.Symbol,
-				title:    fmt.Sprintf("Chase limit %s filled: %s", strings.ToUpper(p.Side), p.Symbol),
-				body:     fmt.Sprintf("%.6g @ %.4f (maker, %d reprices)", res.FilledQty, res.FillPrice, p.ChaseReprices),
+			alert = &TradeNotification{
+				Severity: "info",
+				Tone:     "success",
+				Category: "fill",
+				EventKey: "fills",
+				Sound:    "fill",
+				Venue:    p.Venue,
+				Symbol:   p.Symbol,
+				Title:    fmt.Sprintf("Chase limit %s filled: %s", strings.ToUpper(p.Side), p.Symbol),
+				Body:     fmt.Sprintf("%.6g @ %.4f (maker, %d reprices)", res.FilledQty, res.FillPrice, p.ChaseReprices),
 			}
 		} else {
 			nextPx := computeChaseLimitPrice(p.Side, 0, 0, latest.Close, p.ChaseOffsetBps, p.ChaseMaxPrice)
@@ -2623,16 +2571,16 @@ func (s *Service) stepPaperPlanLocked(ctx context.Context, p OrderPlan, candles 
 				completed = true
 			}
 			changed = true
-			alert = &tradeAlert{
-				severity: "info",
-				tone:     "success",
-				category: "fill",
-				eventKey: "fills",
-				sound:    "fill",
-				venue:    p.Venue,
-				symbol:   p.Symbol,
-				title:    fmt.Sprintf("Iceberg clip %d/%d filled: %s", p.ClipsFilled, p.Slices, p.Symbol),
-				body:     fmt.Sprintf("%s %.6g @ %.4f", strings.ToUpper(p.Side), res.FilledQty, res.FillPrice),
+			alert = &TradeNotification{
+				Severity: "info",
+				Tone:     "success",
+				Category: "fill",
+				EventKey: "fills",
+				Sound:    "fill",
+				Venue:    p.Venue,
+				Symbol:   p.Symbol,
+				Title:    fmt.Sprintf("Iceberg clip %d/%d filled: %s", p.ClipsFilled, p.Slices, p.Symbol),
+				Body:     fmt.Sprintf("%s %.6g @ %.4f", strings.ToUpper(p.Side), res.FilledQty, res.FillPrice),
 			}
 		}
 
@@ -2655,16 +2603,16 @@ func (s *Service) stepPaperPlanLocked(ctx context.Context, p OrderPlan, candles 
 			p.Status = StatusTriggered
 			triggered = true
 			changed = true
-			alert = &tradeAlert{
-				severity: "warn",
-				tone:     "warn",
-				category: "stop",
-				eventKey: "stops",
-				sound:    "fill",
-				venue:    p.Venue,
-				symbol:   p.Symbol,
-				title:    fmt.Sprintf("Stop market triggered: %s %s", strings.ToUpper(p.Side), p.Symbol),
-				body:     fmt.Sprintf("Filled @ %.4f", res.FillPrice),
+			alert = &TradeNotification{
+				Severity: "warn",
+				Tone:     "warn",
+				Category: "stop",
+				EventKey: "stops",
+				Sound:    "fill",
+				Venue:    p.Venue,
+				Symbol:   p.Symbol,
+				Title:    fmt.Sprintf("Stop market triggered: %s %s", strings.ToUpper(p.Side), p.Symbol),
+				Body:     fmt.Sprintf("Filled @ %.4f", res.FillPrice),
 			}
 		}
 
@@ -2690,16 +2638,16 @@ func (s *Service) stepPaperPlanLocked(ctx context.Context, p OrderPlan, candles 
 				triggered = true
 				completed = true
 				changed = true
-				alert = &tradeAlert{
-					severity: "info",
-					tone:     "success",
-					category: "stop",
-					eventKey: "stops",
-					sound:    "fill",
-					venue:    p.Venue,
-					symbol:   p.Symbol,
-					title:    fmt.Sprintf("Stop limit filled: %s %s", strings.ToUpper(p.Side), p.Symbol),
-					body:     fmt.Sprintf("Filled @ %.4f", res.FillPrice),
+				alert = &TradeNotification{
+					Severity: "info",
+					Tone:     "success",
+					Category: "stop",
+					EventKey: "stops",
+					Sound:    "fill",
+					Venue:    p.Venue,
+					Symbol:   p.Symbol,
+					Title:    fmt.Sprintf("Stop limit filled: %s %s", strings.ToUpper(p.Side), p.Symbol),
+					Body:     fmt.Sprintf("Filled @ %.4f", res.FillPrice),
 				}
 			}
 		}
@@ -2743,16 +2691,16 @@ func (s *Service) stepPaperPlanLocked(ctx context.Context, p OrderPlan, candles 
 				ocoTone = "warn"
 				ocoSound = "fill"
 			}
-			alert = &tradeAlert{
-				severity: ocoSev,
-				tone:     ocoTone,
-				category: "stop",
-				eventKey: "stops",
-				sound:    ocoSound,
-				venue:    p.Venue,
-				symbol:   p.Symbol,
-				title:    fmt.Sprintf("OCO (%s): %s", note, p.Symbol),
-				body:     fmt.Sprintf("Filled @ %.4f", res.FillPrice),
+			alert = &TradeNotification{
+				Severity: ocoSev,
+				Tone:     ocoTone,
+				Category: "stop",
+				EventKey: "stops",
+				Sound:    ocoSound,
+				Venue:    p.Venue,
+				Symbol:   p.Symbol,
+				Title:    fmt.Sprintf("OCO (%s): %s", note, p.Symbol),
+				Body:     fmt.Sprintf("Filled @ %.4f", res.FillPrice),
 			}
 		}
 
@@ -2783,16 +2731,16 @@ func (s *Service) stepPaperPlanLocked(ctx context.Context, p OrderPlan, candles 
 			}
 			p.RealizedPnLUSD = roundUSD(p.RealizedPnLUSD + res.RealizedPnLUSD)
 			changed = true
-			alert = &tradeAlert{
-				severity: "info",
-				tone:     "success",
-				category: "fill",
-				eventKey: "fills",
-				sound:    "fill",
-				venue:    p.Venue,
-				symbol:   p.Symbol,
-				title:    fmt.Sprintf("Scaled fill (%d/%d): %s", p.GridFills, n, p.Symbol),
-				body:     fmt.Sprintf("%s %.6g @ %.4f", strings.ToUpper(p.Side), res.FilledQty, res.FillPrice),
+			alert = &TradeNotification{
+				Severity: "info",
+				Tone:     "success",
+				Category: "fill",
+				EventKey: "fills",
+				Sound:    "fill",
+				Venue:    p.Venue,
+				Symbol:   p.Symbol,
+				Title:    fmt.Sprintf("Scaled fill (%d/%d): %s", p.GridFills, n, p.Symbol),
+				Body:     fmt.Sprintf("%s %.6g @ %.4f", strings.ToUpper(p.Side), res.FilledQty, res.FillPrice),
 			}
 		}
 		if p.GridFills >= n {
@@ -2834,16 +2782,16 @@ func (s *Service) stepPaperPlanLocked(ctx context.Context, p OrderPlan, candles 
 				p.Status = StatusTriggered
 				triggered = true
 				changed = true
-				alert = &tradeAlert{
-					severity: "warn",
-					tone:     "warn",
-					category: "stop",
-					eventKey: "stops",
-					sound:    "fill",
-					venue:    p.Venue,
-					symbol:   p.Symbol,
-					title:    fmt.Sprintf("Trailing %% triggered: %s", p.Symbol),
-					body:     fmt.Sprintf("Sell filled @ %.4f", res.FillPrice),
+				alert = &TradeNotification{
+					Severity: "warn",
+					Tone:     "warn",
+					Category: "stop",
+					EventKey: "stops",
+					Sound:    "fill",
+					Venue:    p.Venue,
+					Symbol:   p.Symbol,
+					Title:    fmt.Sprintf("Trailing %% triggered: %s", p.Symbol),
+					Body:     fmt.Sprintf("Sell filled @ %.4f", res.FillPrice),
 				}
 			}
 		} else {
@@ -2864,16 +2812,16 @@ func (s *Service) stepPaperPlanLocked(ctx context.Context, p OrderPlan, candles 
 				p.Status = StatusTriggered
 				triggered = true
 				changed = true
-				alert = &tradeAlert{
-					severity: "warn",
-					tone:     "warn",
-					category: "stop",
-					eventKey: "stops",
-					sound:    "fill",
-					venue:    p.Venue,
-					symbol:   p.Symbol,
-					title:    fmt.Sprintf("Trailing %% triggered: %s", p.Symbol),
-					body:     fmt.Sprintf("Buy filled @ %.4f", res.FillPrice),
+				alert = &TradeNotification{
+					Severity: "warn",
+					Tone:     "warn",
+					Category: "stop",
+					EventKey: "stops",
+					Sound:    "fill",
+					Venue:    p.Venue,
+					Symbol:   p.Symbol,
+					Title:    fmt.Sprintf("Trailing %% triggered: %s", p.Symbol),
+					Body:     fmt.Sprintf("Buy filled @ %.4f", res.FillPrice),
 				}
 			}
 		}
@@ -2889,16 +2837,16 @@ func (s *Service) stepPaperPlanLocked(ctx context.Context, p OrderPlan, candles 
 				p.FilledQty = res.FilledQty
 				p.AvgFillPrice = res.FillPrice
 				changed = true
-				alert = &tradeAlert{
-					severity: "info",
-					tone:     "success",
-					category: "fill",
-					eventKey: "fills",
-					sound:    "fill",
-					venue:    p.Venue,
-					symbol:   p.Symbol,
-					title:    fmt.Sprintf("Bracket entry filled: %s %s", strings.ToUpper(p.Side), p.Symbol),
-					body:     fmt.Sprintf("%.6g @ %.4f", res.FilledQty, res.FillPrice),
+				alert = &TradeNotification{
+					Severity: "info",
+					Tone:     "success",
+					Category: "fill",
+					EventKey: "fills",
+					Sound:    "fill",
+					Venue:    p.Venue,
+					Symbol:   p.Symbol,
+					Title:    fmt.Sprintf("Bracket entry filled: %s %s", strings.ToUpper(p.Side), p.Symbol),
+					Body:     fmt.Sprintf("%.6g @ %.4f", res.FilledQty, res.FillPrice),
 				}
 			}
 		}
@@ -2970,16 +2918,16 @@ func (s *Service) stepPaperPlanLocked(ctx context.Context, p OrderPlan, candles 
 					} else {
 						p.UnrealizedPnLUSD = calcUnrealizedPnL(p.Side, p.FilledQty, p.AvgFillPrice, latest.Close)
 					}
-					alert = &tradeAlert{
-						severity: "info",
-						tone:     "success",
-						category: "stop",
-						eventKey: "stops",
-						sound:    "win",
-						venue:    p.Venue,
-						symbol:   p.Symbol,
-						title:    fmt.Sprintf("Take profit TP%d %s", i+1, p.Symbol),
-						body:     fmt.Sprintf("Filled %.6g @ %.4f (PnL $%.2f)%s", res.FilledQty, res.FillPrice, res.RealizedPnLUSD, beSuffix),
+					alert = &TradeNotification{
+						Severity: "info",
+						Tone:     "success",
+						Category: "stop",
+						EventKey: "stops",
+						Sound:    "win",
+						Venue:    p.Venue,
+						Symbol:   p.Symbol,
+						Title:    fmt.Sprintf("Take profit TP%d %s", i+1, p.Symbol),
+						Body:     fmt.Sprintf("Filled %.6g @ %.4f (PnL $%.2f)%s", res.FilledQty, res.FillPrice, res.RealizedPnLUSD, beSuffix),
 					}
 				}
 			}
@@ -3001,16 +2949,16 @@ func (s *Service) stepPaperPlanLocked(ctx context.Context, p OrderPlan, candles 
 					stopTone = "success"
 					stopSound = "win"
 				}
-				alert = &tradeAlert{
-					severity: stopSev,
-					tone:     stopTone,
-					category: "stop",
-					eventKey: "stops",
-					sound:    stopSound,
-					venue:    p.Venue,
-					symbol:   p.Symbol,
-					title:    fmt.Sprintf("%s %s bracket %s", hitReason, p.Symbol, p.Side),
-					body:     fmt.Sprintf("Closed @ %.4f (PnL $%.2f)", res.FillPrice, res.RealizedPnLUSD),
+				alert = &TradeNotification{
+					Severity: stopSev,
+					Tone:     stopTone,
+					Category: "stop",
+					EventKey: "stops",
+					Sound:    stopSound,
+					Venue:    p.Venue,
+					Symbol:   p.Symbol,
+					Title:    fmt.Sprintf("%s %s bracket %s", hitReason, p.Symbol, p.Side),
+					Body:     fmt.Sprintf("Closed @ %.4f (PnL $%.2f)", res.FillPrice, res.RealizedPnLUSD),
 				}
 			} else {
 				uPnL := calcUnrealizedPnL(p.Side, p.FilledQty, p.AvgFillPrice, latest.Close)
@@ -3035,16 +2983,16 @@ func (s *Service) stepPaperPlanLocked(ctx context.Context, p OrderPlan, candles 
 					p.Status = StatusTriggered
 					triggered = true
 					changed = true
-					alert = &tradeAlert{
-						severity: "warn",
-						tone:     "warn",
-						category: "stop",
-						eventKey: "stops",
-						sound:    "fill",
-						venue:    p.Venue,
-						symbol:   p.Symbol,
-						title:    fmt.Sprintf("Trailing ATR triggered: %s", p.Symbol),
-						body:     fmt.Sprintf("Exited @ %.4f (PnL $%.2f)", res.FillPrice, res.RealizedPnLUSD),
+					alert = &TradeNotification{
+						Severity: "warn",
+						Tone:     "warn",
+						Category: "stop",
+						EventKey: "stops",
+						Sound:    "fill",
+						Venue:    p.Venue,
+						Symbol:   p.Symbol,
+						Title:    fmt.Sprintf("Trailing ATR triggered: %s", p.Symbol),
+						Body:     fmt.Sprintf("Exited @ %.4f (PnL $%.2f)", res.FillPrice, res.RealizedPnLUSD),
 					}
 				} else {
 					cand := math.Max(p.EntryPrice*0.1, latest.Close-offset)
@@ -3069,16 +3017,16 @@ func (s *Service) stepPaperPlanLocked(ctx context.Context, p OrderPlan, candles 
 					p.Status = StatusTriggered
 					triggered = true
 					changed = true
-					alert = &tradeAlert{
-						severity: "warn",
-						tone:     "warn",
-						category: "stop",
-						eventKey: "stops",
-						sound:    "fill",
-						venue:    p.Venue,
-						symbol:   p.Symbol,
-						title:    fmt.Sprintf("Trailing ATR triggered: %s", p.Symbol),
-						body:     fmt.Sprintf("Short exited @ %.4f (PnL $%.2f)", res.FillPrice, res.RealizedPnLUSD),
+					alert = &TradeNotification{
+						Severity: "warn",
+						Tone:     "warn",
+						Category: "stop",
+						EventKey: "stops",
+						Sound:    "fill",
+						Venue:    p.Venue,
+						Symbol:   p.Symbol,
+						Title:    fmt.Sprintf("Trailing ATR triggered: %s", p.Symbol),
+						Body:     fmt.Sprintf("Short exited @ %.4f (PnL $%.2f)", res.FillPrice, res.RealizedPnLUSD),
 					}
 				} else {
 					cand := latest.Close + offset
@@ -3096,14 +3044,7 @@ func (s *Service) stepPaperPlanLocked(ctx context.Context, p OrderPlan, candles 
 		}
 
 	case StrategyGrid:
-		if len(p.GridLevelPrices) != p.GridLevels || len(p.GridLevelSides) != p.GridLevels || len(p.GridLevelFilled) != p.GridLevels {
-			refPx := p.EntryPrice
-			if refPx <= 0 {
-				refPx = latest.Close
-			}
-			initGridLevels(&p, refPx)
-		}
-		if p.GridFills < p.GridLevels && len(p.GridLevelPrices) > 0 {
+		if p.gridReady(latest.Close) {
 			sliceQty := p.Quantity / float64(p.GridLevels)
 			n := len(p.GridLevelPrices)
 			filledIdx := -1
@@ -3138,57 +3079,11 @@ func (s *Service) stepPaperPlanLocked(ctx context.Context, p OrderPlan, candles 
 				}
 			}
 			if filledIdx >= 0 {
-				reduceOnly := false
-				if p.Side == SideBuy && fillSide == SideSell && p.FilledQty > 0 {
-					reduceOnly = true
-				} else if p.Side == SideSell && fillSide == SideBuy && p.FilledQty > 0 {
-					reduceOnly = true
-				}
+				reduceOnly := p.FilledQty > 0 && ((p.Side == SideBuy && fillSide == SideSell) || (p.Side == SideSell && fillSide == SideBuy))
 				res, ok := fillPaper(fillSide, sliceQty, fillPx, true, reduceOnly, 0, 0, "grid_level")
 				if ok {
-					p.GridLevelFilled[filledIdx] = true
-					p.GridFills++
-					if reduceOnly {
-						closeQty := math.Min(res.FilledQty, p.FilledQty)
-						p.RealizedPnLUSD = roundUSD(p.RealizedPnLUSD + res.RealizedPnLUSD)
-						p.FilledQty = math.Max(0, p.FilledQty-closeQty)
-						if p.FilledQty == 0 {
-							p.AvgFillPrice = 0
-						}
-					} else {
-						prevNotional := p.FilledQty * p.AvgFillPrice
-						p.FilledQty = math.Min(p.Quantity, p.FilledQty+res.FilledQty)
-						if p.FilledQty > 0 {
-							p.AvgFillPrice = (prevNotional + res.FilledQty*res.FillPrice) / p.FilledQty
-						}
-					}
-					if fillSide == SideBuy && filledIdx+1 < n {
-						p.GridLevelSides[filledIdx+1] = SideSell
-						p.GridLevelFilled[filledIdx+1] = false
-					} else if fillSide == SideSell && filledIdx-1 >= 0 {
-						p.GridLevelSides[filledIdx-1] = SideBuy
-						p.GridLevelFilled[filledIdx-1] = false
-					}
-					if p.GridFills >= p.GridLevels {
-						p.Status = StatusCompleted
-						completed = true
-					}
-					if p.FilledQty > 0 && p.AvgFillPrice > 0 {
-						p.UnrealizedPnLUSD = calcUnrealizedPnL(p.Side, p.FilledQty, p.AvgFillPrice, latest.Close)
-					} else {
-						p.UnrealizedPnLUSD = 0
-					}
-					alert = &tradeAlert{
-						severity: "info",
-						tone:     "success",
-						category: "fill",
-						eventKey: "fills",
-						sound:    "fill",
-						venue:    p.Venue,
-						symbol:   p.Symbol,
-						title:    fmt.Sprintf("Grid %s filled: %s (%d/%d)", strings.ToUpper(fillSide), p.Symbol, p.GridFills, p.GridLevels),
-						body:     fmt.Sprintf("%.6g @ %.4f", res.FilledQty, res.FillPrice),
-					}
+					alert = p.gridFill(filledIdx, fillSide, res.FilledQty, res.FillPrice, latest.Close, res.RealizedPnLUSD, reduceOnly)
+					completed = p.Status == StatusCompleted
 					changed = true
 					break
 				}
@@ -3228,16 +3123,16 @@ func (s *Service) stepPaperPlanLocked(ctx context.Context, p OrderPlan, candles 
 				p.RealizedPnLUSD = roundUSD(p.RealizedPnLUSD + res.RealizedPnLUSD)
 				p.LastEvaluatedAt = nowSec
 				p.UnrealizedPnLUSD = calcUnrealizedPnL(p.Side, p.FilledQty, p.AvgFillPrice, latest.Close)
-				alert = &tradeAlert{
-					severity: "info",
-					tone:     "success",
-					category: "fill",
-					eventKey: "fills",
-					sound:    "fill",
-					venue:    p.Venue,
-					symbol:   p.Symbol,
-					title:    fmt.Sprintf("%s slice %d/%d: %s", strings.ToUpper(p.Strategy), p.SlicesFilled, p.Slices, p.Symbol),
-					body:     fmt.Sprintf("%s %.6g @ %.4f", strings.ToUpper(p.Side), res.FilledQty, res.FillPrice),
+				alert = &TradeNotification{
+					Severity: "info",
+					Tone:     "success",
+					Category: "fill",
+					EventKey: "fills",
+					Sound:    "fill",
+					Venue:    p.Venue,
+					Symbol:   p.Symbol,
+					Title:    fmt.Sprintf("%s slice %d/%d: %s", strings.ToUpper(p.Strategy), p.SlicesFilled, p.Slices, p.Symbol),
+					Body:     fmt.Sprintf("%s %.6g @ %.4f", strings.ToUpper(p.Side), res.FilledQty, res.FillPrice),
 				}
 				changed = true
 			}

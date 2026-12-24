@@ -89,6 +89,12 @@ func TestReservationBeforeDispatch(t *testing.T) {
 }
 
 func TestReservationAtomicReceipt(t *testing.T) {
+	for _, reject := range []string{"ABORT,'write failed'", "IGNORE"} {
+		t.Run(reject, func(t *testing.T) { checkReservationAtomicReceipt(t, reject) })
+	}
+}
+
+func checkReservationAtomicReceipt(t *testing.T, reject string) {
 	cfg := reservationConfig(t)
 	fills := 0
 	cfg.OnVerifiedFill = func(context.Context, Effect) bool { fills++; return true }
@@ -108,7 +114,7 @@ func TestReservationAtomicReceipt(t *testing.T) {
 	if _, err = s.UpdatePolicy(ctx, pol); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = s.store.db.Exec(`CREATE TRIGGER fail_charge BEFORE UPDATE ON trade_policy BEGIN SELECT RAISE(ABORT,'write failed'); END`); err != nil {
+	if _, err = s.store.db.Exec(`CREATE TRIGGER fail_charge BEFORE UPDATE ON trade_policy BEGIN SELECT RAISE(` + reject + `); END`); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = s.SubmitOrder(ctx, reservationOrder()); err == nil {

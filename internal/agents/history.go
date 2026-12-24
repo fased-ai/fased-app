@@ -690,6 +690,9 @@ func summarizeV2Messages(existingSummary string, older []AgentV2Message, maxChar
 // CompactThread explicitly rolls completed conversation turns into the persistent
 // thread summary without deleting historical rows from `messages`.
 func (s *History) CompactThread(ctx context.Context, threadID string, keepRecent int) (AgentCompactResult, error) {
+	if keepRecent < 0 || keepRecent > 200 {
+		return AgentCompactResult{}, errors.New("keepRecent must be between 0 and 200")
+	}
 	detail, err := s.GetThread(ctx, threadID)
 	if err != nil {
 		return AgentCompactResult{}, err

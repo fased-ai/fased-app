@@ -303,10 +303,10 @@ func TestBookStaleLiveToggle(t *testing.T) {
 	if err := b.Add(r); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := b.SetLive(r.VenueAccountPublic, false); err != nil {
+	if _, err := b.SetLive(r.VenueAccountPublic, false, nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := b.SetLive(r.VenueAccountPublic, true); err == nil {
+	if _, err := b.SetLive(r.VenueAccountPublic, true, func() error { return nil }); err == nil {
 		t.Fatal("stale toggle enabled mainnet")
 	}
 }
@@ -349,7 +349,7 @@ func TestBookInterruptedSignerChange(t *testing.T) {
 	if _, err := other.Rename(r.ID, "bypass"); err == nil {
 		t.Fatal("pending record editable")
 	}
-	if _, err := other.SetLive(r.VenueAccountPublic, true); err == nil {
+	if _, err := other.SetLive(r.VenueAccountPublic, true, func() error { return nil }); err == nil {
 		t.Fatal("pending record activated")
 	}
 	if _, err := other.Policy(r, pol, nil, nil, func(VenueAccountPolicy) error { t.Fatal("blind replay"); return nil }); err == nil {
@@ -432,5 +432,119 @@ func TestBookMissingGrants(t *testing.T) {
 	}
 	if facts, err := b.Facts(map[string]bool{}); err != nil || len(facts) != 0 {
 		t.Error("valid empty list", err)
+	}
+}
+
+func TestActivationRecovery(t *testing.T) {
+	for _, mode := range []string{"success", "timeout", "interrupted", "replaced", "cleanup-failure", "no-confirmation", "testnet"} {
+		t.Run(mode, func(t *testing.T) {
+			dir := t.TempDir()
+			b, other := OpenBook(dir), OpenBook(dir)
+			r := fixtureRecord()
+			if mode != "testnet" {
+				r.Network = "mainnet"
+			}
+			if err := b.Add(r); err != nil {
+				t.Fatal(err)
+			}
+			calls := 0
+			confirm := func() error {
+				calls++
+				if _, err := other.Lookup(r.ID); !errors.Is(err, ErrPending) {
+					t.Fatalf("unconfirmed grant visible: %v", err)
+				}
+				list, err := other.List()
+				if err != nil || len(list) != 1 || !list[0].RecoveryPending || list[0].CheckLiveEnabled() == nil {
+					t.Fatal("pending activation listed as live")
+				}
+				if _, err := other.SetLive(r.VenueAccountPublic, false, nil); err == nil {
+					t.Fatal("concurrent edit")
+				}
+				if err := other.Recover(t.Context(), r.ID, nil); err == nil {
+					t.Fatal("recovered active operation")
+				}
+				switch mode {
+				case "timeout":
+					return context.DeadlineExceeded
+				case "interrupted":
+					panic("simulated shutdown")
+				case "cleanup-failure":
+					if err := os.Chmod(dir, 0500); err != nil {
+						t.Fatal(err)
+					}
+				case "replaced":
+					replacement := r
+					replacement.LighterPublicKeyHex = "replacement"
+					if err := writeAccountFile(b.path, []Record{replacement}); err != nil {
+						t.Fatal(err)
+					}
+				}
+				return nil
+			}
+			if mode == "no-confirmation" {
+				confirm = nil
+			}
+			defer os.Chmod(dir, 0700)
+			var err error
+			func() {
+				if mode == "interrupted" {
+					defer func() {
+						if recover() != "simulated shutdown" {
+							t.Fatal("expected interrupted activation")
+						}
+					}()
+				}
+				_, err = b.SetLive(r.VenueAccountPublic, true, confirm)
+			}()
+			if mode == "cleanup-failure" {
+				if e := os.Chmod(dir, 0700); e != nil {
+					t.Fatal(e)
+				}
+			}
+			if mode == "testnet" {
+				if err != nil || calls != 0 {
+					t.Fatal("testnet touched signer", err)
+				}
+				return
+			}
+			if mode == "no-confirmation" {
+				if err == nil {
+					t.Fatal("missing approval accepted")
+				}
+				return
+			}
+			if calls != 1 {
+				t.Fatal(calls)
+			}
+			if mode == "timeout" && !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatal(err)
+			}
+			if mode == "success" && err != nil {
+				t.Fatal(err)
+			}
+			if mode == "cleanup-failure" && !errors.Is(err, ErrPending) {
+				t.Fatal(err)
+			}
+			fresh := OpenBook(dir)
+			recovery := fresh.Recover(t.Context(), "", nil)
+			if mode == "replaced" {
+				if !errors.Is(err, ErrPending) || !errors.Is(recovery, ErrPending) {
+					t.Fatal("replacement accepted", err, recovery)
+				}
+				return
+			}
+			if recovery != nil {
+				t.Fatal(recovery)
+			}
+			got, e := fresh.Lookup(r.ID)
+			if e != nil || (got.CheckLiveEnabled() == nil) != (mode == "success") {
+				t.Fatal("wrong recovered state", e)
+			}
+			if mode != "success" {
+				if _, e = fresh.SetLive(got.VenueAccountPublic, true, func() error { calls++; return nil }); e != nil || calls != 2 {
+					t.Fatal("fresh retry", e)
+				}
+			}
+		})
 	}
 }

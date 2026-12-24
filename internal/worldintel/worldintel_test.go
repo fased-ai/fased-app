@@ -335,7 +335,7 @@ func TestWave11BExpandedTickersCashtagsConflictUrgencyAndPredictionDeltas(t *tes
 		Title:    "Routine border update",
 		Urgency:  0.90,
 	}
-	scored := ScoreEvent(context.Background(), nil, conflictEvt)
+	scored := (&Service{now: time.Now}).scoreEventCached(t.Context(), conflictEvt, "")
 	if scored.Urgency < 0.90 {
 		t.Fatalf("expected pre-computed conflict urgency >= 0.90 to be preserved, got %v", scored.Urgency)
 	}
@@ -358,7 +358,7 @@ func TestWave11BExpandedTickersCashtagsConflictUrgencyAndPredictionDeltas(t *tes
 	if err := st.upsertPredictions(context.Background(), poll2); err != nil {
 		t.Fatalf("upsertPredictions(2): %v", err)
 	}
-	listed, err := st.listPredictions(context.Background(), PredictionFilter{Venue: VenuePolymarket, Limit: 10})
+	listed, err := st.listPredictions(context.Background(), PredictionFilter{Venue: VenuePolymarket, Limit: 10}, nil)
 	if err != nil {
 		t.Fatalf("listPredictions: %v", err)
 	}
@@ -486,7 +486,8 @@ func TestSelfHealingAdaptiveBackoffAndRetrySource(t *testing.T) {
 
 func TestStoryPageEvidenceAndRecovery(t *testing.T) {
 	ctx := t.Context()
-	cfg := Config{DataDir: t.TempDir(), FixtureMode: true, Now: time.Now}
+	now := time.Date(2025, 1, 1, 12, 0, 0, 0, time.UTC)
+	cfg := Config{DataDir: t.TempDir(), FixtureMode: true, Now: func() time.Time { return now }}
 	svc, err := NewService(cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -495,12 +496,17 @@ func TestStoryPageEvidenceAndRecovery(t *testing.T) {
 	if _, err := svc.ListStories(ctx, StoryFilter{}); err != nil {
 		t.Fatal(err)
 	}
-	story := CanonicalStory{StoryID: "known", Title: "Unique evidence forecast", LastSeenMs: time.Now().UnixMilli()}
+	story := CanonicalStory{StoryID: "known", Title: "Unique evidence forecast", LastSeenMs: now.Add(-2 * time.Hour).UnixMilli()}
 	svc.ring.seed([]CanonicalStory{story})
 	if err := svc.SaveAnalysis(ctx, NewsAnalysis{StoryID: story.StoryID}); err != nil {
 		t.Fatal(err)
 	}
 	f := StoryFilter{Query: "Unique evidence forecast"}
+	f.Hours = 1
+	if page, err := svc.StoryPage(ctx, f); err != nil || page.Count != 0 {
+		t.Fatal("story outside lookback", page.Count, err)
+	}
+	f.Hours = 2
 	page, err := svc.StoryPage(ctx, f)
 	if err != nil || page.Count != 1 || page.Analyses[story.StoryID].StoryID != story.StoryID {
 		t.Fatal(page.Count, err)

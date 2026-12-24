@@ -692,3 +692,19 @@ export function formatHubPrice(
   if (fcod > 0) parts.push(`${fcod.toFixed(0)} FCOD`);
   return parts.join(" · ");
 }
+
+export function downloadScriptBundle(
+  script: Parameters<typeof serializeScriptBundle>[0],
+) {
+  const content = serializeScriptBundle(script);
+  const blob = new Blob([content], { type: "application/json" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `${slugifyScriptId(script.id || script.name)}.fasedscript.json`;
+  try {
+    a.click();
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}

@@ -22,6 +22,7 @@ func TestAdapterOwnership(t *testing.T) {
 	if err != nil || len(files) == 0 {
 		t.Fatal("missing Core sources", err)
 	}
+	storeMethods, internalImports := 0, 0
 	for _, name := range files {
 		if strings.HasSuffix(name, "_test.go") {
 			continue
@@ -34,12 +35,24 @@ func TestAdapterOwnership(t *testing.T) {
 		importsVenue := false
 		for _, imp := range f.Imports {
 			path := strings.Trim(imp.Path.Value, "\"")
+			if strings.HasPrefix(path, "github.com/fased-ai/fased-app/internal/") {
+				internalImports++
+			}
+			if path == "github.com/fased-ai/fased-app/internal/news" || path == "github.com/fased-ai/fased-app/internal/decision" {
+				t.Errorf("%s still depends directly on %s", name, path)
+			}
 			if strings.HasSuffix(path, "/hyperliquid") || strings.HasSuffix(path, "/lighter") {
 				importsVenue = true
 			}
 		}
 		ast.Inspect(f, func(n ast.Node) bool {
 			switch node := n.(type) {
+			case *ast.KeyValueExpr:
+				if key, ok := node.Key.(*ast.Ident); ok && key.Name == "SOLPrice" && name == "solana_triggers.go" {
+					if _, inline := node.Value.(*ast.FuncLit); inline {
+						t.Error("use Wallets SOL pricing instead of a second Core price reader")
+					}
+				}
 			case *ast.CompositeLit:
 				if sel, ok := node.Type.(*ast.SelectorExpr); ok && (sel.Sel.Name == "ModifyTerms" || sel.Sel.Name == "HyperliquidLeverageRequest") {
 					t.Errorf("%s builds venue terms %s", name, sel.Sel)
@@ -59,7 +72,16 @@ func TestAdapterOwnership(t *testing.T) {
 					t.Errorf("%s still constructs a Hyperliquid info request %s", name, node.Value)
 				}
 			case *ast.FuncDecl:
+				if node.Recv != nil {
+					if ptr, ok := node.Recv.List[0].Type.(*ast.StarExpr); ok {
+						if ident, ok := ptr.X.(*ast.Ident); ok && ident.Name == "Store" {
+							storeMethods++
+						}
+					}
+				}
 				switch node.Name.Name {
+				case "loadedMarketDataService", "loadedWorldIntelService", "openMcpClientService", "openQuantLabService", "remoteOwner", "markRemoteSignedOut", "clearRemoteSignedOut":
+					t.Errorf("%s retains displaced Store adapter %s", name, node.Name)
 				case "lookupPreparedCustodyPlan", "storePreparedCustodyPlan", "deletePreparedCustodyPlan":
 					t.Errorf("%s retains a second signer review cache", name)
 				case "executeBoundLighterSign", "writeHyperliquidExecError":
@@ -80,7 +102,7 @@ func TestAdapterOwnership(t *testing.T) {
 					t.Errorf("%s retains Hub deployment or export: %s", name, node.Name)
 				case "CompactThread", "summarizeV2Messages", "DecideApproval", "AppendMessage", "CreateThread":
 					t.Errorf("%s retains agent history or approval writes: %s", name, node.Name)
-				case "runNewsEventStudyForCore", "highImpactCalendarReleaseUnix", "fetchOneHeliusProjectUsage", "saveHeliusProjectsLocked", "UpsertHeliusProject":
+				case "runNewsEventStudyForCore", "highImpactCalendarReleaseUnix", "fetchOneHeliusProjectUsage", "saveHeliusProjectsLocked", "ChangeHeliusProject", "UpsertHeliusProject":
 					t.Errorf("%s retains research or provider-specific logic: %s", name, node.Name)
 				case "tradeMarketVenueFromCtx", "withTradeMarketVenue", "readTopOfBookForTrade", "orderBookForReview":
 					t.Errorf("%s still owns market reads %s", name, node.Name)
@@ -96,6 +118,8 @@ func TestAdapterOwnership(t *testing.T) {
 					t.Errorf("%s still owns market data policy %s", name, node.Name)
 				case "GetPolymarketWalletConfig", "SavePolymarketWalletConfig", "addressBookPath", "addressLookalikeMatch", "readCustodyWalletBalanceSnapshot", "prepareBatchDisperse", "prepareBatchConsolidate", "prepareBatchSolanaSwap", "getCachedWalletBalance", "PrepareSolanaBridge", "BuildEVMBridgeSendRequest", "PrepareHyperliquidBridgeDeposit", "loadWatchedWalletsLocked":
 					t.Errorf("%s still owns wallet rules or state %s", name, node.Name)
+				case "defaultServiceFactories", "openStoreWithServices", "closeHubService", "loadedSolTokens":
+					t.Errorf("%s retains obsolete service adapter %s", name, node.Name)
 				case "privateDir", "readPrivateFile", "DeleteVenueAccount", "CancelVenueAccountOrderForVault":
 					t.Errorf("%s retains displaced forwarding path %s", name, node.Name)
 				case "checkVenueRisk", "nativeOrders", "dispatchSolana", "checkCancelFreeze", "guardLiveOrder", "checkPredictionExposure", "reviewPredictionWallet", "prepareLivePolymarketOrder", "emitVerifiedFill", "emitLiveFill", "recordExternalFillLossOnce", "swapAuthority":
@@ -113,7 +137,7 @@ func TestAdapterOwnership(t *testing.T) {
 							t.Errorf("Core still owns projection %s in %s", sel.Sel.Name, name)
 						}
 
-					case "SecretCardProvider", "TestAICredential", "ValidateChatRoute", "ParseMemoryDraft", "HasScope", "ToolDefinitions", "Resolve":
+					case "SecretCardProvider", "TestAICredential", "ValidateChatRoute", "ParseMemoryDraft", "SharedSearch", "HasScope", "ToolDefinitions", "Resolve":
 						switch name {
 						case "agent_v2_secret_card.go", "agent_v2_http.go", "agent_tools.go", "agent_mcp.go", "worldintel_v2.go", "workflow_host.go", "automation.go":
 							t.Errorf("%s still owns AI policy via %s", name, sel.Sel.Name)
@@ -150,6 +174,10 @@ func TestAdapterOwnership(t *testing.T) {
 				}
 			case *ast.SelectorExpr:
 				switch node.Sel.Name {
+				case "PrepareEscrow", "CancelAccount", "CloseDraft", "CancelPlan", "ClosePaperPosition", "GetSolanaTrigger":
+					if name == "agent_trade_tools_pr5d4.go" || node.Sel.Name == "PrepareEscrow" && name == "solana_triggers.go" {
+						t.Errorf("%s still selects cancellation or execution via %s", name, node.Sel)
+					}
 				case "SaveWorkflowGraph":
 					if call, ok := node.X.(*ast.Ident); ok && call.Name == "store" {
 						t.Errorf("%s bypasses graph lifecycle", name)
@@ -195,6 +223,12 @@ func TestAdapterOwnership(t *testing.T) {
 			}
 			return true
 		})
+	}
+	if internalImports > 235 {
+		t.Errorf("Core has %d internal file imports, Stage D ceiling is 235", internalImports)
+	}
+	if storeMethods > 230 {
+		t.Errorf("Core has %d pointer Store methods, Stage D ceiling is 230", storeMethods)
 	}
 }
 
@@ -341,7 +375,9 @@ func TestStep312Ownership(t *testing.T) {
 		"portfolio":     {"tasks", "workflows", "desk", "agents"},
 		"tasks":         {"trade", "workflows", "tradeexec", "tradeaccounts", "custody", "wallets", "providers", "agents"},
 		"trade":         {"tasks", "workflows", "tradeexec", "tradeaccounts", "custody", "wallets", "providers", "agents"},
-		"marketdata":    {"trade", "tradeexec", "tradeaccounts", "tasks", "workflows", "custody", "wallets"},
+		"automation":    {"trade", "tradeexec", "tasks", "workflows", "portfolio", "desk"},
+		"worldintel":    {"automation", "trade", "tradeexec", "tasks", "workflows", "portfolio", "desk"},
+		"marketdata":    {"automation", "worldintel", "providers", "agents", "portfolio", "desk", "trade", "tradeexec", "tradeaccounts", "tasks", "workflows", "custody", "wallets"},
 		"agents":        {"providers", "tasks", "workflows", "trade", "tradeexec", "custody", "wallets"},
 		"custody":       {"trade", "tradeaccounts", "tradeexec", "wallets", "tasks", "workflows"},
 		"accounting":    {"portfolio", "tradeexec", "tasks", "workflows"},
@@ -372,20 +408,31 @@ func TestStep312Ownership(t *testing.T) {
 		}
 	}
 	for file, forbidden := range map[string][]string{
+		"http.go":                   {"mime.ParseMediaType(", "r.Header.Values(\"X-Forwarded-For\")"},
+		"server.go":                 {"scheduleDebounce :=", "tEng.Store().PruneRetention", "svc.ActiveFeedTargets(", "ev.Payload.(marketdata.AllMidsPayload)", "len(kinds) > 2", "svc.ListTriggers(", "case automation.KindPrice", "ev.Type ==", "_, _ = ts.ProcessAllMids(", "_, _ = ts.ProcessTick(", "_, _ = svc.EvaluateTick("},
 		"automation.go":             {"writeSSE :=", ".Store()"},
 		"worldintel.go":             {"writeSSE :="},
 		"marketdata.go":             {"writeSSE :="},
 		"portfolio_drawdown.go":     {"eng.Store()", "DrawdownAction", "FlattenAllPaperPositions("},
-		"step_up.go":                {"func normalizeStepUpScope(", "func NormalizeOwnerScope("},
+		"stream_ws.go":              {"func (h *HTTPHandler) closeAllStreams(", "func (h *HTTPHandler) closeStreamsExceptSessionHash("},
+		"auth.go":                   {"func pruneSessionsLocked(", "sessionCacheMu", "touchSessionIdle(", "slideLifetime", "UPDATE sessions SET expires"},
+		"pair.go":                   {"INSERT INTO sessions(", "UPDATE instance SET password_salt="},
+		"remote_owner.go":           {"INSERT INTO sessions(", "UPDATE instance SET password_salt="},
+		"local_owner.go":            {"UPDATE instance SET password_salt="},
+		"backup_v2.go":              {"os.RemoveAll(stageDir)", "tar.NewWriter(", "gzip.NewWriterLevel(", "backup.ArchiveHeader{", "backup.ScrubZeroSecretsSnapshot("},
+		"wallets.go":                {"UpsertHeliusProject(", "in.SettingsProof(", "svc.FetchWalletHistory(", ".ExecutionReview(", "strings.HasSuffix(rel,"},
+		"evm_wallets.go":            {"svc.ExportEVMEncryptedRecovery("},
+		"step_up.go":                {"func (h *HTTPHandler) clearStepUpForSession(", "func normalizeStepUpScope(", "func NormalizeOwnerScope(", "func signerActionRequiresOwnerProof(", "func (h *HTTPHandler) webAuthnRPIDAndOrigin(", "cs.RotateOwnerPassword(", "forceRequire bool"},
 		"solana_tokens.go":          {"strings.Split(rawMints"},
 		"worldintel_runners.go":     {"map[*Store]"},
 		"execution_stage4.go":       {"map[*Store]"},
-		"tasks_http.go":             {"writeSSE :=", "taskBridges", "c.eng.Store()", "eng.Store().List", ".ListRevisions(", ".ListReflections(", "DefaultWorkflowGraphForTask(", "GetSnapshot(", "DailyLossMicroUSD("},
-		"notifications_bridge.go":   {"eng.Store()"},
+		"tasks_http.go":             {".ActiveCount(", ".PendingApprovalID(", ".History.GetApproval(", "writeSSE :=", "taskBridges", "c.eng.Store()", "eng.Store().List", ".ListRevisions(", ".ListReflections(", "DefaultWorkflowGraphForTask(", "GetSnapshot(", "DailyLossMicroUSD("},
+		"notifications_bridge.go":   {"eng.Store()", "tasks-killed:", "handleTaskNotificationEvent("},
+		"../hub/proofs.go":          {"tasks.ScheduleInterval", "tasks.ValidateWorkflowGraph", "tasks.ApprovalManual"},
 		"agent_tools.go":            {"eng.Store()", "fasedscript.Compile(", "len(in.Rule) > 400"},
 		"agent_market_tools.go":     {"eng.Store()", "JupiterPrice", "https://lite-api.jup.ag/"},
 		"workflow_host.go":          {"eng.Store()", "tasks.ParseRunRejection("},
-		"trade.go":                  {"type draftPaperTradeOrderArgs ", "toPaperOrderRequest(", `EmitEvent(ctx, "trade.fill"`},
+		"trade.go":                  {"OnAlert:", "svc.RecoverPredictions(", "trade.NormalizeOrderRequest(", "sanitizeOrderToastText(", "type draftPaperTradeOrderArgs ", "toPaperOrderRequest(", `EmitEvent(ctx, "trade.fill"`},
 		"../hub/deployment.go":      {"*tasks.Engine", ".Store()", "*quantlab.Service", "*desk.Service", "*marketdata.Service"},
 		"../hub/export.go":          {".Store()"},
 		"../telegram/workspace.go":  {"*automation.Service", "*tasks.Engine", ".Store()", "*trade.Service", "PayloadJSON", "IsApprovalTainted("},

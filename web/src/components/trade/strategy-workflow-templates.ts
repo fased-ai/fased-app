@@ -1,3 +1,4 @@
+import { isActiveTradeVenue } from "../../market-data";
 import type { ExecMode, ScheduleKind, WorkflowGraph } from "../../tasks";
 import type { IntelEvent, PredictionMarket } from "../../news";
 
@@ -164,13 +165,23 @@ export function buildStrategyWorkflowGraph(
     levels?: number;
   },
 ): WorkflowGraph {
-  const cleanVenue = opts.venue || "hyperliquid";
+  const cleanVenue = opts.venue.trim().toLowerCase() || "hyperliquid";
+  const id = strategyTemplate(templateId)?.id;
+  // Only these templates put the selected venue on an order node.
+  // Reference feeds remain valid on data nodes.
+  if (
+    (id === "wf-news-listing-orderflow" ||
+      id === "wf-news-macro-hl-poly-hedge") &&
+    cleanVenue !== "paper" &&
+    !isActiveTradeVenue(cleanVenue)
+  )
+    throw new Error("Unsupported execution venue");
   const cleanSym = workflowSymbol(cleanVenue, opts.symbol);
   const cleanInterval = opts.interval?.trim() || "15m";
   const cleanScriptId = opts.scriptId?.trim() || "ema-rsi-trend";
   const cleanScriptName = opts.scriptName?.trim() || cleanScriptId;
 
-  switch (strategyTemplate(templateId)?.id) {
+  switch (id) {
     case "wf-fasedscript-live":
       return {
         version: 1,

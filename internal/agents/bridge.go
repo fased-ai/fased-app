@@ -25,7 +25,7 @@ type BridgeHost struct {
 	Specs             func() []AgentToolSpec
 	Lookup            func(string) (ToolBinding, bool)
 	DefaultProfile    func(context.Context) string
-	ReadResource      func(context.Context, string) (any, error)
+	Projections       map[string]func(context.Context) (any, error)
 	Queue             func(context.Context, string, string, json.RawMessage, Draft) (AgentApproval, AgentThread, error)
 	CreateToolCall    func(context.Context, AgentToolCall) (AgentToolCall, error)
 	UpdateToolCall    func(context.Context, AgentToolCall) error

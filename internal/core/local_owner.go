@@ -3,23 +3,17 @@ package core
 import (
 	"bytes"
 	"context"
-	"crypto/subtle"
 	"errors"
 	"net"
 	"net/http"
 	"path/filepath"
 	"runtime"
 	"strings"
-	"time"
 
 	"github.com/fased-ai/fased-app/internal/auth"
 	"github.com/fased-ai/fased-app/internal/custody"
 )
 
-// Local authorization comes only from the existing owner-only OS socket, never
-// from a loopback address or a caller-supplied header. Launch proofs live in
-// memory, expire quickly, are single-use and cannot survive a core restart.
-const localLaunchLifetime = 2 * time.Minute
 const localBootstrapNonceFile = "local-nonce"
 
 var localOwnerSalt = []byte("fased-local-os-owner-v1")
@@ -53,31 +47,19 @@ func (h *HTTPHandler) localPeerVerifiable() bool {
 }
 
 func (h *HTTPHandler) validLocalNonce(r *http.Request) bool {
-	if h.localNonce == "" {
-		return false
-	}
 	got := strings.TrimSpace(r.Header.Get("X-Fased-Local-Nonce"))
-	return len(got) == len(h.localNonce) && subtle.ConstantTimeCompare([]byte(got), []byte(h.localNonce)) == 1
+	return h.localNonce != "" && auth.ConstantTimeEqual([]byte(got), []byte(h.localNonce))
 }
 
-// localClaimCodeAPI issues a fresh setup claim code strictly over the private
-// OS IPC socket while the workspace is unclaimed so the desktop UI never opens
-// core.sqlite directly.
-func (h *HTTPHandler) localClaimCodeAPI(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		writeError(w, 405, "method not allowed")
-		return
-	}
-	if r.Context().Value(privateIPCKey{}) != true {
-		writeError(w, 403, "Local OS owner access required")
-		return
-	}
-	if !h.mutation(w, r) {
-		return
-	}
-	claimed, err := h.store.Claimed(r.Context())
-	if err != nil || claimed {
-		writeError(w, 409, "workspace is already claimed or unavailable")
+// Private IPC only. Protected native launch accepts an action and no credentials.
+func (h *HTTPHandler) localSetupAPI(w http.ResponseWriter, r *http.Request, native bool) {
+	if native {
+		var req struct {
+			Action string `json:"action"`
+		}
+		if decodeJSON(w, r, &req) {
+			h.privateLocalOwner(w, r, req.Action, true)
+		}
 		return
 	}
 	setupLock, lockErr := LockOwnerSetup(h.store.dir)
@@ -87,33 +69,31 @@ func (h *HTTPHandler) localClaimCodeAPI(w http.ResponseWriter, r *http.Request) 
 	}
 	defer setupLock.Close()
 	code, err := h.store.IssueClaimCode(r.Context())
-	if err != nil {
+	if errors.Is(err, ErrClaimed) {
+		writeError(w, 409, "workspace is already claimed or unavailable")
+	} else if err != nil {
 		writeError(w, 409, "Reopen Fased to finish setup.")
-		return
+	} else {
+		writeJSON(w, 200, code)
 	}
-	writeJSON(w, 200, code)
 }
 
-func (s *Store) issueLocalLaunch(_ context.Context) (string, error) {
+func (s *Store) issueLocalLaunch(ctx context.Context) (string, error) {
 	s.authMu.Lock()
 	defer s.authMu.Unlock()
-	code, err := auth.RandomToken()
-	if err != nil {
-		return "", err
-	}
-	s.localLaunchHash, s.localLaunchExpires = tokenHash(code), s.now().Add(localLaunchLifetime)
-	return code, nil
+	return s.localLaunch.Issue(ctx, s.now())
 }
 
 func (s *Store) exchangeLocalLaunch(ctx context.Context, code string) (string, error) {
 	s.authMu.Lock()
 	defer s.authMu.Unlock()
-	if len(code) != 43 || s.localLaunchHash == "" || !s.now().Before(s.localLaunchExpires) || subtle.ConstantTimeCompare([]byte(s.localLaunchHash), []byte(tokenHash(code))) != 1 {
+	pending := s.localLaunch
+	if !s.localLaunch.Take(code, s.now()) {
 		return "", ErrUnauthorized
 	}
 	token, err := s.localOwnerSessionLocked(ctx)
-	if err == nil {
-		s.localLaunchHash = ""
+	if err != nil {
+		s.localLaunch = pending
 	}
 	return token, err
 }
@@ -133,37 +113,21 @@ func (s *Store) hasPassword(ctx context.Context) (bool, error) {
 }
 
 func (s *Store) localOwnerSessionLocked(ctx context.Context) (string, error) {
-	token, err := auth.RandomToken()
-	if err != nil {
-		return "", err
-	}
-	marker, err := auth.RandomToken()
-	if err != nil {
-		return "", err
-	}
-	lifetime := s.effectiveSessionLifetime(ctx)
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return "", err
 	}
 	defer tx.Rollback()
-	// Preserve existing password identities byte-for-byte. On first Local setup,
-	// mark the owner as claimed without creating a customer password. The random
-	// hash has no usable password, including for older password-only readers.
-	claimed, err := tx.ExecContext(ctx, "UPDATE instance SET password_salt=?,password_hash=?,claim_hash=NULL,claim_expires=NULL WHERE id=1 AND password_hash IS NULL", localOwnerSalt, []byte(tokenHash(marker)))
-	if err != nil {
-		return "", metadataWriteError(err)
-	}
-	count, err := claimed.RowsAffected()
+	claimed, err := claimPasswordlessOwner(ctx, tx, localOwnerSalt)
 	if err != nil {
 		return "", err
 	}
-	if count == 1 {
+	if claimed {
 		if _, err = tx.ExecContext(ctx, "PRAGMA user_version=37"); err != nil {
 			return "", err
 		}
 	}
-	return s.commitSession(ctx, tx, token, lifetime)
+	return s.commitSession(ctx, tx, "")
 }
 
 func (h *HTTPHandler) localOwnerAllowed() bool {
@@ -174,39 +138,38 @@ func (h *HTTPHandler) protectedLocalOwnerAllowed() bool {
 	return h.instanceLocation == "local" && h.publicHost == "" && h.instanceOwnerUID > 0 && h.instanceOwnerUID == h.store.protectedOwnerUID
 }
 
+func (h *HTTPHandler) localCredential(ctx context.Context) (auth.LocalCredential, error) {
+	password, err := h.store.hasPassword(ctx)
+	if err != nil {
+		return 0, err
+	}
+	return auth.LocalAccess(password, !password && h.store.hasNativeSigningWallet(ctx)), nil
+}
+
 func (h *HTTPHandler) localOwnerAPI(w http.ResponseWriter, r *http.Request) {
 	if !h.mutation(w, r) {
 		return
 	}
-	if !h.checkLoopbackPeerUID(r, false) {
-		writeError(w, 403, "Local OS owner access required")
-		return
-	}
+	ctx := r.Context()
 	ordinary := h.localOwnerAllowed()
-	if !ordinary && !h.protectedLocalOwnerAllowed() {
+	if ctx.Value(remoteIdentityKey{}) != nil || !h.checkLoopbackPeerUID(r, false) || (!ordinary && !h.protectedLocalOwnerAllowed()) {
 		writeError(w, 403, "Local OS owner access required")
 		return
 	}
-	var request struct {
+	var req struct {
 		Action   string `json:"action"`
 		Code     string `json:"code"`
 		Password string `json:"password"`
 	}
-	if !decodeJSON(w, r, &request) {
+	if !decodeJSON(w, r, &req) {
 		return
 	}
-	browserAction := request.Action == "browser" || request.Action == "unlock-password"
-	privateAction := request.Action != "exchange" && !browserAction
-	if !ordinary && privateAction {
-		writeError(w, 403, "protected Local owner access required")
-		return
-	}
-	if privateAction && r.Context().Value(privateIPCKey{}) != true {
-		writeError(w, 403, "Local OS owner access required")
-		return
-	}
-	if browserAction {
-		if !(ordinary || h.protectedLocalOwnerAllowed()) || (request.Action == "browser" && h.requirePassword) {
+	private := ctx.Value(privateIPCKey{}) == true
+	var token string
+	var err error
+	switch req.Action {
+	case "browser", "unlock-password":
+		if req.Action == "browser" && h.requirePassword {
 			writeError(w, 403, "Local OS owner access required")
 			return
 		}
@@ -214,134 +177,146 @@ func (h *HTTPHandler) localOwnerAPI(w http.ResponseWriter, r *http.Request) {
 			writeError(w, 403, "Local browser confirmation required")
 			return
 		}
-		if r.Context().Value(privateIPCKey{}) != true && !h.localPeerVerifiable() && !h.validLocalNonce(r) {
+		if !private && !h.localPeerVerifiable() && !h.validLocalNonce(r) {
 			writeError(w, 403, "Local OS owner launch proof required")
 			return
 		}
-		if sfs := r.Header.Get("Sec-Fetch-Site"); sfs != "" && sfs != "same-origin" {
+		if site := r.Header.Get("Sec-Fetch-Site"); site != "" && site != "same-origin" {
 			writeError(w, 403, "same-origin request required")
 			return
 		}
-	}
-	var token string
-	var err error
-	switch request.Action {
-	case "launch":
-		var code string
-		code, err = h.store.issueLocalLaunch(r.Context())
-		if err == nil {
-			writeJSON(w, 200, map[string]string{"code": code})
+		if req.Action == "unlock-password" {
+			h.unlockLocalWallet(w, r, req.Password)
 			return
 		}
-	case "session":
-		token, err = h.store.localOwnerSession(r.Context())
+		status, reason := 0, ""
+		h.store.authMu.Lock()
+		access, e := h.localCredential(ctx)
+		switch {
+		case e != nil:
+			status, reason = 500, "state unavailable"
+		case access == auth.LocalPassword:
+			status, reason = 403, "Owner password required"
+		case access == auth.LocalWalletUnlock:
+			status, reason = 403, "Owner password required when native signing wallets exist"
+		case !h.allowRate(r, "auth-local", 20):
+			status, reason = 429, ErrRateLimited.Error()
+		default:
+			token, err = h.store.localOwnerSessionLocked(ctx)
+		}
+		h.store.authMu.Unlock()
+		if status != 0 {
+			writeError(w, status, reason)
+			return
+		}
 	case "exchange":
 		if !h.allowRate(r, "auth-local", 20) {
 			writeError(w, 429, ErrRateLimited.Error())
 			return
 		}
-		token, err = h.store.exchangeLocalLaunch(r.Context(), request.Code)
-	case "browser":
-		hasPW, pwErr := h.store.hasPassword(r.Context())
-		if pwErr != nil {
-			writeError(w, 500, "state unavailable")
-			return
-		}
-		if hasPW {
-			writeError(w, 403, "Owner password required")
-			return
-		}
-		if h.store.hasNativeSigningWallet(r.Context()) {
-			writeError(w, 403, "Owner password required when native signing wallets exist")
-			return
-		}
-		if !h.allowRate(r, "auth-local", 20) {
-			writeError(w, 429, ErrRateLimited.Error())
-			return
-		}
-		token, err = h.store.localOwnerSession(r.Context())
-	case "unlock-password":
-		if !h.allowRate(r, "auth-login", 8) {
-			writeError(w, 429, ErrRateLimited.Error())
-			return
-		}
-		localBackoffKey := "local:" + h.ratePeerKey(r)
-		if r.Context().Value(privateIPCKey{}) != true && !h.loginBackoff.AllowKey(h.store.now(), localBackoffKey) {
-			writeError(w, 429, ErrRateLimited.Error())
-			return
-		}
-		select {
-		case h.authSlots <- struct{}{}:
-			defer func() { <-h.authSlots }()
-		default:
-			writeError(w, 429, "authentication is busy; retry shortly")
-			return
-		}
-		hasPW, pwErr := h.store.hasPassword(r.Context())
-		if pwErr != nil {
-			writeError(w, 500, "state unavailable")
-			return
-		}
-		if hasPW {
-			writeError(w, 409, "Owner password already configured; sign in normally.")
-			return
-		}
-		if !h.store.hasNativeSigningWallet(r.Context()) {
-			writeError(w, 403, "Local wallet unlock not required.")
-			return
-		}
-		if !validLocalPassword(request.Password) {
-			writeError(w, 400, "use a password of at least 6 characters and at most 1024 bytes")
-			return
-		}
-		cs, cErr := h.store.custodyBackend()
-		if cErr != nil || cs == nil {
-			writeError(w, 503, "Custody signer unavailable")
-			return
-		}
-		hasSignerAuth, hErr := cs.HasOwnerAuth(r.Context())
-		if hErr != nil {
-			writeError(w, 503, "Custody signer unavailable")
-			return
-		}
-		if hasSignerAuth {
-			if _, _, authErr := cs.AuthorizeOwnerAction(r.Context(), request.Password, "unlock", "local"); authErr != nil {
-				h.loginBackoff.RecordFailureKey(h.store.now(), localBackoffKey)
-				h.store.RecordSecurityAudit(r.Context(), "auth.local_unlock.failed", h.ratePeerKey(r), r.URL.Path, "denied", "")
-				writeError(w, 401, "Incorrect owner password.")
-				return
-			}
-		} else if validLocalPassword(request.Password) {
-			if cfgErr := h.enrollSignerOwnerAuth(r.Context(), cs, request.Password); cfgErr != nil &&
-				!errors.Is(cfgErr, custody.ErrOwnerAuthRequired) &&
-				!strings.Contains(cfgErr.Error(), "at least") {
-				writeError(w, 500, "failed to enroll signer owner authorization")
-				return
-			}
-		}
-		if setErr := h.store.setLocalOwnerPasswordKeeping(r.Context(), request.Password, ""); setErr != nil {
-			if errors.Is(setErr, ErrClaimed) {
-				writeError(w, 409, "Owner password already configured; sign in normally.")
-				return
-			}
-			writeError(w, 400, setErr.Error())
-			return
-		}
-		token, err = h.store.NewSession(r.Context())
-		if err != nil {
-			writeError(w, 500, "session unavailable")
-			return
-		}
-		h.loginBackoff.ResetKey(localBackoffKey)
-		h.store.RecordSecurityAudit(r.Context(), "auth.local_unlock.succeeded", h.ratePeerKey(r), r.URL.Path, "ok", "")
+		token, err = h.store.exchangeLocalLaunch(ctx, req.Code)
 	default:
-		writeError(w, 400, "unsupported Local access request")
+		if !ordinary || !private {
+			writeError(w, 403, "Local OS owner access required")
+			return
+		}
+		h.privateLocalOwner(w, r, req.Action, false)
 		return
 	}
 	if err != nil {
 		writeError(w, 401, "Reopen Fased to connect.")
 		return
 	}
+	h.writeSessionResponse(w, r, token)
+}
+
+func (h *HTTPHandler) privateLocalOwner(w http.ResponseWriter, r *http.Request, action string, native bool) {
+	switch action {
+	case "launch":
+		code, err := h.store.issueLocalLaunch(r.Context())
+		if err == nil {
+			writeJSON(w, 200, map[string]string{"code": code})
+			return
+		}
+	case "session":
+		token, err := h.store.localOwnerSession(r.Context())
+		if err == nil {
+			if native {
+				writeJSON(w, 200, map[string]string{"sessionToken": token, "csrfToken": h.store.CSRFToken(token)})
+			} else {
+				h.writeSessionResponse(w, r, token)
+			}
+			return
+		}
+	default:
+		writeError(w, 400, "unsupported Local access request")
+		return
+	}
+	if native {
+		writeError(w, 409, "Local owner "+action+" unavailable")
+	} else {
+		writeError(w, 401, "Reopen Fased to connect.")
+	}
+}
+
+func (h *HTTPHandler) unlockLocalWallet(w http.ResponseWriter, r *http.Request, password string) {
+	ctx := r.Context()
+	key := "local:" + h.ratePeerKey(r)
+	if !h.admitPassword(w, r, key) {
+		return
+	}
+	defer func() { <-h.authSlots }()
+	access, err := h.localCredential(ctx)
+	switch {
+	case err != nil:
+		writeError(w, 500, "state unavailable")
+		return
+	case access == auth.LocalPassword:
+		writeError(w, 409, "Owner password already configured; sign in normally.")
+		return
+	case access != auth.LocalWalletUnlock:
+		writeError(w, 403, "Local wallet unlock not required.")
+		return
+	case auth.CheckPassword(password, false) != nil:
+		writeError(w, 400, auth.ErrLocalPassword.Error())
+		return
+	}
+	cs, cErr := h.store.custodyBackend()
+	if cErr != nil || cs == nil {
+		writeError(w, 503, "Custody signer unavailable")
+		return
+	}
+	hasSignerAuth, hErr := cs.HasOwnerAuth(ctx)
+	if hErr != nil {
+		writeError(w, 503, "Custody signer unavailable")
+		return
+	}
+	if hasSignerAuth {
+		if _, _, authErr := cs.AuthorizeOwnerAction(ctx, password, "unlock", "local"); authErr != nil {
+			h.loginBackoff.RecordFailureKey(h.store.now(), key)
+			h.store.RecordSecurityAudit(ctx, "auth.local_unlock.failed", h.ratePeerKey(r), r.URL.Path, "denied", "")
+			writeError(w, 401, "Incorrect owner password.")
+			return
+		}
+	} else if err = h.enrollSignerOwnerAuth(ctx, cs, password); err != nil &&
+		!errors.Is(err, custody.ErrOwnerAuthRequired) && !strings.HasPrefix(err.Error(), "owner password must be at least ") {
+		writeError(w, 500, "failed to enroll signer owner authorization")
+		return
+	}
+	if err = h.store.setLocalOwnerPasswordKeeping(ctx, password, ""); errors.Is(err, ErrClaimed) {
+		writeError(w, 409, "Owner password already configured; sign in normally.")
+		return
+	} else if err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	token, err := h.store.NewSession(ctx)
+	if err != nil {
+		writeError(w, 500, "session unavailable")
+		return
+	}
+	h.loginBackoff.ResetKey(key)
+	h.store.RecordSecurityAudit(ctx, "auth.local_unlock.succeeded", h.ratePeerKey(r), r.URL.Path, "ok", "")
 	h.writeSessionResponse(w, r, token)
 }
 
@@ -355,47 +330,6 @@ func passwordDisabled(salt []byte) bool {
 // can also obtain a session without a separate login or stored credential.
 func (c *Client) LocalOwner(ctx context.Context) error {
 	return c.authenticate(ctx, "/api/v1/auth/local", map[string]string{"action": "session"})
-}
-
-// This route is not ordinary LocalOwner and cannot be called over HTTP. Only
-// the fixed OS-owner-approved app-identity helper reaches the private IPC entry.
-func (h *HTTPHandler) nativeLocalOwnerAPI(w http.ResponseWriter, r *http.Request) {
-	if r.Method != "POST" {
-		writeError(w, 405, "method not allowed")
-		return
-	}
-	if r.Context().Value(privateIPCKey{}) != true || !h.protectedLocalOwnerAllowed() {
-		writeError(w, 403, "protected native owner access required")
-		return
-	}
-	if !h.mutation(w, r) {
-		return
-	}
-	var request struct {
-		Action string `json:"action"`
-	}
-	if !decodeJSON(w, r, &request) {
-		return
-	}
-	if request.Action == "launch" {
-		code, err := h.store.issueLocalLaunch(r.Context())
-		if err != nil {
-			writeError(w, 409, "Local owner launch unavailable")
-			return
-		}
-		writeJSON(w, 200, map[string]string{"code": code})
-		return
-	}
-	if request.Action != "session" {
-		writeError(w, 400, "one Local owner action required")
-		return
-	}
-	token, err := h.store.localOwnerSession(r.Context())
-	if err != nil {
-		writeError(w, 409, "native owner session unavailable")
-		return
-	}
-	writeJSON(w, 200, map[string]string{"sessionToken": token, "csrfToken": csrfToken(token)})
 }
 
 func (c *Client) NativeLocalOwner(ctx context.Context) error {

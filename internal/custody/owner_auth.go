@@ -98,7 +98,7 @@ func NormalizeOwnerScope(action, walletID string) (string, string) {
 	if act == "panic-evacuate" || act == "export-raw-key" {
 		return "", ""
 	}
-	wid := strings.TrimPrefix(strings.TrimSpace(walletID), "@wallet:")
+	wid := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(walletID), "@wallet:"))
 	if wid == "" {
 		wid = "*"
 	}
@@ -218,6 +218,59 @@ WHERE id = 1`,
 	}
 	_ = s.appendAuditExecLocked(ctx, s.db, "*", "signer_owner_auth_enrolled", "owner", "Enrolled independent Argon2id owner credential inside signer", "")
 	return nil
+}
+
+var (
+	ErrOwnerUnavailable = errors.New("custody signer unavailable")
+	ErrOwnerUnenrolled  = errors.New("signer owner authorization is not enrolled")
+)
+
+// PasswordProof checks signer enrollment after any attempted handoff. A
+// successful concurrent enrollment is sufficient, but the signer must verify
+// the password before returning a proof for a protected operation.
+func PasswordProof(ctx context.Context, cs Backend, password, action, wallet, digest string, enroll func() error) (string, error) {
+	has, err := cs.HasOwnerAuth(ctx)
+	var enrollment error
+	if err == nil && !has {
+		enrollment = enroll()
+		has, err = cs.HasOwnerAuth(ctx)
+	}
+	if err != nil {
+		return "", ErrOwnerUnavailable
+	}
+	if !RequiresOwnerProof(action) {
+		return "", nil
+	}
+	if has {
+		proof, _, err := cs.AuthorizeOwnerActionBound(ctx, password, action, wallet, digest)
+		return proof, err
+	}
+	sec, err := cs.SecurityStatus(ctx)
+	if err != nil {
+		return "", ErrOwnerUnavailable
+	}
+	if sec.OwnerAuthEnforced {
+		return "", errors.Join(ErrOwnerUnenrolled, enrollment)
+	}
+	return "", nil
+}
+
+// RotateEnrolledOwner runs only after Core verifies its current password.
+// If the signer committed before the Core write failed, verify the same desired
+// credential through the existing enrollment check without rotating again.
+func RotateEnrolledOwner(ctx context.Context, cs Backend, current, next string) error {
+	has, err := cs.HasOwnerAuth(ctx)
+	if err != nil {
+		return ErrOwnerUnavailable
+	}
+	if !has {
+		return nil
+	}
+	err = cs.RotateOwnerPassword(ctx, current, next)
+	if errors.Is(err, ErrWrongPassword) {
+		_, _, err = cs.AuthorizeOwnerAction(ctx, next, "unlock", "owner-enrollment")
+	}
+	return err
 }
 
 // RotateOwnerPassword verifies currentPassword inside fased-signer and atomically replaces the
@@ -341,6 +394,24 @@ WHERE id = 1`,
 	return true, nil
 }
 
+// Password and passkey ceremonies share the signer's scope and digest format.
+func ownerAuthorizationScope(action, walletID, bindingDigest string) (string, string, string, error) {
+	act, wid := NormalizeOwnerScope(action, walletID)
+	if act == "" {
+		return "", "", "", errors.New("owner authorization action required")
+	}
+	if wid == "*" && !isWildcardAllowedOwnerAction(act) {
+		return "", "", "", fmt.Errorf("%w: explicit walletId required for %s authorization", ErrOwnerAuthRequired, act)
+	}
+	cleanBinding := strings.ToLower(strings.TrimSpace(bindingDigest))
+	if cleanBinding != "" {
+		if _, decErr := hex.DecodeString(cleanBinding); decErr != nil || len(cleanBinding) != 64 {
+			return "", "", "", errors.New("bindingDigest must be a 64-character hex SHA-256 digest")
+		}
+	}
+	return act, wid, cleanBinding, nil
+}
+
 // AuthorizeOwnerAction verifies the owner password directly inside fased-signer and mints a
 // single-use, 90-second, action-and-wallet-scoped proof that is consumed on first use.
 func (s *Service) AuthorizeOwnerAction(ctx context.Context, password, action, walletID string) (string, time.Time, error) {
@@ -350,18 +421,9 @@ func (s *Service) AuthorizeOwnerAction(ctx context.Context, password, action, wa
 // AuthorizeOwnerActionBound verifies the owner password directly inside fased-signer and mints
 // a single-use proof optionally bound to an exact SHA-256 bindingDigest (e.g. txDigest or nextPolicyHash).
 func (s *Service) AuthorizeOwnerActionBound(ctx context.Context, password, action, walletID, bindingDigest string) (string, time.Time, error) {
-	act, wid := NormalizeOwnerScope(action, walletID)
-	if act == "" {
-		return "", time.Time{}, errors.New("owner authorization action required")
-	}
-	if wid == "*" && !isWildcardAllowedOwnerAction(act) {
-		return "", time.Time{}, fmt.Errorf("%w: explicit walletId required for %s authorization", ErrOwnerAuthRequired, act)
-	}
-	cleanBinding := strings.ToLower(strings.TrimSpace(bindingDigest))
-	if cleanBinding != "" {
-		if _, decErr := hex.DecodeString(cleanBinding); decErr != nil || len(cleanBinding) != 64 {
-			return "", time.Time{}, errors.New("bindingDigest must be a 64-character hex SHA-256 digest")
-		}
+	act, wid, cleanBinding, err := ownerAuthorizationScope(action, walletID, bindingDigest)
+	if err != nil {
+		return "", time.Time{}, err
 	}
 	if !validOwnerPassword(password, s.minOwnerPassChars()) {
 		return "", time.Time{}, ErrWrongPassword
@@ -533,87 +595,68 @@ func (s *Service) ConsumeOwnerProof(action, walletID, proof string) error {
 // ConsumeOwnerProofBound validates and atomically consumes a single-use signer owner proof,
 // enforcing cryptographic digest binding (txDigest or nextPolicyHash) whenever the proof carries one.
 func (s *Service) ConsumeOwnerProofBound(action, walletID, expectedBindingDigest, proof string) error {
-	clean := strings.TrimSpace(proof)
-	if clean == "" {
-		return fmt.Errorf("%w: missing signer owner proof for %s", ErrOwnerAuthRequired, action)
-	}
-	act, wid := NormalizeOwnerScope(action, walletID)
-	wantDigest := strings.ToLower(strings.TrimSpace(expectedBindingDigest))
-	key := hashOwnerProof(clean)
-	now := s.now().UTC()
+	return s.checkOwnerProof(action, walletID, expectedBindingDigest, proof, true)
+}
 
+// VerifyReusableOwnerProof is restricted to the two multi-wallet ceremonies.
+func (s *Service) VerifyReusableOwnerProof(action, walletID, proof string) error {
+	act, _ := NormalizeOwnerScope(action, walletID)
+	if act != "unfreeze-cluster" && act != "mining-claim-all" {
+		return fmt.Errorf("%w: action %q does not allow reusable owner proofs", ErrOwnerAuthRequired, act)
+	}
+	return s.checkOwnerProof(act, walletID, "", proof, false)
+}
+
+// Look up and consume under the same lock. Invalid requests never spend a valid proof.
+func (s *Service) ownerProofLocked(key string, now time.Time) (ownerProofEntry, error) {
+	entry, ok := s.ownerProofs[key]
+	if !ok || !now.Before(entry.expiresAt) {
+		delete(s.ownerProofs, key)
+		return ownerProofEntry{}, fmt.Errorf("%w: signer owner proof expired, already used, or invalid", ErrOwnerAuthRequired)
+	}
+	return entry, nil
+}
+
+func (s *Service) checkOwnerProof(action, walletID, digest, proof string, consume bool) error {
+	act, wid := NormalizeOwnerScope(action, walletID)
+	key := hashOwnerProof(strings.TrimSpace(proof))
 	s.proofMu.Lock()
 	defer s.proofMu.Unlock()
-	for k, v := range s.ownerProofs {
-		if !now.Before(v.expiresAt) {
-			delete(s.ownerProofs, k)
-		}
+	entry, err := s.ownerProofLocked(key, s.now().UTC())
+	if err != nil {
+		return err
 	}
-	entry, ok := s.ownerProofs[key]
-	if !ok {
-		return fmt.Errorf("%w: signer owner proof expired, already used, or invalid", ErrOwnerAuthRequired)
-	}
-	if entry.action != act || (entry.walletID != wid && (entry.walletID != "*" || WalletScopedOwnerAction(act))) {
+	if entry.action != act || (entry.walletID != wid && (entry.walletID != "*" || !isWildcardAllowedOwnerAction(act))) {
 		return fmt.Errorf("%w: signer owner proof scope mismatch (want %s/%s)", ErrOwnerAuthRequired, act, wid)
 	}
-	if wantDigest != "" {
-		if entry.bindingDigest == "" || subtle.ConstantTimeCompare([]byte(entry.bindingDigest), []byte(wantDigest)) != 1 {
-			return fmt.Errorf("%w: signer owner proof digest binding mismatch", ErrOwnerAuthRequired)
-		}
-	} else if entry.bindingDigest != "" {
-		return fmt.Errorf("%w: digest-bound proof cannot be used for unbound action", ErrOwnerAuthRequired)
+	if subtle.ConstantTimeCompare([]byte(entry.bindingDigest), []byte(strings.ToLower(strings.TrimSpace(digest)))) != 1 {
+		return fmt.Errorf("%w: signer owner proof digest binding mismatch", ErrOwnerAuthRequired)
 	}
-	// Single-use: consume immediately.
-	delete(s.ownerProofs, key)
+	if consume {
+		delete(s.ownerProofs, key)
+	}
 	return nil
 }
 
-// ConsumeOwnerProofAnyWallet validates and atomically consumes a single-use unbound signer owner
-// proof whose walletID matches one of the explicit non-wildcard targets in allowedWalletIDs.
+// ConsumeOwnerProofAnyWallet requires one explicit account from the allowed set.
 func (s *Service) ConsumeOwnerProofAnyWallet(action string, allowedWalletIDs []string, proof string) error {
-	clean := strings.TrimSpace(proof)
-	if clean == "" {
-		return fmt.Errorf("%w: missing signer owner proof for %s", ErrOwnerAuthRequired, action)
-	}
 	act, _ := NormalizeOwnerScope(action, "")
-	if act == "" {
-		return fmt.Errorf("%w: invalid owner proof action", ErrOwnerAuthRequired)
-	}
-	allowed := make(map[string]struct{}, len(allowedWalletIDs))
-	for _, raw := range allowedWalletIDs {
-		_, wid := NormalizeOwnerScope(act, raw)
-		if wid != "" && wid != "*" {
-			allowed[wid] = struct{}{}
-		}
-	}
-	if len(allowed) == 0 {
-		return fmt.Errorf("%w: explicit wallet scope required for %s", ErrOwnerAuthRequired, act)
-	}
-	key := hashOwnerProof(clean)
-	now := s.now().UTC()
-
+	key := hashOwnerProof(strings.TrimSpace(proof))
 	s.proofMu.Lock()
 	defer s.proofMu.Unlock()
-	for k, v := range s.ownerProofs {
-		if !now.Before(v.expiresAt) {
-			delete(s.ownerProofs, k)
+	entry, err := s.ownerProofLocked(key, s.now().UTC())
+	if err != nil {
+		return err
+	}
+	if act != "" && entry.action == act && entry.walletID != "*" && entry.bindingDigest == "" {
+		for _, raw := range allowedWalletIDs {
+			if _, wid := NormalizeOwnerScope(act, raw); wid == entry.walletID {
+				delete(s.ownerProofs, key)
+				return nil
+			}
 		}
 	}
-	entry, ok := s.ownerProofs[key]
-	if !ok {
-		return fmt.Errorf("%w: signer owner proof expired, already used, or invalid", ErrOwnerAuthRequired)
-	}
-	if entry.action != act || entry.walletID == "*" {
-		return fmt.Errorf("%w: signer owner proof scope mismatch for %s", ErrOwnerAuthRequired, act)
-	}
-	if _, matched := allowed[entry.walletID]; !matched {
-		return fmt.Errorf("%w: signer owner proof scope mismatch (got %s/%s)", ErrOwnerAuthRequired, entry.action, entry.walletID)
-	}
-	if entry.bindingDigest != "" {
-		return fmt.Errorf("%w: digest-bound proof cannot be used for unbound action", ErrOwnerAuthRequired)
-	}
-	delete(s.ownerProofs, key)
-	return nil
+	return fmt.Errorf("%w: signer owner proof scope mismatch for %s", ErrOwnerAuthRequired, act)
 }
 
 // RegisterBatchManifest validates a concrete set of prepared reviews inside fased-signer,
@@ -765,19 +808,14 @@ func (s *Service) ConsumeBatchManifestOwnerProof(proof, actor, walletID, reviewI
 
 	s.proofMu.Lock()
 	defer s.proofMu.Unlock()
-	for k, v := range s.ownerProofs {
-		if !now.Before(v.expiresAt) {
-			delete(s.ownerProofs, k)
-		}
-	}
 	for k, v := range s.batchManifests {
 		if !now.Before(v.expiresAt) || len(v.remaining) == 0 {
 			delete(s.batchManifests, k)
 		}
 	}
-	entry, ok := s.ownerProofs[key]
-	if !ok {
-		return fmt.Errorf("%w: signer owner proof expired, already used, or invalid", ErrOwnerAuthRequired)
+	entry, err := s.ownerProofLocked(key, now)
+	if err != nil {
+		return err
 	}
 	if entry.action != "execute-batch" || entry.bindingDigest == "" {
 		return fmt.Errorf("%w: execute-batch proof must be bound to a registered batch manifest digest", ErrOwnerAuthRequired)
@@ -806,57 +844,29 @@ func (s *Service) ConsumeBatchManifestOwnerProof(proof, actor, walletID, reviewI
 	return nil
 }
 
-// VerifyReusableOwnerProof validates (without consuming) an owner proof strictly for
-// short-lived (90s) multi-wallet orchestration ceremonies (
-// "unfreeze-cluster", "mining-claim-all") that must authorize multiple wallet calls within one interactive step-up.
-func (s *Service) VerifyReusableOwnerProof(action, walletID, proof string) error {
-	clean := strings.TrimSpace(proof)
-	if clean == "" {
-		return fmt.Errorf("%w: missing signer owner proof for %s", ErrOwnerAuthRequired, action)
-	}
-	act, wid := NormalizeOwnerScope(action, walletID)
+// Signer proof actions are either target-specific or global. Login and bot
+// confirmation also use scope checks but do not request a signer action proof.
+func ownerProofScope(act string) (target, global bool) {
 	switch act {
-	case "unfreeze-cluster", "mining-claim-all":
-	default:
-		return fmt.Errorf("%w: action %q does not allow reusable owner proofs", ErrOwnerAuthRequired, act)
+	case "execute", "policy", "unfreeze", "connections", "rpc", "backup", "delete", "trigger-order", "mining-claim-all", "hyperliquid-key", "hyperliquid-sign", "lighter-key", "lighter-sign", "evm-send", "evm-sign", "polymarket-approve", "polymarket-redeem":
+		return true, false
+	case "restore", "passkey-register", "passkey-delete", "execute-batch", "unfreeze-cluster", "wallet-create", "vault-unlock", "vault-policy", "default-rpc", "custody-mainnet-toggle", "system-backup", "system-restore":
+		return false, true
 	}
-	key := hashOwnerProof(clean)
-	now := s.now().UTC()
+	return false, false
+}
 
-	s.proofMu.Lock()
-	defer s.proofMu.Unlock()
-	for k, v := range s.ownerProofs {
-		if !now.Before(v.expiresAt) {
-			delete(s.ownerProofs, k)
-		}
-	}
-	entry, ok := s.ownerProofs[key]
-	if !ok {
-		return fmt.Errorf("%w: signer owner proof expired, already used, or invalid", ErrOwnerAuthRequired)
-	}
-	if entry.action != act || (entry.walletID != wid && (entry.walletID != "*" || WalletScopedOwnerAction(act))) {
-		return fmt.Errorf("%w: signer owner proof scope mismatch (want %s/%s)", ErrOwnerAuthRequired, act, wid)
-	}
-	if entry.bindingDigest != "" {
-		return fmt.Errorf("%w: digest-bound proof cannot be reused for batch action", ErrOwnerAuthRequired)
-	}
-	return nil
+func RequiresOwnerProof(act string) bool {
+	target, global := ownerProofScope(act)
+	return target || global
 }
 
 func isWildcardAllowedOwnerAction(act string) bool {
-	switch act {
-	case "restore", "auth-login", "passkey-register", "passkey-delete", "execute-batch", "unfreeze-cluster", "wallet-create", "vault-unlock", "vault-policy", "default-rpc", "custody-mainnet-toggle", "system-backup", "system-restore":
-		return true
-	default:
-		return false
-	}
+	_, global := ownerProofScope(act)
+	return global || act == "auth-login"
 }
 
 func WalletScopedOwnerAction(act string) bool {
-	switch act {
-	case "execute", "policy", "unfreeze", "connections", "rpc", "backup", "delete", "bot", "trigger-order", "mining-claim-all", "hyperliquid-key", "hyperliquid-sign", "lighter-key", "lighter-sign", "evm-send", "evm-sign", "polymarket-approve", "polymarket-redeem":
-		return true
-	default:
-		return false
-	}
+	target, _ := ownerProofScope(act)
+	return target || act == "bot"
 }

@@ -10,6 +10,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -724,5 +726,115 @@ func TestDrawdownPauseRecoveryBeyondDashboard(t *testing.T) {
 	}
 	if news, err := eng.Store().GetTask(ctx, "news"); err != nil || news.Status != tasks.StatusActive {
 		t.Errorf("news changed: %s %v", news.Status, err)
+	}
+}
+
+func TestK3DrawdownMonitor(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	var wg sync.WaitGroup
+	defer func() { cancel(); wg.Wait() }()
+	start := func(s *Store) {
+		wg.Go(func() { s.runPortfolioDrawdownMonitor(ctx) })
+	}
+	var snapshots, alerts, pauses atomic.Int32
+	entered, release := make(chan struct{}), make(chan struct{})
+	retried := make(chan struct{})
+	pauseFailed := errors.New("pause failed")
+	setup := func(enabled bool) *Store {
+		s := lossFixture(t, fixtureDir(t), lossTestTime)
+		now := lossTestTime
+		svc, err := trade.NewService(trade.Config{
+			DataDir: s.dir, Now: func() time.Time { return now },
+			ExternalKillActive: func(context.Context) bool { snapshots.Add(1); return false },
+			OnTradeNotification: func(ctx context.Context, n trade.TradeNotification) {
+				if n.EventKey != "drawdown" || alerts.Add(1) != 1 {
+					return
+				}
+				if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) > 5*time.Second {
+					t.Error("monitor evaluation missing five-second budget")
+				}
+				close(entered)
+				select {
+				case <-release:
+				case <-ctx.Done():
+					t.Error("workflow blocked behind alert")
+				}
+			},
+			PauseTrading: func(context.Context, string) error {
+				switch pauses.Add(1) {
+				case 1:
+					return pauseFailed
+				case 2:
+					close(retried)
+				}
+				return nil
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.tradeSvc = svc
+		pol := trade.DefaultRiskPolicy()
+		pol.DrawdownBreakerEnabled, pol.MaxDailyDrawdownUSD = enabled, 10
+		if _, err := svc.UpdatePolicy(ctx, pol); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := svc.EvaluateDrawdown(ctx, 100, 0, nil); err != nil {
+			t.Fatal(err)
+		}
+		if !enabled {
+			now = now.Add(24 * time.Hour)
+		}
+		return s
+	}
+	disabled, enabled := setup(false), setup(true)
+	cold := fixtureStore(t)
+	db, err := sql.Open("sqlite", filepath.Join(disabled.dir, "trade", "trade.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	policy := func() string {
+		var raw string
+		if err := db.QueryRow("SELECT payload_json FROM trade_policy WHERE id=1").Scan(&raw); err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+	before := policy()
+	start(cold)
+	start(disabled)
+	start(enabled)
+	select {
+	case <-entered:
+	case <-time.After(14 * time.Second):
+		t.Fatal("enabled tick did not trip")
+	}
+	status, err := enabled.workflows().Drawdown(ctx)
+	close(release)
+	if !errors.Is(err, pauseFailed) || !status.Tripped {
+		t.Fatalf("workflow: %+v %v", status, err)
+	}
+	select {
+	case <-retried:
+	case <-time.After(3 * time.Second):
+		t.Fatal("monitor did not retry pause")
+	}
+	cancel()
+	wg.Wait()
+	if _, err := enabled.loadedTradeService().DrawdownEnabled(ctx); !errors.Is(err, context.Canceled) {
+		t.Errorf("policy read ignored cancellation: %v", err)
+	}
+	if alerts.Load() != 1 || pauses.Load() != 2 {
+		t.Errorf("alerts=%d pauses=%d", alerts.Load(), pauses.Load())
+	}
+	if snapshots.Load() != 0 {
+		t.Errorf("full snapshot kill checks=%d", snapshots.Load())
+	}
+	if policy() != before {
+		t.Error("disabled monitor rewrote the policy after UTC rollover")
+	}
+	if cold.loadedTradeService() != nil {
+		t.Error("monitor initialized cold Trade")
 	}
 }

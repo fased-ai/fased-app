@@ -95,9 +95,8 @@ func (s Runtime) QueueOrder(ctx context.Context, task tasks.Task, runID, nodeID 
 // Use the stored creation time and payload, never a caller-supplied timestamp.
 // Legacy requests without a review digest must be reviewed again.
 func (s Runtime) ReviewOrder(ctx context.Context, ap Approval, raw json.RawMessage) (workflowOrderApprovalPayload, tasks.Task, error) {
-	var p workflowOrderApprovalPayload
-
-	if ap.ToolName != "workflow_trade_order" || ap.PayloadJSON != string(raw) || !tasks.OrderReviewCurrent(ap.CreatedAt, s.Now().Unix()) || json.Unmarshal(raw, &p) != nil || p.AccountPolicy == "" || p.TaskPolicy == "" {
+	p, ok := s.currentOrder(ap)
+	if !ok || ap.PayloadJSON != string(raw) {
 		return p, tasks.Task{}, errors.New("workflow order review expired or changed; request fresh approval")
 	}
 	eng, err := s.Tasks()
@@ -120,7 +119,7 @@ func (s Runtime) ReviewOrder(ctx context.Context, ap Approval, raw json.RawMessa
 
 func (s Runtime) ExecuteApproval(ctx context.Context, approvalID string, rawArgs json.RawMessage) (any, error) {
 	ap, err := s.Lookup(ctx, approvalID)
-	if err != nil || ap.Status != "approved" {
+	if err != nil || ap.ID != approvalID || ap.Status != "approved" {
 		return nil, errors.New("workflow order requires a reviewed approval")
 	}
 	p, t, err := s.ReviewOrder(ctx, ap, rawArgs)
@@ -139,17 +138,6 @@ func (s Runtime) ExecuteApproval(ctx context.Context, approvalID string, rawArgs
 		return nil, err
 	}
 
-	if t.Constraints.DailyLossCapUSD > 0 {
-		nowUTC := s.Now().UTC()
-		dayStart := time.Date(nowUTC.Year(), nowUTC.Month(), nowUTC.Day(), 0, 0, 0, 0, time.UTC).Unix()
-		lossMicro, lErr := eng.DailyLossMicroUSD(ctx, t.ID, dayStart)
-		if lErr != nil {
-			return nil, lErr
-		}
-		if lossMicro >= int64(t.Constraints.DailyLossCapUSD*1_000_000) {
-			return nil, fmt.Errorf("task daily loss cap reached ($%.2f / $%.2f)", float64(lossMicro)/1e6, t.Constraints.DailyLossCapUSD)
-		}
-	}
 	if !p.ReduceOnly {
 		mg := t.Constraints.EffectiveMacroGuard()
 		if mg.Enabled {
@@ -195,6 +183,10 @@ func (s Runtime) ExecuteApproval(ctx context.Context, approvalID string, rawArgs
 	}
 	plan, subErr := ts.SubmitOrder(ctx, req)
 	finish := context.WithoutCancel(ctx)
+	if errors.Is(subErr, trade.ErrExecutionUncertain) {
+		// The dispatch claim is already durable. Only reconciliation may finish it.
+		return nil, subErr
+	}
 	if subErr != nil {
 		return nil, errors.Join(subErr, eng.ResolveOrder(finish, p.TaskID, p.RunID, approvalID, "failed", "Approved order execution failed: "+subErr.Error()))
 	}
@@ -250,14 +242,12 @@ func (s Runtime) RouteOrder(ctx context.Context, task tasks.Task, runID, nodeID 
 	if task.Imported() && mode != trade.ExecutionModePaper {
 		return nil, "", false, errors.New("imported workflows require Paper")
 	}
-	if mode == trade.ExecutionModeLive {
-		if task.Tainted || task.ApprovalPolicy == tasks.ApprovalManual || task.ApprovalPolicy == tasks.ApprovalSemiAuto {
-			ap, apErr := s.QueueOrder(ctx, task, runID, nodeID, req)
-			if apErr != nil {
-				return nil, "", false, apErr
-			}
-			return nil, ap, false, nil
+	if mode == trade.ExecutionModeLive && (task.Tainted || task.ApprovalPolicy != tasks.ApprovalAuto) {
+		ap, apErr := s.QueueOrder(ctx, task, runID, nodeID, req)
+		if apErr != nil {
+			return nil, "", false, apErr
 		}
+		return nil, ap, false, nil
 	}
 	if err := s.Check(ctx, req); err != nil {
 		return nil, "", false, err

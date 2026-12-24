@@ -182,9 +182,9 @@ func TestPR5B1IsolatedAndCrossLiquidations(t *testing.T) {
 		MarketReader: func(_ context.Context, _, _, _ string, _ int) ([]marketdata.Candle, error) {
 			return makeTestCandles(1000, []float64{1000, 1000}), nil
 		},
-		OnAlert: func(_ context.Context, _, title, _ string) {
+		OnTradeNotification: func(_ context.Context, n TradeNotification) {
 			mu.Lock()
-			alerts = append(alerts, title)
+			alerts = append(alerts, n.Title)
 			mu.Unlock()
 		},
 		OnPaperPositionClosed: func(_ context.Context, pos PaperPosition, _ float64, _ string) error {

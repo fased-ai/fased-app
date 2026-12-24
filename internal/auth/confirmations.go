@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"errors"
 	"strings"
 	"sync"
 	"time"
@@ -33,6 +34,9 @@ func (c *Confirmations) put(now time.Time, key string, v confirmation) {
 }
 
 func (c *Confirmations) Issue(now time.Time, session, action, wallet, digest, proof string) (string, time.Time, error) {
+	if strings.TrimSpace(session) == "" || strings.TrimSpace(action) == "" || strings.TrimSpace(wallet) == "" {
+		return "", time.Time{}, errors.New("confirmation requires session, action and target")
+	}
 	token, err := RandomToken()
 	if err != nil {
 		return "", time.Time{}, err
@@ -69,19 +73,31 @@ func (c *Confirmations) Consume(now time.Time, token, session, action, wallet, d
 	return v.proof, true
 }
 
-func (c *Confirmations) Register(now time.Time, challenge, session string) {
+// Passkey challenges are single-use in the session and ceremony that began them.
+// The signer independently checks the challenge, deadline and credential.
+type PasskeyKind string
+
+const (
+	Registration PasskeyKind = "register:"
+	Assertion    PasskeyKind = "assert:"
+)
+
+func (c *Confirmations) BeginPasskey(now time.Time, kind PasskeyKind, challenge, session string) {
 	if challenge = strings.TrimSpace(challenge); challenge != "" && session != "" {
-		c.put(now, "register:"+challenge, confirmation{session: session, expires: now.Add(125 * time.Second)})
+		c.put(now, string(kind)+challenge, confirmation{session: session, expires: now.Add(125 * time.Second)})
 	}
 }
 
-func (c *Confirmations) FinishRegistration(now time.Time, challenge, session string) bool {
-	key := "register:" + strings.TrimSpace(challenge)
+func (c *Confirmations) FinishPasskey(now time.Time, kind PasskeyKind, challenge, session string) bool {
+	key := string(kind) + strings.TrimSpace(challenge)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	v, ok := c.pending[key]
+	if !ok || session == "" || session != v.session || !now.Before(v.expires) {
+		return false
+	}
 	delete(c.pending, key)
-	return ok && session != "" && session == v.session && now.Before(v.expires)
+	return true
 }
 
 // Revoke removes both pending registrations and step-ups. An empty session

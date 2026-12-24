@@ -432,10 +432,6 @@ export type TaskComposerDraftSeed = {
 
 const TASK_DRAFT_KEY = "fased.task.draft.v1";
 
-export function saveTaskDraft(draft: TaskComposerDraftSeed) {
-  sessionStorage.setItem(TASK_DRAFT_KEY, JSON.stringify(draft));
-}
-
 // This is a single-use composer suggestion. It never activates a task.
 export function consumeTaskDraft(): TaskComposerDraftSeed | null {
   try {
@@ -451,15 +447,21 @@ export function consumeTaskDraft(): TaskComposerDraftSeed | null {
   }
 }
 
-export function handoffTaskDraftToTasks(draft: TaskComposerDraftSeed): void {
+// Only open the composer after confirming that this draft replaced any older one.
+export function handoffTaskDraftToTasks(
+  draft: TaskComposerDraftSeed,
+  open?: () => void,
+): boolean {
   try {
-    saveTaskDraft(draft);
+    const raw = JSON.stringify(draft);
+    sessionStorage.setItem(TASK_DRAFT_KEY, raw);
+    if (sessionStorage.getItem(TASK_DRAFT_KEY) !== raw) return false;
   } catch {
-    // ignore storage errors
+    return false;
   }
-  if (typeof window !== "undefined") {
-    window.location.hash = "#tasks";
-  }
+  if (open) open();
+  else if (typeof window !== "undefined") window.location.hash = "#tasks";
+  return true;
 }
 
 export const TASK_CRON_PRESETS: Array<{ value: string; label: string }> = [

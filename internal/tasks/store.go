@@ -369,6 +369,11 @@ CREATE TABLE IF NOT EXISTS mining_task_slots (
   PRIMARY KEY (task_id, cluster)
 );
 
+CREATE TABLE IF NOT EXISTS pending_stop_notices (
+  id TEXT PRIMARY KEY,
+  reason TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS task_signal_dedupe (
   task_id TEXT NOT NULL,
   node_id TEXT NOT NULL,
@@ -814,13 +819,18 @@ func (s *Store) setTaskStatus(ctx context.Context, id string, status TaskStatus,
 	return t, err
 }
 
-// KillAllTasks marks all active/paused tasks as killed in SQLite.
-func (s *Store) KillAllTasks(ctx context.Context, reason string) ([]string, error) {
+// killAllTasks marks all active/paused tasks as killed in SQLite.
+func (s *Store) killAllTasks(ctx context.Context, reason, actor, incident string) ([]string, error) {
 	s.mu.Lock()
 	mutated := false
 	defer func() { s.finishMutation(mutated, "") }()
 	nowUnix := s.now().Unix()
-	rows, err := s.db.QueryContext(ctx, `SELECT id FROM tasks WHERE status IN ('active', 'paused')`)
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	rows, err := tx.QueryContext(ctx, "UPDATE tasks SET status=?, next_run_at=0, last_error=?, updated_at=? WHERE status IN ('active','paused') RETURNING id", string(StatusKilled), strings.TrimSpace(fmt.Sprintf("%s (%s)", reason, actor)), nowUnix)
 	if err != nil {
 		return nil, err
 	}
@@ -828,17 +838,22 @@ func (s *Store) KillAllTasks(ctx context.Context, reason string) ([]string, erro
 	for rows.Next() {
 		var id string
 		if err := rows.Scan(&id); err != nil {
-			_ = rows.Close()
+			rows.Close()
 			return nil, err
 		}
 		ids = append(ids, id)
 	}
-	_ = rows.Close()
-	_, err = s.db.ExecContext(ctx,
-		`UPDATE tasks SET status=?, next_run_at=0, last_error=?, updated_at=? WHERE status IN ('active', 'paused')`,
-		string(StatusKilled), strings.TrimSpace(reason), nowUnix)
-	if err == nil {
-		mutated = true
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	// A failed inbox enqueue must never undo an emergency stop.
+	_, err = tx.ExecContext(ctx, "INSERT INTO pending_stop_notices(id,reason,created_at) VALUES(?,?,?)", incident, reason, nowUnix)
+	if commitErr := tx.Commit(); commitErr != nil {
+		return nil, commitErr
+	}
+	mutated = true
+	if err != nil {
+		return ids, fmt.Errorf("tasks stopped but alert could not be queued: %w", err)
 	}
 	return ids, err
 }
@@ -1177,6 +1192,34 @@ const inboxNode = "@core:pending-inbox"
 // DeliverNotices treats a live event only as an identity hint. A nil hint
 // drains committed pages after attachment or loss. Never acknowledge failed delivery.
 func (e *Engine) DeliverNotices(ctx context.Context, hint *TaskEvent, deliver func(context.Context, TaskEvent, bool) error) error {
+	if hint == nil || hint.Event == TasksKilled {
+		// Stops are independent of task lifetime, including when no task was active.
+		for {
+			var ev TaskEvent
+			ev.Event = TasksKilled
+			e.store.mu.RLock()
+			err := e.store.db.QueryRowContext(ctx, "SELECT id,reason,created_at FROM pending_stop_notices ORDER BY rowid LIMIT 1").Scan(&ev.StopID, &ev.Reason, &ev.Timestamp)
+			e.store.mu.RUnlock()
+			if errors.Is(err, sql.ErrNoRows) {
+				break
+			}
+			if err != nil {
+				return err
+			}
+			if err := deliver(ctx, ev, hint == nil); err != nil {
+				return err
+			}
+			e.store.mu.Lock()
+			_, err = e.store.db.ExecContext(ctx, "DELETE FROM pending_stop_notices WHERE id=?", ev.StopID)
+			e.store.mu.Unlock()
+			if err != nil {
+				return err
+			}
+		}
+		if hint != nil {
+			return nil
+		}
+	}
 	var taskID, runID string
 	if hint != nil {
 		if hint.Event != RunCompleted || hint.Run == nil || hint.TaskID == "" || hint.Run.ID == "" || hint.Run.TaskID != hint.TaskID {
@@ -1335,6 +1378,9 @@ const waitingOrder = approvalRun + ` AND deployment_policy=? AND EXISTS(
  AND t.policy_hash=task_runs.deployment_policy AND t.active_revision=task_runs.revision_version)`
 
 func (e *Engine) CheckPendingOrder(ctx context.Context, t Task, runID, id string, created int64) error {
+	if err := e.checkRunRisk(ctx, t, e.now().UTC(), false); err != nil {
+		return err
+	}
 	var hit int
 	if err := e.store.db.QueryRowContext(ctx, "SELECT 1 FROM task_runs"+waitingOrder, t.ID, runID, "pending_approval", id, t.PolicyHash).Scan(&hit); err != nil {
 		return err
@@ -1349,12 +1395,12 @@ func (e *Engine) CheckPendingOrder(ctx context.Context, t Task, runID, id string
 // ClaimOrder checks the saved review again after account and risk reads. The
 // conditional write is the dispatch boundary. A crash leaves an uncertain run.
 func (e *Engine) ClaimOrder(ctx context.Context, taskID, runID, id, policy string, created int64) error {
-	if _, err := e.ActiveGrant(ctx, taskID, policy); err != nil {
+	t, err := e.ActiveGrant(ctx, taskID, policy)
+	if err != nil {
 		return err
 	}
-	now := e.now().Unix()
-	if !OrderReviewCurrent(created, now) {
-		return errors.New("workflow order review expired")
+	if err = e.CheckPendingOrder(ctx, t, runID, id, created); err != nil {
+		return err
 	}
 	result, err := e.store.db.ExecContext(ctx, `UPDATE task_runs SET status='uncertain',decision_summary='Approved. Reconcile before retry.'`+waitingOrder, taskID, runID, "pending_approval", id, policy)
 	if err != nil {

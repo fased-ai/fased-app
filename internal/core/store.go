@@ -45,12 +45,6 @@ import (
 
 const StateSchema = 36
 
-type sessionCacheEntry struct {
-	expiresAt   int64
-	lastSeen    int64
-	dbTouchedAt int64
-}
-
 const pauseMigration = `CREATE TABLE update_pause(id INTEGER PRIMARY KEY CHECK(id=1),phase TEXT NOT NULL CHECK(phase IN ('idle','paused','released')),document TEXT NOT NULL);
 INSERT INTO update_pause VALUES(1,'idle','');
 CREATE TRIGGER update_pause_instance BEFORE UPDATE OF setup,revision,password_salt,password_hash ON instance
@@ -61,7 +55,6 @@ type Store struct {
 	stage4      *stage4Runtime
 	intelReload chan struct{} // guarded by busNotifyMu
 	funds       wallets.Service
-	factories   serviceFactories
 	catalog     serviceSlot[hub.Service]
 	deployment  hub.Deployment
 	taskSlot    serviceSlot[tasks.Engine]
@@ -116,6 +109,7 @@ type Store struct {
 	solTokensSvc                serviceSlot[soltokens.Engine]
 	feeds                       dataplugins.Catalog
 	enforceDataPlugins          bool
+	mainnetMu                   sync.Mutex // serialize owner changes to the shared signer switch
 	custodyMu                   sync.Mutex
 	custodySvc                  *custody.Service
 	custodySock                 *custody.SocketServer
@@ -128,6 +122,7 @@ type Store struct {
 	allowLiveCustody            bool
 	forbidLiveCustody           bool
 	signerMainnetLive           bool
+	signerRevision              uint64
 	signerMainnetCheckedAt      time.Time
 	dir                         string
 	instanceID                  string
@@ -137,8 +132,7 @@ type Store struct {
 	csrfSecret                  []byte
 	now                         func() time.Time
 	authMu                      sync.Mutex
-	localLaunchHash             string
-	localLaunchExpires          time.Time
+	localLaunch                 auth.LocalLaunch
 	remoteSignedOut             map[string]bool
 	protectedOwnerUID           int // Verified Local OS-owner identity; never wallet authority.
 	custodyOwnerUID             int // Verified custody signer OwnerUID for loopback peer-UID auth checks; never wallet authority.
@@ -148,12 +142,8 @@ type Store struct {
 	busNotifyMu                 sync.Mutex
 	busNotifyCh                 chan struct{}
 
-	sessionCacheMu        sync.Mutex
-	sessionCacheGen       uint64
-	sessionCache          map[string]sessionCacheEntry
-	sessionAutoLockLoaded bool
-	sessionAutoLockMin    int
-	inFlightMiningExec    atomic.Int32
+	sessions           auth.Sessions
+	inFlightMiningExec atomic.Int32
 
 	venueWork              sync.WaitGroup
 	venueCtxMu             sync.Mutex
@@ -243,11 +233,7 @@ func OpenStore(dir string) (_ *Store, resultErr error) {
 	return openStoreWithTaskSecrets(dir, providersecrets.Native{})
 }
 
-func openStoreWithTaskSecrets(dir string, secrets providersecrets.Source) (*Store, error) {
-	return openStoreWithServices(dir, secrets, defaultServiceFactories())
-}
-
-func openStoreWithServices(dir string, secrets providersecrets.Source, factories serviceFactories) (_ *Store, resultErr error) {
+func openStoreWithTaskSecrets(dir string, secrets providersecrets.Source) (_ *Store, resultErr error) {
 	dir, err := filepath.Abs(dir)
 	if err != nil {
 		return nil, err
@@ -336,17 +322,18 @@ PRAGMA user_version=%d;`, StateSchema)); e != nil {
 	if err = ensureInstanceKDFColumns(ctx, db); err != nil {
 		return nil, err
 	}
-	store := &Store{accounts: tradeaccounts.OpenBook(dir), factories: factories, db: db, dir: dir, now: time.Now, bootID: update.NewProbe(), rpcAdmission: rpcActivationEnabled, taskSecrets: secrets, busNotifyCh: make(chan struct{})}
+	store := &Store{accounts: tradeaccounts.OpenBook(dir), db: db, dir: dir, now: time.Now, bootID: update.NewProbe(), rpcAdmission: rpcActivationEnabled, taskSecrets: secrets, busNotifyCh: make(chan struct{})}
 	store.feeds = dataplugins.Catalog{LowCredits: store.notifyLowCredits,
-		Dir: dir, Now: func() time.Time { return store.now() }, ReadPrivate: ReadPrivateFile, WritePrivate: WritePrivateJSON, Seal: store.sealPluginValue, Unseal: store.unsealPluginValue,
+		OpenReader: func() (dataplugins.Unsealer, func(), error) { return openPluginReader(store) },
+		Dir:        dir, Now: func() time.Time { return store.now() }, ReadPrivate: ReadPrivateFile, WritePrivate: WritePrivateJSON, Seal: store.sealPluginValue, Unseal: store.unsealPluginValue,
 		LoadedMarket: func() dataplugins.MarketFeeds {
-			if md := store.loadedMarketDataService(); md != nil {
+			if md := store.marketData.current.Load(); md != nil {
 				return md
 			}
 			return nil
 		},
 		LoadedIntel: func() dataplugins.IntelSources {
-			if wi := store.loadedWorldIntelService(); wi != nil {
+			if wi := store.worldIntelSvc.current.Load(); wi != nil {
 				return wi
 			}
 			return nil
@@ -431,7 +418,7 @@ PRAGMA user_version=%d;`, StateSchema)); e != nil {
 	store.hl = tradeexec.HyperliquidAdapter{
 		VenueServices: store.execution,
 
-		LoadedMarketDataService: store.loadedMarketDataService,
+		LoadedMarketDataService: store.marketData.current.Load,
 		Stage4HyperliquidClient: store.stage4HyperliquidClient,
 		Stage4MainnetCapped:     store.stage4MainnetCapped,
 
@@ -500,7 +487,7 @@ func (s *Store) closeWorkspaceServices() error {
 	s.lt.ResetAccountState()
 	s.reviews.Clear()
 	taskErr := closeService(&s.taskSlot)
-	s.invalidateAllCachedSessions("")
+	s.sessions.InvalidateExcept("")
 	s.AI.LockAIConnection()
 	providers.EvictCodexAppServerSessions()
 	s.closeCLIMCPBridge()
@@ -527,7 +514,7 @@ func (s *Store) closeResources() error {
 	workspaceErr := s.closeWorkspaceServices()
 	s.venueClients.Close()
 
-	hubErr := s.closeHubService()
+	hubErr := closeService(&s.catalog)
 	s.clearStage4Runtime()
 	closeSharedCoreIdleConnections()
 	s.custodyMu.Lock()
@@ -636,21 +623,25 @@ func (s *Store) UpdateSetup(ctx context.Context, expected int64, setup Setup) (S
 	if err != nil {
 		return SetupRecord{}, err
 	}
-	result, err := tx.ExecContext(ctx, "UPDATE instance SET setup=?,revision=revision+1 WHERE id=1 AND revision=?", string(bytes), expected)
-	if err != nil {
-		return SetupRecord{}, metadataWriteError(err)
-	}
-	count, err := result.RowsAffected()
-	if err != nil {
-		return SetupRecord{}, err
-	}
-	if count != 1 {
-		return SetupRecord{}, ErrConflict
-	}
-	if err = tx.Commit(); err != nil {
+	if err = commitSetup(ctx, tx, bytes, expected); err != nil {
 		return SetupRecord{}, err
 	}
 	return SetupRecord{Revision: expected + 1, Settings: setup}, nil
+}
+
+func commitSetup(ctx context.Context, tx *sql.Tx, data []byte, expected int64) error {
+	result, err := tx.ExecContext(ctx, "UPDATE instance SET setup=?,revision=revision+1 WHERE id=1 AND revision=?", string(data), expected)
+	if err != nil {
+		return metadataWriteError(err)
+	}
+	count, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if count != 1 {
+		return ErrConflict
+	}
+	return tx.Commit()
 }
 
 // EnsurePrivateDirectory is shared by the owner-run installer and the core.

@@ -66,6 +66,16 @@ func (r *Restore) StageAppKeys(ctx context.Context, stage, dir string, src provi
 // accepts the replacement. On error, close any opened candidates before
 // returning from accept. The last step may commit a separate signer operation.
 func (r *Restore) Apply(ctx context.Context, accept func() error) (err error) {
+	// Refuse overlapping writes (including SQLite sidecars) before moving
+	// any existing state out of the way.
+	seen := make(map[string]bool, len(r.files))
+	for _, file := range r.files {
+		dst := filepath.Clean(file.dst)
+		if seen[dst] {
+			return fmt.Errorf("duplicate restore destination %s", filepath.Base(dst))
+		}
+		seen[dst] = true
+	}
 	previous := make([]string, len(r.files))
 	applied := 0
 	accepted := false

@@ -831,3 +831,103 @@ func ValidateWebhookEndpoint(raw string) (string, error) {
 	}
 	return u.String(), nil
 }
+
+var (
+	orderToastNoiseRe      = regexp.MustCompile(`(?i)\b(?:hyperliquid(?:_testnet)?|lighter(?:_testnet)?|solana(?:_devnet)?|binance|bybit|okx|coinbase|mainnet|testnet|devnet)\b`)
+	orderToastModePrefixRe = regexp.MustCompile(`(?i)^\s*(?:paper|live)\s+`)
+	orderToastMultiSpaceRe = regexp.MustCompile(`\s{2,}`)
+)
+
+// sanitizeOrderToastText removes exchange/network/source prefixes so order toast
+// alerts stay focused strictly on symbol and order status/fill details.
+func sanitizeOrderToastText(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	s = orderToastNoiseRe.ReplaceAllString(s, " ")
+	s = orderToastModePrefixRe.ReplaceAllString(s, "")
+	s = strings.ReplaceAll(s, "( )", "")
+	s = strings.ReplaceAll(s, "()", "")
+	s = strings.ReplaceAll(s, " · · ", " · ")
+	s = orderToastMultiSpaceRe.ReplaceAllString(s, " ")
+	s = strings.TrimLeft(s, " ·:-–—")
+	s = strings.TrimRight(s, " ·-–—")
+	return strings.TrimSpace(s)
+}
+
+// TradeNotice applies trading-specific display and delivery defaults.
+// Preserve the complete text of safety notices.
+func TradeNotice(n Notification) Notification {
+	n.Source = SourceTrade
+	n.Kind = "trade"
+	n.Severity = strings.ToLower(strings.TrimSpace(n.Severity))
+	if n.Severity == "" {
+		n.Severity = SeverityInfo
+	}
+	n.Urgency = 0.60
+	switch n.Severity {
+	case SeverityCritical:
+		n.Urgency = 0.98
+	case SeverityWarn:
+		n.Urgency = 0.80
+	}
+	n.Category = strings.TrimSpace(n.Category)
+	if n.Category == "" {
+		n.Category = "order"
+	}
+	n.EventKey = strings.TrimSpace(n.EventKey)
+	if n.EventKey == "" {
+		n.EventKey = "fills"
+	}
+	n.Title = strings.TrimSpace(n.Title)
+	n.Body = strings.TrimSpace(n.Body)
+	switch n.Category {
+	case "kill_switch":
+		n.Kind = "kill_switch"
+	case "drawdown":
+	default:
+		if title := sanitizeOrderToastText(n.Title); title != "" {
+			n.Title = title
+		}
+		n.Body = sanitizeOrderToastText(n.Body)
+	}
+	n.Ticker = strings.TrimSpace(n.Ticker)
+	n.DedupeKey = strings.TrimSpace(n.DedupeKey)
+	n.Tone = strings.TrimSpace(n.Tone)
+	n.Sound = strings.TrimSpace(n.Sound)
+	return n
+}
+
+// TestNotificationInput limits delivery tests to display fields.
+type TestNotificationInput struct {
+	Source      string `json:"source"`
+	Severity    string `json:"severity"`
+	Tone        string `json:"tone"`
+	Sound       string `json:"sound"`
+	Title       string `json:"title"`
+	Body        string `json:"body"`
+	Ticker      string `json:"ticker"`
+	Venue       string `json:"venue"`
+	ActionRoute string `json:"actionRoute"`
+	ActionLabel string `json:"actionLabel"`
+}
+
+func (in TestNotificationInput) Notification() Notification {
+	return Notification{
+		Source: in.Source, Severity: in.Severity, Tone: in.Tone, Sound: in.Sound,
+		Title: in.Title, Body: in.Body, Ticker: in.Ticker, Venue: in.Venue,
+		ActionRoute: in.ActionRoute, ActionLabel: in.ActionLabel,
+	}
+}
+
+// NotificationInput excludes server-assigned identity, read and delivery state.
+type NotificationInput struct {
+	TestNotificationInput
+	Category    string  `json:"category"`
+	Kind        string  `json:"kind"`
+	EventKey    string  `json:"eventKey"`
+	TxSignature string  `json:"txSignature"`
+	DedupeKey   string  `json:"dedupeKey"`
+	Urgency     float64 `json:"urgency"`
+}

@@ -145,7 +145,7 @@ func TestExecutionBoundaryPredictionReplay(t *testing.T) {
 	defer risk.Close()
 	o := PredictionOrder{WalletID: "w", Address: "0x1111111111111111111111111111111111111111", Record: predictions.OrderRecord{MarketID: "x", NotionalUSD: 10, ExecutionMode: "live", StoryID: "s"}, Intent: venuecrypto.PolymarketOrderIntent{ChainID: 137}, Domain: venuecrypto.EIP712Domain{Name: "fixture", Version: "1", ChainID: big.NewInt(137), VerifyingContract: predictions.MainnetCTFExchange}}
 	checks, signs, calls := 0, 0, 0
-	check := func(context.Context) error { checks++; return nil }
+	check := func(context.Context, bool) error { checks++; return nil }
 	sign := func(context.Context, string, custody.EVMSignTypedDataRequest, string) (custody.EVMSignedTypedData, error) {
 		signs++
 		return custody.EVMSignedTypedData{R: "1", S: "2", V: 27}, nil
@@ -161,7 +161,7 @@ func TestExecutionBoundaryPredictionReplay(t *testing.T) {
 	}
 	// Revocation after signing stops submission and releases the unspent hold.
 	revoked := 0
-	revoke := func(context.Context) error {
+	revoke := func(context.Context, bool) error {
 		if revoked > 0 {
 			return custody.ErrPolicyDenied
 		}
@@ -527,5 +527,17 @@ func TestFinancialBoundarySignerReview(t *testing.T) {
 	}
 	if _, _, e := run("b", func(string) (context.Context, bool) { p.Clear(); return ctx, true }); !errors.Is(e, errMissingReview) || calls.Load() != 1 {
 		t.Fatal(e, calls.Load())
+	}
+}
+
+func TestE3PredictionPartialCancel(t *testing.T) {
+	rec := predictions.OrderRecord{TokenID: "91", Side: "buy"}
+	o := predictions.LiveOpenOrder{AssetID: rec.TokenID, Side: rec.Side, Status: "CANCELLED", OrigSize: "5", SizeMatched: "1"}
+	if got := predictionTerminal(rec, o); got != "" {
+		t.Errorf("partial fill classified as %q", got)
+	}
+	o.SizeMatched = "0"
+	if got := predictionTerminal(rec, o); got != "cancelled" {
+		t.Errorf("confirmed no-fill cancel classified as %q", got)
 	}
 }

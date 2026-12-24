@@ -618,6 +618,16 @@ func TestWorkflowGraphSavedReview(t *testing.T) {
 		}
 		return ap.ID
 	}
+	denied := queue()
+	if _, err = s.Turns.ResolveApproval(ctx, denied, "reject", "", nil, false, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.Turns.ResolveApproval(ctx, denied, "approve", "", nil, false, nil); err == nil {
+		t.Fatal("reused rejected graph approval")
+	}
+	if got, err := eng.Store().GetTask(ctx, task.ID); err != nil || got.ActiveRevision != task.ActiveRevision || got.WorkflowGraph != nil || got.Status != task.Status {
+		t.Fatal("rejection changed task", err)
+	}
 	old := queue()
 	if _, err = eng.Pause(ctx, task.ID, "revoke"); err != nil {
 		t.Fatal(err)
@@ -657,5 +667,62 @@ func TestWorkflowGraphSavedReview(t *testing.T) {
 	}
 	if _, err = s.Turns.ResolveApproval(ctx, fresh, "approve", "", nil, false, nil); err == nil {
 		t.Fatal("replayed edit")
+	}
+}
+
+func TestWorkflowTriggerPinsReviewedScript(t *testing.T) {
+	ctx := t.Context()
+	s := fixtureStore(t)
+	lab, err := s.quantLabService()
+	if err != nil {
+		t.Fatal(err)
+	}
+	script := quantlab.ScriptInput{ID: "approval-script", Name: "Approval Script", Category: "trend", Source: `signal("long", close > 0);`}
+	if _, err = lab.SaveScript(ctx, script); err != nil {
+		t.Fatal(err)
+	}
+	raw := json.RawMessage(`{"id":"alert","name":"Alert","kind":"fasedscript","condition":{"scriptId":"approval-script","venue":"hyperliquid","symbol":"BTC","interval":"1h"},"action":{"type":"notify"}}`)
+	queue := func() string {
+		draft, err := previewDraftEventTrigger(ctx, s, "", raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ap, _, err := s.History.QueueMCPReview(ctx, "trading-analyst", "draft_event_trigger", raw, draft)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ap.ID
+	}
+	stale := queue()
+	old, err := s.History.GetApproval(ctx, stale)
+	if err != nil {
+		t.Fatal(err)
+	}
+	script.Source = `signal("short", close > 0);`
+	if _, err = lab.SaveScript(ctx, script); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.Turns.ResolveApproval(ctx, stale, "approve", "", nil, false, nil); err == nil {
+		t.Error("edited trigger approved")
+	}
+	if a, err := s.History.GetApproval(ctx, stale); err != nil || a.Status != "pending" {
+		t.Error("changed trigger consumed", a.Status, err)
+	}
+	if _, err = executeDraftEventTrigger(ctx, s, "", json.RawMessage(old.PayloadJSON)); err == nil {
+		t.Error("stale script saved at execution")
+	}
+	svc, err := s.automationService()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if list, err := svc.ListTriggers(ctx); err != nil || len(list) != 0 {
+		t.Error("trigger written before review", err)
+	}
+	if _, err = s.Turns.ResolveApproval(ctx, queue(), "approve", "", nil, false, nil); err != nil {
+		t.Fatal(err)
+	}
+	list, err := svc.ListTriggers(ctx)
+	if err != nil || len(list) != 1 || list[0].Condition.ScriptDigest == "" {
+		t.Fatal("fresh approval not pinned", err)
 	}
 }

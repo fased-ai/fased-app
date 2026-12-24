@@ -132,7 +132,7 @@ func TestClaimSessionAndPasswordLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = s.Logout(t.Context(), token); err != nil {
+	if err = s.endSession(t.Context(), token, signOut); err != nil {
 		t.Fatal(err)
 	}
 	if s.Session(t.Context(), token) {

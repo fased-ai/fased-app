@@ -594,9 +594,12 @@ func (s *Connections) PreviewSecret(ctx context.Context, rawArgs json.RawMessage
 	}
 }
 
-func (s *Connections) SubmitSecret(ctx context.Context, ap agents.AgentApproval, secret *agents.AgentV2SecretSubmission) (map[string]any, error) {
+func (s *Connections) SubmitSecret(ctx context.Context, ap agents.AgentApproval, secret *agents.AgentV2SecretSubmission, claim func() error) (map[string]any, error) {
 	if s == nil {
 		return nil, errors.New("workspace store unavailable")
+	}
+	if claim == nil {
+		return nil, errors.New("approval required")
 	}
 	if secret == nil {
 		return nil, errors.New("secret input required")
@@ -638,6 +641,7 @@ func (s *Connections) SubmitSecret(ctx context.Context, ap agents.AgentApproval,
 			name = agents.SanitizeTitle(name, displayName)
 		}
 		view, err := s.ChangeAIConnection(ctx, AIConnectionCommand{
+			claimApproval:  claim,
 			Action:         "add",
 			Provider:       providerID,
 			CredentialMode: mode,

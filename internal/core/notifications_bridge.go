@@ -46,7 +46,7 @@ func (s *Store) runNotificationsBridge(ctx context.Context) {
 		}
 	}
 	attach := func() {
-		if next := s.loadedWorldIntelService(); next != wi {
+		if next := s.worldIntelSvc.current.Load(); next != wi {
 			offWi()
 			wi, wiCh, offWi = next, nil, noop
 			if wi != nil {
@@ -89,7 +89,7 @@ func (s *Store) runNotificationsBridge(ctx context.Context) {
 				attach()
 				continue
 			}
-			if wi != s.loadedWorldIntelService() {
+			if wi != s.worldIntelSvc.current.Load() {
 				attach()
 				continue
 			}
@@ -106,13 +106,8 @@ func (s *Store) runNotificationsBridge(ctx context.Context) {
 			}
 			if ev.Gap {
 				deliver(nil)
-			}
-			if ev.Event == tasks.RunCompleted {
-				if !ev.Gap {
-					deliver(&ev)
-				}
-			} else {
-				s.handleTaskNotificationEvent(ctx, ev)
+			} else if ev.Event == tasks.RunCompleted || ev.Event == tasks.TasksKilled {
+				deliver(&ev)
 			}
 		case ev, ok := <-mineCh:
 			if !ok {
@@ -178,36 +173,6 @@ func (s *Store) handleWorldIntelNotificationEvent(ctx context.Context, ev worldi
 		Urgency:     ev.Event.Urgency,
 		Untrusted:   ev.Event.Untrusted,
 	})
-}
-
-func (s *Store) handleTaskNotificationEvent(ctx context.Context, ev tasks.TaskEvent) {
-	switch ev.Event {
-	case tasks.TasksKilled:
-		autoSvc, err := s.automationService()
-		if err != nil || autoSvc == nil {
-			return
-		}
-		reason := strings.TrimSpace(ev.Reason)
-		if reason == "" {
-			reason = "Emergency tasks kill switch activated"
-		}
-		bucket := ev.Timestamp / 10
-		_, _ = autoSvc.RecordNotification(ctx, automation.Notification{
-			Source:      automation.SourceTasks,
-			Category:    "security",
-			EventKey:    "kill_switch",
-			Kind:        "kill_switch",
-			Severity:    automation.SeverityCritical,
-			Tone:        "error",
-			Sound:       "error",
-			Title:       "Tasks stopped",
-			Body:        reason,
-			ActionRoute: "tasks",
-			ActionLabel: "Open Tasks",
-			DedupeKey:   fmt.Sprintf("tasks-killed:%d", bucket),
-			Urgency:     1.0,
-		})
-	}
 }
 
 func (s *Store) handleMiningNotificationEvent(ctx context.Context, ev wenmining.MiningEvent) {

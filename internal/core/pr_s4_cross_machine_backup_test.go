@@ -1,6 +1,7 @@
 package core
 
 import (
+	"github.com/fased-ai/fased-app/internal/auth"
 	"github.com/fased-ai/fased-app/internal/dataplugins"
 
 	"archive/tar"
@@ -20,6 +21,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/fased-ai/fased-app/internal/automation"
 	"github.com/fased-ai/fased-app/internal/backup"
@@ -877,6 +879,22 @@ func TestPRS4HTTPBackupRestoreFreshnessAndOnboarding(t *testing.T) {
 		t.Fatalf("expected 400 invalid_passphrase, got %d %+v", badResp.StatusCode, badErr)
 	}
 
+	for _, data := range [][]byte{archiveBytes[:len(archiveBytes)/2], archiveBytes} {
+		req, err := http.NewRequest(http.MethodPost, badReq.URL.String(), bytes.NewReader(data))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header = badReq.Header.Clone()
+		req.Header.Set("X-Fased-Backup-Passphrase", rkData.RecoveryKey)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		if (resp.StatusCode == http.StatusOK) != (len(data) == len(archiveBytes)) || !storeB.VerifyUnclaimedClaimCode(ctx, claimB.Code) {
+			t.Fatalf("verify-only status %d for %d bytes or claim consumed", resp.StatusCode, len(data))
+		}
+	}
 	if stream.Err() != nil {
 		t.Fatal("verification closed existing session stream")
 	}
@@ -928,14 +946,104 @@ func TestHost7ScrubOlderSchema(t *testing.T) {
 func TestHost7RegistrationRevocation(t *testing.T) {
 	h := &HTTPHandler{store: fixtureStore(t)}
 	for _, all := range []bool{false, true} {
-		h.confirmations.Register(h.store.now(), "challenge", "session")
+		h.confirmations.BeginPasskey(h.store.now(), auth.Registration, "challenge", "session")
 		if all {
-			h.clearAllStepUp()
+			h.revokeWorkspaceAccess("")
 		} else {
-			h.clearStepUpForSessionHash("session")
+			h.revokeSessionAccess("session")
 		}
-		if h.confirmations.FinishRegistration(h.store.now(), "challenge", "session") {
+		if h.confirmations.FinishPasskey(h.store.now(), auth.Registration, "challenge", "session") {
 			t.Errorf("registration survived revocation (all=%v)", all)
 		}
+	}
+}
+
+func TestC9SessionAccess(t *testing.T) {
+	h := &HTTPHandler{streamTickets: map[string]streamTicketEntry{}}
+	for _, id := range []string{"a", "b", "c"} {
+		h.streamTickets[id] = streamTicketEntry{sessionToken: id}
+		h.registerSessionStream(tokenHash(id), func() { h.streamRegMu.Lock(); defer h.streamRegMu.Unlock() })
+		h.confirmations.BeginPasskey(time.Now(), auth.Assertion, id, tokenHash(id))
+	}
+	check := func(want string) {
+		t.Helper()
+		if len(h.activeStreams) != len(want) || len(h.streamTickets) != len(want) {
+			t.Fatalf("want %q, got %d streams and %d tickets", want, len(h.activeStreams), len(h.streamTickets))
+		}
+		for _, id := range want {
+			if _, ok := h.streamTickets[string(id)]; !ok {
+				t.Fatalf("lost ticket %c", id)
+			}
+		}
+	}
+	h.revokeSessionAccess("")
+	check("abc")
+	h.revokeSessionAccess(tokenHash("a"))
+	check("bc")
+	if h.confirmations.FinishPasskey(time.Now(), auth.Assertion, "a", tokenHash("a")) || !h.confirmations.FinishPasskey(time.Now(), auth.Assertion, "b", tokenHash("b")) {
+		t.Fatal("wrong session revoked")
+	}
+	h.revokeWorkspaceAccess(tokenHash("c"))
+	check("c")
+	if h.confirmations.FinishPasskey(time.Now(), auth.Assertion, "c", tokenHash("c")) {
+		t.Fatal("retained session kept old confirmation")
+	}
+	h.revokeWorkspaceAccess("")
+	check("")
+}
+
+type cancelBackupWriter struct{ cancel context.CancelFunc }
+
+func (w cancelBackupWriter) Write(p []byte) (int, error) { w.cancel(); return len(p), nil }
+
+func TestD2CancelledBackupCleanup(t *testing.T) {
+	s := fixtureStore(t)
+	for _, mode := range []string{"zero", "full"} {
+		ctx, cancel := context.WithCancel(t.Context())
+		dst := cancelBackupWriter{cancel}
+		var err error
+		if mode == "zero" {
+			_, err = s.CreateZeroSecretsBackupStream(ctx, dst, false)
+		} else {
+			_, _, err = s.CreateFullEncryptedBackupStream(ctx, dst, FullBackupOptions{Passphrase: "fixture-backup-passphrase"}, "owner")
+		}
+		cancel()
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("%s: cancellation reported as %v", mode, err)
+		}
+		if left, _ := filepath.Glob(filepath.Join(s.dir, ".fased-*backup*")); len(left) != 0 {
+			t.Fatalf("staging left behind: %v", left)
+		}
+
+	}
+}
+
+func TestD2BackupRequiresCore(t *testing.T) {
+	for _, sealed := range []bool{true, false} {
+		if _, err := StageStateFilesForBackup(t.Context(), t.TempDir(), t.TempDir(), false, sealed, ""); err == nil {
+			t.Errorf("sealed=%v accepted unrestorable inventory", sealed)
+		}
+	}
+}
+
+func TestD2FailedVerificationCleanup(t *testing.T) {
+	s := fixtureStore(t)
+	const pass = "backup-fixture-passphrase"
+	var b bytes.Buffer
+	if _, _, err := s.CreateFullEncryptedBackupStream(t.Context(), &b, FullBackupOptions{Passphrase: pass}, "owner"); err != nil {
+		t.Fatal(err)
+	}
+	truncated := b.Bytes()[:b.Len()-4]
+	if _, err := s.VerifyEncryptedBackupStream(t.Context(), bytes.NewReader(truncated), pass); err == nil {
+		t.Fatal("verified a partial archive")
+	}
+	if _, err := s.ApplyEncryptedBackupRestore(t.Context(), bytes.NewReader(truncated), pass, "owner"); err == nil {
+		t.Fatal("restored a partial archive")
+	}
+	if err := s.db.PingContext(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if left, err := filepath.Glob(filepath.Join(s.dir, ".fased-backup-*")); err != nil || len(left) != 0 {
+		t.Fatal("staging cleanup", left, err)
 	}
 }

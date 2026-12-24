@@ -247,7 +247,7 @@ func TestEVMWalletsCustodyLifecycleCapsAndSocket(t *testing.T) {
 	}, "owner"); !errors.Is(badErr, ErrPolicyDenied) {
 		t.Fatalf("expected non-allowlisted EIP-712 domain rejected with ErrPolicyDenied, got %v", badErr)
 	}
-	sigRes, err := svc.SignEVMTypedData(ctx, trader.ID, EVMSignTypedDataRequest{
+	approved := EVMSignTypedDataRequest{
 		Domain: venuecrypto.EIP712Domain{
 			Name:              "HyperliquidSignTransaction",
 			Version:           "1",
@@ -256,7 +256,11 @@ func TestEVMWalletsCustodyLifecycleCapsAndSocket(t *testing.T) {
 		},
 		PrimaryType:   "HyperliquidTransaction:ApproveBuilderFee",
 		StructHashHex: "0x" + hex.EncodeToString(zeroStruct[:]),
-	}, "owner")
+	}
+	if _, err := svc.SignEVMTypedData(ctx, watchW.ID, approved, "owner"); !errors.Is(err, ErrRoleDenied) {
+		t.Fatalf("watch-only signing: %v", err)
+	}
+	sigRes, err := svc.SignEVMTypedData(ctx, trader.ID, approved, "owner")
 	if err != nil {
 		t.Fatalf("SignEVMTypedData: %v", err)
 	}
@@ -710,5 +714,73 @@ func TestP4EVMERC20DecimalsOnChainAndFailClosed(t *testing.T) {
 	}
 	if broadcasts != 1 {
 		t.Fatalf("expected exactly 1 broadcast (the valid 6-decimal USDC tx), got %d", broadcasts)
+	}
+}
+
+func TestH3EVMDeleteRecovery(t *testing.T) {
+	ctx := t.Context()
+	cfg := Config{DataDir: t.TempDir(), FastKDF: true, AllowLoopbackRPC: true}
+	open := func() *Service {
+		s, err := NewService(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { s.Close() })
+		return s
+	}
+	s := open()
+	rpc, _ := mockEVMJSONRPCServer(t, map[string]*big.Int{})
+	req := EVMAttachWatchRequest{Name: "Read only", Address: "0x000000000000000000000000000000000000dEaD", PrimaryRPCURL: rpc.URL}
+	w, err := s.AttachWatchEVMWallet(ctx, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.db.ExecContext(ctx, `CREATE TEMP TRIGGER block_audit BEFORE INSERT ON audit_log BEGIN SELECT RAISE(ABORT,'audit offline'); END`); err != nil {
+		t.Fatal(err)
+	}
+	other := req
+	other.Address = "0x0000000000000000000000000000000000000001"
+	if _, err := s.AttachWatchEVMWallet(ctx, other); err == nil {
+		t.Error("enrollment accepted without audit")
+	}
+	if deleted, err := s.DeleteEVMWallet(ctx, w.ID); deleted || err == nil {
+		t.Errorf("audit failed but delete returned %v, %v", deleted, err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if deleted, err := s.DeleteEVMWallet(ctx, w.ID); deleted || err == nil {
+		t.Fatal("closed signer accepted delete")
+	}
+	s = open()
+	if rows, err := s.ListEVMWallets(ctx); err != nil || len(rows) != 1 {
+		t.Errorf("wallet count after rollback: %d %v", len(rows), err)
+	}
+	if got, err := s.GetEVMWallet(ctx, w.ID); err != nil || got.Address != w.Address {
+		t.Fatalf("lost wallet after failed delete: %v", err)
+	}
+	if deleted, err := s.DeleteEVMWallet(ctx, w.ID); !deleted || err != nil {
+		t.Fatalf("retry: %v %v", deleted, err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s = open()
+	replacement, err := s.AttachWatchEVMWallet(ctx, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if deleted, err := s.DeleteEVMWallet(ctx, w.ID); deleted || !errors.Is(err, ErrWalletNotFound) {
+		t.Fatalf("stale retry: %v %v", deleted, err)
+	}
+	if got, err := s.GetEVMWallet(ctx, replacement.ID); err != nil || got.ID == w.ID {
+		t.Fatal("replacement lost")
+	}
+	var count int
+	if err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM audit_log WHERE wallet_id=? AND json_extract(payload_json,'$.action')='evm_wallet_deleted'`, w.ID).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("deletion receipts: %d %v", count, err)
+	}
+	if _, err := s.VerifyAuditChain(ctx); err != nil {
+		t.Fatal(err)
 	}
 }

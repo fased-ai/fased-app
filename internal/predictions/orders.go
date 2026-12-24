@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"reflect"
 	"strings"
 	"time"
 )
@@ -85,15 +86,14 @@ func (c *PolymarketClient) PrepareOrder(ctx context.Context, req OrderRequest, n
 	if err != nil {
 		return OrderRecord{}, MarketBook{}, err
 	}
-	audit := AuditResolutionRules(book, RuleAuditOptions{MaxSpreadPct: req.MaxSpreadPct, AllowSubjective: req.AllowSubjective}, now)
+	audit, veto := auditOrder(req, book, now, mode == "live")
 	question := strings.TrimSpace(book.Question)
 	if question == "" {
 		question = req.Question
 	}
 	rec := OrderRecord{MarketID: book.MarketID, Slug: book.Slug, Question: question, Outcome: outcome, Side: side, ExecutionMode: mode, Status: "rejected", NotionalUSD: req.NotionalUSD, RuleAudit: audit, CreatedAt: now.Unix()}
-	hardVeto := audit.Code == "market_closed" || audit.Code == "uma_dispute" || audit.Code == "missing_rules" || audit.Code == "market_expired"
-	if !audit.Passed && (req.RequireRuleAudit == nil || *req.RequireRuleAudit || (mode == "live" && hardVeto)) {
-		return rec, book, fmt.Errorf("%w: %s", ErrRuleVeto, audit.Summary)
+	if veto != nil {
+		return rec, book, veto
 	}
 	rec.LimitPrice, rec.TokenID, err = orderPrice(req, book, outcome, side)
 	if err != nil {
@@ -114,13 +114,29 @@ func (c *PolymarketClient) PrepareOrder(ctx context.Context, req OrderRequest, n
 }
 
 // CancelOrder never holds the store lock during credential reads or venue I/O.
-func (s *Store) CancelOrder(ctx context.Context, id string, c *PolymarketClient, load func(string, uint64) (*L2Credentials, error)) (OrderRecord, error) {
+func (s *Store) CancelOrder(ctx context.Context, id string, c *PolymarketClient, authorize func(string) (context.Context, error), load func(string, uint64) (*L2Credentials, error)) (OrderRecord, error) {
 	rec, found, err := s.GetOrder(ctx, id)
 	if err != nil {
 		return OrderRecord{}, err
 	}
 	if !found {
 		return OrderRecord{}, fmt.Errorf("polymarket order %q not found", strings.TrimSpace(id))
+	}
+	if rec.ID != strings.TrimSpace(id) {
+		return OrderRecord{}, errors.New("prediction order identity mismatch")
+	}
+	if rec.ExecutionMode == "live" {
+		wallet := strings.TrimSpace(rec.WalletID)
+		if wallet == "" || wallet != rec.WalletID || authorize == nil {
+			return OrderRecord{}, errors.New("live cancellation requires a bound wallet and authorization")
+		}
+		ctx, err = authorize(wallet)
+		if err != nil {
+			return OrderRecord{}, err
+		}
+		if ctx == nil {
+			return OrderRecord{}, errors.New("missing cancellation authorization")
+		}
 	}
 	if rec.Status == "cancelled" {
 		return rec, nil
@@ -131,7 +147,7 @@ func (s *Store) CancelOrder(ctx context.Context, id string, c *PolymarketClient,
 			return OrderRecord{}, errors.New("invalid paper cancellation")
 		}
 	case "live":
-		if rec.Status != "submitted_live" || strings.TrimSpace(rec.WalletID) == "" || strings.TrimSpace(rec.Network) == "" || strings.TrimSpace(rec.VenueOrderID) == "" || strings.TrimSpace(rec.SignerAddress) == "" {
+		if rec.Status != "submitted_live" || strings.TrimSpace(rec.Network) == "" || strings.TrimSpace(rec.VenueOrderID) == "" || strings.TrimSpace(rec.SignerAddress) == "" {
 			return OrderRecord{}, errors.New("live cancellation requires a submitted order with a bound wallet, network, signer and venue ID")
 		}
 		_, chain, err := NetworkChainID(rec.Network)
@@ -169,4 +185,29 @@ func NetworkChainID(network string) (string, uint64, error) {
 	default:
 		return "", 0, fmt.Errorf("unsupported polymarket network %q (want polygon or amoy)", network)
 	}
+}
+
+func auditOrder(req OrderRequest, book MarketBook, now time.Time, live bool) (RuleAuditResult, error) {
+	audit := AuditResolutionRules(book, RuleAuditOptions{MaxSpreadPct: req.MaxSpreadPct, AllowSubjective: req.AllowSubjective}, now)
+	hardVeto := audit.Code == "market_closed" || audit.Code == "uma_dispute" || audit.Code == "missing_rules" || audit.Code == "market_expired"
+	if !audit.Passed && (req.RequireRuleAudit == nil || *req.RequireRuleAudit || (live && hardVeto)) {
+		return audit, fmt.Errorf("%w: %s", ErrRuleVeto, audit.Summary)
+	}
+	return audit, nil
+}
+
+// RecheckLive uses the reviewed snapshot only. Never fetch from the venue under a reservation.
+func (c *PolymarketClient) RecheckLive(req OrderRequest, book MarketBook, now time.Time) (RuleAuditResult, error) {
+	audit, err := auditOrder(req, book, now, true)
+	if err != nil {
+		return audit, err
+	}
+	c.mu.RLock()
+	entry, ok := c.cache[strings.TrimSpace(req.MarketID)+"|"+strings.TrimSpace(req.Slug)]
+	c.mu.RUnlock()
+	if !ok || !now.Before(entry.expiresAt) || !reflect.DeepEqual(entry.book, book) {
+		const msg = "market snapshot changed or expired, review again"
+		return RuleAuditResult{Verdict: "veto", Code: "stale_review", Summary: msg, AuditedAt: now.Unix()}, fmt.Errorf("%w: %s", ErrRuleVeto, msg)
+	}
+	return audit, nil
 }

@@ -13,6 +13,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -91,6 +92,15 @@ func IsAllowedStateJSONPath(relPath string) bool {
 type FileRecord struct {
 	SHA256 string `json:"sha256"`
 	Size   int64  `json:"size"`
+}
+
+type ManifestV1 struct {
+	Schema               int               `json:"schema"`
+	Version              string            `json:"version"`
+	CreatedAt            int64             `json:"createdAt"`
+	Files                map[string]string `json:"files"`
+	HasAIVault           bool              `json:"hasAiVault"`
+	CustodyVaultIncluded bool              `json:"custodyVaultIncluded"`
 }
 
 // ManifestV2 is written as backup-manifest.json inside fased-backup/2 archives.
@@ -189,9 +199,180 @@ func CopyFileAtomicStreaming(srcPath, dstPath string, uid, gid int) error {
 	return nil
 }
 
+// NewStage gives export, verification and restore their own private directory.
+// The cleanup closure captures only that directory, never a caller-supplied path.
+func NewStage(parent string) (string, func(), error) {
+	dir, err := os.MkdirTemp(parent, ".fased-backup-*")
+	if err != nil {
+		return "", nil, err
+	}
+	return dir, func() { _ = os.RemoveAll(dir) }, nil
+}
+
+// Inventory contains only files staged for this export. Refresh a record
+// after normalizing secrets or vacuuming a scrubbed database.
+type Inventory map[string]FileRecord
+
+func (files Inventory) Record(dir, rel string) error {
+	sum, size, err := FileSHA256(filepath.Join(dir, filepath.FromSlash(rel)))
+	if err == nil {
+		files[rel] = FileRecord{SHA256: sum, Size: size}
+	}
+	return err
+}
+
+// StageState uses the host's selected partitions and SQLite snapshot operation.
+// Only absent optional files can be skipped.
+func StageState(ctx context.Context, dir, stage string, dbs []string, sealed bool, fallback string, snapshot func(context.Context, string, string) error) (Inventory, error) {
+	files := Inventory{}
+	stageFile := func(rel string, db bool) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		src := filepath.Join(dir, filepath.FromSlash(rel))
+		info, err := os.Lstat(src)
+		if rel == "server-config.json" && strings.TrimSpace(fallback) != "" && (errors.Is(err, os.ErrNotExist) || err == nil && !info.Mode().IsRegular()) {
+			src = fallback
+			info, err = os.Lstat(src)
+		}
+		if errors.Is(err, os.ErrNotExist) && rel != "core.sqlite" {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if !info.Mode().IsRegular() {
+			return fmt.Errorf("backup source %s is not a regular file", rel)
+		}
+		dst := filepath.Join(stage, filepath.FromSlash(rel))
+		if db {
+			if err := os.MkdirAll(filepath.Dir(dst), 0700); err != nil {
+				return err
+			}
+			err = snapshot(ctx, src, dst)
+		} else {
+			err = CopyFileAtomicStreaming(src, dst, -1, -1)
+		}
+		if err != nil {
+			return err
+		}
+		return files.Record(stage, rel)
+	}
+	for _, name := range dbs {
+		if err := stageFile(name, true); err != nil {
+			return nil, err
+		}
+	}
+	names := NonSecretUserJSONFiles
+	if sealed {
+		names = slices.Concat(names, SealedSecretJSONFiles)
+	}
+	for _, name := range names {
+		if err := stageFile(name, false); err != nil {
+			return nil, err
+		}
+	}
+	return files, nil
+}
+
+func (files Inventory) FullManifest(version string, created int64, excludeVault, market bool) ManifestV2 {
+	_, ai := files["ai-credentials.json"]
+	return ManifestV2{Format: FormatV2, Schema: 2, Version: version, CreatedAt: created, Mode: "full",
+		HasAIVault: ai, VaultKeysExcluded: excludeVault, MarketDataIncluded: market, Files: files}
+}
+
+type countingWriter struct {
+	w io.Writer
+	n int64
+}
+
+func (c *countingWriter) Write(p []byte) (int, error) {
+	n, err := c.w.Write(p)
+	c.n += int64(n)
+	return n, err
+}
+
+// StreamPlainArchive preserves the schema 1 reader contract. Only legacy
+// offline exports may include sealed files or a separate custody snapshot.
+func StreamPlainArchive(ctx context.Context, dst io.Writer, stage string, files Inventory, version string, created int64, zeroSecrets bool) (int64, ManifestV1, error) {
+	if zeroSecrets {
+		if err := ScrubZeroSecretsSnapshot(ctx, stage); err != nil {
+			return 0, ManifestV1{}, err
+		}
+	}
+	manifest := ManifestV1{Schema: 1, Version: version, CreatedAt: created, Files: make(map[string]string, len(files))}
+	names := []string{ManifestEntryName}
+	for rel, record := range files {
+		if zeroSecrets {
+			if rel == CustodyArchiveEntry || slices.Contains(SealedSecretJSONFiles, rel) {
+				continue
+			}
+			if err := files.Record(stage, rel); err != nil {
+				return 0, ManifestV1{}, err
+			}
+			record = files[rel]
+		}
+		manifest.Files[rel] = record.SHA256
+		names = append(names, rel)
+	}
+	_, manifest.HasAIVault = manifest.Files["ai-credentials.json"]
+	_, manifest.CustodyVaultIncluded = manifest.Files[CustodyArchiveEntry]
+	cw := &countingWriter{w: dst}
+	if err := writeArchive(ctx, cw, stage, manifest, names); err != nil {
+		return 0, ManifestV1{}, err
+	}
+	return cw.n, manifest, nil
+}
+
+// writeArchive owns framing and checks cancellation through the last write.
+func writeArchive(ctx context.Context, dst io.Writer, dir string, manifest any, names []string) (err error) {
+	raw, err := json.MarshalIndent(manifest, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err = os.WriteFile(filepath.Join(dir, ManifestEntryName), append(raw, '\n'), 0600); err != nil {
+		return err
+	}
+	sort.Strings(names)
+	gz, err := gzip.NewWriterLevel(dst, gzip.BestSpeed)
+	if err != nil {
+		return err
+	}
+	tw := tar.NewWriter(gz)
+	defer func() { err = errors.Join(err, tw.Close(), gz.Close(), ctx.Err()) }()
+	for _, name := range names {
+		if err = ctx.Err(); err != nil {
+			return err
+		}
+		if err = writeEntry(tw, dir, name); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func writeEntry(tw *tar.Writer, dir, name string) error {
+	f, err := os.Open(filepath.Join(dir, filepath.FromSlash(name)))
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	if err := tw.WriteHeader(&tar.Header{Name: name, Mode: 0600, Size: info.Size(), ModTime: info.ModTime().UTC()}); err != nil {
+		return err
+	}
+	_, err = io.Copy(tw, f)
+	return err
+}
+
 // StreamEncryptedArchive streams stageDir (manifest.Files + optional keybag.enc + backup-manifest.json)
 // through tar -> gzip -> chunked AES-256-GCM directly into dst without buffering the archive in RAM.
-func StreamEncryptedArchive(ctx context.Context, dst io.Writer, stageDir string, hdr ArchiveHeader, manifest ManifestV2, passphrase string, keybag *PortableKeybag) (int64, error) {
+func StreamEncryptedArchive(ctx context.Context, dst io.Writer, stageDir string, manifest ManifestV2, passphrase string, keybag *PortableKeybag) (int64, error) {
+	hdr := ArchiveHeader{AppVersion: manifest.Version, CreatedAt: manifest.CreatedAt, Mode: manifest.Mode,
+		CustodyIncluded: manifest.CustodyVaultIncluded, VaultKeysExcluded: manifest.VaultKeysExcluded, MarketDataHistory: manifest.MarketDataIncluded}
 	ew, streamKey, err := NewEncryptWriter(dst, passphrase, hdr)
 	if err != nil {
 		return 0, err
@@ -214,15 +395,6 @@ func StreamEncryptedArchive(ctx context.Context, dst io.Writer, stageDir string,
 		manifest.KeybagSHA256 = hex.EncodeToString(kbSum[:])
 	}
 
-	manifestRaw, err := json.MarshalIndent(manifest, "", "  ")
-	if err != nil {
-		return 0, err
-	}
-	manifestPath := filepath.Join(stageDir, ManifestEntryName)
-	if err := os.WriteFile(manifestPath, append(manifestRaw, '\n'), 0o600); err != nil {
-		return 0, err
-	}
-
 	names := make([]string, 0, len(manifest.Files)+2)
 	names = append(names, ManifestEntryName)
 	if manifest.HasKeybag {
@@ -231,70 +403,19 @@ func StreamEncryptedArchive(ctx context.Context, dst io.Writer, stageDir string,
 	for name := range manifest.Files {
 		names = append(names, name)
 	}
-	sort.Strings(names)
-
-	gz, err := gzip.NewWriterLevel(ew, gzip.BestSpeed)
-	if err != nil {
+	if err := writeArchive(ctx, ew, stageDir, manifest, names); err != nil {
 		return 0, err
 	}
-	tw := tar.NewWriter(gz)
-	copyBuf := make([]byte, 32*1024)
-
-	for _, name := range names {
-		if err := ctx.Err(); err != nil {
-			_ = tw.Close()
-			_ = gz.Close()
-			return 0, err
-		}
-		srcPath := filepath.Join(stageDir, filepath.FromSlash(name))
-		info, sErr := os.Stat(srcPath)
-		if sErr != nil {
-			_ = tw.Close()
-			_ = gz.Close()
-			return 0, sErr
-		}
-		th := &tar.Header{
-			Name:    name,
-			Mode:    0o600,
-			Size:    info.Size(),
-			ModTime: info.ModTime().UTC(),
-		}
-		if err := tw.WriteHeader(th); err != nil {
-			_ = tw.Close()
-			_ = gz.Close()
-			return 0, err
-		}
-		f, oErr := os.Open(srcPath)
-		if oErr != nil {
-			_ = tw.Close()
-			_ = gz.Close()
-			return 0, oErr
-		}
-		_, cErr := io.CopyBuffer(tw, f, copyBuf)
-		_ = f.Close()
-		if cErr != nil {
-			_ = tw.Close()
-			_ = gz.Close()
-			return 0, cErr
-		}
-	}
-
-	if err := errors.Join(tw.Close(), gz.Close(), ew.Close()); err != nil {
+	if err := errors.Join(ew.Close(), ctx.Err()); err != nil {
 		return 0, err
 	}
 	return ew.BytesWritten(), nil
 }
 
-// ExtractAndVerifyEncrypted streams a .fasedbackup archive directly into stageDir on disk,
-// verifying every AES-GCM chunk, manifest SHA-256 checksum, path allowlist, and keybag.enc.
-func ExtractAndVerifyEncrypted(ctx context.Context, src io.Reader, stageDir, passphrase string, isAllowed func(string) bool) (*VerifiedArchive, error) {
-	dr, hdr, streamKey, err := NewDecryptReader(src, passphrase)
-	if err != nil {
-		return nil, err
-	}
-	defer clear(streamKey)
-
-	gz, err := gzip.NewReader(dr)
+// extractEntries stages both formats with the same path, type and checksum
+// checks. Schema 1 predates the aggregate limits and has no keybag.
+func extractEntries(ctx context.Context, src io.Reader, stageDir string, isAllowed func(string) bool, encrypted bool) (Inventory, error) {
+	gz, err := gzip.NewReader(src)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrArchiveCorrupt, err)
 	}
@@ -318,27 +439,27 @@ func ExtractAndVerifyEncrypted(ctx context.Context, src io.Reader, stageDir, pas
 			return nil, fmt.Errorf("%w: %v", ErrArchiveCorrupt, nextErr)
 		}
 		entryCount++
-		if entryCount > MaxArchiveEntries {
+		if encrypted && entryCount > MaxArchiveEntries {
 			return nil, fmt.Errorf("%w: too many entries", ErrArchiveCorrupt)
 		}
 		if th.Typeflag != tar.TypeReg {
 			return nil, fmt.Errorf("%w: non-regular entry %s", ErrArchiveCorrupt, th.Name)
 		}
 		if strings.Contains(th.Name, "\\") {
-			return nil, fmt.Errorf("%w: invalid entry name %s", ErrArchiveCorrupt, th.Name)
+			return nil, fmt.Errorf("%w: unexpected archive entry: %s", ErrArchiveCorrupt, th.Name)
 		}
 		name := path.Clean(th.Name)
 		if name != th.Name || strings.HasPrefix(name, "/") || strings.HasPrefix(name, "..") {
-			return nil, fmt.Errorf("%w: invalid entry path %s", ErrArchiveCorrupt, th.Name)
+			return nil, fmt.Errorf("%w: unexpected archive entry: %s", ErrArchiveCorrupt, th.Name)
 		}
-		if name != ManifestEntryName && name != KeybagEntryName && (isAllowed == nil || !isAllowed(name)) {
-			return nil, fmt.Errorf("%w: disallowed entry %s", ErrArchiveCorrupt, name)
+		if name != ManifestEntryName && !(encrypted && name == KeybagEntryName) && (isAllowed == nil || !isAllowed(name)) {
+			return nil, fmt.Errorf("%w: unexpected archive entry: %s", ErrArchiveCorrupt, name)
 		}
 		if th.Size < 0 || th.Size > MaxSingleFileBytes {
 			return nil, fmt.Errorf("%w: entry size out of bounds %s", ErrArchiveCorrupt, name)
 		}
 		totalExtracted += th.Size
-		if totalExtracted > MaxTotalExtractBytes {
+		if encrypted && totalExtracted > MaxTotalExtractBytes {
 			return nil, fmt.Errorf("%w: total extracted size exceeds limit", ErrArchiveCorrupt)
 		}
 		if _, dup := extracted[name]; dup {
@@ -368,10 +489,57 @@ func ExtractAndVerifyEncrypted(ctx context.Context, src io.Reader, stageDir, pas
 		}
 	}
 
-	// Ensure the underlying DecryptReader reached its authenticated final chunk cleanly.
-	if err := gz.Close(); err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrArchiveCorrupt, err)
+	// tar EOF precedes gzip's checksum and size trailer. Close alone does
+	// not validate it. No Fased writer appends data after the tar terminator.
+	var extra [1]byte
+	if n, err := gz.Read(extra[:]); n != 0 || !errors.Is(err, io.EOF) {
+		return nil, fmt.Errorf("%w: corrupt gzip trailer", ErrArchiveCorrupt)
 	}
+	return extracted, nil
+}
+
+// ExtractAndVerifyPlain authenticates no sender. Validate the complete
+// schema 1 inventory before the CLI opens any staged database.
+func ExtractAndVerifyPlain(ctx context.Context, src io.Reader, stage string, allowed func(string) bool) (ManifestV1, error) {
+	files, err := extractEntries(ctx, src, stage, allowed, false)
+	if err != nil {
+		return ManifestV1{}, err
+	}
+	raw, err := os.ReadFile(filepath.Join(stage, ManifestEntryName))
+	if err != nil {
+		return ManifestV1{}, errors.New("backup archive is missing backup-manifest.json")
+	}
+	var manifest ManifestV1
+	if json.Unmarshal(raw, &manifest) != nil || manifest.Schema != 1 || manifest.Files["core.sqlite"] == "" {
+		return ManifestV1{}, errors.New("invalid backup-manifest.json")
+	}
+	delete(files, ManifestEntryName)
+	for name, sum := range manifest.Files {
+		if rec, ok := files[name]; !ok || rec.SHA256 != sum {
+			return ManifestV1{}, fmt.Errorf("checksum mismatch for %s in backup archive", name)
+		}
+		delete(files, name)
+	}
+	for name := range files {
+		return ManifestV1{}, fmt.Errorf("%s missing from backup manifest", name)
+	}
+	return manifest, nil
+}
+
+// ExtractAndVerifyEncrypted streams a .fasedbackup archive directly into stageDir on disk,
+// verifying every AES-GCM chunk, manifest SHA-256 checksum, path allowlist, and keybag.enc.
+func ExtractAndVerifyEncrypted(ctx context.Context, src io.Reader, stageDir, passphrase string, isAllowed func(string) bool) (*VerifiedArchive, error) {
+	dr, hdr, streamKey, err := NewDecryptReader(src, passphrase)
+	if err != nil {
+		return nil, err
+	}
+	defer clear(streamKey)
+
+	extracted, err := extractEntries(ctx, dr, stageDir, isAllowed, true)
+	if err != nil {
+		return nil, err
+	}
+	// Require the authenticated end of the encrypted stream too.
 	var drain [1]byte
 	if n, dErr := dr.Read(drain[:]); n > 0 || (dErr != nil && !errors.Is(dErr, io.EOF)) {
 		return nil, ErrArchiveCorrupt
@@ -386,6 +554,16 @@ func ExtractAndVerifyEncrypted(ctx context.Context, src io.Reader, stageDir, pas
 		return nil, fmt.Errorf("%w: invalid %s", ErrArchiveCorrupt, ManifestEntryName)
 	}
 
+	if _, present := extracted[KeybagEntryName]; present != manifest.HasKeybag {
+		return nil, fmt.Errorf("%w: inconsistent keybag entry", ErrArchiveCorrupt)
+	}
+	for name := range extracted {
+		if name != ManifestEntryName && name != KeybagEntryName {
+			if _, ok := manifest.Files[name]; !ok {
+				return nil, fmt.Errorf("%w: unlisted archive entry %s", ErrArchiveCorrupt, name)
+			}
+		}
+	}
 	for name, rec := range manifest.Files {
 		if name == ManifestEntryName || name == KeybagEntryName || (isAllowed != nil && !isAllowed(name)) {
 			return nil, fmt.Errorf("%w: disallowed manifest entry %s", ErrArchiveCorrupt, name)

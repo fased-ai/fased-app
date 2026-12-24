@@ -1,4 +1,6 @@
 import {
+  AlignJustify,
+  GitFork,
   Activity,
   ArrowLeftRight,
   BarChart3,
@@ -273,4 +275,48 @@ export function PaneKindIcon({
     default:
       return <LayoutGrid size={size} aria-hidden="true" />;
   }
+}
+
+export function ReaderViewToggle({
+  t,
+  readerView,
+  setReaderView,
+  ownsTestIds = true,
+}: {
+  t: (key: string) => string;
+  readerView: "summary" | "graph";
+  setReaderView: (v: "summary" | "graph") => void;
+  ownsTestIds?: boolean;
+}) {
+  return (
+    <div
+      className="nws-reader-view-seg is-icon-seg"
+      role="group"
+      data-testid={ownsTestIds ? "reader-view-toggle" : undefined}
+      aria-label={t("Impact Graph")}
+    >
+      <button
+        type="button"
+        data-testid={ownsTestIds ? "reader-view-summary" : undefined}
+        title={t("Summary")}
+        aria-label={t("Summary")}
+        aria-pressed={readerView === "summary"}
+        className={readerView === "summary" ? "is-active" : ""}
+        onClick={() => setReaderView("summary")}
+      >
+        <AlignJustify size={11} aria-hidden="true" />
+      </button>
+      <button
+        type="button"
+        data-testid={ownsTestIds ? "reader-view-graph" : undefined}
+        title={t("Graph")}
+        aria-label={t("Graph")}
+        aria-pressed={readerView === "graph"}
+        className={readerView === "graph" ? "is-active" : ""}
+        onClick={() => setReaderView("graph")}
+      >
+        <GitFork size={11} aria-hidden="true" />
+      </button>
+    </div>
+  );
 }

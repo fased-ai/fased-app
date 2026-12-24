@@ -42,12 +42,13 @@ func TestPR6APerWalletMainnetLiveActivationAndOrderHistory(t *testing.T) {
 			pol.LiveTradingEnabled = new(false)
 		}
 		acct, err := tradeexec.EnrollAccount(context.Background(), &s.hl, &s.lt, tradeexec.CreateVenueAccountRequest{
-			Name:        name,
-			AccountType: "hyperliquid_api",
-			Venue:       "hyperliquid",
-			Network:     "mainnet",
-			MainAddress: mainAddr,
-			Policy:      pol,
+			Name:             name,
+			AccountType:      "hyperliquid_api",
+			Venue:            "hyperliquid",
+			Network:          "mainnet",
+			MainAddress:      mainAddr,
+			GenerateAgentKey: true,
+			Policy:           pol,
 		})
 		if err != nil {
 			t.Fatalf("CreateVenueAccount(%s): %v", name, err)

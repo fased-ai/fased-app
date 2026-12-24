@@ -24,6 +24,7 @@ import {
   notifyDataPluginsChanged,
   testDataPlugin,
   updateDataPlugin,
+  type DataPluginPatch,
   type DataPluginView,
   type DataPluginsSummary,
   type PluginCategory,
@@ -320,17 +321,15 @@ export function DataPluginsPanel({
     };
   }, [plugins, storageInventory?.totalSeries, summary]);
 
-  async function onToggle(p: DataPluginView, nextEnabled: boolean) {
+  async function onToggle(
+    id: string,
+    patch: Pick<DataPluginPatch, "enabled" | "dataFeedEnabled">,
+  ) {
     setBusy(true);
     setError("");
     setNotice("");
     try {
-      const updated = await updateDataPlugin(core, p.id, {
-        enabled: nextEnabled,
-        dataFeedEnabled: nextEnabled && p.supportsFeed,
-      });
-      setPlugins((cur) => cur.map((x) => (x.id === p.id ? updated : x)));
-      notifyDataPluginsChanged();
+      await updateDataPlugin(core, id, patch);
       await load();
     } catch (e) {
       setError(e instanceof Error ? e.message : "Update failed");
@@ -362,7 +361,6 @@ export function DataPluginsPanel({
         );
         setEditApiKey("");
         setNotice(t("Saved"));
-        notifyDataPluginsChanged();
         await load();
       });
     } catch (err) {
@@ -372,19 +370,23 @@ export function DataPluginsPanel({
     }
   }
 
+  async function probePlugin(id: string) {
+    const updated = await testDataPlugin(core, id);
+    setPlugins((cur) => cur.map((x) => (x.id === id ? updated : x)));
+    if (updated.lastError || updated.lastStatus === "error")
+      throw new Error(updated.lastError || t("Error"));
+    return updated;
+  }
+
   async function onTest(id: string) {
     setBusy(true);
-    setError("");
-    setNotice("");
     try {
-      const updated = await testDataPlugin(core, id);
-      setPlugins((cur) => cur.map((x) => (x.id === id ? updated : x)));
+      const updated = await probePlugin(id);
+      const ready = `${t("Ready")} (${updated.lastLatencyMs ?? 0}ms)`;
       setNotice(
-        updated.lastStatus === "ready"
-          ? `${t("Ready")} (${updated.lastLatencyMs ?? 0}ms)`
-          : updated.lastStatus === "disabled" && !updated.lastError
-            ? `${t("Ready")} (${updated.lastLatencyMs ?? 0}ms) · ${t("Disabled")}`
-            : updated.lastError || t("Error"),
+        updated.lastStatus === "disabled"
+          ? `${ready} · ${t("Disabled")}`
+          : ready,
       );
     } catch (err) {
       setError(err instanceof Error ? err.message : "Probe failed");
@@ -411,7 +413,6 @@ export function DataPluginsPanel({
       setCustomEndpoint("");
       setAddingCustom(false);
       setSelectedId(created.id);
-      notifyDataPluginsChanged();
       await load();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Add custom failed");
@@ -425,7 +426,6 @@ export function DataPluginsPanel({
     setError("");
     try {
       await deleteCustomDataPlugin(core, id);
-      notifyDataPluginsChanged();
       await load();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Delete failed");
@@ -647,13 +647,7 @@ export function DataPluginsPanel({
                 "etf_flows",
               ].includes(p.id),
             )}
-            onTestPlugin={async (pluginId) => {
-              const updated = await testDataPlugin(core, pluginId);
-              setPlugins((cur) =>
-                cur.map((x) => (x.id === pluginId ? updated : x)),
-              );
-              return updated;
-            }}
+            onTestPlugin={probePlugin}
             onSavePluginKey={async (pluginId, patch) => {
               if (patch.apiKey !== undefined || patch.apiSecret !== undefined) {
                 await stepUp.runWithStepUp(
@@ -666,7 +660,6 @@ export function DataPluginsPanel({
               } else {
                 await updateDataPlugin(core, pluginId, patch);
               }
-              notifyDataPluginsChanged();
               await load();
             }}
             macroQuotasSlot={
@@ -705,7 +698,9 @@ export function DataPluginsPanel({
                     : (tel?.rateLimitsToday ?? 0) > 0 ||
                         (tel?.errorsToday ?? 0) > 0
                       ? "warn"
-                      : "ready";
+                      : p.lastStatus === "ready" || tel?.requestsToday
+                        ? "ready"
+                        : undefined;
                 const vStore = storageByVenue.get(p.id);
                 return (
                   <div
@@ -755,7 +750,12 @@ export function DataPluginsPanel({
                       disabled={busy}
                       hideLabel
                       label={`${t("Enable")} ${p.name}`}
-                      onChange={(checked) => void onToggle(p, checked)}
+                      onChange={(checked) =>
+                        void onToggle(p.id, {
+                          enabled: checked,
+                          dataFeedEnabled: checked && p.supportsFeed,
+                        })
+                      }
                     />
                   </div>
                 );
@@ -931,12 +931,7 @@ export function DataPluginsPanel({
                         hideLabel
                         label={`${t("Data Feed")} ${activePlugin.name}`}
                         onChange={(v) =>
-                          void updateDataPlugin(core, activePlugin.id, {
-                            dataFeedEnabled: v,
-                          }).then(() => {
-                            notifyDataPluginsChanged();
-                            return load();
-                          })
+                          void onToggle(activePlugin.id, { dataFeedEnabled: v })
                         }
                       />
                     </div>

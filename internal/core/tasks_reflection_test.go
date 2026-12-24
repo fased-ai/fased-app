@@ -177,10 +177,10 @@ func TestWave12AVisualGraphRealAIGovernor4GateReflectionAndWENReplay(t *testing.
 	}
 
 	// 7. Read-only Agent V2 / MCP tools return structured reflections & lessons cleanly.
-	if _, err := toolTasksReflections(ctx, s, "", json.RawMessage(`{"taskId":"`+tradeTask.ID+`"}`)); err != nil {
-		t.Fatalf("toolTasksReflections: %v", err)
+	if _, err := registeredTaskTool(t, "tasks_reflections").execute(ctx, s, "", json.RawMessage(`{"taskId":"`+tradeTask.ID+`"}`)); err != nil {
+		t.Fatalf("tasks_reflections: %v", err)
 	}
-	if _, err := toolTasksLessons(ctx, s, "", json.RawMessage(`{"taskId":"`+tradeTask.ID+`"}`)); err != nil {
-		t.Fatalf("toolTasksLessons: %v", err)
+	if _, err := registeredTaskTool(t, "tasks_lessons").execute(ctx, s, "", json.RawMessage(`{"taskId":"`+tradeTask.ID+`"}`)); err != nil {
+		t.Fatalf("tasks_lessons: %v", err)
 	}
 }

@@ -217,7 +217,7 @@ func TestPR6A3DeterministicRejectionTraceAndMCPTool(t *testing.T) {
 	if runOut.Status != "skipped" || !strings.HasPrefix(runOut.DecisionSummary, "Blocked [priced_in_odds]:") {
 		t.Fatalf("expected skipped priced_in_odds, got status=%s summary=%s", runOut.Status, runOut.DecisionSummary)
 	}
-	// Record the TaskRun so toolTasksRejectionTrace queries SQLite cleanly.
+	// Record the TaskRun so tasks_rejection_trace queries SQLite cleanly.
 	nowSec := s.now().UTC().Unix()
 	if _, err := eng.Store().RecordRun(ctx, tasks.TaskRun{
 		ID:              "run_priced_1",
@@ -235,13 +235,13 @@ func TestPR6A3DeterministicRejectionTraceAndMCPTool(t *testing.T) {
 	}
 
 	rawArgs, _ := json.Marshal(map[string]any{"taskId": created.ID, "limit": 5})
-	res, err := toolTasksRejectionTrace(ctx, s, "", rawArgs)
+	res, err := registeredTaskTool(t, "tasks_rejection_trace").execute(ctx, s, "", rawArgs)
 	if err != nil {
-		t.Fatalf("toolTasksRejectionTrace: %v", err)
+		t.Fatalf("tasks_rejection_trace: %v", err)
 	}
 	resJSON, _ := json.Marshal(res)
 	if !strings.Contains(string(resJSON), "priced_in_odds") || !strings.Contains(string(resJSON), "Blocked [priced_in_odds]") {
-		t.Fatalf("toolTasksRejectionTrace missing priced_in_odds trace: %s", string(resJSON))
+		t.Fatalf("tasks_rejection_trace missing priced_in_odds trace: %s", string(resJSON))
 	}
 }
 

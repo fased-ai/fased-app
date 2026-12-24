@@ -18,6 +18,13 @@ var (
 	tailscaleV6Prefix = netip.MustParsePrefix("fd7a:115c:a1e0::/48")
 	alibabaIMDSIP     = netip.MustParseAddr("100.100.100.200")
 
+	// Desktop downloads also exclude IPv6 benchmarking and both ORCHID ranges.
+	downloadExclusions = [...]netip.Prefix{
+		netip.MustParsePrefix("2001:2::/48"),
+		netip.MustParsePrefix("2001:10::/28"),
+		netip.MustParsePrefix("2001:20::/28"),
+	}
+
 	deniedPublicPrefixes = []netip.Prefix{
 		netip.MustParsePrefix("0.0.0.0/8"),       // "This" network (RFC 1122)
 		netip.MustParsePrefix("10.0.0.0/8"),      // RFC 1918
@@ -90,6 +97,19 @@ func IsPublicUnicastIP(raw netip.Addr) bool {
 	}
 	for _, p := range deniedPublicPrefixes {
 		if p.Contains(ip) {
+			return false
+		}
+	}
+	return true
+}
+
+// IsPublicDownloadIP preserves the stricter release destination policy.
+func IsPublicDownloadIP(ip netip.Addr) bool {
+	if !IsPublicUnicastIP(ip) {
+		return false
+	}
+	for _, prefix := range downloadExclusions {
+		if prefix.Contains(ip.Unmap()) {
 			return false
 		}
 	}

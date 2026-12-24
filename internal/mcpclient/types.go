@@ -49,6 +49,8 @@ type RemoteResource struct {
 
 // ServerConfig persists an external MCP server configuration and cached capabilities.
 type ServerConfig struct {
+	toolsJSON, resourcesJSON string // Exact stored snapshots for conditional sync and approval writes.
+
 	ID             string           `json:"id"`
 	Name           string           `json:"name"`
 	Endpoint       string           `json:"endpoint"`

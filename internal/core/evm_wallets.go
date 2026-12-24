@@ -1,10 +1,7 @@
 package core
 
 import (
-	"encoding/json"
-	"errors"
 	"net/http"
-	"strconv"
 	"strings"
 
 	"github.com/fased-ai/fased-app/internal/custody"
@@ -17,38 +14,27 @@ func (h *HTTPHandler) evmWalletsAPI(w http.ResponseWriter, r *http.Request, toke
 		writeError(w, 429, ErrRateLimited.Error())
 		return
 	}
-	svc, err := h.store.custodyBackend()
-	if err != nil {
-		if errors.Is(err, custody.ErrProtectedKEKUnavailable) {
-			writeCustodyError(w, err)
-			return
-		}
-		writeError(w, 500, "custody signer unavailable")
+	svc := h.walletBackend(w)
+	if svc == nil {
 		return
 	}
-
-	rel := strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/v1/evm"), "/")
+	rel := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/api/v1/evm/"), "/")
 	ctx := r.Context()
+	result := walletReply(w, "")
+	wallet := walletReply(w, "wallet")
 
 	switch {
 	case rel == "rpc/default":
+		reply := walletReply(w, "defaultRpc")
 		switch r.Method {
 		case http.MethodGet:
-			st, err := svc.GetDefaultEVMRPC(ctx)
-			if err != nil {
-				writeCustodyError(w, err)
-				return
-			}
-			writeJSON(w, 200, map[string]any{"defaultRpc": st})
+			reply(svc.GetDefaultEVMRPC(ctx))
 		case http.MethodPut:
-			if !h.v2Mutation(w, r, token, true) {
-				return
-			}
 			var in struct {
 				PrimaryURL  string `json:"primaryUrl"`
 				FallbackURL string `json:"fallbackUrl"`
 			}
-			if !httpapi.DecodeStrictJSON(w, r, 16*1024, &in) {
+			if !h.decodeMutation(w, r, token, true, 16*1024, &in) {
 				return
 			}
 			authCtx, ok := h.requireStepUpCtx(w, r, token, "default-rpc", "*")
@@ -56,12 +42,10 @@ func (h *HTTPHandler) evmWalletsAPI(w http.ResponseWriter, r *http.Request, toke
 				return
 			}
 			st, err := svc.SetDefaultEVMRPC(authCtx, in.PrimaryURL, in.FallbackURL, "owner")
-			if err != nil {
-				writeCustodyError(w, err)
-				return
+			if err == nil {
+				h.store.funds.Invalidate("")
 			}
-			h.store.funds.Invalidate("")
-			writeJSON(w, 200, map[string]any{"defaultRpc": st})
+			reply(st, err)
 		default:
 			writeError(w, 405, "method not allowed")
 		}
@@ -69,18 +53,10 @@ func (h *HTTPHandler) evmWalletsAPI(w http.ResponseWriter, r *http.Request, toke
 	case rel == "wallets":
 		switch r.Method {
 		case http.MethodGet:
-			out, err := wallets.EVMDiscovery(ctx, svc)
-			if err != nil {
-				writeCustodyError(w, err)
-				return
-			}
-			writeJSON(w, 200, out)
+			result(wallets.EVMDiscovery(ctx, svc))
 		case http.MethodPost:
-			if !h.v2Mutation(w, r, token, true) {
-				return
-			}
 			var in wallets.EVMEnrollment
-			if !httpapi.DecodeStrictJSON(w, r, 64*1024, &in) {
+			if !h.decodeMutation(w, r, token, true, 64*1024, &in) {
 				return
 			}
 			if in.Restoring() {
@@ -90,50 +66,29 @@ func (h *HTTPHandler) evmWalletsAPI(w http.ResponseWriter, r *http.Request, toke
 					return
 				}
 			}
-			created, cErr := in.Enroll(ctx, svc)
-			if cErr != nil {
-				writeCustodyError(w, cErr)
-				return
-			}
-			writeJSON(w, 200, map[string]any{"wallet": created})
+			wallet(in.Enroll(ctx, svc))
 		default:
 			writeError(w, 405, "method not allowed")
 		}
 
 	case strings.HasPrefix(rel, "wallets/"):
-		sub := strings.TrimPrefix(rel, "wallets/")
-		parts := strings.Split(sub, "/")
-		if len(parts) == 0 || strings.TrimSpace(parts[0]) == "" {
+		id, op, nested := strings.Cut(strings.TrimPrefix(rel, "wallets/"), "/")
+		if strings.TrimSpace(id) == "" {
 			writeError(w, 404, "EVM wallet ID required")
 			return
 		}
-		id := parts[0]
-
-		if len(parts) == 1 {
+		if !nested {
 			switch r.Method {
 			case http.MethodGet:
-				rec, err := wallets.LookupEVM(ctx, svc, id)
-				if err != nil {
-					writeCustodyError(w, err)
-					return
-				}
-				writeJSON(w, 200, map[string]any{"wallet": rec})
+				wallet(wallets.LookupEVM(ctx, svc, id))
 			case http.MethodPatch:
-				if !h.v2Mutation(w, r, token, true) {
-					return
-				}
 				var in struct {
 					Name string `json:"name"`
 				}
-				if !httpapi.DecodeStrictJSON(w, r, 4*1024, &in) {
+				if !h.decodeMutation(w, r, token, true, 4*1024, &in) {
 					return
 				}
-				rec, err := svc.RenameEVMWallet(ctx, id, in.Name, "owner")
-				if err != nil {
-					writeCustodyError(w, err)
-					return
-				}
-				writeJSON(w, 200, map[string]any{"wallet": rec})
+				wallet(svc.RenameEVMWallet(ctx, id, in.Name, "owner"))
 			case http.MethodDelete:
 				if !h.v2Mutation(w, r, token, true) {
 					return
@@ -159,75 +114,27 @@ func (h *HTTPHandler) evmWalletsAPI(w http.ResponseWriter, r *http.Request, toke
 			return
 		}
 
-		if len(parts) != 2 {
-			writeError(w, 404, "unknown EVM wallet operation")
-			return
-		}
-
-		switch parts[1] {
+		switch op {
 		case "balance":
-			if r.Method != http.MethodGet {
-				writeError(w, 405, "method not allowed")
+			if !h.walletMethod(w, r, token, http.MethodGet, false) {
 				return
 			}
 			var tokens []string
-			if raw := strings.TrimSpace(r.URL.Query().Get("tokens")); raw != "" {
-				for _, tok := range strings.Split(raw, ",") {
-					if trimmed := strings.TrimSpace(tok); trimmed != "" {
-						tokens = append(tokens, trimmed)
-					}
+			for tok := range strings.SplitSeq(r.URL.Query().Get("tokens"), ",") {
+				if trimmed := strings.TrimSpace(tok); trimmed != "" {
+					tokens = append(tokens, trimmed)
 				}
 			}
-			bal, err := h.store.funds.EVMBalance(ctx, svc, id, tokens)
-			if err != nil {
-				writeCustodyError(w, err)
-				return
-			}
-			writeJSON(w, 200, bal)
+			result(h.store.funds.EVMBalance(ctx, svc, id, tokens))
 
 		case "policy":
-			if r.Method != http.MethodPut {
-				writeError(w, 405, "method not allowed")
-				return
-			}
-			if !h.v2Mutation(w, r, token, true) {
-				return
-			}
-			var in wallets.EVMPolicyChange
-			if !httpapi.DecodeStrictJSON(w, r, 32*1024, &in) {
-				return
-			}
-			walletID, digest, apply, err := in.Prepare(ctx, svc, id)
-			if err != nil {
-				writeCustodyError(w, err)
-				return
-			}
-			callCtx := ctx
-
-			if digest != "" {
-				var ok bool
-				callCtx, ok = h.requireStepUpCtxBound(w, r, token, "policy", walletID, digest)
-				if !ok {
-					return
-				}
-			}
-			updated, err := apply(callCtx)
-			if err != nil {
-				writeCustodyError(w, err)
-				return
-			}
-			writeJSON(w, 200, map[string]any{"wallet": updated})
-
+			walletPolicy(h, w, r, token, svc, id, &wallets.EVMPolicyChange{})
 		case "freeze":
 			walletFreeze(h, w, r, token, id, svc.SetEVMFreeze)
 		case "rpc":
 			walletRPC(h, w, r, token, id, svc.SetEVMWalletRPC)
 		case "sign-typed-data":
-			if r.Method != http.MethodPost {
-				writeError(w, 405, "method not allowed")
-				return
-			}
-			if !h.v2Mutation(w, r, token, true) {
+			if !h.walletMethod(w, r, token, http.MethodPost, true) {
 				return
 			}
 			if h.store.isGlobalKillActive(ctx) {
@@ -242,60 +149,15 @@ func (h *HTTPHandler) evmWalletsAPI(w http.ResponseWriter, r *http.Request, toke
 			if !ok {
 				return
 			}
-			sig, err := h.store.funds.SignTypedData(authCtx, svc, id, in)
-			if err != nil {
-				writeCustodyError(w, err)
-				return
-			}
-			writeJSON(w, 200, sig)
+			result(h.store.funds.SignTypedData(authCtx, svc, id, in))
 
 		case "ledger":
-			if r.Method != http.MethodGet {
-				writeError(w, 405, "method not allowed")
+			if !h.walletMethod(w, r, token, http.MethodGet, false) {
 				return
 			}
-			limit := 30
-			if rawLim := strings.TrimSpace(r.URL.Query().Get("limit")); rawLim != "" {
-				if n, pErr := strconv.Atoi(rawLim); pErr == nil && n > 0 && n <= 100 {
-					limit = n
-				}
-			}
-			entries, err := svc.ListEVMLedger(ctx, id, limit)
-			if err != nil {
-				writeCustodyError(w, err)
-				return
-			}
-			writeJSON(w, 200, map[string]any{"entries": entries})
-
+			walletReply(w, "entries")(svc.ListEVMLedger(ctx, id, walletLimit(r, 30, 100)))
 		case "backup":
-			if r.Method != http.MethodPost {
-				writeError(w, 405, "method not allowed")
-				return
-			}
-			if !h.v2Mutation(w, r, token, true) {
-				return
-			}
-			var in struct {
-				Passphrase string `json:"passphrase"`
-			}
-			if !httpapi.DecodeStrictJSON(w, r, 8*1024, &in) {
-				return
-			}
-			authCtx, ok := h.requireStepUpCtx(w, r, token, "backup", id)
-			if !ok {
-				return
-			}
-			archiveBytes, fp, err := svc.ExportEVMEncryptedRecovery(authCtx, id, in.Passphrase, "owner")
-			if err != nil {
-				writeCustodyError(w, err)
-				return
-			}
-			w.Header().Set("Cache-Control", "no-store")
-			writeJSON(w, 200, map[string]any{
-				"archive":     json.RawMessage(archiveBytes),
-				"fingerprint": fp,
-				"filename":    id + ".fased-evm-recovery.json",
-			})
+			h.walletBackup(w, r, token, id, ".fased-evm-recovery.json", svc.ExportEVMEncryptedRecovery)
 
 		default:
 			writeError(w, 404, "unknown EVM wallet operation")

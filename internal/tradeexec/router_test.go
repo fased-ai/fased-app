@@ -32,6 +32,10 @@ func TestAccountBoundaryDispatch(t *testing.T) {
 			return trade.LiveExecReceipt{VenueOrderID: "observed"}, nil
 		},
 	}
+	if _, _, err := PrepareManualOrder(ctx, router.Accounts, req); err == nil || calls != 0 {
+		t.Fatal("incomplete review reached dispatch")
+	}
+	req.Symbol, req.Side = "BTC", trade.SideBuy
 	prepared, wallet, err := PrepareManualOrder(ctx, router.Accounts, req)
 	if err != nil || wallet != "" || prepared.ExpectedNetwork != "testnet" || prepared.ExpectedPolicy == "" || calls != 0 {
 		t.Fatal("manual draft did not pin the reviewed account without dispatch", err)

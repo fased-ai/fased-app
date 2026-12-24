@@ -1,14 +1,17 @@
 package soltokens
 
 import (
+	"context"
 	"encoding/binary"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/fased-ai/fased-app/internal/custody"
 	"github.com/fased-ai/fased-app/internal/onchain"
 )
 
@@ -74,6 +77,15 @@ func TestDecodeSPLMintSecurityAndToken2022TLV(t *testing.T) {
 	}
 }
 
+func auditFixtureTransport(srv *httptest.Server) http.RoundTripper {
+	return roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Host != srv.Listener.Addr().String() {
+			return nil, context.Canceled
+		}
+		return srv.Client().Transport.RoundTrip(r)
+	})
+}
+
 func TestAuditTokenMergeAndFreshCacheBypass(t *testing.T) {
 	t.Parallel()
 
@@ -121,7 +133,7 @@ func TestAuditTokenMergeAndFreshCacheBypass(t *testing.T) {
 	now := time.Unix(1_735_000_000, 0).UTC()
 	eng, err := NewEngine(Config{
 		DataDir:          t.TempDir(),
-		HTTPTransport:    http.DefaultTransport,
+		HTTPTransport:    auditFixtureTransport(srv),
 		GoPlusAPIKeyFunc: func() string { return "gp-secret-key" },
 		RugCheckBaseURL:  srv.URL + "/v1/tokens",
 		GoPlusBaseURL:    srv.URL + "/api/v1/solana/token_security",
@@ -142,6 +154,7 @@ func TestAuditTokenMergeAndFreshCacheBypass(t *testing.T) {
 		t.Fatalf("expected 1 rugcheck + 1 goplus call, got rc=%d gp=%d", rcCalls.Load(), gpCalls.Load())
 	}
 
+	*a1.LPLockedPct = 0 // Returned values must not mutate the cached evidence.
 	// Within 45s TTL, repeated non-fresh calls hit memory cache (no upstream hits).
 	a2 := eng.AuditToken(t.Context(), mint, nil, AuditOptions{})
 	if rcCalls.Load() != 1 || gpCalls.Load() != 1 || a2.LPLockedPct == nil || *a2.LPLockedPct != 88.5 {
@@ -202,7 +215,7 @@ func TestAuditTokenLargeRugCheckFullReport(t *testing.T) {
 
 	eng, err := NewEngine(Config{
 		DataDir:         t.TempDir(),
-		HTTPTransport:   http.DefaultTransport,
+		HTTPTransport:   auditFixtureTransport(srv),
 		RugCheckBaseURL: srv.URL + "/v1/tokens",
 		Now:             func() time.Time { return time.Unix(1_735_000_000, 0).UTC() },
 	})
@@ -232,5 +245,69 @@ func TestAuditTokenLargeRugCheckFullReport(t *testing.T) {
 	}
 	if !foundTop10 {
 		t.Fatalf("expected HighTop10Concentration risk flag, got %+v", got.Risks)
+	}
+}
+
+func TestH2ReaderIsolation(t *testing.T) {
+	eng, err := NewEngine(Config{DataDir: t.TempDir(), HTTPTransport: roundTripFunc(func(*http.Request) (*http.Response, error) { return nil, context.Canceled })})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer eng.Close()
+	const mint = "DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB264"
+	reader := func(symbol string) *AccountReader {
+		return &AccountReader{WalletID: "wallet-" + symbol, Read: func(ctx context.Context, id string, addrs []string) (custody.WalletAccountsRPCResult, error) {
+			if id != "wallet-"+symbol {
+				t.Errorf("wrong wallet %q", id)
+			}
+			buf := make([]byte, 82)
+			buf[45] = 1
+			meta := make([]byte, 65)
+			meta[0] = 4
+			for _, s := range []string{symbol, symbol, ""} {
+				meta = binary.LittleEndian.AppendUint32(meta, uint32(len(s)))
+				meta = append(meta, s...)
+			}
+			return custody.WalletAccountsRPCResult{Accounts: [][]byte{buf, meta}}, ctx.Err()
+		}}
+	}
+	// Each mint needs its account and the corresponding metadata account.
+	var batch []string
+	for _, suffix := range "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqr" {
+		batch = append(batch, "B"+mint[1:len(mint)-1]+string(suffix))
+	}
+	bulk := reader("BULK")
+	read := bulk.Read
+	bulk.Read = func(ctx context.Context, id string, addrs []string) (custody.WalletAccountsRPCResult, error) {
+		pair, err := read(ctx, id, addrs)
+		return custody.WalletAccountsRPCResult{Accounts: slices.Repeat(pair.Accounts, len(addrs)/2)}, err
+	}
+	if got := eng.LookupMints(t.Context(), batch, bulk); len(got) != 50 || got[batch[49]].Symbol != "BULK" {
+		t.Errorf("wallet metadata covered %d of %d mints", len(got), len(batch))
+	}
+	for _, symbol := range []string{"", "AAA", "BBB"} {
+		if got := eng.LookupMints(t.Context(), []string{mint}, reader(symbol))[mint].Symbol; got != symbol {
+			t.Errorf("reader %q got metadata %q", symbol, got)
+		}
+	}
+	for _, symbol := range []string{"AAA", "BBB"} {
+		got := eng.AuditToken(t.Context(), mint, reader(symbol), AuditOptions{})
+		if got.Symbol != symbol || !slices.Contains(got.Sources, "onchain") {
+			t.Errorf("reader %q got audit %q %v", symbol, got.Symbol, got.Sources)
+		}
+	}
+	if got := eng.AuditToken(t.Context(), mint, nil, AuditOptions{}); got.Symbol != "" || len(got.Sources) != 0 || got.RiskLevel != "unknown" {
+		t.Errorf("public audit inherited %q %v", got.Symbol, got.Sources)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	eng.AuditToken(ctx, onchain.USDC, nil, AuditOptions{Fresh: true})
+	if got := eng.AuditToken(t.Context(), onchain.USDC, reader("CCC"), AuditOptions{}); !slices.Contains(got.Sources, "onchain") {
+		t.Error("missing onchain read")
+	}
+	for _, v := range eng.auditCache {
+		if v.audit.Mint == onchain.USDC && !slices.Contains(v.audit.Sources, "onchain") {
+			t.Error("canceled audit cached")
+		}
 	}
 }

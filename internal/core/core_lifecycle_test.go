@@ -174,20 +174,19 @@ func BenchmarkCoreLifecycle(b *testing.B) {
 func TestCoreLifecycleCloseDuringOpen(t *testing.T) {
 	entered := make(chan struct{})
 	unblock := make(chan struct{})
-	factories := defaultServiceFactories()
-	factories.catalog = func(in serviceInputs) (*hub.Service, error) {
+	open := func(in serviceInputs) (*hub.Service, error) {
 		pair, err := openHubService(in)
 		close(entered)
 		<-unblock
 		return pair, err
 	}
-	s, err := openStoreWithServices(fixtureDir(t), fixtureTaskSecrets{}, factories)
+	s, err := openStoreWithTaskSecrets(fixtureDir(t), fixtureTaskSecrets{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	s.providerFixture = true
 	returned := make(chan bool, 1)
-	go func() { rt, e := s.catalog.get(s, s.factories.catalog); returned <- rt != nil || e == nil }()
+	go func() { rt, e := s.catalog.get(s, open); returned <- rt != nil || e == nil }()
 	select {
 	case <-entered:
 	case <-time.After(10 * time.Second):
@@ -645,7 +644,7 @@ func TestStep312TaskReadScope(t *testing.T) {
 	s := fixtureStore(t)
 	ctx := t.Context()
 	for _, raw := range []string{`{"taskId":3}`, `{"taskID":"x","other":true}`, `{`} {
-		if _, err := toolTasksRejectionTrace(ctx, s, "", json.RawMessage(raw)); err == nil {
+		if _, err := registeredTaskTool(t, "tasks_rejection_trace").execute(ctx, s, "", json.RawMessage(raw)); err == nil {
 			t.Errorf("invalid scope silently accepted: %s", raw)
 		}
 	}
@@ -653,8 +652,8 @@ func TestStep312TaskReadScope(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, read := range []func(context.Context, *Store, string, json.RawMessage) (any, error){toolTasksReflections, toolTasksLessons, toolTasksRejectionTrace} {
-		if _, err := read(ctx, s, "", json.RawMessage(`{"taskId":" ","limit":2}`)); err == nil {
+	for _, name := range []string{"tasks_reflections", "tasks_lessons", "tasks_rejection_trace"} {
+		if _, err := registeredTaskTool(t, name).execute(ctx, s, "", json.RawMessage(`{"taskId":" ","limit":2}`)); err == nil {
 			t.Error("empty explicit scope widened to all tasks")
 		}
 	}
@@ -665,32 +664,32 @@ func TestStep312TaskReadScope(t *testing.T) {
 	if _, err = eng.Store().RecordRun(ctx, tasks.TaskRun{ID: "run_history", TaskID: task.ID, ExecMode: task.ExecMode, TriggerSource: "manual", StartedAt: 1, FinishedAt: 2, Status: "completed", ResultJSON: `{"private":"omit"}`}, 0); err != nil {
 		t.Fatal(err)
 	}
-	res, err := toolListTasks(ctx, s, "", json.RawMessage("{}"))
+	res, err := registeredTaskTool(t, "list_tasks").execute(ctx, s, "", json.RawMessage("{}"))
 	data, _ := json.Marshal(res)
 	if err != nil || !strings.Contains(string(data), "run_history") || strings.Contains(string(data), "private") {
 		t.Errorf("recent run projection incorrect: %s %v", data, err)
 	}
-	if _, err = toolListTasks(ctx, s, "", json.RawMessage(`{"profileId":"unrelated"}`)); err == nil {
+	if _, err = registeredTaskTool(t, "list_tasks").execute(ctx, s, "", json.RawMessage(`{"profileId":"unrelated"}`)); err == nil {
 		t.Error("unsupported filter exposed instance-wide results")
 	}
-	for _, read := range []func(context.Context, *Store, string, json.RawMessage) (any, error){toolTasksReflections, toolTasksLessons, toolTasksRejectionTrace} {
-		if _, err := read(ctx, s, "", json.RawMessage(`{"taskId":"`+task.ID+`"}`)); err != nil {
+	for _, name := range []string{"tasks_reflections", "tasks_lessons", "tasks_rejection_trace"} {
+		if _, err := registeredTaskTool(t, name).execute(ctx, s, "", json.RawMessage(`{"taskId":"`+task.ID+`"}`)); err != nil {
 			t.Error(err)
 		}
 	}
-	if _, err := toolTasksLibraries(ctx, s, "", json.RawMessage(`{"profileId":"other"}`)); err == nil {
+	if _, err := registeredTaskTool(t, "tasks_libraries").execute(ctx, s, "", json.RawMessage(`{"profileId":"other"}`)); err == nil {
 		t.Error("unsupported library scope accepted")
 	}
 	eng.Stop()
 	if _, err := eng.CreateTask(ctx, tasks.Task{Name: "Late", GoalDomain: tasks.GoalMonitoring, GoalObjective: "Review history", ScheduleKind: tasks.ScheduleEvent, ScheduleSpec: tasks.ScheduleSpec{EventFilter: "market.tick"}}); err == nil {
 		t.Error("created a task after stop")
 	}
-	for name, read := range map[string]func(context.Context, *Store, string, json.RawMessage) (any, error){"list": toolTasksList, "libraries": toolTasksLibraries, "runs": toolTasksRuns} {
+	for _, name := range []string{"tasks_list", "tasks_libraries", "tasks_runs"} {
 		args := json.RawMessage("{}")
-		if name == "runs" {
+		if name == "tasks_runs" {
 			args = json.RawMessage(`{"taskId":"` + task.ID + `"}`)
 		}
-		if _, err := read(ctx, s, "", args); err == nil {
+		if _, err := registeredTaskTool(t, name).execute(ctx, s, "", args); err == nil {
 			t.Errorf("%s used stopped store", name)
 		}
 	}
@@ -705,10 +704,10 @@ func TestStep312TaskReadScope(t *testing.T) {
 			t.Errorf("stopped read %q returned %d", section, w.Code)
 		}
 	}
-	if _, err := toolListTasks(ctx, s, "", json.RawMessage("{}")); err == nil {
+	if _, err := registeredTaskTool(t, "list_tasks").execute(ctx, s, "", json.RawMessage("{}")); err == nil {
 		t.Error("list used stopped task store")
 	}
-	if _, err = toolTasksRejectionTrace(ctx, s, "", json.RawMessage("{}")); err == nil {
+	if _, err = registeredTaskTool(t, "tasks_rejection_trace").execute(ctx, s, "", json.RawMessage("{}")); err == nil {
 		t.Error("stopped task service still exposed its store")
 	}
 }
@@ -785,5 +784,92 @@ func TestStep312PaperCloseRetry(t *testing.T) {
 		if err = db.QueryRow("SELECT count(*) FROM paper_fills WHERE task_pending=1 OR pending_close<>''").Scan(&pending); err != nil || pending != 0 {
 			t.Fatal("retained acknowledged close", pending, err)
 		}
+	}
+}
+
+func TestD3PartialStartRetry(t *testing.T) {
+	dir := fixtureDir(t)
+	nonce := filepath.Join(dir, localBootstrapNonceFile)
+	if err := os.Mkdir(nonce, 0700); err != nil {
+		t.Fatal(err)
+	}
+	startNow := func() (*Server, error) {
+		return startModesWithTaskSecrets(t.Context(), dir, "127.0.0.1:0", "", nil, true, fixtureTaskSecrets{}, false)
+	}
+	if srv, err := startNow(); err == nil {
+		srv.Close(t.Context())
+		t.Fatal("started without nonce")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "endpoint.json")); !os.IsNotExist(err) {
+		t.Error("failed start advertised a dead endpoint", err)
+	}
+	if err := os.Remove(nonce); err != nil {
+		t.Fatal(err)
+	}
+	srv, err := startNow()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close(context.Background())
+	first := srv.taskDone
+	srv.StartBackground()
+	if first == nil || first != srv.taskDone {
+		t.Fatal("immediate startup worker mismatch")
+	}
+	if err := srv.Close(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := srv.Close(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-first:
+	default:
+		t.Fatal("worker group still running")
+	}
+}
+
+func TestD3RouteAdmission(t *testing.T) {
+	s := fixtureStore(t)
+	token := claimFixture(t, s)
+	const base = "http://127.0.0.1:18765"
+	h, err := NewHTTPHandler(s, base, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		method, path, session string
+		status                int
+	}{
+		{"GET", "health", "", 200}, {"POST", "health", "", 405}, {"GET", "auth/state", "", 200}, {"PUT", "auth/login", "", 405}, {"GET", "setup", "", 401}, {"GET", "setup", token, 200}, {"PUT", "setup", token, 403}, {"GET", "stream", "", 401}, {"GET", "updates/status", token, 200}, {"POST", "updates/status", token, 405}, {"GET", "auth/sessions/unknown", "", 401}, {"POST", "missing", token, 404},
+	} {
+		if w := stage4Req(h, tc.method, base, "/api/v1/"+tc.path, "{}", tc.session, base, ""); w.Code != tc.status {
+			t.Errorf("%s %s: got %d want %d", tc.method, tc.path, w.Code, tc.status)
+		}
+	}
+
+	if w := stage4Req(h, "GET", base, "/api/v1/stream", "", "", "", ""); w.Code != 403 {
+		t.Fatalf("missing origin: %d", w.Code)
+	}
+}
+
+func TestD3ServiceNotification(t *testing.T) {
+	s := &Server{Store: fixtureStore(t)}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	checks := 0
+	if !s.waitForService(ctx, func() bool {
+		checks++
+		if checks == 1 {
+			s.Store.notifyReactiveBus()
+			return false
+		}
+		return true
+	}) || checks != 2 {
+		t.Fatal("missed activation during readiness check")
+	}
+	cancel()
+	if s.waitForService(ctx, func() bool { return true }) {
+		t.Fatal("activated after cancellation")
 	}
 }

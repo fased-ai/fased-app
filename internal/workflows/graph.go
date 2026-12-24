@@ -649,6 +649,11 @@ func (s Runtime) RunGraph(ctx context.Context, task tasks.Task, input tasks.RunI
 			}
 			// All order nodes share rejection, waiting and signal semantics.
 			orderResult := func(kind string, plan *trade.OrderPlan, approvalID string, reused bool, rErr error) error {
+				if errors.Is(rErr, trade.ErrExecutionUncertain) {
+					finalOut.Status, finalOut.ActionTaken = "uncertain", kind+"_uncertain"
+					finalOut.DecisionSummary = "Order outcome needs reconciliation"
+					return rErr
+				}
 				if errors.Is(rErr, trade.ErrStoryRiskRejected) {
 					reason := tasks.FormatRejection(tasks.RejectStoryRiskCap, rErr.Error())
 					trace.Status = "skipped"

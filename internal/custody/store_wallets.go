@@ -288,7 +288,9 @@ func uniqueWalletID(ctx context.Context, q sqlExecQuerier, name, role string) (s
 			candidate = fmt.Sprintf("%s-%d", base, i+1)
 		}
 		var used bool
-		if err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM wallets WHERE id=?) OR EXISTS(SELECT 1 FROM audit_log WHERE wallet_id=?)`, candidate, candidate).Scan(&used); err != nil {
+		if err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM wallets WHERE id=?1)
+			OR EXISTS(SELECT 1 FROM evm_wallets WHERE id=?1)
+			OR EXISTS(SELECT 1 FROM audit_log WHERE wallet_id=?1)`, candidate).Scan(&used); err != nil {
 			return "", err
 		}
 		if !used {

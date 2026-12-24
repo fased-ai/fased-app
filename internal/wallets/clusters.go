@@ -7,8 +7,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -158,16 +161,57 @@ func (s *Service) loadWalletClustersLocked() ([]WalletCluster, error) {
 	return list, nil
 }
 
+// Reserve the existing staging file before creating signer wallets. An interrupted
+// registration must be reconciled before any writer can replace its evidence.
+func (s *Service) stageClusters() (*os.File, error) {
+	f, err := os.OpenFile(s.walletClustersPath()+".tmp", os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if errors.Is(err, os.ErrExist) {
+		return nil, fmt.Errorf("%w: reconcile pending wallet cluster metadata before retry", custody.ErrPolicyConflict)
+	}
+	return f, err
+}
+
+// A different writer may have replaced the path while the signer was busy.
+// Only publish or discard the file opened by this operation.
+func finishClusterStage(f *os.File, target string, cause error, preserve bool) error {
+	opened, statErr := f.Stat()
+	closeErr := f.Close()
+	current, err := os.Lstat(f.Name())
+	if statErr != nil || err != nil || !os.SameFile(opened, current) {
+		return errors.Join(custody.ErrPolicyConflict, cause, statErr, err)
+	}
+	if err = errors.Join(cause, closeErr); err == nil {
+		err = os.Rename(f.Name(), target)
+	}
+	if err != nil && !preserve {
+		return errors.Join(err, os.Remove(f.Name()))
+	}
+	return err
+}
+
+func (s *Service) commitClusters(f *os.File, list, expected []WalletCluster) error {
+	enc := json.NewEncoder(f)
+	enc.SetIndent("", "  ")
+	err := enc.Encode(list)
+	if err == nil {
+		err = f.Sync()
+	}
+	if err == nil && expected != nil {
+		var current []WalletCluster
+		current, err = s.loadWalletClustersLocked()
+		if err == nil && !reflect.DeepEqual(current, expected) {
+			err = custody.ErrPolicyConflict
+		}
+	}
+	return finishClusterStage(f, s.walletClustersPath(), err, expected != nil)
+}
+
 func (s *Service) saveWalletClustersLocked(list []WalletCluster) error {
-	raw, err := json.MarshalIndent(list, "", "  ")
+	f, err := s.stageClusters()
 	if err != nil {
 		return err
 	}
-	tmp := s.walletClustersPath() + ".tmp"
-	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, s.walletClustersPath())
+	return s.commitClusters(f, list, nil)
 }
 
 func (s *Service) ListWalletClusters(_ context.Context) ([]WalletCluster, error) {
@@ -184,260 +228,277 @@ func (s *Service) CreateWalletCluster(ctx context.Context, req CreateWalletClust
 	if req.Count < 2 || req.Count > 25 {
 		return WalletCluster{}, nil, errors.New("cluster count must be between 2 and 25 wallets")
 	}
-	role := strings.ToLower(strings.TrimSpace(req.Role))
-	switch role {
-	case custody.RoleTrading, custody.RoleAgent, custody.RoleMining, custody.RoleVault:
-	default:
-		role = custody.RoleTrading
+	cluster := WalletCluster{Name: name, Role: nonEmpty(strings.ToLower(strings.TrimSpace(req.Role)), custody.RoleTrading),
+		MaxPerTxSol: strings.TrimSpace(req.MaxPerTxSol), MaxDailySol: strings.TrimSpace(req.MaxDailySol), ApprovalMode: strings.TrimSpace(req.ApprovalMode)}
+	if !custody.ValidRole(cluster.Role) || cluster.Role == custody.RoleWatch {
+		return WalletCluster{}, nil, errors.New("invalid cluster role")
 	}
-	svc, err := s.Backend()
-	if err != nil || svc == nil {
-		return WalletCluster{}, nil, errors.New("custody signer unavailable")
+	tmpl, err := cluster.policyTemplate()
+	if err != nil {
+		return WalletCluster{}, nil, err
 	}
+	return s.registerCluster(ctx, cluster, func(svc custody.Backend) (string, []custody.WalletPublic, error) {
+		return svc.CreateNativeWalletCluster(ctx, name, req.Count, cluster.Role, strings.TrimSpace(req.RPCURL), tmpl...)
+	})
+}
 
+func (c WalletCluster) policyTemplate() ([]custody.ClusterPolicyTemplate, error) {
 	var perTxLamports, dailyLamports uint64
-	if strings.TrimSpace(req.MaxPerTxSol) != "" {
-		v, pErr := custody.ParseHumanSOLToLamports(req.MaxPerTxSol)
+	if strings.TrimSpace(c.MaxPerTxSol) != "" {
+		v, pErr := custody.ParseHumanSOLToLamports(c.MaxPerTxSol)
 		if pErr != nil {
-			return WalletCluster{}, nil, fmt.Errorf("invalid maxPerTxSol: %w", pErr)
+			return nil, fmt.Errorf("invalid maxPerTxSol: %w", pErr)
 		}
 		perTxLamports = v
 	}
-	if strings.TrimSpace(req.MaxDailySol) != "" {
-		v, pErr := custody.ParseHumanSOLToLamports(req.MaxDailySol)
+	if strings.TrimSpace(c.MaxDailySol) != "" {
+		v, pErr := custody.ParseHumanSOLToLamports(c.MaxDailySol)
 		if pErr != nil {
-			return WalletCluster{}, nil, fmt.Errorf("invalid maxDailySol: %w", pErr)
+			return nil, fmt.Errorf("invalid maxDailySol: %w", pErr)
 		}
 		dailyLamports = v
 	}
 
 	var tmpl []custody.ClusterPolicyTemplate
-	if perTxLamports > 0 || dailyLamports > 0 || strings.TrimSpace(req.ApprovalMode) != "" {
+	if perTxLamports > 0 || dailyLamports > 0 || strings.TrimSpace(c.ApprovalMode) != "" {
 		tmpl = []custody.ClusterPolicyTemplate{{
 			MaxPerTxLamports: perTxLamports,
 			MaxDailyLamports: dailyLamports,
-			ApprovalMode:     strings.TrimSpace(req.ApprovalMode),
+			ApprovalMode:     strings.TrimSpace(c.ApprovalMode),
 		}}
 	}
-	rootID, derivedWallets, cErr := svc.CreateNativeWalletCluster(ctx, name, req.Count, role, strings.TrimSpace(req.RPCURL), tmpl...)
-	if cErr != nil {
-		return WalletCluster{}, nil, fmt.Errorf("create HD wallet cluster: %w", cErr)
-	}
-	created := make([]custody.WalletPublic, 0, len(derivedWallets))
-	walletIDs := make([]string, 0, len(derivedWallets))
-	for _, w := range derivedWallets {
-		created = append(created, w)
-		walletIDs = append(walletIDs, w.ID)
-	}
 
-	var b [6]byte
-	_, _ = rand.Read(b[:])
-	now := time.Now().UTC().Unix()
-	cluster := WalletCluster{
-		ID:                 "clu_" + hex.EncodeToString(b[:]),
-		Name:               name,
-		Role:               role,
-		HDRootID:           rootID,
-		DerivationPathBase: "m/44'/501'/i'/0'",
-		WalletIDs:          walletIDs,
-		Frozen:             false,
-		MaxPerTxSol:        strings.TrimSpace(req.MaxPerTxSol),
-		MaxDailySol:        strings.TrimSpace(req.MaxDailySol),
-		ApprovalMode:       strings.TrimSpace(req.ApprovalMode),
-		CreatedAt:          now,
-		UpdatedAt:          now,
-	}
-
-	walletClustersMu.Lock()
-	defer walletClustersMu.Unlock()
-	list, err := s.loadWalletClustersLocked()
-	if err != nil {
-		return WalletCluster{}, created, err
-	}
-	list = append(list, cluster)
-	if err := s.saveWalletClustersLocked(list); err != nil {
-		return WalletCluster{}, created, err
-	}
-	return cluster, created, nil
+	return tmpl, nil
 }
 
-// DeriveNextWalletInCluster derives the next SLIP-0010 child wallet from the cluster's
-// sealed hd_roots seed inside fased-signer and appends it to the cluster's WalletIDs.
-func (s *Service) DeriveNextWalletInCluster(ctx context.Context, clusterID, name, rpcURL string) (WalletCluster, custody.WalletPublic, error) {
-	cleanID := strings.TrimSpace(clusterID)
-	walletClustersMu.Lock()
-	list, err := s.loadWalletClustersLocked()
-	walletClustersMu.Unlock()
-	if err != nil {
-		return WalletCluster{}, custody.WalletPublic{}, err
-	}
-	var target *WalletCluster
-	for i := range list {
-		if list[i].ID == cleanID {
-			cp := list[i]
-			target = &cp
-			break
-		}
-	}
-	if target == nil {
-		return WalletCluster{}, custody.WalletPublic{}, errors.New("wallet cluster not found")
-	}
-	if strings.TrimSpace(target.HDRootID) == "" {
-		return WalletCluster{}, custody.WalletPublic{}, errors.New("wallet cluster has no HD root seed")
-	}
-	svc, err := s.Backend()
-	if err != nil || svc == nil {
-		return WalletCluster{}, custody.WalletPublic{}, errors.New("custody signer unavailable")
-	}
-
-	var tmpl []custody.ClusterPolicyTemplate
-	var perTxLamports, dailyLamports uint64
-	if strings.TrimSpace(target.MaxPerTxSol) != "" {
-		if v, pErr := custody.ParseHumanSOLToLamports(target.MaxPerTxSol); pErr == nil {
-			perTxLamports = v
-		}
-	}
-	if strings.TrimSpace(target.MaxDailySol) != "" {
-		if v, pErr := custody.ParseHumanSOLToLamports(target.MaxDailySol); pErr == nil {
-			dailyLamports = v
-		}
-	}
-	if perTxLamports > 0 || dailyLamports > 0 || strings.TrimSpace(target.ApprovalMode) != "" {
-		tmpl = []custody.ClusterPolicyTemplate{{
-			MaxPerTxLamports: perTxLamports,
-			MaxDailyLamports: dailyLamports,
-			ApprovalMode:     strings.TrimSpace(target.ApprovalMode),
-		}}
-	}
-	derived, err := svc.DeriveNextClusterWallet(ctx, target.HDRootID, strings.TrimSpace(name), target.Role, strings.TrimSpace(rpcURL), tmpl...)
-	if err != nil {
-		return WalletCluster{}, custody.WalletPublic{}, err
-	}
-
-	walletClustersMu.Lock()
-	defer walletClustersMu.Unlock()
-	list, err = s.loadWalletClustersLocked()
-	if err != nil {
-		return *target, derived, err
-	}
-	for i := range list {
-		if list[i].ID == cleanID {
-			list[i].WalletIDs = append(list[i].WalletIDs, derived.ID)
-			list[i].UpdatedAt = time.Now().UTC().Unix()
-			if err := s.saveWalletClustersLocked(list); err != nil {
-				return list[i], derived, err
-			}
-			return list[i], derived, nil
-		}
-	}
-	return *target, derived, nil
-}
-
-// ExportWalletClusterHDRootRecovery exports an Argon2id+AES-256-GCM encrypted backup of the cluster's HD root seed.
-func (s *Service) ExportWalletClusterHDRootRecovery(ctx context.Context, clusterID, passphrase string) ([]byte, string, error) {
-	cleanID := strings.TrimSpace(clusterID)
-	walletClustersMu.Lock()
-	list, err := s.loadWalletClustersLocked()
-	walletClustersMu.Unlock()
-	if err != nil {
-		return nil, "", err
-	}
-	var hdRootID string
-	for _, c := range list {
-		if c.ID == cleanID || c.HDRootID == cleanID {
-			hdRootID = c.HDRootID
-			break
-		}
-	}
-	if strings.TrimSpace(hdRootID) == "" {
-		return nil, "", errors.New("wallet cluster or HD root not found")
-	}
-	svc, err := s.Backend()
-	if err != nil || svc == nil {
-		return nil, "", errors.New("custody signer unavailable")
-	}
-	return svc.ExportEncryptedHDRootRecovery(ctx, hdRootID, passphrase, "owner")
-}
-
-// ImportWalletClusterHDRootRecovery imports an Argon2id+AES-256-GCM HD root recovery package and registers a WalletCluster.
 func (s *Service) ImportWalletClusterHDRootRecovery(ctx context.Context, archiveRaw []byte, passphrase, name string, count int, role, rpcURL string) (WalletCluster, []custody.WalletPublic, error) {
+	name = strings.TrimSpace(name)
+	return s.registerCluster(ctx, WalletCluster{Name: nonEmpty(name, "Restored Cluster")}, func(svc custody.Backend) (string, []custody.WalletPublic, error) {
+		return svc.ImportEncryptedHDRootRecovery(ctx, archiveRaw, passphrase, name, count, strings.TrimSpace(role), strings.TrimSpace(rpcURL))
+	})
+}
+
+func (s *Service) registerCluster(ctx context.Context, c WalletCluster, create func(custody.Backend) (string, []custody.WalletPublic, error)) (WalletCluster, []custody.WalletPublic, error) {
+	s.clusterOps.Lock()
+	defer s.clusterOps.Unlock()
+	if err := ctx.Err(); err != nil {
+		return WalletCluster{}, nil, err
+	}
+	list, err := s.ListWalletClusters(ctx)
+	if err != nil {
+		return WalletCluster{}, nil, err
+	}
 	svc, err := s.Backend()
 	if err != nil || svc == nil {
 		return WalletCluster{}, nil, errors.New("custody signer unavailable")
 	}
-	rootID, derivedWallets, err := svc.ImportEncryptedHDRootRecovery(ctx, archiveRaw, passphrase, strings.TrimSpace(name), count, strings.TrimSpace(role), strings.TrimSpace(rpcURL))
+	f, err := s.stageClusters()
 	if err != nil {
 		return WalletCluster{}, nil, err
 	}
-	walletIDs := make([]string, 0, len(derivedWallets))
-	effRole := strings.ToLower(strings.TrimSpace(role))
-	for _, w := range derivedWallets {
-		walletIDs = append(walletIDs, w.ID)
-		if effRole == "" {
-			effRole = w.Role
+	root, children, err := create(svc)
+	if err != nil {
+		var syntax *json.SyntaxError
+		var invalid *json.UnmarshalTypeError
+		uncertain := root != "" || len(children) != 0 || errors.As(err, &syntax) || errors.As(err, &invalid) ||
+			errors.Is(err, custody.ErrAmbiguousState) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
+			errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)
+		if uncertain {
+			err = fmt.Errorf("reconcile interrupted wallet registration before retry: %w", err)
 		}
+		return WalletCluster{}, nil, finishClusterStage(f, s.walletClustersPath(), err, uncertain)
 	}
-	if effRole == "" {
-		effRole = custody.RoleTrading
-	}
-	cleanName := strings.TrimSpace(name)
-	if cleanName == "" {
-		cleanName = "Restored Cluster"
+	if root == "" || len(children) == 0 {
+		return WalletCluster{}, children, finishClusterStage(f, s.walletClustersPath(), custody.ErrPolicyConflict, true)
 	}
 	var b [6]byte
-	_, _ = rand.Read(b[:])
-	now := time.Now().UTC().Unix()
-	cluster := WalletCluster{
-		ID:                 "clu_" + hex.EncodeToString(b[:]),
-		Name:               cleanName,
-		Role:               effRole,
-		HDRootID:           rootID,
-		DerivationPathBase: "m/44'/501'/i'/0'",
-		WalletIDs:          walletIDs,
-		Frozen:             false,
-		CreatedAt:          now,
-		UpdatedAt:          now,
+	rand.Read(b[:])
+	c.ID = "clu_" + hex.EncodeToString(b[:])
+	c.Role = children[0].Role
+	c.HDRootID = root
+	c.DerivationPathBase = "m/44'/501'/i'/0'"
+	c.CreatedAt = time.Now().Unix()
+	c.UpdatedAt = c.CreatedAt
+	for _, w := range children {
+		c.WalletIDs = append(c.WalletIDs, w.ID)
 	}
+	walletClustersMu.Lock()
+	defer walletClustersMu.Unlock()
+	err = s.commitClusters(f, append(list, c), list)
+	if err != nil {
+		return c, children, fmt.Errorf("signer created wallets, reconcile cluster before retry: %w", err)
+	}
+	return c, children, nil
+}
+
+var ErrClusterNotFound = errors.New("wallet cluster not found")
+
+func (s *Service) cluster(ctx context.Context, id string, allowRoot bool) (WalletCluster, error) {
+	list, err := s.ListWalletClusters(ctx)
+	if err != nil {
+		return WalletCluster{}, err
+	}
+	id = strings.TrimSpace(id)
+	for _, c := range list {
+		if id != "" && (c.ID == id || allowRoot && c.HDRootID == id) {
+			return c, nil
+		}
+	}
+	return WalletCluster{}, ErrClusterNotFound
+}
+
+// Compare the signer target again after IPC. Preserve a concurrent rename.
+func (s *Service) commitCluster(before WalletCluster, child string, frozen bool) (WalletCluster, error) {
 	walletClustersMu.Lock()
 	defer walletClustersMu.Unlock()
 	list, err := s.loadWalletClustersLocked()
 	if err != nil {
-		return cluster, derivedWallets, err
+		return before, err
 	}
-	list = append(list, cluster)
-	if err := s.saveWalletClustersLocked(list); err != nil {
-		return cluster, derivedWallets, err
+	for i := range list {
+		c := &list[i]
+		if c.ID != before.ID {
+			continue
+		}
+		if c.HDRootID != before.HDRootID || c.Frozen != before.Frozen || !slices.Equal(c.WalletIDs, before.WalletIDs) {
+			return before, custody.ErrPolicyConflict
+		}
+		if child != "" {
+			c.WalletIDs = append(c.WalletIDs, child)
+		}
+		c.Frozen = frozen
+		c.UpdatedAt = time.Now().Unix()
+		if err = s.saveWalletClustersLocked(list); err != nil {
+			return before, err
+		}
+		return *c, nil
 	}
-	return cluster, derivedWallets, nil
+	return before, ErrClusterNotFound
+}
+
+// members reconciles public signer inventory with metadata before any mutation.
+// One next child can exist if derivation committed before a failed metadata write.
+func (c WalletCluster) members(ctx context.Context, svc custody.Backend) (map[string]custody.WalletPublic, custody.WalletPublic, error) {
+	var child custody.WalletPublic
+	rows, err := listWallets(ctx, svc)
+	if err != nil {
+		return nil, child, err
+	}
+	if c.HDRootID == "" || len(c.WalletIDs) == 0 {
+		return nil, child, custody.ErrPolicyConflict
+	}
+	members := make(map[string]custody.WalletPublic, len(c.WalletIDs))
+	for _, id := range c.WalletIDs {
+		members[id] = custody.WalletPublic{}
+	}
+	found := 0
+	for _, w := range rows {
+		if w.HDRootID != c.HDRootID {
+			continue
+		}
+		if _, ok := members[w.ID]; ok {
+			members[w.ID] = w
+			found++
+			continue
+		}
+		if child.ID != "" || w.Role != c.Role || w.DerivationPath != custody.FormatSolanaDerivationPath(uint32(len(c.WalletIDs))) {
+			return nil, child, custody.ErrPolicyConflict
+		}
+		child = w
+	}
+	if found != len(c.WalletIDs) {
+		return nil, child, custody.ErrPolicyConflict
+	}
+	return members, child, nil
+}
+
+func (s *Service) DeriveNextWalletInCluster(ctx context.Context, clusterID, name, rpcURL string) (WalletCluster, custody.WalletPublic, error) {
+	s.clusterOps.Lock()
+	defer s.clusterOps.Unlock()
+	var child custody.WalletPublic
+	c, err := s.cluster(ctx, clusterID, false)
+	if err != nil {
+		return c, child, err
+	}
+	if c.Frozen || c.HDRootID == "" {
+		return c, child, custody.ErrPolicyConflict
+	}
+	tmpl, err := c.policyTemplate()
+	if err != nil {
+		return c, child, err
+	}
+	svc, err := s.Backend()
+	if err != nil || svc == nil {
+		return c, child, errors.New("custody signer unavailable")
+	}
+	members, child, err := c.members(ctx, svc)
+	if err != nil {
+		return c, child, err
+	}
+	for _, w := range members {
+		if w.Policy.Frozen {
+			return c, child, custody.ErrPolicyConflict
+		}
+	}
+	if child.ID != "" && strings.TrimSpace(name) != "" && strings.TrimSpace(name) != child.Name {
+		return c, child, custody.ErrPolicyConflict
+	}
+	if child.ID == "" {
+		child, err = svc.DeriveNextClusterWallet(ctx, c.HDRootID, strings.TrimSpace(name), c.Role, strings.TrimSpace(rpcURL), tmpl...)
+		if err != nil {
+			return c, child, err
+		}
+	}
+	c, err = s.commitCluster(c, child.ID, false)
+	return c, child, err
+}
+
+// PrepareClusterExport binds both owner confirmation and export to one resolved root.
+func (s *Service) PrepareClusterExport(ctx context.Context, id, passphrase string) (string, func(context.Context) ([]byte, string, error), error) {
+	c, err := s.cluster(ctx, id, true)
+	if err != nil {
+		return "", nil, err
+	}
+	if c.HDRootID == "" {
+		return "", nil, ErrClusterNotFound
+	}
+	return c.HDRootID, func(auth context.Context) ([]byte, string, error) {
+		svc, err := s.Backend()
+		if err != nil || svc == nil {
+			return nil, "", errors.New("custody signer unavailable")
+		}
+		return svc.ExportEncryptedHDRootRecovery(auth, c.HDRootID, passphrase, "owner")
+	}, nil
 }
 
 func (s *Service) SetWalletClusterFreeze(ctx context.Context, clusterID string, frozen bool, reason string) (WalletCluster, int, error) {
+	s.clusterOps.Lock()
+	defer s.clusterOps.Unlock()
+	target, err := s.cluster(ctx, clusterID, false)
+	if err != nil {
+		return target, 0, err
+	}
 	svc, err := s.Backend()
 	if err != nil || svc == nil {
-		return WalletCluster{}, 0, errors.New("custody signer unavailable")
+		return target, 0, errors.New("custody signer unavailable")
 	}
-	clean := strings.TrimSpace(clusterID)
-	walletClustersMu.Lock()
-	list, err := s.loadWalletClustersLocked()
-	walletClustersMu.Unlock()
+	members, extra, err := target.members(ctx, svc)
 	if err != nil {
-		return WalletCluster{}, 0, err
+		return target, 0, err
 	}
-	idx := -1
-	for i := range list {
-		if list[i].ID == clean {
-			idx = i
-			break
-		}
+	if extra.ID != "" {
+		return target, 0, custody.ErrPolicyConflict
 	}
-	if idx < 0 {
-		return WalletCluster{}, 0, errors.New("wallet cluster not found")
-	}
-
+	reason = nonEmpty(reason, "Cluster freeze")
 	updated := 0
 	var firstErr error
-	for _, wid := range list[idx].WalletIDs {
-		if _, fErr := svc.SetFreeze(ctx, wid, frozen, nonEmpty(strings.TrimSpace(reason), "Cluster freeze"), "owner-cluster"); fErr != nil {
+	for _, wid := range target.WalletIDs {
+		policy := members[wid].Policy
+		if policy.Frozen == frozen && (!frozen || policy.FreezeReason == reason) {
+			updated++
+			continue
+		}
+		if _, fErr := svc.SetFreeze(ctx, wid, frozen, reason, "owner-cluster"); fErr != nil {
 			if firstErr == nil {
 				firstErr = fErr
 			}
@@ -445,28 +506,17 @@ func (s *Service) SetWalletClusterFreeze(ctx context.Context, clusterID string, 
 			updated++
 		}
 	}
-	if len(list[idx].WalletIDs) > 0 && firstErr != nil {
-		return list[idx], updated, fmt.Errorf("cluster freeze update failed (%d/%d wallets updated): %w", updated, len(list[idx].WalletIDs), firstErr)
+	if firstErr != nil {
+		return target, updated, fmt.Errorf("cluster freeze update failed (%d/%d wallets updated): %w", updated, len(target.WalletIDs), firstErr)
 	}
 
-	walletClustersMu.Lock()
-	defer walletClustersMu.Unlock()
-	list, err = s.loadWalletClustersLocked()
-	if err != nil {
-		return WalletCluster{}, updated, err
-	}
-	for i := range list {
-		if list[i].ID == clean {
-			list[i].Frozen = frozen
-			list[i].UpdatedAt = time.Now().UTC().Unix()
-			_ = s.saveWalletClustersLocked(list)
-			return list[i], updated, nil
-		}
-	}
-	return WalletCluster{}, updated, errors.New("wallet cluster not found")
+	target, err = s.commitCluster(target, "", frozen)
+	return target, updated, err
 }
 
 func (s *Service) RenameWalletCluster(_ context.Context, clusterID, name string) (WalletCluster, error) {
+	s.clusterOps.Lock()
+	defer s.clusterOps.Unlock()
 	cleanID := strings.TrimSpace(clusterID)
 	cleanName := strings.TrimSpace(name)
 	if cleanID == "" {
@@ -491,11 +541,13 @@ func (s *Service) RenameWalletCluster(_ context.Context, clusterID, name string)
 			return list[i], nil
 		}
 	}
-	return WalletCluster{}, errors.New("wallet cluster not found")
+	return WalletCluster{}, ErrClusterNotFound
 }
 
 func (s *Service) DeleteWalletCluster(_ context.Context, clusterID string) error {
 	clean := strings.TrimSpace(clusterID)
+	s.clusterOps.Lock()
+	defer s.clusterOps.Unlock()
 	walletClustersMu.Lock()
 	defer walletClustersMu.Unlock()
 	list, err := s.loadWalletClustersLocked()
@@ -512,7 +564,7 @@ func (s *Service) DeleteWalletCluster(_ context.Context, clusterID string) error
 		next = append(next, c)
 	}
 	if !found {
-		return errors.New("wallet cluster not found")
+		return ErrClusterNotFound
 	}
 	return s.saveWalletClustersLocked(next)
 }
@@ -520,22 +572,12 @@ func (s *Service) DeleteWalletCluster(_ context.Context, clusterID string) error
 func (s *Service) ResolveTargetWallets(ctx context.Context, clusterID string, explicitIDs []string, allWallets []custody.WalletPublic) ([]custody.WalletPublic, error) {
 	wanted := map[string]bool{}
 	if strings.TrimSpace(clusterID) != "" {
-		clusters, err := s.ListWalletClusters(ctx)
+		cluster, err := s.cluster(ctx, clusterID, false)
 		if err != nil {
 			return nil, err
 		}
-		found := false
-		for _, c := range clusters {
-			if c.ID == strings.TrimSpace(clusterID) {
-				found = true
-				for _, wid := range c.WalletIDs {
-					wanted[wid] = true
-				}
-				break
-			}
-		}
-		if !found {
-			return nil, errors.New("wallet cluster not found")
+		for _, id := range cluster.WalletIDs {
+			wanted[id] = true
 		}
 	}
 	for _, id := range explicitIDs {

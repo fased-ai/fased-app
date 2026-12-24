@@ -1126,3 +1126,50 @@ describe("news helpers and API wrappers", () => {
     expect(request).toHaveBeenCalledWith("intel/map?hours=24&lang=es");
   });
 });
+
+it("opens the current symbol as a manual News draft without a retired workflow", async () => {
+  const { useNewsActions } = await import("./pages/news/useNewsActions");
+  const { consumeTaskDraft } = await import("./tasks");
+  const navigate = vi.fn(),
+    setError = vi.fn();
+  const session = { navigate, setError, t: (s: string) => s };
+  let raw: string | null = null;
+  vi.stubGlobal("sessionStorage", {
+    setItem: (_: string, value: string) => {
+      raw = value;
+    },
+    getItem: () => raw,
+    removeItem: () => {
+      raw = null;
+    },
+  });
+  try {
+    const actions = useNewsActions(session as never, {} as never, {} as never);
+    actions.createSymbolTask({
+      symbol: "sOLmint",
+      venue: "solana",
+      headline: "A new catalyst",
+    });
+    expect(navigate).toHaveBeenCalledWith("tasks");
+    const draft = consumeTaskDraft();
+    expect(draft).toMatchObject({
+      symbol: "sOLmint",
+      venue: "solana",
+      approvalPolicy: "manual",
+      eventFilter: "news.fast",
+    });
+    expect(draft?.workflowGraph).toBeUndefined();
+    expect(consumeTaskDraft()).toBeNull();
+    navigate.mockClear();
+    vi.stubGlobal("sessionStorage", {
+      setItem: () => {
+        throw Error("full");
+      },
+    });
+    actions.createMacroBlackoutTask();
+    expect(navigate).not.toHaveBeenCalled();
+    expect(setError).toHaveBeenCalled();
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});

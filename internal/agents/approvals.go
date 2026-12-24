@@ -234,13 +234,15 @@ func (s *History) PendingApprovalsCountForMessage(ctx context.Context, messageID
 	return n, err
 }
 
+const MaxPendingApprovals = 200
+
 // ListPendingApprovals returns bounded pending Agent V2 approval requests.
 func (s *History) ListPendingApprovals(ctx context.Context, limit int) ([]AgentApproval, error) {
 	v2, err := s.Open(ctx)
 	if err != nil {
 		return nil, err
 	}
-	if limit <= 0 || limit > 100 {
+	if limit <= 0 || limit > MaxPendingApprovals {
 		limit = 25
 	}
 	rows, err := v2.DB.QueryContext(ctx, approvalRead+"WHERE a.status='pending' ORDER BY a.created_at DESC, a.id DESC LIMIT ?", limit)
@@ -268,6 +270,9 @@ func (s *History) ApprovalContext(ctx context.Context, ap AgentApproval) (AgentT
 	tool, err := s.getToolCall(ctx, db, ap.ToolCallID)
 	if err != nil {
 		return AgentToolCall{}, AgentThread{}, err
+	}
+	if tool.ThreadID != ap.ThreadID || tool.MessageID != ap.MessageID {
+		return AgentToolCall{}, AgentThread{}, s.Conflict
 	}
 	thread, err := s.getThreadRow(ctx, db, ap.ThreadID)
 	return tool, thread, err

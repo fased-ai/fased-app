@@ -2,73 +2,52 @@ import { useEffect, useState } from "react";
 import { useCore } from "../core";
 import { useUI } from "../ui-preferences";
 
-type TailscaleDevices = {
-  devices: { nodeId: string; name: string; login: string }[];
-  current: string;
-};
-type PairedDevices = {
-  devices: {
-    id: string;
-    label: string;
-    transport?: string;
-    createdAt: string;
-    current?: boolean;
-  }[];
-  current: string;
-};
+type RemoteDevice =
+  | { nodeId: string; name: string; login: string }
+  | { id: string; label: string; transport?: string; current?: boolean };
+
 export function RemoteDevices() {
   const core = useCore();
+  if (core.mode !== "ready" || (!core.remoteAccess && !core.pairingAvailable))
+    return null;
+  const route = core.remoteAccess ? "auth/devices" : "auth/pair/devices";
+  return <DeviceList key={route} route={route} />;
+}
+
+function DeviceList({
+  route,
+}: {
+  route: "auth/devices" | "auth/pair/devices";
+}) {
+  const core = useCore();
   const { t } = useUI();
-  const [tsDevices, setTsDevices] = useState<TailscaleDevices | null>(null);
-  const [pairedDevices, setPairedDevices] = useState<PairedDevices | null>(
-    null,
-  );
+  const [list, setList] = useState<{
+    devices: RemoteDevice[];
+    current: string;
+  }>();
   const [link, setLink] = useState("");
   const [copied, setCopied] = useState(false);
   const [error, setError] = useState("");
-  const pairedMode = !core.remoteAccess && core.pairingAvailable;
-  const load = () => {
-    if (pairedMode)
-      return core
-        .request<PairedDevices>("auth/pair/devices")
-        .then(setPairedDevices)
-        .catch(() => setError(t("Device list unavailable")));
-    return core
-      .request<TailscaleDevices>("auth/devices")
-      .then(setTsDevices)
+  const paired = route === "auth/pair/devices";
+  const load = () =>
+    core
+      .request<{ devices: RemoteDevice[]; current: string }>(route)
+      .then(setList)
       .catch(() => setError(t("Device list unavailable")));
-  };
   useEffect(() => {
-    if (core.mode === "ready" && (core.remoteAccess || core.pairingAvailable))
-      void load();
-  }, [core.mode, core.remoteAccess, core.pairingAvailable]);
-  if (core.mode !== "ready" || (!core.remoteAccess && !core.pairingAvailable))
-    return null;
-  async function changeTailscale(action: "invite" | "revoke", nodeId?: string) {
+    void load();
+  }, [route]);
+
+  async function change(id?: string) {
     setError("");
     setCopied(false);
     try {
-      const result = await core.request<{ url?: string }>(
-        "auth/devices",
-        "POST",
-        { action, nodeId },
-      );
-      setLink(result.url ?? "");
-      await load();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : t("Connection unavailable"));
-    }
-  }
-  async function changePaired(action: "issue" | "revoke", deviceId?: string) {
-    setError("");
-    setCopied(false);
-    try {
-      const result = await core.request<{ url?: string }>(
-        "auth/pair/devices",
-        "POST",
-        { action, ...(deviceId ? { deviceId } : {}) },
-      );
-      if (action === "issue") setLink(result.url ?? "");
+      const body =
+        id !== undefined
+          ? { action: "revoke", [paired ? "deviceId" : "nodeId"]: id }
+          : { action: paired ? "issue" : "invite" };
+      const result = await core.request<{ url?: string }>(route, "POST", body);
+      if (!paired || id === undefined) setLink(result.url ?? "");
       await load();
     } catch (e) {
       setError(e instanceof Error ? e.message : t("Connection unavailable"));
@@ -78,54 +57,35 @@ export function RemoteDevices() {
     <section className="panel">
       <div className="panel-heading">
         <h2>{t("Devices")}</h2>
-        <button
-          className="secondary"
-          onClick={() =>
-            void (pairedMode
-              ? changePaired("issue")
-              : changeTailscale("invite"))
-          }
-        >
+        <button className="secondary" onClick={() => void change()}>
           {t("Add device")}
         </button>
       </div>
       <div className="settings-body">
-        {pairedMode
-          ? pairedDevices?.devices.map((device) => (
-              <div className="settings-row" key={device.id}>
-                <span>
-                  {device.label}
-                  {device.transport ? ` · ${device.transport}` : ""}
-                </span>
-                {device.current || device.id === pairedDevices.current ? (
-                  <span>{t("This device")}</span>
-                ) : (
-                  <button
-                    className="secondary danger"
-                    onClick={() => void changePaired("revoke", device.id)}
-                  >
-                    {t("Remove")}
-                  </button>
-                )}
-              </div>
-            ))
-          : tsDevices?.devices.map((device) => (
-              <div className="settings-row" key={device.nodeId}>
-                <span>{device.name || device.login}</span>
-                {device.nodeId === tsDevices.current ? (
-                  <span>{t("This device")}</span>
-                ) : (
-                  <button
-                    className="secondary danger"
-                    onClick={() =>
-                      void changeTailscale("revoke", device.nodeId)
-                    }
-                  >
-                    {t("Remove")}
-                  </button>
-                )}
-              </div>
-            ))}
+        {list?.devices.map((device) => {
+          const id = "id" in device ? device.id : device.nodeId;
+          const current =
+            id === list.current || ("current" in device && device.current);
+          const name =
+            "label" in device
+              ? [device.label, device.transport].filter(Boolean).join(" · ")
+              : device.name || device.login;
+          return (
+            <div className="settings-row" key={id}>
+              <span>{name}</span>
+              {current ? (
+                <span>{t("This device")}</span>
+              ) : (
+                <button
+                  className="secondary danger"
+                  onClick={() => void change(id)}
+                >
+                  {t("Remove")}
+                </button>
+              )}
+            </div>
+          );
+        })}
         {link && (
           <div className="settings-row">
             <label>
@@ -190,31 +150,32 @@ export function ActiveSessionsCard() {
 
   const otherCount = sessions.filter((s) => !s.current).length;
 
-  async function revokeOne(id: string) {
+  async function revoke(target: string | boolean) {
     setBusy(true);
     setError("");
     try {
-      await core.request(`auth/sessions/${encodeURIComponent(id)}`, "DELETE");
-      await load();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : t("Failed to revoke session"));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function revokeAll(keepCurrent: boolean) {
-    setBusy(true);
-    setError("");
-    try {
-      await core.request("auth/sessions/revoke-all", "POST", { keepCurrent });
-      if (!keepCurrent) {
-        await core.refreshSession().catch(() => {});
-        return;
+      if (typeof target === "string") {
+        await core.request(
+          `auth/sessions/${encodeURIComponent(target)}`,
+          "DELETE",
+        );
+      } else {
+        await core.request("auth/sessions/revoke-all", "POST", {
+          keepCurrent: target,
+        });
       }
-      await load();
+      if (target === false) await core.refreshSession().catch(() => {});
+      else await load();
     } catch (e) {
-      setError(e instanceof Error ? e.message : t("Failed to revoke sessions"));
+      setError(
+        e instanceof Error
+          ? e.message
+          : t(
+              typeof target === "string"
+                ? "Failed to revoke session"
+                : "Failed to revoke sessions",
+            ),
+      );
     } finally {
       setBusy(false);
     }
@@ -232,7 +193,7 @@ export function ActiveSessionsCard() {
               type="button"
               className="secondary"
               disabled={busy}
-              onClick={() => void revokeAll(true)}
+              onClick={() => void revoke(true)}
             >
               {t("Sign out other sessions")}
             </button>
@@ -241,7 +202,7 @@ export function ActiveSessionsCard() {
             type="button"
             className="secondary danger"
             disabled={busy}
-            onClick={() => void revokeAll(false)}
+            onClick={() => void revoke(false)}
           >
             {t("Sign out all")}
           </button>
@@ -264,7 +225,7 @@ export function ActiveSessionsCard() {
                   type="button"
                   className="secondary danger"
                   disabled={busy}
-                  onClick={() => void revokeOne(s.id)}
+                  onClick={() => void revoke(s.id)}
                 >
                   {t("Revoke")}
                 </button>

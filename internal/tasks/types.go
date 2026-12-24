@@ -282,6 +282,20 @@ type TaskRun struct {
 	Error           string   `json:"error,omitempty"`
 }
 
+// PendingApprovalID uses the same durable identity as the order claim.
+func (r TaskRun) PendingApprovalID() string {
+	if r.Status != "pending_approval" {
+		return ""
+	}
+	var v struct {
+		Context struct{ PendingOrder struct{ ApprovalID string } }
+	}
+	if json.Unmarshal([]byte(r.ResultJSON), &v) != nil {
+		return ""
+	}
+	return v.Context.PendingOrder.ApprovalID
+}
+
 // TaskLog is a bounded structured telemetry line emitted during task lifecycle or runs.
 type TaskLog struct {
 	ID        int64  `json:"id"`
@@ -342,12 +356,14 @@ type TaskLibraries struct {
 type EventKind string
 
 const (
-	RunCompleted EventKind = "task.run.completed"
-	TasksKilled  EventKind = "tasks.killed"
+	ApprovalCreated EventKind = "task.approval.created"
+	RunCompleted    EventKind = "task.run.completed"
+	TasksKilled     EventKind = "tasks.killed"
 )
 
 // TaskEvent is published to live WebSocket listeners on changes or run progress.
 type TaskEvent struct {
+	StopID     string     `json:"-"`             // Populated only from a committed stop notice.
 	Gap        bool       `json:"gap,omitempty"` // This subscriber lost earlier updates. Reload durable state.
 	Event      EventKind  `json:"event"`         // task.updated | task.deleted | task.run.started | task.node.completed | task.run.completed | task.approval.created | task.approval.resolved | task.log | tasks.killed
 	TaskID     string     `json:"taskId,omitempty"`
@@ -358,6 +374,26 @@ type TaskEvent struct {
 	ApprovalID string     `json:"approvalId,omitempty"`
 	Reason     string     `json:"reason,omitempty"`
 	Timestamp  int64      `json:"timestamp"`
+}
+
+func StreamTaskID(raw string) (string, error) {
+	id := strings.TrimSpace(raw)
+	if id == "" || strings.ContainsAny(id, " \t\r\n/") {
+		return "", errors.New("invalid task stream topic")
+	}
+	return id, nil
+}
+
+// ForSubscriber exposes global stops to every task. A missed update on a
+// filtered channel requires a rescan without disclosing the other task.
+func (e TaskEvent) ForSubscriber(id string) (EventKind, *TaskEvent) {
+	if id == "" || e.TaskID == id || e.Event == TasksKilled {
+		return e.Event, &e
+	}
+	if e.Gap {
+		return "tasks.resync", nil
+	}
+	return "", nil
 }
 
 // TaskPulse pairs a recent TaskRun with parent task metadata for the Live Task Pulses view.

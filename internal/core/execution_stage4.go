@@ -388,7 +388,7 @@ func (h *HTTPHandler) solanaDevnetRehearseAPI(w http.ResponseWriter, r *http.Req
 	if !decodeJSON(w, r, &req) {
 		return
 	}
-	authCtx, ok := h.requireStepUpIfOwnerAuthConfigured(w, r, token, "execute", "solana-devnet", false)
+	authCtx, ok := h.requireStepUpIfOwnerAuthConfigured(w, r, token, "execute", "solana-devnet")
 	if !ok {
 		return
 	}

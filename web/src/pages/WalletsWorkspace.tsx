@@ -1,3 +1,4 @@
+import { HeliusProvider } from "../components/wallets/HeliusSettings";
 import { useWalletSession } from "./wallets/useWalletSession";
 import { useWalletData } from "./wallets/useWalletData";
 import { WalletToolbar } from "./wallets/WalletToolbar";
@@ -11,6 +12,13 @@ import { WalletModals } from "../components/wallets/WalletModals";
 import { rpcProviderLabel } from "../components/wallets/wallet-helpers";
 import "../wallets.css";
 export function WalletsWorkspace() {
+  return (
+    <HeliusProvider>
+      <WalletContent />
+    </HeliusProvider>
+  );
+}
+function WalletContent() {
   const session = useWalletSession();
   const walletData = useWalletData(session);
   const controls = useWalletControls(walletData, session);

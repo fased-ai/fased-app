@@ -508,3 +508,19 @@ it("counts a production account once and separates test, watch and partial balan
     ).live,
   ).toBeUndefined();
 });
+
+it("keeps an explicit watch selection separate from check-all", async () => {
+  const { checkWatchedWallets } = await import("../../wallets");
+  const bodies: unknown[] = [];
+  const core = {
+    async request<T>(route: string, method?: string, body?: unknown) {
+      expect([route, method]).toEqual(["wallets/watch/check", "POST"]);
+      bodies.push(body);
+      return {} as T;
+    },
+  };
+  await checkWatchedWallets(core);
+  await checkWatchedWallets(core, ["one"]);
+  await checkWatchedWallets(core, []);
+  expect(bodies).toEqual([{}, { ids: ["one"] }, { ids: [] }]);
+});

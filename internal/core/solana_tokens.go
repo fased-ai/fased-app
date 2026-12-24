@@ -4,17 +4,12 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"strconv"
 	"strings"
 
 	"github.com/fased-ai/fased-app/internal/custody"
 	"github.com/fased-ai/fased-app/internal/soltokens"
 	"github.com/fased-ai/fased-app/internal/wallets"
 )
-
-func (s *Store) loadedSolTokens() *soltokens.Engine {
-	return s.solTokensSvc.current.Load()
-}
 
 func (s *Store) solTokens() (*soltokens.Engine, error) {
 	if s == nil {
@@ -44,14 +39,27 @@ func (s *Store) openSolTokens(in serviceInputs) (*soltokens.Engine, error) {
 	})
 }
 
-func (s *Store) walletAccountReader(svc custody.Backend, walletID string) soltokens.AccountReader {
-	wid := strings.TrimSpace(walletID)
-	if svc == nil || wid == "" {
+func (s *Store) walletAccountReader(svc custody.Backend, walletID string) *soltokens.AccountReader {
+	id := strings.TrimSpace(walletID)
+	if svc == nil || id == "" {
 		return nil
 	}
-	return func(ctx context.Context, addrs []string) (custody.WalletAccountsRPCResult, error) {
-		return svc.ReadWalletAccountsRPC(ctx, wid, addrs)
+	return &soltokens.AccountReader{WalletID: id, Read: svc.ReadWalletAccountsRPC}
+}
+
+func tokenReader(ctx context.Context, s *Store, id string, allowDefault bool) *soltokens.AccountReader {
+	id = strings.TrimSpace(id)
+	if ctx.Err() != nil || (id == "" && !allowDefault) {
+		return nil
 	}
+	svc, err := s.custodyBackend()
+	if err != nil || svc == nil {
+		return nil
+	}
+	if id == "" {
+		id = wallets.TokenReaderID(ctx, svc)
+	}
+	return s.walletAccountReader(svc, id)
 }
 
 func (h *HTTPHandler) solanaTokensAPI(w http.ResponseWriter, r *http.Request, token string) {
@@ -73,91 +81,48 @@ func (h *HTTPHandler) solanaTokensAPI(w http.ResponseWriter, r *http.Request, to
 		return
 	}
 	ctx := r.Context()
-	switch r.URL.Path {
+	q := r.URL.Query()
+	param := func(key string) string { return strings.TrimSpace(q.Get(key)) }
+	batch := func(limit int) []string { return soltokens.ParseMintBatch(param("mints"), limit) }
+	path := r.URL.Path
+	switch path {
 	case "/api/v1/solana/tokens/search":
-		q := strings.TrimSpace(r.URL.Query().Get("q"))
-		limit := 20
-		if rawLim := strings.TrimSpace(r.URL.Query().Get("limit")); rawLim != "" {
-			if n, pErr := strconv.Atoi(rawLim); pErr == nil && n > 0 && n <= 40 {
-				limit = n
-			}
-		}
-		tokens := eng.Search(ctx, q, limit)
+		tokens := eng.Search(ctx, param("q"), walletLimit(r, 20, 40))
 		writeJSON(w, 200, map[string]any{"tokens": tokens})
 
 	case "/api/v1/solana/tokens/discover":
-		category := strings.TrimSpace(r.URL.Query().Get("category"))
-		limit := 30
-		if rawLim := strings.TrimSpace(r.URL.Query().Get("limit")); rawLim != "" {
-			if n, pErr := strconv.Atoi(rawLim); pErr == nil && n > 0 && n <= 60 {
-				limit = n
-			}
-		}
-		tokens := eng.Discover(ctx, category, limit)
+		category := param("category")
+		tokens := eng.Discover(ctx, category, walletLimit(r, 30, 60))
 		writeJSON(w, 200, map[string]any{"tokens": tokens, "category": category})
 
 	case "/api/v1/solana/tokens/meta":
-		rawMints := strings.TrimSpace(r.URL.Query().Get("mints"))
-		if rawMints == "" {
-			writeJSON(w, 200, map[string]any{"tokens": map[string]soltokens.TokenMeta{}})
-			return
+		mints := batch(soltokens.MetadataBatchLimit)
+		var reader *soltokens.AccountReader
+		if len(mints) > 0 {
+			reader = tokenReader(ctx, h.store, param("walletId"), false)
 		}
-		mints := soltokens.ParseMintBatch(rawMints, 50)
-		var reader soltokens.AccountReader
-		if wid := strings.TrimSpace(r.URL.Query().Get("walletId")); wid != "" {
-			if svc, sErr := h.store.custodyBackend(); sErr == nil && svc != nil {
-				reader = h.store.walletAccountReader(svc, wid)
-			}
-		}
-		meta := eng.LookupMints(ctx, mints, reader)
-		writeJSON(w, 200, map[string]any{"tokens": meta})
-
-	case "/api/v1/solana/tokens/audit":
-		rawMint := strings.TrimSpace(r.URL.Query().Get("mint"))
-		canonMint, _, vErr := custody.ValidateSolanaPublicAddress(rawMint)
-		if vErr != nil {
-			writeError(w, 400, "invalid Solana mint address")
-			return
-		}
-		var reader soltokens.AccountReader
-		if svc, sErr := h.store.custodyBackend(); sErr == nil && svc != nil {
-			wid := strings.TrimSpace(r.URL.Query().Get("walletId"))
-			if wid == "" {
-				wid = wallets.TokenReaderID(ctx, svc)
-			}
-			if wid != "" {
-				reader = h.store.walletAccountReader(svc, wid)
-			}
-		}
-		fresh := strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("fresh")), "true") || strings.TrimSpace(r.URL.Query().Get("fresh")) == "1"
-		audit := eng.AuditToken(ctx, canonMint, reader, soltokens.AuditOptions{Fresh: fresh})
-		writeJSON(w, 200, audit)
+		writeJSON(w, 200, map[string]any{"tokens": eng.LookupMints(ctx, mints, reader)})
 
 	case "/api/v1/solana/prices":
-		rawMints := strings.TrimSpace(r.URL.Query().Get("mints"))
-		if rawMints == "" {
-			writeJSON(w, 200, map[string]any{"prices": map[string]soltokens.TokenPrice{}})
-			return
-		}
-		mints := soltokens.ParseMintBatch(rawMints, 50)
-		prices := eng.FetchPrices(ctx, mints)
-		writeJSON(w, 200, map[string]any{"prices": prices})
+		writeJSON(w, 200, map[string]any{"prices": eng.FetchPrices(ctx, batch(50))})
 
 	case "/api/v1/solana/token-icons":
-		rawMints := strings.TrimSpace(r.URL.Query().Get("mints"))
-		if rawMints == "" {
-			writeJSON(w, 200, map[string]any{"icons": map[string]string{}})
+		if param("mints") != "" {
+			w.Header().Set("Cache-Control", "private, max-age=3600")
+		}
+		writeJSON(w, 200, map[string]any{"icons": eng.GetTokenIconsBatch(ctx, batch(36))})
+
+	case "/api/v1/solana/tokens/audit", "/api/v1/solana/token-icon":
+		canonMint, _, err := custody.ValidateSolanaPublicAddress(param("mint"))
+		if err != nil {
+			writeError(w, 400, "invalid Solana mint address")
 			return
 		}
-		mints := soltokens.ParseMintBatch(rawMints, 36)
-		w.Header().Set("Cache-Control", "private, max-age=3600")
-		writeJSON(w, 200, map[string]any{"icons": eng.GetTokenIconsBatch(ctx, mints)})
-
-	case "/api/v1/solana/token-icon":
-		rawMint := strings.TrimSpace(r.URL.Query().Get("mint"))
-		canonMint, _, vErr := custody.ValidateSolanaPublicAddress(rawMint)
-		if vErr != nil {
-			writeError(w, 400, "invalid Solana mint address")
+		if path == "/api/v1/solana/tokens/audit" {
+			reader := tokenReader(ctx, h.store, param("walletId"), !q.Has("walletId"))
+			fresh := param("fresh")
+			opts := soltokens.AuditOptions{Fresh: fresh == "1" || strings.EqualFold(fresh, "true")}
+			writeJSON(w, 200, eng.AuditToken(ctx, canonMint, reader, opts))
 			return
 		}
 		data, ct, iErr := eng.GetTokenIcon(ctx, canonMint)
@@ -165,7 +130,7 @@ func (h *HTTPHandler) solanaTokensAPI(w http.ResponseWriter, r *http.Request, to
 			writeError(w, 404, "token icon unavailable")
 			return
 		}
-		if strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("format")), "datauri") {
+		if strings.EqualFold(param("format"), "datauri") {
 			writeJSON(w, 200, map[string]any{
 				"mint":    canonMint,
 				"dataUri": soltokens.IconDataURI(data, ct),

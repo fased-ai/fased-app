@@ -2,8 +2,6 @@ package core
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,18 +14,35 @@ import (
 )
 
 func (h *HTTPHandler) handleHubRoute(w http.ResponseWriter, r *http.Request, token string) bool {
-	switch r.URL.Path {
-	case "/api/v1/hub/packages":
-		if r.Method != http.MethodGet {
+	ctx, q := r.Context(), r.URL.Query()
+	method := func(want string) bool {
+		if r.Method != want {
 			writeError(w, 405, "method not allowed")
-			return true
+			return false
 		}
+		return true
+	}
+	post := func(dst any) bool {
+		return method(http.MethodPost) && h.mutation(w, r) && h.csrf(w, r, token) && (dst == nil || decodeJSON(w, r, dst))
+	}
+	catalog := func() *hub.Service {
 		rt, err := h.store.hubService()
 		if err != nil {
 			writeError(w, 500, err.Error())
+			return nil
+		}
+		return rt
+	}
+	switch r.URL.Path {
+	case "/api/v1/hub/packages":
+		if !method(http.MethodGet) {
 			return true
 		}
-		view, err := rt.List(r.Context())
+		rt := catalog()
+		if rt == nil {
+			return true
+		}
+		view, err := rt.List(ctx)
 		if err != nil {
 			writeError(w, 500, err.Error())
 			return true
@@ -36,63 +51,37 @@ func (h *HTTPHandler) handleHubRoute(w http.ResponseWriter, r *http.Request, tok
 		return true
 
 	case "/api/v1/hub/publish":
-		if r.Method != http.MethodPost {
-			writeError(w, 405, "method not allowed")
-			return true
-		}
-		if !h.mutation(w, r) || !h.csrf(w, r, token) {
-			return true
-		}
-		rt, err := h.store.hubService()
-		if err != nil {
-			writeError(w, 500, err.Error())
-			return true
-		}
 		var req hub.PublishRequest
-		if !decodeJSON(w, r, &req) {
+		if !post(&req) {
 			return true
 		}
-		pkg, pubErr := rt.Publish(r.Context(), req)
-		if pubErr != nil {
-			code := 400
-			if errors.Is(pubErr, hub.ErrSignatureInvalid) || errors.Is(pubErr, hub.ErrMaintainerSignatureInvalid) || errors.Is(pubErr, hub.ErrLegacyManifestRejected) || errors.Is(pubErr, hub.ErrBuiltinImmutable) || errors.Is(pubErr, hub.ErrOfficialSourceProtected) {
-				code = 403
-			} else if errors.Is(pubErr, hub.ErrVersionDowngrade) || errors.Is(pubErr, hub.ErrVersionConflict) || errors.Is(pubErr, hub.ErrAuthorMismatch) {
-				code = 409
-			} else if errors.Is(pubErr, hub.ErrPackageTooLarge) {
-				code = 413
-			}
-			writeError(w, code, pubErr.Error())
+		rt := catalog()
+		if rt == nil {
 			return true
 		}
-		writeJSON(w, 200, pkg)
+		pkg, pubErr := rt.Publish(ctx, req)
+		hubReply(w, pkg, pubErr)
 		return true
 
 	case "/api/v1/hub/versions":
-		if r.Method != http.MethodGet {
-			writeError(w, 405, "method not allowed")
+		if !method(http.MethodGet) {
 			return true
 		}
-		pkgID := strings.TrimSpace(r.URL.Query().Get("id"))
+		pkgID := strings.TrimSpace(q.Get("id"))
 		if pkgID == "" {
 			writeError(w, 400, "id query parameter required")
 			return true
 		}
-		rt, err := h.store.hubService()
-		if err != nil {
-			writeError(w, 500, err.Error())
+		rt := catalog()
+		if rt == nil {
 			return true
 		}
-		pkg, gErr := rt.GetVerified(r.Context(), pkgID)
+		pkg, gErr := rt.GetVerified(ctx, pkgID)
 		if gErr != nil {
-			code := 400
-			if errors.Is(gErr, hub.ErrPackageNotFound) {
-				code = 404
-			}
-			writeError(w, code, gErr.Error())
+			hubReply(w, nil, gErr)
 			return true
 		}
-		versions, vErr := rt.ListVersions(r.Context(), pkgID)
+		versions, vErr := rt.ListVersions(ctx, pkgID)
 		if vErr != nil {
 			writeError(w, 500, vErr.Error())
 			return true
@@ -106,67 +95,30 @@ func (h *HTTPHandler) handleHubRoute(w http.ResponseWriter, r *http.Request, tok
 		return true
 
 	case "/api/v1/hub/diff":
-		if r.Method != http.MethodGet {
-			writeError(w, 405, "method not allowed")
+		if !method(http.MethodGet) {
 			return true
 		}
-		pkgID := strings.TrimSpace(r.URL.Query().Get("id"))
+		pkgID := strings.TrimSpace(q.Get("id"))
 		if pkgID == "" {
 			writeError(w, 400, "id query parameter required")
 			return true
 		}
-		version := strings.TrimSpace(r.URL.Query().Get("version"))
-		against := strings.TrimSpace(r.URL.Query().Get("against"))
-		diff, dErr := h.store.deployment.Diff(r.Context(), pkgID, version, against)
-		if dErr != nil {
-			code := 400
-			if errors.Is(dErr, hub.ErrPackageNotFound) {
-				code = 404
-			} else if errors.Is(dErr, hub.ErrSignatureInvalid) || errors.Is(dErr, hub.ErrMaintainerSignatureInvalid) {
-				code = 403
-			}
-			writeError(w, code, dErr.Error())
-			return true
-		}
-		writeJSON(w, 200, diff)
+		version := strings.TrimSpace(q.Get("version"))
+		against := strings.TrimSpace(q.Get("against"))
+		diff, dErr := h.store.deployment.Diff(ctx, pkgID, version, against)
+		hubReply(w, diff, dErr)
 		return true
 
 	case "/api/v1/hub/install":
-		if r.Method != http.MethodPost {
-			writeError(w, 405, "method not allowed")
-			return true
-		}
-		if !h.mutation(w, r) || !h.csrf(w, r, token) {
-			return true
-		}
 		var req hub.InstallRequest
-		if !decodeJSON(w, r, &req) {
+		if !post(&req) {
 			return true
 		}
-		pkg, instErr := h.store.deployment.Install(r.Context(), req)
-		if instErr != nil {
-			code := 400
-			if errors.Is(instErr, hub.ErrSignatureInvalid) || errors.Is(instErr, hub.ErrMaintainerSignatureInvalid) {
-				code = 403
-			} else if errors.Is(instErr, hub.ErrPackageNotFound) {
-				code = 404
-			} else if errors.Is(instErr, hub.ErrInstallHashMismatch) || errors.Is(instErr, hub.ErrLocalCollision) {
-				code = 409
-			}
-			writeError(w, code, instErr.Error())
-			return true
-		}
-		writeJSON(w, 200, pkg)
+		pkg, instErr := h.store.deployment.Install(ctx, req)
+		hubReply(w, pkg, instErr)
 		return true
 
 	case "/api/v1/hub/fork":
-		if r.Method != http.MethodPost {
-			writeError(w, 405, "method not allowed")
-			return true
-		}
-		if !h.mutation(w, r) || !h.csrf(w, r, token) {
-			return true
-		}
 		var req struct {
 			PackageID  string               `json:"packageId"`
 			Name       string               `json:"name,omitempty"`
@@ -174,31 +126,14 @@ func (h *HTTPHandler) handleHubRoute(w http.ResponseWriter, r *http.Request, tok
 			Version    string               `json:"version,omitempty"`
 			Bindings   *hub.InstallBindings `json:"bindings,omitempty"`
 		}
-		if !decodeJSON(w, r, &req) {
+		if !post(&req) {
 			return true
 		}
-		res, fErr := h.store.deployment.ForkTask(r.Context(), req.PackageID, req.Name, req.AuthorName, req.Version, req.Bindings)
-		if fErr != nil {
-			code := 400
-			if errors.Is(fErr, hub.ErrSignatureInvalid) {
-				code = 403
-			} else if errors.Is(fErr, hub.ErrPackageNotFound) {
-				code = 404
-			}
-			writeError(w, code, fErr.Error())
-			return true
-		}
-		writeJSON(w, 200, res)
+		res, fErr := h.store.deployment.ForkTask(ctx, req.PackageID, req.Name, req.AuthorName, req.Version, req.Bindings)
+		hubReply(w, res, fErr)
 		return true
 
 	case "/api/v1/hub/export-task":
-		if r.Method != http.MethodPost {
-			writeError(w, 405, "method not allowed")
-			return true
-		}
-		if !h.mutation(w, r) || !h.csrf(w, r, token) {
-			return true
-		}
 		var req struct {
 			TaskID            string          `json:"taskId"`
 			AuthorName        string          `json:"authorName,omitempty"`
@@ -210,25 +145,14 @@ func (h *HTTPHandler) handleHubRoute(w http.ResponseWriter, r *http.Request, tok
 			ProofWindowDays   int             `json:"proofWindowDays,omitempty"`
 			ForkedFrom        *hub.ForkOrigin `json:"forkedFrom,omitempty"`
 		}
-		if !decodeJSON(w, r, &req) {
+		if !post(&req) {
 			return true
 		}
-		pkg, expErr := h.store.deployment.ExportTask(r.Context(), req.TaskID, req.AuthorName, req.Description, req.Version, req.PriceMonthlyUSD, req.PriceMonthlyFCOD, req.ForkedFrom, req.IncludePaperProof, req.ProofWindowDays)
-		if expErr != nil {
-			writeError(w, 400, expErr.Error())
-			return true
-		}
-		writeJSON(w, 200, pkg)
+		pkg, expErr := h.store.deployment.ExportTask(ctx, req.TaskID, req.AuthorName, req.Description, req.Version, req.PriceMonthlyUSD, req.PriceMonthlyFCOD, req.ForkedFrom, req.IncludePaperProof, req.ProofWindowDays)
+		hubReply(w, pkg, expErr)
 		return true
 
 	case "/api/v1/hub/export-script":
-		if r.Method != http.MethodPost {
-			writeError(w, 405, "method not allowed")
-			return true
-		}
-		if !h.mutation(w, r) || !h.csrf(w, r, token) {
-			return true
-		}
 		var req struct {
 			ScriptID    string `json:"scriptId"`
 			AuthorName  string `json:"authorName,omitempty"`
@@ -236,30 +160,21 @@ func (h *HTTPHandler) handleHubRoute(w http.ResponseWriter, r *http.Request, tok
 			Version     string `json:"version,omitempty"`
 			Category    string `json:"category,omitempty"`
 		}
-		if !decodeJSON(w, r, &req) {
+		if !post(&req) {
 			return true
 		}
-		pkg, expErr := h.store.deployment.ExportScript(r.Context(), req.ScriptID, req.AuthorName, req.Description, req.Version, req.Category)
-		if expErr != nil {
-			code := 400
-			if errors.Is(expErr, os.ErrNotExist) {
-				code = 404
-			}
-			writeError(w, code, expErr.Error())
-			return true
-		}
-		writeJSON(w, 200, pkg)
+		pkg, expErr := h.store.deployment.ExportScript(ctx, req.ScriptID, req.AuthorName, req.Description, req.Version, req.Category)
+		hubReply(w, pkg, expErr)
 		return true
 
 	case "/api/v1/hub/sources":
-		rt, err := h.store.hubService()
-		if err != nil {
-			writeError(w, 500, err.Error())
+		rt := catalog()
+		if rt == nil {
 			return true
 		}
 		switch r.Method {
 		case http.MethodGet:
-			sources, err := rt.ListSources(r.Context())
+			sources, err := rt.ListSources(ctx)
 			if err != nil {
 				writeError(w, 500, err.Error())
 				return true
@@ -267,58 +182,41 @@ func (h *HTTPHandler) handleHubRoute(w http.ResponseWriter, r *http.Request, tok
 			writeJSON(w, 200, map[string]any{"sources": sources, "count": len(sources)})
 			return true
 		case http.MethodPost:
-			if !h.mutation(w, r) || !h.csrf(w, r, token) {
-				return true
-			}
 			var req struct {
 				ID       string `json:"id,omitempty"`
 				Name     string `json:"name,omitempty"`
 				IndexURL string `json:"indexUrl"`
 				Enabled  *bool  `json:"enabled,omitempty"`
 			}
-			if !decodeJSON(w, r, &req) {
+			if !post(&req) {
 				return true
 			}
-			enabled := true
-			if req.Enabled != nil {
-				enabled = *req.Enabled
-			}
+			enabled := req.Enabled == nil || *req.Enabled
 			allowLoopback := h.store.hubLoopbackAllowed()
-			src, sErr := rt.UpsertSource(r.Context(), req.ID, req.Name, req.IndexURL, enabled, allowLoopback)
-			if sErr != nil {
-				code := 400
-				if errors.Is(sErr, hub.ErrBuiltInSourceLocked) {
-					code = 403
-				} else if errors.Is(sErr, hub.ErrSourceLimitReached) {
-					code = 409
-				}
-				writeError(w, code, sErr.Error())
-				return true
-			}
-			writeJSON(w, 200, src)
+			src, sErr := rt.UpsertSource(ctx, req.ID, req.Name, req.IndexURL, enabled, allowLoopback)
+			hubReply(w, src, sErr)
 			return true
 		case http.MethodDelete:
-			if !h.mutation(w, r) || !h.csrf(w, r, token) {
+			hasBody := r.ContentLength != 0
+			if !h.v2Mutation(w, r, token, hasBody) {
 				return true
 			}
-			sourceID := strings.TrimSpace(r.URL.Query().Get("id"))
-			if sourceID == "" && r.ContentLength > 0 {
+			sourceID := strings.TrimSpace(q.Get("id"))
+			if hasBody {
 				var body struct {
 					ID string `json:"id"`
 				}
-				if decodeJSON(w, r, &body) {
-					sourceID = strings.TrimSpace(body.ID)
+				if !decodeJSON(w, r, &body) {
+					return true
 				}
-			}
-			if delErr := rt.DeleteSource(r.Context(), sourceID); delErr != nil {
-				code := 400
-				if errors.Is(delErr, hub.ErrPackageNotFound) {
-					code = 404
+				id := strings.TrimSpace(body.ID)
+				if sourceID != "" && sourceID != id {
+					writeError(w, 400, "conflicting source IDs")
+					return true
 				}
-				writeError(w, code, delErr.Error())
-				return true
+				sourceID = id
 			}
-			writeJSON(w, 200, map[string]any{"deleted": sourceID})
+			hubReply(w, map[string]any{"deleted": sourceID}, rt.DeleteSource(ctx, sourceID))
 			return true
 		default:
 			writeError(w, 405, "method not allowed")
@@ -344,22 +242,13 @@ func (h *HTTPHandler) handleHubRoute(w http.ResponseWriter, r *http.Request, tok
 		return true
 
 	case "/api/v1/hub/sync":
-		if r.Method != http.MethodPost {
-			writeError(w, 405, "method not allowed")
-			return true
-		}
-		if !h.mutation(w, r) || !h.csrf(w, r, token) {
-			return true
-		}
 		var req struct {
 			SourceURL string `json:"sourceUrl,omitempty"`
 		}
-		if r.ContentLength > 0 {
-			if !decodeJSON(w, r, &req) {
-				return true
-			}
+		if !post(nil) || (r.ContentLength != 0 && !decodeJSON(w, r, &req)) {
+			return true
 		}
-		res, syncErr := h.store.syncRemoteHubCatalog(r.Context(), req.SourceURL)
+		res, syncErr := h.store.syncRemoteHubCatalog(ctx, req.SourceURL)
 		if syncErr != nil {
 			writeError(w, 502, syncErr.Error())
 			return true
@@ -369,6 +258,25 @@ func (h *HTTPHandler) handleHubRoute(w http.ResponseWriter, r *http.Request, tok
 
 	}
 	return false
+}
+
+func hubReply(w http.ResponseWriter, result any, err error) {
+	if err == nil {
+		writeJSON(w, 200, result)
+		return
+	}
+	code := 400
+	switch {
+	case errors.Is(err, hub.ErrSignatureInvalid), errors.Is(err, hub.ErrMaintainerSignatureInvalid), errors.Is(err, hub.ErrLegacyManifestRejected), errors.Is(err, hub.ErrBuiltinImmutable), errors.Is(err, hub.ErrOfficialSourceProtected), errors.Is(err, hub.ErrBuiltInSourceLocked):
+		code = 403
+	case errors.Is(err, hub.ErrPackageNotFound), errors.Is(err, os.ErrNotExist):
+		code = 404
+	case errors.Is(err, hub.ErrVersionDowngrade), errors.Is(err, hub.ErrVersionConflict), errors.Is(err, hub.ErrAuthorMismatch), errors.Is(err, hub.ErrInstallHashMismatch), errors.Is(err, hub.ErrLocalCollision), errors.Is(err, hub.ErrSourceLimitReached):
+		code = 409
+	case errors.Is(err, hub.ErrPackageTooLarge):
+		code = 413
+	}
+	writeError(w, code, err.Error())
 }
 
 func toolListHubPackages(ctx context.Context, s *Store, _ string, rawArgs json.RawMessage) (any, error) {
@@ -388,91 +296,30 @@ func previewDraftHubInstall(ctx context.Context, s *Store, _ string, rawArgs jso
 	if err := decodeToolArgs(rawArgs, &req); err != nil {
 		return agents.Draft{}, err
 	}
-	req.ID = strings.ToLower(strings.TrimSpace(req.ID))
-	if req.ID == "" {
-		return agents.Draft{}, errors.New("hub package id required")
-	}
-	if s == nil {
-		return agents.Draft{}, errors.New("hub store unavailable")
-	}
 	rt, err := s.hubService()
-	if err != nil || rt == nil {
-		return agents.Draft{}, errors.New("hub runtime unavailable")
-	}
-	pkg, err := rt.GetVersion(ctx, req.ID, strings.TrimSpace(req.Version))
 	if err != nil {
 		return agents.Draft{}, err
 	}
-	sum := sha256.Sum256([]byte(pkg.Payload))
-	fullHash := hex.EncodeToString(sum[:])
-	digest := fullHash[:16]
-	snippet := strings.TrimSpace(pkg.Payload)
-	if len(snippet) > 220 {
-		snippet = snippet[:220] + "…"
+	review, err := rt.PreviewInstall(ctx, req)
+	if err != nil {
+		return agents.Draft{}, err
 	}
-	authorKey := pkg.AuthorPubKeyHex
-	if len(authorKey) > 16 {
-		authorKey = authorKey[:16] + "…"
+	payload, err := json.Marshal(review)
+	if err != nil {
+		return agents.Draft{}, err
 	}
-	summary := fmt.Sprintf("kind=%s name=%q version=%s tier=%s pubkey=%s payloadSha=%s preview=%q", pkg.Kind, pkg.Name, pkg.Version, pkg.TrustTier, authorKey, digest, snippet)
-	payloadObj := map[string]any{
-		"id":              pkg.ID,
-		"version":         pkg.Version,
-		"kind":            pkg.Kind,
-		"name":            pkg.Name,
-		"authorPubKeyHex": pkg.AuthorPubKeyHex,
-		"payloadSha256":   fullHash,
-		"payloadPreview":  snippet,
-	}
-	payload, _ := json.Marshal(payloadObj)
+	summary := fmt.Sprintf("kind=%s name=%q version=%s tier=%s pubkey=%.16s… payloadSha=%.16s preview=%q", review.Kind, review.Name, review.Version, review.TrustTier, review.AuthorPubKeyHex, review.PayloadSHA256, review.PayloadPreview)
 	return agents.Draft{
-		Title:       fmt.Sprintf("Install Community Hub Package (%s)", pkg.ID),
+		Title:       fmt.Sprintf("Install Community Hub Package (%s)", review.ID),
 		Summary:     summary,
 		PayloadJSON: string(payload),
 	}, nil
 }
 
 func executeDraftHubInstall(ctx context.Context, s *Store, _ string, rawArgs json.RawMessage) (any, error) {
-	var req struct {
-		ID               string `json:"id"`
-		Version          string `json:"version,omitempty"`
-		Kind             string `json:"kind,omitempty"`
-		Name             string `json:"name,omitempty"`
-		AuthorPubKeyHex  string `json:"authorPubKeyHex,omitempty"`
-		PayloadSHA256    string `json:"payloadSha256,omitempty"`
-		PayloadPreview   string `json:"payloadPreview,omitempty"`
-		OverwriteConfirm bool   `json:"overwriteConfirm,omitempty"`
-		InstallAsCopy    bool   `json:"installAsCopy,omitempty"`
-	}
-	if err := decodeToolArgs(rawArgs, &req); err != nil {
+	var review hub.InstallReview
+	if err := decodeToolArgs(rawArgs, &review); err != nil {
 		return nil, err
 	}
-	req.ID = strings.ToLower(strings.TrimSpace(req.ID))
-	req.PayloadSHA256 = strings.ToLower(strings.TrimSpace(req.PayloadSHA256))
-	req.AuthorPubKeyHex = strings.ToLower(strings.TrimSpace(req.AuthorPubKeyHex))
-	if req.ID == "" || req.PayloadSHA256 == "" || req.AuthorPubKeyHex == "" {
-		return nil, errors.New("hub install approval requires pinned id, authorPubKeyHex, and payloadSha256 (TOCTOU blocked)")
-	}
-	rt, err := s.hubService()
-	if err != nil {
-		return nil, err
-	}
-	verifiedPkg, err := rt.GetVersion(ctx, req.ID, strings.TrimSpace(req.Version))
-	if err != nil {
-		return nil, err
-	}
-	actualSum := sha256.Sum256([]byte(verifiedPkg.Payload))
-	if !strings.EqualFold(hex.EncodeToString(actualSum[:]), req.PayloadSHA256) {
-		return nil, errors.New("hub package payload changed since approval preview (TOCTOU blocked)")
-	}
-	if !strings.EqualFold(verifiedPkg.AuthorPubKeyHex, req.AuthorPubKeyHex) {
-		return nil, errors.New("hub package author key changed since approval preview (TOCTOU blocked)")
-	}
-	return s.deployment.Install(ctx, hub.InstallRequest{
-		ID:               req.ID,
-		Version:          strings.TrimSpace(req.Version),
-		PayloadSHA256:    req.PayloadSHA256,
-		OverwriteConfirm: req.OverwriteConfirm,
-		InstallAsCopy:    req.InstallAsCopy,
-	})
+	return s.deployment.InstallReviewed(ctx, review)
 }

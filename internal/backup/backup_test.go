@@ -89,12 +89,7 @@ func TestStreamingEncryptedArchiveRoundTripAndTamperRejection(t *testing.T) {
 	}
 
 	var archiveBuf bytes.Buffer
-	written, err := StreamEncryptedArchive(ctx, &archiveBuf, stageSrc, ArchiveHeader{
-		CreatedAt:       manifest.CreatedAt,
-		AppVersion:      manifest.Version,
-		Mode:            "full",
-		CustodyIncluded: true,
-	}, manifest, pass, bag)
+	written, err := StreamEncryptedArchive(ctx, &archiveBuf, stageSrc, manifest, pass, bag)
 	if err != nil || written != int64(archiveBuf.Len()) {
 		t.Fatalf("StreamEncryptedArchive failed: written=%d buf=%d err=%v", written, archiveBuf.Len(), err)
 	}
@@ -203,5 +198,44 @@ func TestHost7RestoreRollback(t *testing.T) {
 	check(extra, "new")
 	if leftovers, err := filepath.Glob(filepath.Join(dir, ".fased-prior-*")); err != nil || len(leftovers) > 0 {
 		t.Fatalf("retained prior files: %v, %v", leftovers, err)
+	}
+}
+
+func TestD2ReplacementConflictAndRetry(t *testing.T) {
+	dir := t.TempDir()
+	path := func(name string) string { return filepath.Join(dir, name) }
+	write := func(name, value string) {
+		t.Helper()
+		if err := os.WriteFile(path(name), []byte(value), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("old", "before")
+	write("first", "new")
+	var plan Restore
+	plan.Add(path("first"), path("old"), -1, -1, false)
+	plan.Add(path("second"), path("other"), -1, -1, false)
+	if err := plan.Apply(t.Context(), nil); err == nil {
+		t.Fatal("accepted interrupted replacement")
+	}
+	if b, err := os.ReadFile(path("old")); err != nil || string(b) != "before" {
+		t.Fatal("lost old state", err)
+	}
+	write("second", "second")
+	conflict := plan
+	conflict.Add(path("second"), path("old"), -1, -1, false)
+	if err := conflict.Apply(t.Context(), nil); err == nil {
+		t.Fatal("accepted conflicting restore destinations")
+	}
+	if b, err := os.ReadFile(path("old")); err != nil || string(b) != "before" {
+		t.Fatal("conflict changed prior state", err)
+	}
+	if err := plan.Apply(t.Context(), nil); err != nil {
+		t.Fatal(err)
+	}
+	for file, want := range map[string]string{"old": "new", "other": "second"} {
+		if b, err := os.ReadFile(path(file)); err != nil || string(b) != want {
+			t.Fatal("retry", file, err)
+		}
 	}
 }

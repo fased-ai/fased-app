@@ -123,7 +123,7 @@ func TestHeliusServiceQuotaRPMAndUsageWiring(t *testing.T) {
 			Body:       io.NopCloser(strings.NewReader(body)),
 		}, nil
 	})
-	svc, err := s.custodyService()
+	svc, err := s.custodyBackend()
 	if err != nil {
 		t.Fatal(err)
 	}

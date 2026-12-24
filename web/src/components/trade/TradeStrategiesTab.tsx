@@ -61,7 +61,7 @@ import {
   type TradeAccountOption,
 } from "../../trade-engine";
 import {
-  saveTaskDraft,
+  handoffTaskDraftToTasks,
   activateUniversalTask,
   createUniversalTask,
   getTaskDetail,
@@ -105,7 +105,7 @@ import {
   listHubSources,
   MAX_SCRIPT_IMPORT_BYTES,
   parseScriptBundle,
-  serializeScriptBundle,
+  downloadScriptBundle,
   type HubInstallPin,
   type HubPackage,
   type HubSource,
@@ -994,19 +994,12 @@ export function TradeStrategiesTab({
   }
 
   function handleExportJson() {
-    const content = serializeScriptBundle({
+    downloadScriptBundle({
       id: scriptIdInput || scriptNameInput,
       name: scriptNameInput,
       category: scriptCatInput,
       source: scriptSourceInput,
     });
-    const blob = new Blob([content], { type: "application/json" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `${slugifyScriptId(scriptIdInput || scriptNameInput)}.fasedscript.json`;
-    a.click();
-    URL.revokeObjectURL(url);
   }
 
   function handleImportFile(e: ChangeEvent<HTMLInputElement>) {
@@ -1102,12 +1095,13 @@ export function TradeStrategiesTab({
         : undefined,
       workflowGraph: wfGraph,
     };
-    try {
-      saveTaskDraft(enrichedSeed);
-    } catch {}
-    setDeployOpen(false);
-    if (onOpenTasks) onOpenTasks();
-    else onOpenTasksTrigger();
+    if (
+      !handoffTaskDraftToTasks(enrichedSeed, () => {
+        setDeployOpen(false);
+        (onOpenTasks ?? onOpenTasksTrigger)();
+      })
+    )
+      setError(t("Unavailable"));
   }
 
   async function handleDeployScriptWorkflow() {

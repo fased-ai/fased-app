@@ -190,3 +190,46 @@ func TestServePrecompressedStaticAsset(t *testing.T) {
 		t.Fatalf("expected 200 plain body on cross-encoding ETag, got code=%d body=%q", crossRec.Code, crossRec.Body.String())
 	}
 }
+
+func TestC8WebAuthnOrigin(t *testing.T) {
+	const local = "http://localhost:7331"
+	const remote = "https://app.test"
+	allowed := map[string]bool{local: true, remote: true}
+	for _, tc := range []struct{ base, origin, rp string }{
+		{local, local, "localhost"}, {remote, remote, "app.test"}, {local, remote, ""}, {remote, "", ""}, {remote, "https://other.test", ""},
+	} {
+		r := httptest.NewRequest("POST", tc.base, nil)
+		r.Header.Set("Origin", tc.origin)
+		r.Header.Set("X-Forwarded-Proto", "https")
+		rp, origin, err := WebAuthnOrigin(r, allowed)
+		if rp != tc.rp || (err == nil) != (tc.rp != "") || (err == nil && origin != tc.origin) {
+			t.Error(tc, err)
+		}
+	}
+}
+
+func TestD3MutationTransport(t *testing.T) {
+	const origin = "https://example.test"
+	for _, tc := range []struct {
+		method, media, origin string
+		binary                bool
+		want                  int
+	}{
+		{"POST", "application/json; charset=utf-8", origin, false, 200},
+		{"PUT", "application/json", origin, false, 200},
+		{"PUT", "application/octet-stream", origin, true, 405},
+		{"POST", "application/octet-stream", origin, true, 200},
+		{"POST", "application/json", origin, true, 415},
+		{"POST", "application/octet-stream", origin, false, 415},
+		{"POST", "application/json", "", false, 403},
+	} {
+		r := httptest.NewRequest(tc.method, "/", nil)
+		r.Header.Set("Content-Type", tc.media)
+		r.Header.Set("Origin", tc.origin)
+		w := httptest.NewRecorder()
+		ok := RequireMutation(w, r, map[string]bool{origin: true}, tc.binary)
+		if ok != (tc.want == 200) || w.Code != tc.want {
+			t.Errorf("%+v got %d", tc, w.Code)
+		}
+	}
+}

@@ -1,16 +1,24 @@
 package update
 
 import (
+	"context"
 	"crypto/ed25519"
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"net"
+	"net/http"
+	"net/netip"
+	"net/url"
 	"os"
 	"path"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
+	"github.com/fased-ai/fased-app/internal/netguard"
 	"github.com/fased-ai/fased-app/internal/onchain"
 )
 
@@ -241,3 +249,145 @@ func SelectCLIAsset(m DesktopManifest, goos, goarch string) (string, DesktopAsse
 	}
 	return "", DesktopAsset{}, fmt.Errorf("no CLI release archive in %s for %s/%s", m.ReleaseTag, wantOS, wantArch)
 }
+
+// DesktopReleaseVersion accepts only a canonical product tag from the same repository.
+func DesktopReleaseVersion(base *url.URL, location string) (string, error) {
+	location = strings.TrimSpace(location)
+	if location == "" || len(location) > 1024 {
+		return "", errors.New("missing redirect location")
+	}
+	tag, err := base.Parse(location)
+	if err != nil || tag.Scheme != base.Scheme || !strings.EqualFold(tag.Host, base.Host) || tag.User != nil {
+		return "", errors.New("untrusted latest release redirect origin")
+	}
+	version, ok := strings.CutPrefix(tag.Path, "/fased-ai/fased-app/releases/tag/v")
+	if !ok {
+		return "", errors.New("unexpected latest release tag path")
+	}
+	_, err = parseSemverTriplet(version)
+	return version, err
+}
+
+func (m DesktopManifest) AssetsFor(targetOS, arch string) []string {
+	var names []string
+	for name, a := range m.Assets {
+		if (a.OS == targetOS || a.OS == "all") && (a.Arch == arch || a.Arch == "all") {
+			names = append(names, name)
+		}
+	}
+	kinds := []string{"desktop", "cli", "installer", "checksums"}
+	slices.SortFunc(names, func(a, b string) int {
+		if diff := slices.Index(kinds, m.Assets[a].Kind) - slices.Index(kinds, m.Assets[b].Kind); diff != 0 {
+			return diff
+		}
+		return strings.Compare(a, b)
+	})
+	return names
+}
+
+// Accept DNS labels only, including signed asset redirects on GitHub's CDN.
+var desktopHost = regexp.MustCompile(`(?i)^(github[.]com|([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?[.])*githubusercontent[.]com)$`)
+
+func ValidateDesktopReleaseURL(u *url.URL) error {
+	if u == nil || u.Scheme != "https" || u.Opaque != "" || u.User != nil || u.Fragment != "" || u.RawFragment != "" {
+		return errors.New("desktop release HTTPS URL required")
+	}
+	if u.Port() != "" && u.Port() != "443" || len(u.Hostname()) > 253 || !desktopHost.MatchString(u.Hostname()) {
+		return errors.New("desktop release destination refused")
+	}
+	if raw := u.String(); len(raw) > 4096 || strings.ContainsAny(raw, " \t\r\n") {
+		return errors.New("desktop release URL refused")
+	}
+	return nil
+}
+
+// ResolveDesktopRelease checks the whole answer before Core attempts any connection.
+func ResolveDesktopRelease(ctx context.Context, network, address string, lookup func(context.Context, string, string) ([]netip.Addr, error)) ([]netip.Addr, error) {
+	host, port, err := net.SplitHostPort(address)
+	if err != nil || port != "443" || network != "tcp" || len(host) > 253 || !desktopHost.MatchString(host) {
+		return nil, errors.New("desktop release destination refused")
+	}
+	ips, err := lookup(ctx, "ip", host)
+	if err != nil || len(ips) == 0 || len(ips) > 32 {
+		return nil, errors.New("desktop release DNS unavailable")
+	}
+	for _, ip := range ips {
+		if !netguard.IsPublicDownloadIP(ip) {
+			return nil, errors.New("desktop release destination refused")
+		}
+	}
+	return ips, nil
+}
+
+// ReadDesktopManifest reads metadata only. Fall back to the companion tag
+// exclusively when the canonical manifest is absent.
+func ReadDesktopManifest(ctx context.Context, rt http.RoundTripper, base, version string) (DesktopManifest, bool, error) {
+	if rt == nil {
+		return DesktopManifest{}, false, errors.New("desktop release transport required")
+	}
+	if _, err := parseSemverTriplet(version); err != nil {
+		return DesktopManifest{}, false, err
+	}
+	if base == "" {
+		base = desktopReleaseDownloadBase
+	}
+	origin, err := url.Parse(base)
+	if err != nil || origin.User != nil || origin.RawQuery != "" || origin.Fragment != "" {
+		return DesktopManifest{}, false, errors.New("invalid desktop download base")
+	}
+	// The only custom origin is a loopback fixture. The production transport
+	// independently requires HTTPS, a trusted release host and public addresses.
+	local := origin.Scheme == "http" && netguard.IsLoopbackHostname(origin.Hostname())
+	if !local && ValidateDesktopReleaseURL(origin) != nil {
+		return DesktopManifest{}, false, errors.New("untrusted desktop download base")
+	}
+	client := &http.Client{Transport: rt, CheckRedirect: func(next *http.Request, via []*http.Request) error {
+		if len(via) >= 3 {
+			return errors.New("too many redirects")
+		}
+		if local && next.URL.Scheme == origin.Scheme && next.URL.Host == origin.Host && next.URL.User == nil {
+			return nil
+		}
+		return ValidateDesktopReleaseURL(next.URL)
+	}}
+	tag := "v" + version
+	read := func(suffix string) ([]byte, int, error) {
+		target := strings.TrimRight(base, "/") + "/" + tag + "/desktop-release-manifest.json" + suffix
+		return safeDownloadBytes(ctx, client, target, MaxDesktopDocument, local, false)
+	}
+	raw, status, err := read("")
+	if status == http.StatusNotFound {
+		tag += "-desktop"
+		raw, status, err = read("")
+	}
+	if status == http.StatusNotFound {
+		return DesktopManifest{}, false, ErrDesktopManifestNotPublished
+	}
+	if err != nil {
+		return DesktopManifest{}, false, err
+	}
+	key, err := DefaultManifestPubKey()
+	if err != nil {
+		return DesktopManifest{}, false, err
+	}
+	if RequireManifestSignature() && len(key) == 0 {
+		return DesktopManifest{}, false, errors.New("desktop manifest Ed25519 public key not configured for release build")
+	}
+	var sig []byte
+	if len(key) > 0 {
+		sig, _, err = read(".sig")
+		if err != nil {
+			return DesktopManifest{}, false, err
+		}
+	}
+	m, err := ParseVerifiedDesktopManifest(raw, sig, key)
+	if err != nil {
+		return DesktopManifest{}, false, err
+	}
+	if m.Version != version || m.ReleaseTag != tag {
+		return DesktopManifest{}, false, errors.New("desktop manifest version mismatch")
+	}
+	return m, len(key) > 0, nil
+}
+
+var ErrDesktopManifestNotPublished = errors.New("desktop release manifest not published")

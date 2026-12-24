@@ -151,3 +151,71 @@ func TestVenueBoundaryLighterRejectsVault(t *testing.T) {
 		})
 	}
 }
+
+func TestH4VenueRoutes(t *testing.T) {
+	s := fixtureStore(t)
+	s.providerFixture = true
+	ts, token, csrf := startV2HTTPTestServer(t, s)
+	base := ts.URL + "/api/v1/wallets/"
+	rec := venueAccountRecord{VenueAccountPublic: VenueAccountPublic{ID: "sample", Name: "original", Venue: "lighter", Network: "testnet", AccountType: "lighter_api", LighterAccountIndex: 7}}
+	if err := s.accounts.Add(rec); err != nil {
+		t.Fatal(err)
+	}
+	enroll := map[string]string{"name": "Scope", "accountType": "hyperliquid_api", "venue": "hyperliquid", "network": "testnet", "mainAddress": "0x1111111111111111111111111111111111111111"}
+	status, raw := doPR5G1Req(t, "POST", base+"venues", ts.URL, token, csrf, "", enroll)
+	var created struct{ Account VenueAccountPublic }
+	if status != 201 || json.Unmarshal(raw, &created) != nil || created.Account.ID == "" {
+		t.Fatalf("enrollment: %d %s", status, raw)
+	}
+	for _, method := range []string{"GET", "POST"} {
+		status, raw := doPR5G1Req(t, method, base+"venues/"+created.Account.ID+"/balance", ts.URL, token, csrf, "", nil)
+		var got struct{ Account VenueAccountPublic }
+		if status != 200 || json.Unmarshal(raw, &got) != nil || got.Account.ID != created.Account.ID || got.Account.AccountValueUSD != 1250.50 {
+			t.Errorf("%s balance: %d %s", method, status, raw)
+		}
+	}
+	for _, tc := range []struct {
+		method, path string
+		status       int
+	}{
+		{"GET", "sample/extra/balance", 404}, {"POST", "sample/extra/test", 404}, {"GET", "sample/unknown", 404}, {"GET", "/balance", 404},
+		{"GET", "missing/balance", 400}, {"POST", "missing/balance", 400}, {"GET", "sample/test", 405}, {"PATCH", "sample/balance", 405},
+		{"GET", "sample/balance?vaultAddress=foreign", 400}, {"POST", "sample/balance?vaultAddress=foreign", 400},
+		{"DELETE", "missing", 404}, {"PATCH", "missing", 404},
+	} {
+		code, _ := doPR5G1Req(t, tc.method, base+"venues/"+tc.path, ts.URL, token, csrf, "", map[string]string{"label": "changed"})
+		if code != tc.status {
+			t.Errorf("%s %s: got %d want %d", tc.method, tc.path, code, tc.status)
+		}
+	}
+	code, data := doPR5G1Req(t, "POST", base+"venues/missing/test", ts.URL, token, csrf, "", nil)
+	var failed map[string]json.RawMessage
+	if code != 200 || json.Unmarshal(data, &failed) != nil || failed["account"] == nil || failed["probe"] == nil || failed["error"] == nil {
+		t.Errorf("missing probe: %d %s", code, data)
+	}
+	for _, patch := range []map[string]string{{"label": "display"}, {"name": "display", "label": "ignored"}} {
+		code, _ := doPR5G1Req(t, "PATCH", base+"venues/sample", ts.URL, token, csrf, "", patch)
+		s.accounts.Invalidate()
+		got, err := s.accounts.Lookup("sample")
+		if code != 200 || err != nil || got.Name != "display" {
+			t.Fatalf("rename %d %q %v", code, got.Name, err)
+		}
+	}
+	for _, op := range []string{"quote", "prepare"} {
+		path := base + "bridge/hyperliquid/" + op
+		for _, tc := range []struct {
+			method, body string
+			want         int
+		}{{"GET", "", 405}, {"POST", "{}", 400}, {"POST", `{"unknown":1}`, 400}, {"POST", "{}" + strings.Repeat(" ", 16*1024), 400}} {
+			r := doV2JSONRequest(t, tc.method, path, ts.URL, token, csrf, tc.body, "application/json")
+			r.Body.Close()
+			if r.StatusCode != tc.want {
+				t.Errorf("%s %s: %d", tc.method, op, r.StatusCode)
+			}
+		}
+		code, _ := doPR5G1Req(t, "POST", path, ts.URL, token, csrf, "", nil)
+		if op == "quote" && code != 400 || op == "prepare" && code != 415 {
+			t.Errorf("%s content type: %d", op, code)
+		}
+	}
+}

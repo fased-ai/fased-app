@@ -221,3 +221,38 @@ func TestSQLiteFileURIFromSlash(t *testing.T) {
 		})
 	}
 }
+
+func TestF4OfflineCheckpointAndSnapshot(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "live #1.sqlite")
+	db, err := Open(path, OpenOptions{BusyTimeoutMs: 50})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err = db.Exec("CREATE TABLE probe(value); INSERT INTO probe VALUES(42)"); err != nil {
+		t.Fatal(err)
+	}
+	copyPath := filepath.Join(dir, "copy.sqlite")
+	if err = Snapshot(t.Context(), path, copyPath); err != nil {
+		t.Fatal(err)
+	}
+	copyDB, err := Open(copyPath, OpenOptions{ReadOnly: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer copyDB.Close()
+	var value int
+	if err = copyDB.QueryRow("SELECT value FROM probe").Scan(&value); err != nil || value != 42 {
+		t.Fatal("live WAL omitted", err)
+	}
+	if err = Checkpoint(t.Context(), nil, path, true); err != nil {
+		t.Fatal(err)
+	}
+	if wal, err := os.Stat(path + "-wal"); err != nil || wal.Size() != 0 {
+		t.Fatal("offline checkpoint", err)
+	}
+	if err = db.Ping(); err != nil {
+		t.Fatal(err)
+	}
+}

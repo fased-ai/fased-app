@@ -3,10 +3,12 @@ package workflows
 import (
 	"context"
 	"encoding/json"
-	"github.com/fased-ai/fased-app/internal/marketdata"
+	"errors"
 	"testing"
 	"time"
 
+	"github.com/fased-ai/fased-app/internal/custody"
+	"github.com/fased-ai/fased-app/internal/marketdata"
 	"github.com/fased-ai/fased-app/internal/tasks"
 	"github.com/fased-ai/fased-app/internal/trade"
 )
@@ -69,12 +71,18 @@ func TestWorkflowRevokedWhileReviewingAccount(t *testing.T) {
 	}
 }
 
+func reviewExposure(now func() time.Time) tasks.ExposureReader {
+	return func(_ context.Context, id string) (tasks.PaperExposure, error) {
+		return tasks.PaperExposure{TaskID: id, AsOf: now(), InitialCapitalUSD: 1000}, nil
+	}
+}
+
 func TestWorkflowReviewAfterAccountRead(t *testing.T) {
 	for _, during := range []string{"expires", "revoked", "wrong revision", "valid"} {
 		t.Run(during, func(t *testing.T) {
 			ctx := t.Context()
 			now := time.Unix(1900000000, 0)
-			e, err := tasks.NewEngine(tasks.Config{DataDir: t.TempDir(), Now: func() time.Time { return now }})
+			e, err := tasks.NewEngine(tasks.Config{DataDir: t.TempDir(), Now: func() time.Time { return now }, ReadPaperExposure: reviewExposure(func() time.Time { return now })})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -151,5 +159,120 @@ func TestWorkflowFeedLifetime(t *testing.T) {
 	f.OnMarket(t.Context(), nil, a, marketdata.Event{}, true, 22)
 	if f.marketFeed.close != nil || f.market != nil {
 		t.Fatal("subscription retained")
+	}
+}
+
+func TestWorkflowSweepAuthority(t *testing.T) {
+	ctx := t.Context()
+	eng, err := tasks.NewEngine(tasks.Config{DataDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer eng.Close()
+	calls := 0
+	wf := Runtime{Tasks: func() (*tasks.Engine, error) { return eng, nil }, Killed: func(context.Context) bool { return false }, PlanSweep: func(context.Context, string) (custody.SweepPlan, error) {
+		return custody.SweepPlan{WalletID: "a", Enabled: true, Eligible: true, Destination: "vault", SweepLamports: 10}, nil
+	}, SubmitSweep: func(context.Context, custody.SweepPlan, string, func(context.Context) error) ([]string, error) {
+		calls++
+		return nil, custody.ErrAmbiguousState
+	}}
+	for _, policy := range []tasks.ApprovalPolicy{tasks.ApprovalManual, tasks.ApprovalSemiAuto, tasks.ApprovalAuto} {
+		a, err := eng.CreateTask(ctx, tasks.Task{Name: string(policy), GoalDomain: tasks.GoalPortfolio, ApprovalPolicy: policy, Status: tasks.StatusActive, ExecutionBinding: tasks.ExecutionBinding{WalletHandle: "@wallet:a"}, Attachments: tasks.TaskAttachments{StrategyID: "auto-sweep"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		calls = 0
+		out, err := wf.Sweep(ctx, "a", a)
+		if policy == tasks.ApprovalAuto {
+			if calls != 1 || !errors.Is(err, custody.ErrAmbiguousState) || out.Status != "uncertain" {
+				t.Error("unproven sweep", calls, out.Status, err)
+			}
+		} else if calls != 0 || err != nil || out.ActionTaken != "wallet_auto_sweep_preview" {
+			t.Error("unexpected dispatch", policy, calls, err)
+		}
+	}
+}
+
+func TestWorkflowUncertainApprovalRestart(t *testing.T) {
+	ctx := t.Context()
+	cfg := tasks.Config{DataDir: t.TempDir(), ReadPaperExposure: reviewExposure(time.Now)}
+	eng, err := tasks.NewEngine(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err := eng.CreateTask(ctx, tasks.Task{Name: "review", GoalDomain: tasks.GoalTrading, Status: tasks.StatusActive, ExecutionBinding: tasks.ExecutionBinding{Venue: "hyperliquid", AccountID: "venue:a"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := workflowOrderApprovalPayload{TaskID: a.ID, TaskPolicy: a.PolicyHash, AccountPolicy: "current", RunID: "run", AccountID: "venue:a", Venue: "hyperliquid", Symbol: "BTC", Quantity: 1, EntryPrice: 100, Strategy: trade.StrategyLimit, Side: trade.SideBuy}
+	raw, _ := json.Marshal(p)
+	ap := Approval{ID: "review", Status: "approved", ToolName: "workflow_trade_order", PayloadJSON: string(raw), CreatedAt: time.Now().Unix()}
+	if _, err = eng.Store().RecordRun(ctx, tasks.TaskRun{ID: "run", TaskID: a.ID, Status: "pending_approval", ResultJSON: `{"context":{"pendingOrder":{"approvalId":"review"}}}`}, 0); err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	ts, err := trade.NewService(trade.Config{DataDir: t.TempDir(), BindAccount: func(context.Context, trade.OrderRequest) (trade.AccountScope, error) {
+		return trade.AccountScope{Network: "testnet", PolicyID: "current"}, nil
+	}, LiveExecutor: func(context.Context, trade.OrderRequest, float64) (trade.LiveExecReceipt, error) {
+		calls++
+		return trade.LiveExecReceipt{}, trade.ErrExecutionUncertain
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ts.Close()
+	wf := Runtime{Now: time.Now, Tasks: func() (*tasks.Engine, error) { return eng, nil }, Trade: func() (*trade.Service, error) { return ts, nil }, Lookup: func(context.Context, string) (Approval, error) { return ap, nil }, Review: func(context.Context, trade.OrderRequest) (string, error) { return "current", nil }, Killed: func(context.Context) bool { return false }}
+	if _, err = wf.ExecuteApproval(ctx, ap.ID, raw); !errors.Is(err, trade.ErrExecutionUncertain) || calls != 1 {
+		t.Fatal("dispatch", calls, err)
+	}
+	if err = eng.Close(); err != nil {
+		t.Fatal(err)
+	}
+	eng, err = tasks.NewEngine(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer eng.Close()
+	if _, err = wf.ExecuteApproval(ctx, ap.ID, raw); err == nil || calls != 1 {
+		t.Fatal("duplicate dispatch", calls, err)
+	}
+	runs, err := eng.ListRuns(ctx, a.ID, 1)
+	if err != nil || len(runs) != 1 || runs[0].Status != "uncertain" {
+		t.Fatal("lost uncertain run", runs, err)
+	}
+}
+
+func TestC2ApprovalNotice(t *testing.T) {
+	task := tasks.Task{ID: "t", Tainted: true}
+	run := tasks.TaskRun{ID: "r", TaskID: "t", Status: "pending_approval", ResultJSON: `{"context":{"pendingOrder":{"approvalId":"a"}}}`}
+	valid := Approval{ID: "a", Status: "pending", ToolName: "workflow_trade_order", CreatedAt: 100, PayloadJSON: `{"accountPolicy":"a","taskPolicy":"p","taskId":"t","runId":"r"}`}
+	var got []Approval
+	ap := valid
+	rt := Runtime{Now: func() time.Time { return time.Unix(400, 0) }, Lookup: func(context.Context, string) (Approval, error) { return ap, nil }, AlertApproval: func(_ context.Context, a Approval) { got = append(got, a) }}
+	rt.Notify(t.Context(), task, run)
+	valid.CreatedAt = 101
+	for label, change := range map[string]func(*Approval){
+		"other run": func(a *Approval) {
+			a.PayloadJSON = `{"accountPolicy":"a","taskPolicy":"p","taskId":"t","runId":"other"}`
+		},
+		"other task": func(a *Approval) {
+			a.PayloadJSON = `{"accountPolicy":"a","taskPolicy":"p","taskId":"other","runId":"r"}`
+		},
+		"decided":          func(a *Approval) { a.Status = "approved" },
+		"other tool":       func(a *Approval) { a.ToolName = "other" },
+		"different record": func(a *Approval) { a.ID = "b" },
+	} {
+		ap = valid
+		change(&ap)
+		before := len(got)
+		rt.Notify(t.Context(), task, run)
+		if len(got) != before {
+			t.Errorf("alerted for %s", label)
+		}
+	}
+	ap = valid
+	rt.Notify(t.Context(), task, run)
+	if len(got) != 1 || !got[0].Tainted || got[0].ID != "a" {
+		t.Fatalf("want only the fresh tainted approval, got %d alerts", len(got))
 	}
 }

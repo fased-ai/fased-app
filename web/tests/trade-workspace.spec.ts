@@ -3868,3 +3868,31 @@ test("Chart drawing keyboard edit commits once and supports undo and redo", asyn
   await page.keyboard.press("Delete");
   await expect(editor).toHaveCount(0);
 });
+
+test("Trade macro tabs mount the shared wire and release it for predictions", async ({
+  page,
+  isMobile,
+}) => {
+  test.skip(isMobile, "Freeform Trade dock is desktop only");
+  page.setDefaultTimeout(8000);
+  await start(true, "127.0.0.1:0", "local", false);
+  const wire = page.getByTestId("trade-bridge-pane-news_wire");
+  await page.goto(url + "/#trade");
+  await page.getByTestId("trade-template-trigger").click();
+  await page.getByTestId("trade-template-btn-macro").click();
+  const dock = page.getByTestId("trade-freeform-dock");
+  await expect(
+    dock.getByTestId("trade-bridge-pane-news_heatmap"),
+  ).toBeVisible();
+  await dock.getByTestId("trade-dock-tab-news_wire").click();
+  await expect(
+    wire.getByRole("button", { name: "All", exact: true }),
+  ).toHaveAttribute("aria-pressed", "true");
+  await wire.getByRole("button", { name: "Signal", exact: true }).click();
+  await expect(
+    wire.getByRole("button", { name: "Signal", exact: true }),
+  ).toHaveAttribute("aria-pressed", "true");
+  await dock.getByTestId("trade-dock-tab-predictions").click();
+  await expect(dock.getByTestId("trade-bridge-pane-predictions")).toBeVisible();
+  await expect(wire).toBeHidden();
+});

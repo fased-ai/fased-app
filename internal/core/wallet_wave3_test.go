@@ -15,6 +15,7 @@ import (
 
 	"github.com/fased-ai/fased-app/internal/automation"
 	"github.com/fased-ai/fased-app/internal/custody"
+	"github.com/fased-ai/fased-app/internal/tasks"
 	walletsvc "github.com/fased-ai/fased-app/internal/wallets"
 )
 
@@ -376,14 +377,14 @@ func TestP4HeliusAdminProjectsConcurrentAndPausedQuotaBlocks(t *testing.T) {
 		wg.Add(2)
 		go func() {
 			defer wg.Done()
-			if err := st.feeds.UpsertHeliusProject("proj-a", "Node A", "abcd-1111-wxyz", "helius-key-aaaa1111", 20); err != nil {
-				t.Errorf("UpsertHeliusProject A: %v", err)
+			if err := st.feeds.ChangeHeliusProject(dataplugins.HeliusProjectChange{ID: "proj-a", Label: "Node A", ProjectID: "abcd-1111-wxyz", APIKey: "helius-key-aaaa1111", LowCreditPct: 20}); err != nil {
+				t.Errorf("ChangeHeliusProject A: %v", err)
 			}
 		}()
 		go func() {
 			defer wg.Done()
-			if err := st.feeds.UpsertHeliusProject("proj-b", "Node B", "abcd-2222-wxyz", "helius-key-bbbb2222", 20); err != nil {
-				t.Errorf("UpsertHeliusProject B: %v", err)
+			if err := st.feeds.ChangeHeliusProject(dataplugins.HeliusProjectChange{ID: "proj-b", Label: "Node B", ProjectID: "abcd-2222-wxyz", APIKey: "helius-key-bbbb2222", LowCreditPct: 20}); err != nil {
+				t.Errorf("ChangeHeliusProject B: %v", err)
 			}
 		}()
 		_ = st.feeds.FetchHeliusAdminUsage(ctx)
@@ -475,5 +476,114 @@ func TestHyperliquidWatchPreservesLastObservation(t *testing.T) {
 	}
 	if got := check(t); len(got.Events) != 0 {
 		t.Error("duplicate change on replay")
+	}
+}
+
+func TestH1WatchCheckScope(t *testing.T) {
+	s := fixtureStore(t)
+	s.providerFixture = true
+	ts, token, csrf := startV2HTTPTestServer(t, s)
+	ctx := t.Context()
+	batch, err := s.funds.BatchImportWatchedWallets(ctx, walletsvc.WatchedWalletBatchRequest{RawText: "0x1111111111111111111111111111111111111111\n0x2222222222222222222222222222222222222222"})
+	if err != nil || batch.Added != 2 {
+		t.Fatal(batch, err)
+	}
+	id := batch.Items[0].ID
+	call := func(body string, chunked bool, want int) walletsvc.WatchedWalletCheckResult {
+		t.Helper()
+		req, err := http.NewRequestWithContext(ctx, "POST", ts.URL+"/api/v1/wallets/watch/check", strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("Origin", ts.URL)
+		req.Header.Set("X-CSRF-Token", csrf)
+		if chunked {
+			req.Body = io.NopCloser(strings.NewReader(body))
+			req.ContentLength = -1
+			req.TransferEncoding = []string{"chunked"}
+		}
+		res, err := ts.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		if res.StatusCode != want {
+			t.Errorf("chunked=%t body=%.50q status=%d want %d", chunked, body, res.StatusCode, want)
+		}
+		var out walletsvc.WatchedWalletCheckResult
+		if want == 200 {
+			if err := json.NewDecoder(res.Body).Decode(&out); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return out
+	}
+	selected := `{"ids":["` + id + `"]}`
+	for _, chunked := range []bool{true, false} {
+		got := call(selected, chunked, 200)
+		if got.Checked != 1 || len(got.Items) != 2 || got.Unavailable != 0 {
+			t.Errorf("chunked=%t checked=%d items=%d", chunked, got.Checked, len(got.Items))
+		}
+		for _, item := range got.Items {
+			if (item.ID == id) != (item.LastCheckedAt != 0) {
+				t.Errorf("wrong observation for %s", item.ID)
+			}
+		}
+		if chunked && (len(got.Events) != 1 || got.Events[0].WalletID != id) || !chunked && len(got.Events) != 0 {
+			t.Errorf("chunked=%t events=%d", chunked, len(got.Events))
+		}
+	}
+	for _, body := range []string{`{"ids":[]}`, `{"ids":[" "]}`, `{"ids":null}`, `null`, `{"ids":["` + id + `","missing"]}`, `{"ids":["` + id + `",""]}`, `{"ids":["` + id + `"],"ids":[]}`, `{"bad":1}`, `{`, `{}{}`, strings.Repeat(" ", 16384) + "{}"} {
+		for _, chunked := range []bool{false, true} {
+			call(body, chunked, 400)
+		}
+	}
+	snapshot, err := s.funds.WatchSnapshot()
+	if err != nil || snapshot[1].LastCheckedAt != 0 {
+		t.Fatal("invalid selection updated another wallet", err)
+	}
+	for _, body := range []string{"", "{}"} {
+		for _, chunked := range []bool{true, false} {
+			if got := call(body, chunked, 200); got.Checked != 2 {
+				t.Fatalf("check-all checked %d", got.Checked)
+			}
+		}
+	}
+}
+
+func TestH1WatchMutedTask(t *testing.T) {
+	s := fixtureStore(t)
+	s.providerFixture = true
+	ctx := t.Context()
+	eng, err := s.tasksEngine()
+	if err != nil {
+		t.Fatal(err)
+	}
+	task, err := eng.CreateTask(ctx, tasks.Task{Name: "Watch", GoalDomain: tasks.GoalMonitoring, GoalObjective: "Check updates", ScheduleKind: tasks.ScheduleEvent, ScheduleSpec: tasks.ScheduleSpec{EventFilter: "wallet.watch.activity"}, Status: tasks.StatusActive})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, err := s.funds.AddWatchedWallet(ctx, walletsvc.WatchedWalletInput{Chain: "evm", Address: "0x1111111111111111111111111111111111111111", AlertsEnabled: new(false), WatchReceive: new(true)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.funds.CheckWatchedWallets(ctx, []string{w.ID})
+	if err != nil || len(got.Events) != 1 {
+		t.Fatal("missing muted event", err)
+	}
+	ev := got.Events[0]
+	source := "@source:watch:" + w.ID + ":" + ev.Direction + ":" + nonEmpty(ev.TxHash, "balance")
+	if fresh, err := eng.Store().ClaimTaskSignal(ctx, task.ID, source, ev.CheckedAt, "event"); err != nil || fresh {
+		t.Fatal("muting alerts also suppressed task admission", err)
+	}
+	auto, err := s.automationService()
+	if err != nil {
+		t.Fatal(err)
+	}
+	page, err := auto.ListNotifications(ctx, automation.NotificationFilter{Source: automation.SourceWallets, Limit: 20})
+	if err != nil || len(page.Notifications) != 0 {
+		t.Fatal("muted watch delivered an alert", err)
 	}
 }

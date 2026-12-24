@@ -111,25 +111,7 @@ func (s *Deployment) ExportTask(ctx context.Context, taskID, authorName, descrip
 	if err != nil {
 		return Package{}, err
 	}
-	slug := strings.ToLower(strings.TrimSpace(t.Name))
-	var cleanSlug strings.Builder
-	lastDash := false
-	for _, r := range slug {
-		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
-			cleanSlug.WriteRune(r)
-			lastDash = false
-		} else if !lastDash && cleanSlug.Len() > 0 {
-			cleanSlug.WriteByte('-')
-			lastDash = true
-		}
-		if cleanSlug.Len() >= 48 {
-			break
-		}
-	}
-	pkgID := "flow-" + strings.Trim(cleanSlug.String(), "-")
-	if len(pkgID) < 8 {
-		pkgID = "flow-custom-task"
-	}
+	pkgID := hubTaskFlowSlug(t.Name)
 	ver := strings.TrimSpace(version)
 	if ver == "" {
 		ver = fmt.Sprintf("1.0.%d", max(0, t.ActiveRevision-1))
@@ -209,21 +191,7 @@ func (s *Deployment) ExportScript(ctx context.Context, scriptID, authorName, des
 	if cat == "" {
 		cat = "trend"
 	}
-	var cleanSlug strings.Builder
-	lastDash := false
-	for _, r := range strings.ToLower(rec.ID) {
-		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
-			cleanSlug.WriteRune(r)
-			lastDash = false
-		} else if !lastDash && cleanSlug.Len() > 0 {
-			cleanSlug.WriteByte('-')
-			lastDash = true
-		}
-		if cleanSlug.Len() >= 56 {
-			break
-		}
-	}
-	slug := strings.Trim(cleanSlug.String(), "-")
+	slug := packageSlug(rec.ID, 56)
 	prefix := "strat-"
 	if cat == "indicator" {
 		prefix = "ind-"

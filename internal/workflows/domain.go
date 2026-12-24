@@ -3,9 +3,11 @@ package workflows
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 
+	"github.com/fased-ai/fased-app/internal/custody"
 	"github.com/fased-ai/fased-app/internal/quantlab"
 	"github.com/fased-ai/fased-app/internal/tasks"
 	"github.com/fased-ai/fased-app/internal/worldintel"
@@ -231,7 +233,7 @@ func (s Runtime) Sweep(ctx context.Context, walletID string, task tasks.Task) (t
 		}, nil
 	}
 	destLabel := nonEmpty(plan.DestinationLabel, plan.Destination)
-	if task.ApprovalPolicy == tasks.ApprovalManual {
+	if task.ApprovalPolicy == tasks.ApprovalManual || task.GoalDomain != tasks.GoalMining && (task.ApprovalPolicy != tasks.ApprovalAuto || task.Tainted) {
 		b, _ := json.Marshal(plan)
 		return tasks.RunOutput{
 			Status:          "completed",
@@ -264,7 +266,11 @@ func (s Runtime) Sweep(ctx context.Context, walletID string, task tasks.Task) (t
 		"tokens":      len(plan.TokenSweeps),
 	})
 	if runErr != nil {
-		return tasks.RunOutput{Status: "failed", DecisionSummary: runErr.Error(), ResultJSON: string(b)}, runErr
+		status := "failed"
+		if errors.Is(runErr, custody.ErrAmbiguousState) || len(executed) > 0 {
+			status = "uncertain"
+		}
+		return tasks.RunOutput{Status: status, DecisionSummary: runErr.Error(), ResultJSON: string(b)}, runErr
 	}
 	return tasks.RunOutput{
 		Status:          "completed",

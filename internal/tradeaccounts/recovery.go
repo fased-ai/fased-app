@@ -16,9 +16,13 @@ import (
 
 var ErrPending = errors.New("venue account pending signer recovery")
 
-// Only the requested public edits and fingerprints belong in the journal.
-// In particular never copy sealed credentials or the whole account into it.
+type liveRollback struct {
+	Previous *bool
+}
+
+// Journal only public edits and fingerprints, never credentials.
 type intent struct {
+	Activation    *liveRollback `json:",omitempty"`
 	Before, After [32]byte
 	Delete        bool
 	Policy        *VenueAccountPolicy
@@ -28,6 +32,9 @@ type intent struct {
 }
 
 func (i intent) apply(r Record) Record {
+	if i.Activation != nil {
+		r.Policy.LiveTradingEnabled = i.Activation.Previous
+	}
 	if i.Policy != nil {
 		r.Policy = *i.Policy
 	}
@@ -63,7 +70,9 @@ func (b *Book) loadIntents() error {
 		return ErrPending
 	}
 	for id, i := range b.pending {
-		if id == "" || i.Delete == (i.Policy != nil) || i.Before == [32]byte{} || (!i.Delete && i.After == [32]byte{}) {
+		badActivation := i.Activation != nil && (i.Policy != nil || i.Name != nil || i.Builder != nil)
+		if id == "" || badActivation || i.Delete == (i.Policy != nil || i.Activation != nil) ||
+			i.Before == [32]byte{} || (!i.Delete && i.After == [32]byte{}) {
 			return ErrPending
 		}
 	}
@@ -125,10 +134,14 @@ func (b *Book) prepare(target Record, i *intent) error {
 	if !r.CustodyV2Managed {
 		return nil
 	}
+	return b.recordIntent(id, *i)
+}
+
+func (b *Book) recordIntent(id string, i intent) error {
 	if b.pending == nil {
 		b.pending = make(map[string]intent)
 	}
-	b.pending[id] = *i
+	b.pending[id] = i
 	return b.saveIntents()
 }
 
@@ -171,7 +184,7 @@ func (b *Book) finish(id string, i intent, apply bool) (VenueAccountPublic, erro
 				return VenueAccountPublic{}, errors.Join(ErrPending, err)
 			}
 		}
-	} else if (!exists && !i.Delete) || (exists && (i.Delete || fingerprint(b.records[idx]) != i.After)) {
+	} else if (i.Activation != nil && !apply) || (!exists && !i.Delete) || (exists && (i.Delete || fingerprint(b.records[idx]) != i.After)) {
 		return VenueAccountPublic{}, ErrPending
 	}
 	delete(b.pending, id)
@@ -222,6 +235,12 @@ func (b *Book) recoverOne(ctx context.Context, id string, i intent, open func(co
 	}
 	fileMu.Unlock()
 	if err != nil {
+		return err
+	}
+	// A global signer switch cannot prove a particular account was approved.
+	// Leave independent signer settings alone and undo any unacknowledged grant.
+	if i.Activation != nil {
+		_, err = b.finish(id, i, true)
 		return err
 	}
 	// A crash between the record commit and journal cleanup needs cleanup only.
