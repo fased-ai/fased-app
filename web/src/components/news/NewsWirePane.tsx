@@ -2,12 +2,10 @@ import { useState, type ReactNode } from "react";
 import { safeHttpsHref } from "../../agents-v2";
 import { cleanDisplayTicker } from "../../unified-markets";
 import {
-  AlignJustify,
   CandlestickChart,
   ChevronDown,
   ChevronRight,
   ExternalLink,
-  GitFork,
   Globe2,
   MessageSquare,
   ShieldCheck,
@@ -24,6 +22,7 @@ import { type NewsPaneInstance } from "./news-desk-templates";
 import { deduplicateHeadlines } from "./NewsHeadlineDedupe";
 import { NewsReactionSparkline } from "./NewsReactionSparkline";
 import {
+  ReaderViewToggle,
   AssetBadge,
   NewsCategoryIcon,
   SourceMonogramBadge,
@@ -156,35 +155,12 @@ export function NewsWirePane(
                 </button>
               </div>
             )}
-            <div
-              className="nws-reader-view-seg is-icon-seg"
-              role="group"
-              data-testid={ownsTestIds ? "reader-view-toggle" : undefined}
-              aria-label={t("Impact Graph")}
-            >
-              <button
-                type="button"
-                data-testid={ownsTestIds ? "reader-view-summary" : undefined}
-                title={t("Summary")}
-                aria-label={t("Summary")}
-                aria-pressed={readerView === "summary"}
-                className={readerView === "summary" ? "is-active" : ""}
-                onClick={() => setReaderView("summary")}
-              >
-                <AlignJustify size={11} aria-hidden="true" />
-              </button>
-              <button
-                type="button"
-                data-testid={ownsTestIds ? "reader-view-graph" : undefined}
-                title={t("Graph")}
-                aria-label={t("Graph")}
-                aria-pressed={readerView === "graph"}
-                className={readerView === "graph" ? "is-active" : ""}
-                onClick={() => setReaderView("graph")}
-              >
-                <GitFork size={11} aria-hidden="true" />
-              </button>
-            </div>
+            <ReaderViewToggle
+              t={t}
+              readerView={readerView}
+              setReaderView={setReaderView}
+              ownsTestIds={ownsTestIds}
+            />
           </div>
         </div>
 
@@ -514,35 +490,11 @@ export function NewsStoryPane(props: ReaderProps) {
               )}
             </span>
             <div className="nws-reader-meta-right">
-              <div
-                className="nws-reader-view-seg is-icon-seg"
-                role="group"
-                data-testid="reader-view-toggle"
-                aria-label={t("Impact Graph")}
-              >
-                <button
-                  type="button"
-                  data-testid="reader-view-summary"
-                  title={t("Summary")}
-                  aria-label={t("Summary")}
-                  aria-pressed={readerView === "summary"}
-                  className={readerView === "summary" ? "is-active" : ""}
-                  onClick={() => setReaderView("summary")}
-                >
-                  <AlignJustify size={11} aria-hidden="true" />
-                </button>
-                <button
-                  type="button"
-                  data-testid="reader-view-graph"
-                  title={t("Graph")}
-                  aria-label={t("Graph")}
-                  aria-pressed={readerView === "graph"}
-                  className={readerView === "graph" ? "is-active" : ""}
-                  onClick={() => setReaderView("graph")}
-                >
-                  <GitFork size={11} aria-hidden="true" />
-                </button>
-              </div>
+              <ReaderViewToggle
+                t={t}
+                readerView={readerView}
+                setReaderView={setReaderView}
+              />
               {activeEvent.publishedAt > 0 && (
                 <span className="nws-age f-mono">
                   {formatRelativeTime(activeEvent.publishedAt)}

@@ -151,7 +151,7 @@ func (s *Service) AnalyzeJournal(ctx context.Context, filter JournalFilter) (Jou
 	if err != nil {
 		return JournalAnalysis{}, err
 	}
-	if filter.Mode == "" && len(entries) > 0 {
+	if len(entries) > 0 {
 		mode := entries[0].scope()
 		for _, e := range entries[1:] {
 			if mode != e.scope() {

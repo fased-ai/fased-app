@@ -1,5 +1,5 @@
 import { stageTradeChartHandoff } from "../quantlab-desk";
-import { saveTaskDraft } from "../tasks";
+import { handoffTaskDraftToTasks } from "../tasks";
 import { createElement, Fragment, useState, type ReactNode } from "react";
 import {
   parseFasedVisualSpec,
@@ -57,7 +57,7 @@ function runVisualAction(action: VisualActionItem) {
       return;
     }
     if (action.kind === "create_task") {
-      saveTaskDraft({
+      handoffTaskDraftToTasks({
         name: action.taskName || action.label,
         goalDomain: "trading",
         goalObjective: action.goalObjective || action.label,
@@ -66,8 +66,6 @@ function runVisualAction(action: VisualActionItem) {
         venue: action.venue || "hyperliquid",
         symbol: action.symbol || "BTC",
       });
-      window.location.hash = "#tasks";
-      window.dispatchEvent(new HashChangeEvent("hashchange"));
       return;
     }
     if (action.kind === "open_strategy") {

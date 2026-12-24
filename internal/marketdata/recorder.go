@@ -1,8 +1,10 @@
 package marketdata
 
 import (
+	"cmp"
 	"context"
 	"errors"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -14,11 +16,13 @@ const (
 )
 
 type recorderRuntime struct {
+	gapFlush    sync.Mutex
+	retention   sync.Mutex
 	control     sync.Mutex     // serialize persisted config, worker replacement and shutdown
 	active      RecorderConfig // immutable worker snapshot under control
 	closed      bool
 	mu          sync.Mutex
-	gaps        map[[4]string]RecordingGap
+	gaps        gapSet
 	running     bool
 	startedAt   int64
 	lastFlushAt int64
@@ -34,7 +38,23 @@ func (s *Service) RecorderStatus(ctx context.Context) (RecorderStatus, error) {
 	if err != nil {
 		return RecorderStatus{}, err
 	}
+	s.rec.gapFlush.Lock()
 	gaps, err := s.store.recorderGaps(ctx)
+	if err == nil {
+		s.rec.mu.Lock()
+		if len(s.rec.gaps) > 0 {
+			merged := make(gapSet)
+			for _, g := range gaps {
+				merged.add(g)
+			}
+			for _, g := range s.rec.gaps {
+				merged.add(g)
+			}
+			gaps = merged.list()
+		}
+		s.rec.mu.Unlock()
+	}
+	s.rec.gapFlush.Unlock()
 	if err != nil {
 		return RecorderStatus{}, err
 	}
@@ -46,9 +66,6 @@ func (s *Service) RecorderStatus(ctx context.Context) (RecorderStatus, error) {
 	lastFlushAt := s.rec.lastFlushAt
 	lastPruneAt := s.rec.lastPruneAt
 	lastError := s.rec.lastError
-	for _, g := range s.rec.gaps {
-		gaps = append(gaps, g)
-	}
 	s.rec.mu.Unlock()
 
 	return RecorderStatus{
@@ -79,7 +96,9 @@ func (s *Service) UpdateRecorderConfig(ctx context.Context, cfg RecorderConfig) 
 	if err := s.checkRecorderSources(cfg); err != nil {
 		return RecorderStatus{}, err
 	}
+	s.rec.retention.Lock()
 	saved, err := s.store.SaveRecorderConfig(ctx, cfg)
+	s.rec.retention.Unlock()
 	if err != nil {
 		return RecorderStatus{}, err
 	}
@@ -92,19 +111,29 @@ func (s *Service) UpdateRecorderConfig(ctx context.Context, cfg RecorderConfig) 
 
 // PruneRecorder enforces retention and max-disk-MB limits immediately.
 func (s *Service) PruneRecorder(ctx context.Context) (int, RecorderStatus, error) {
-	cfg, err := s.store.GetRecorderConfig(ctx)
+	pruned, err := s.PruneRecorderPartitions(ctx)
 	if err != nil {
-		return 0, RecorderStatus{}, err
+		return pruned, RecorderStatus{}, err
 	}
-	pruned, err := s.store.PruneRecorderPartitions(cfg.RetentionDays, int64(cfg.MaxDiskMB)*1024*1024)
-	if err != nil {
-		return 0, RecorderStatus{}, err
-	}
-	s.rec.mu.Lock()
-	s.rec.lastPruneAt = s.now().UTC().Unix()
-	s.rec.mu.Unlock()
 	st, stErr := s.RecorderStatus(ctx)
 	return pruned, st, stErr
+}
+
+// All callers use the saved policy, including the hourly worker.
+func (s *Service) PruneRecorderPartitions(ctx context.Context) (int, error) {
+	s.rec.retention.Lock()
+	defer s.rec.retention.Unlock()
+	cfg, err := s.store.GetRecorderConfig(ctx)
+	if err != nil {
+		return 0, err
+	}
+	pruned, err := s.store.pruneRecorderPartitions(ctx, cfg.RetentionDays, int64(cfg.MaxDiskMB)<<20)
+	if err == nil {
+		s.rec.mu.Lock()
+		s.rec.lastPruneAt = s.now().Unix()
+		s.rec.mu.Unlock()
+	}
+	return pruned, err
 }
 
 // StopRecorder cleanly stops the background market data recorder daemon and waits for exit.
@@ -567,34 +596,58 @@ func (s *Service) startRecorderLoop(cfg RecorderConfig) {
 			case <-derivTicker.C:
 				spawnCaptureDerivatives()
 			case <-pruneTicker.C:
-				_, _ = s.store.PruneRecorderPartitions(cfg.RetentionDays, int64(cfg.MaxDiskMB)*1024*1024)
-				s.rec.mu.Lock()
-				s.rec.lastPruneAt = s.now().UTC().Unix()
-				s.rec.mu.Unlock()
+				if _, err := s.PruneRecorderPartitions(ctx); err != nil && ctx.Err() == nil {
+					s.rec.mu.Lock()
+					s.rec.lastError = err.Error()
+					s.rec.mu.Unlock()
+				}
 			}
 		}
 	}()
 }
 
+// Use the same UTC day and stream identity as recorder_gaps on disk.
+type gapKey struct {
+	day    int64
+	stream [4]string
+}
+type gapSet map[gapKey]RecordingGap
+
+func (set gapSet) add(g RecordingGap) {
+	key := gapKey{g.First / 86400, [4]string{g.Venue, g.Symbol, g.Stream, g.Reason}}
+	if prev, ok := set[key]; ok {
+		g.First = min(prev.First, g.First)
+		g.Last = max(prev.Last, g.Last)
+	}
+	set[key] = g
+}
+
+func (set gapSet) list() []RecordingGap {
+	out := make([]RecordingGap, 0, len(set))
+	for _, g := range set {
+		out = append(out, g)
+	}
+	slices.SortFunc(out, func(a, b RecordingGap) int {
+		return cmp.Or(cmp.Compare(b.Last, a.Last), cmp.Compare(a.Venue, b.Venue), cmp.Compare(a.Symbol, b.Symbol), cmp.Compare(a.Stream, b.Stream), cmp.Compare(a.Reason, b.Reason))
+	})
+	return out[:min(len(out), 128)]
+}
+
 func (s *Service) noteRecordingGap(venue, symbol, stream, reason string) {
 	now := s.now().Unix()
-	key := [4]string{venue, symbol, stream, reason}
 	s.rec.mu.Lock()
 	defer s.rec.mu.Unlock()
 	if s.rec.gaps == nil {
-		s.rec.gaps = make(map[[4]string]RecordingGap)
+		s.rec.gaps = make(gapSet)
 	}
-	g, ok := s.rec.gaps[key]
-	if !ok {
-		g = RecordingGap{Venue: venue, Symbol: symbol, Stream: stream, Reason: reason, First: now}
-	}
-	g.Last = now
-	s.rec.gaps[key] = g
+	s.rec.gaps.add(RecordingGap{Venue: venue, Symbol: symbol, Stream: stream, Reason: reason, First: now, Last: now})
 }
 
 // Fold repeated failures off the feed path. Retain evidence for a later flush
 // if the metadata store was unavailable during a data partition failure.
 func (s *Service) flushRecordingGaps() {
+	s.rec.gapFlush.Lock()
+	defer s.rec.gapFlush.Unlock()
 	s.rec.mu.Lock()
 	pending := s.rec.gaps
 	s.rec.gaps = nil
@@ -611,13 +664,10 @@ func (s *Service) flushRecordingGaps() {
 	if err := s.store.saveRecorderGaps(ctx, batch); err != nil {
 		s.rec.mu.Lock()
 		if s.rec.gaps == nil {
-			s.rec.gaps = make(map[[4]string]RecordingGap)
+			s.rec.gaps = make(gapSet)
 		}
-		for k, g := range pending {
-			if next, ok := s.rec.gaps[k]; ok {
-				g.Last = max(g.Last, next.Last)
-			}
-			s.rec.gaps[k] = g
+		for _, g := range pending {
+			s.rec.gaps.add(g)
 		}
 		s.rec.lastError = err.Error()
 		s.rec.mu.Unlock()

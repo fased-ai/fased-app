@@ -848,6 +848,16 @@ export function buildIntelChatPrompt(ev: IntelEvent): string {
   return `Analyze this untrusted ${ev.category} signal (${ev.region.toUpperCase()}, tickers: ${tickers}, urgency: ${Math.round(ev.urgency * 100)}%, sentiment: ${ev.sentiment}): "${ev.title}". Summarize potential market impact, verification caveats, and key levels to watch.`;
 }
 
+function readIntel<T>(
+  core: CoreRequestOnly,
+  signal: AbortSignal | undefined,
+  route: string,
+) {
+  return signal
+    ? core.request<T>(route, "GET", undefined, signal)
+    : core.request<T>(route);
+}
+
 export function fetchIntelEvents(
   core: CoreRequestOnly,
   params: {
@@ -861,6 +871,7 @@ export function fetchIntelEvents(
     signalOnly?: boolean;
     limit?: number;
   } = {},
+  signal?: AbortSignal,
 ) {
   const q = new URLSearchParams();
   if (params.category) q.set("category", params.category);
@@ -873,7 +884,9 @@ export function fetchIntelEvents(
   if (params.translateLang) q.set("translateLang", params.translateLang);
   if (params.signalOnly) q.set("signalOnly", "1");
   q.set("limit", String(params.limit ?? 80));
-  return core.request<{ events: IntelEvent[]; count: number }>(
+  return readIntel<{ events: IntelEvent[]; count: number }>(
+    core,
+    signal,
     `intel/events?${q.toString()}`,
   );
 }
@@ -887,6 +900,7 @@ export function fetchIntelMap(
     lang?: string;
     translateLang?: string;
   } = {},
+  signal?: AbortSignal,
 ) {
   const q = new URLSearchParams();
   if (params.category) q.set("category", params.category);
@@ -895,7 +909,7 @@ export function fetchIntelMap(
   q.set("hours", String(params.hours ?? 72));
   if (params.lang && params.lang !== "all") q.set("lang", params.lang);
   if (params.translateLang) q.set("translateLang", params.translateLang);
-  return core.request<IntelMapSummary>(`intel/map?${q.toString()}`);
+  return readIntel<IntelMapSummary>(core, signal, `intel/map?${q.toString()}`);
 }
 
 export function fetchPredictions(
@@ -907,6 +921,7 @@ export function fetchPredictions(
     limit?: number;
     includeSports?: boolean;
   } = {},
+  signal?: AbortSignal,
 ) {
   const q = new URLSearchParams();
   if (params.venue) q.set("venue", params.venue);
@@ -914,7 +929,11 @@ export function fetchPredictions(
   if (params.q) q.set("q", params.q);
   if (params.includeSports) q.set("includeSports", "1");
   q.set("limit", String(params.limit ?? 60));
-  return core.request<PredictionList>(`intel/predictions?${q.toString()}`);
+  return readIntel<PredictionList>(
+    core,
+    signal,
+    `intel/predictions?${q.toString()}`,
+  );
 }
 
 export function fetchIntelSources(core: CoreRequestOnly) {
@@ -1085,11 +1104,12 @@ export function isEnglishHeadline(title: string, summary?: string): boolean {
 export function fetchIntelPulse(
   core: CoreRequestOnly,
   params: { hours?: number; category?: string } = {},
+  signal?: AbortSignal,
 ) {
   const q = new URLSearchParams();
   q.set("hours", String(params.hours ?? 24));
   if (params.category) q.set("category", params.category);
-  return core.request<PulseSnapshot>(`intel/pulse?${q.toString()}`);
+  return readIntel<PulseSnapshot>(core, signal, `intel/pulse?${q.toString()}`);
 }
 
 export function triageIntelStory(

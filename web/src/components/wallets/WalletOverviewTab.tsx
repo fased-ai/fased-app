@@ -17,7 +17,7 @@ import {
   type WalletConnections,
 } from "../../wallets";
 import { TokenAvatar } from "./TokenAvatar";
-import { DONUT_PALETTE, WalletDonutChart } from "./WalletDonutChart";
+import { walletAllocation, WalletDonutChart } from "./WalletDonutChart";
 import {
   formatPctChange,
   formatReadableAmount,
@@ -86,47 +86,7 @@ export function WalletOverviewTab({
     }, 1500);
   }
 
-  const allocSlices = useMemo(() => {
-    if (!balance?.totalUsd || balance.totalUsd <= 0) return [];
-    const slices: {
-      label: string;
-      pct: number;
-      display: string;
-      color: string;
-    }[] = [];
-    if (balance.solValueUsd && balance.solValueUsd > 0) {
-      slices.push({
-        label: "SOL",
-        pct: (balance.solValueUsd / balance.totalUsd) * 100,
-        display: formatUsdValue(balance.solValueUsd),
-        color: DONUT_PALETTE[0],
-      });
-    }
-    const sorted = [...(balance.tokens ?? [])]
-      .filter((tok) => typeof tok.valueUsd === "number" && tok.valueUsd > 0)
-      .sort((a, b) => (b.valueUsd ?? 0) - (a.valueUsd ?? 0));
-    sorted.slice(0, 3).forEach((tok, idx) => {
-      const sym = tok.symbol || shortAddress(tok.mint, 3, 3);
-      const usd = tok.valueUsd ?? 0;
-      slices.push({
-        label: sym,
-        pct: (usd / balance.totalUsd!) * 100,
-        display: formatUsdValue(usd),
-        color: DONUT_PALETTE[(idx + 1) % DONUT_PALETTE.length],
-      });
-    });
-    const usedPct = slices.reduce((acc, s) => acc + s.pct, 0);
-    if (usedPct < 98.5 && sorted.length > 3) {
-      const remPct = Math.max(0, 100 - usedPct);
-      slices.push({
-        label: t("Other"),
-        pct: remPct,
-        display: formatUsdValue((balance.totalUsd * remPct) / 100),
-        color: DONUT_PALETTE[4],
-      });
-    }
-    return slices;
-  }, [balance, t]);
+  const allocSlices = useMemo(() => walletAllocation(balance, t), [balance, t]);
 
   return (
     <div className="wt-wtab-stack">

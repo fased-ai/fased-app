@@ -1,13 +1,20 @@
 package core
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
+	"net/http/httptest"
+	"os"
+	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/fased-ai/fased-app/internal/fasedscript"
+	"github.com/fased-ai/fased-app/internal/quantlab"
 )
 
 func TestQuantLabHTTPAndMCPIntegration(t *testing.T) {
@@ -241,5 +248,161 @@ func TestQuantLabHTTPAndMCPIntegration(t *testing.T) {
 	delResp.Body.Close()
 	if delResp.StatusCode != http.StatusOK {
 		t.Fatalf("DELETE custom script expected 200, got %d", delResp.StatusCode)
+	}
+}
+
+func TestQuantLabResearchAdmission(t *testing.T) {
+	t.Parallel()
+	s := fixtureStore(t)
+	s.providerFixture = true
+	ts, token, csrf := startV2HTTPTestServer(t, s)
+	svc, err := s.quantLabService()
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertEmpty := func() {
+		t.Helper()
+		runs, err := svc.ListRuns(t.Context(), 1)
+		if err != nil || len(runs) != 0 {
+			t.Fatalf("expected empty validation history, got %d runs, err %v", len(runs), err)
+		}
+	}
+	assertEmpty()
+	for _, route := range []string{"evaluate", "backtest", "validate", "walk-forward", "monte-carlo"} {
+		t.Run(route, func(t *testing.T) {
+			url := ts.URL + "/api/v1/lab/" + route
+			for _, tc := range []struct {
+				name, method, origin, auth, proof, body string
+				want                                    int
+			}{
+				{"method", "GET", ts.URL, token, csrf, "", 405},
+				{"session", "POST", ts.URL, "", "", "{}", 401},
+				{"origin", "POST", "", token, csrf, "{}", 403},
+				{"csrf", "POST", ts.URL, token, "", "{}", 403},
+				{"media type", "POST", ts.URL, token, csrf, "", 415},
+				{"malformed", "POST", ts.URL, token, csrf, "{", 400},
+				{"unknown field", "POST", ts.URL, token, csrf, `{"unexpected":1}`, 400},
+				{"trailing", "POST", ts.URL, token, csrf, "{}{}", 400},
+				{"oversize", "POST", ts.URL, token, csrf, strings.Repeat(" ", 64*1024) + `{"scriptId":"missing"}`, 400},
+				{"missing script", "POST", ts.URL, token, csrf, `{"scriptId":"missing"}`, 404},
+			} {
+				resp := doV2JSONRequest(t, tc.method, url, tc.origin, tc.auth, tc.proof, tc.body, "application/json")
+				resp.Body.Close()
+				if resp.StatusCode != tc.want {
+					t.Errorf("%s returned %d, want %d", tc.name, resp.StatusCode, tc.want)
+				}
+			}
+		})
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	req := httptest.NewRequestWithContext(ctx, "POST", ts.URL+"/api/v1/lab/validate", strings.NewReader(`{"scriptId":"ema-rsi-trend","config":{"venue":"hyperliquid","symbol":"BTC","interval":"1h","limit":240,"seed":123}}`))
+	req.Header.Set("Origin", ts.URL)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-CSRF-Token", csrf)
+	rec := httptest.NewRecorder()
+	ts.Config.Handler.(*HTTPHandler).quantLabAPI(rec, req, token)
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), context.Canceled.Error()) {
+		t.Fatalf("canceled validation returned %d: %s", rec.Code, rec.Body.String())
+	}
+	assertEmpty()
+}
+
+func TestQuantLabResearchTools(t *testing.T) {
+	t.Parallel()
+	s := fixtureStore(t)
+	now := time.Now().UTC().Truncate(time.Hour)
+	s.now = func() time.Time { return now }
+	ts, token, csrf := startV2HTTPTestServer(t, s)
+	svc, err := s.quantLabService()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const common = `"venue":"hyperliquid","symbol":"BTC","interval":"1h","limit":360`
+	const script = `"scriptId":"ema-rsi-trend"`
+	httpRun := func(route, extra, config string, dst any) {
+		t.Helper()
+		body := "{" + script + extra + `,"config":{` + common + config + "}}"
+		resp := doV2JSONRequest(t, "POST", ts.URL+"/api/v1/lab/"+route, ts.URL, token, csrf, body, "application/json")
+		defer resp.Body.Close()
+		if err := json.NewDecoder(resp.Body).Decode(dst); err != nil || resp.StatusCode != 200 {
+			t.Fatalf("%s: %d, %v", route, resp.StatusCode, err)
+		}
+	}
+	run := func(name, extra string) any {
+		t.Helper()
+		entry, ok := lookupAgentV2Tool(name)
+		if !ok || entry.preview != nil || entry.execute == nil {
+			t.Fatalf("invalid research binding %s", name)
+		}
+		args := json.RawMessage("{" + script + "," + common + extra + "}")
+		got, err := entry.execute(t.Context(), s, "", args)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		return got
+	}
+	for name, foreign := range map[string]string{
+		"run_fasedscript_backtest": "feeBps", "run_four_gate_validation": "iterations",
+		"run_walk_forward": "seed", "run_monte_carlo": "folds", "optimize_strategy": "permutations",
+	} {
+		entry, ok := lookupAgentV2Tool(name)
+		if !ok || entry.execute == nil {
+			t.Fatal(name)
+		}
+		for _, field := range []string{foreign, "config", "toSec"} {
+			if _, err := entry.execute(t.Context(), s, "", json.RawMessage(`{"`+field+`":1}`)); err == nil || !strings.Contains(err.Error(), "unknown field") {
+				t.Errorf("%s accepted %s or returned wrong error: %v", name, field, err)
+			}
+		}
+		if _, err := entry.execute(t.Context(), s, "", json.RawMessage(`{"scriptId":"missing"}`)); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("%s missing script: %v", name, err)
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		if _, err := entry.execute(ctx, s, "", json.RawMessage("{"+script+"}")); !errors.Is(err, context.Canceled) {
+			t.Errorf("%s canceled: %v", name, err)
+		}
+	}
+	var bt quantlab.BacktestResult
+	httpRun("backtest", "", "", &bt)
+	summary := run("run_fasedscript_backtest", "").(map[string]any)
+	if !reflect.DeepEqual(summary["metrics"], bt.Metrics) || !reflect.DeepEqual(summary["recentTrades"], bt.Trades[max(0, len(bt.Trades)-10):]) || bt.DecisionTime > now.Unix() {
+		t.Error("backtest metrics, cutoff or trade summary differ")
+	}
+	const folds = `,"folds":3,"trainRatio":0.6,"objective":"return","mode":"rolling"`
+	var wf quantlab.WalkForwardResult
+	httpRun("walk-forward", folds, "", &wf)
+	w := run("run_walk_forward", folds).(quantlab.WalkForwardResult)
+	if !reflect.DeepEqual(w.Folds, wf.Folds) || w.Objective != wf.Objective || w.Mode != wf.Mode {
+		t.Error("walk-forward results differ")
+	}
+	const samples = `,"iterations":150,"seed":99,"method":"shuffle","ruinThresholdPct":45`
+	var mc quantlab.MonteCarloResult
+	httpRun("monte-carlo", samples, "", &mc)
+	m := run("run_monte_carlo", samples).(quantlab.MonteCarloResult)
+	if !reflect.DeepEqual(m.FinalEquity, mc.FinalEquity) || m.Iterations != mc.Iterations || m.Seed != mc.Seed {
+		t.Error("Monte Carlo results differ")
+	}
+	const perms = `,"seed":123,"permutations":100,"wfPermutations":50`
+	var rec quantlab.ValidationRunRecord
+	httpRun("validate", "", perms, &rec)
+	v := run("run_four_gate_validation", perms).(map[string]any)
+	if v["grade"] != rec.Report.Grade || !reflect.DeepEqual(v["baselineMetrics"], rec.Report.BaselineMetrics) || len(v["recentTrades"].([]quantlab.TradeFill)) > 10 {
+		t.Error("validation summary differs")
+	}
+	for _, costs := range []string{"", `,"feeBps":0,"slippageBps":0,"fundingBps8h":0`, `,"feeBps":9,"slippageBps":2,"fundingBps8h":-1.5`} {
+		cfg := costs + `,"leverage":2`
+		httpRun("backtest", "", cfg, &bt)
+		opt := run("optimize_strategy", cfg+`,"objective":"return"`).(quantlab.OptimizeResult)
+		if opt.Config.FeeBps != bt.Config.FeeBps || opt.Config.SlippageBps != bt.Config.SlippageBps ||
+			opt.Config.FundingBps8h != bt.Config.FundingBps8h || opt.Config.Leverage != bt.Config.Leverage ||
+			opt.Objective != "return" {
+			t.Errorf("optimizer costs %s: fee/slippage %g/%g, HTTP %g/%g", costs, opt.Config.FeeBps, opt.Config.SlippageBps, bt.Config.FeeBps, bt.Config.SlippageBps)
+		}
+	}
+	runs, err := svc.ListRuns(t.Context(), 10)
+	if err != nil || len(runs) != 1 || runs[0].ID != rec.ID {
+		t.Fatalf("only HTTP validation may persist a run: %d, %v", len(runs), err)
 	}
 }

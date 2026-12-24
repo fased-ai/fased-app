@@ -44,7 +44,19 @@ const (
 )
 
 // AccountReader reads raw Solana accounts via a wallet's signer-encrypted RPC for on-chain metadata fallback.
-type AccountReader func(ctx context.Context, addrs []string) (custody.WalletAccountsRPCResult, error)
+type AccountReader struct {
+	WalletID string
+	Read     func(context.Context, string, []string) (custody.WalletAccountsRPCResult, error)
+}
+
+type tokenKey struct{ mint, walletID string }
+
+func (r *AccountReader) key(mint string) tokenKey {
+	if r == nil {
+		return tokenKey{mint: mint}
+	}
+	return tokenKey{mint, r.WalletID}
+}
 
 // TokenMeta describes a Solana token resolved via pinned registry, Helius DAS, Jupiter v2, or on-chain metadata.
 type TokenMeta struct {
@@ -113,7 +125,7 @@ type Engine struct {
 	iconMu             sync.Mutex
 	iconInflight       map[string]*iconCall
 	auditMu            sync.Mutex
-	auditCache         map[string]cachedAudit
+	auditCache         map[tokenKey]cachedAudit
 	discoverMu         sync.Mutex
 	discoverCache      map[string]cachedDiscover
 	verifiedCatalog    []TokenMeta
@@ -121,7 +133,8 @@ type Engine struct {
 	verifiedInflight   *verifiedCatalogCall
 	pinned             map[string]TokenMeta
 	pinnedList         []TokenMeta
-	negMeta            map[string]int64 // mint -> unix expiry for bare/Devnet mints without metadata (15m TTL)
+	// RPC evidence stays in memory, scoped to the selected wallet.
+	readerMeta map[tokenKey]TokenMeta
 }
 
 type verifiedCatalogCall struct {
@@ -752,7 +765,7 @@ SELECT mint, symbol, name, decimals, token_program, remote_logo_uri,
        circulating_supply, total_supply, fdv_usd,
        volume_24h_usd, net_volume_24h_usd, created_at_sec,
        tags_json, source, updated_at
-FROM token_meta WHERE mint = ?`, mint)
+FROM token_meta WHERE mint = ? AND source NOT IN ('onchain-t22','onchain-metaplex')`, mint)
 	m, err := scanTokenMetaRow(row)
 	pr, hasPrice := e.getCachedPriceNoLock(ctx, mint)
 	e.mu.RUnlock()
@@ -1555,7 +1568,8 @@ SELECT mint, symbol, name, decimals, token_program, remote_logo_uri,
        volume_24h_usd, net_volume_24h_usd, created_at_sec,
        tags_json, source, updated_at
 FROM token_meta
-WHERE lower(symbol) LIKE ? OR lower(name) LIKE ? OR mint = ?
+WHERE source NOT IN ('onchain-t22','onchain-metaplex')
+ AND (lower(symbol) LIKE ? OR lower(name) LIKE ? OR mint = ?)
 ORDER BY is_verified DESC, volume_24h_usd DESC, liquidity_usd DESC
 LIMIT 25`, "%"+qLower+"%", "%"+qLower+"%", q)
 		if err == nil {
@@ -1675,8 +1689,11 @@ func ParseMintBatch(raw string, limit int) []string {
 	return mints
 }
 
+// MetadataBatchLimit allows one mint and one metadata account per token in a 100-account read.
+const MetadataBatchLimit = 50
+
 // LookupMints resolves token metadata across Pinned -> SQLite -> Jupiter v2 -> On-Chain Token-2022/Metaplex PDA.
-func (e *Engine) LookupMints(ctx context.Context, mints []string, reader AccountReader) map[string]TokenMeta {
+func (e *Engine) LookupMints(ctx context.Context, mints []string, reader *AccountReader) map[string]TokenMeta {
 	out := make(map[string]TokenMeta, len(mints))
 	now := e.cfg.Now().Unix()
 	var missing []string
@@ -1701,23 +1718,24 @@ func (e *Engine) LookupMints(ctx context.Context, mints []string, reader Account
 			}
 			out[mint] = m
 		}
-		e.mu.RLock()
-		negExp := e.negMeta[mint]
-		e.mu.RUnlock()
-		if negExp > now {
-			continue
+		if reader != nil {
+			e.mu.RLock()
+			m, ok := e.readerMeta[reader.key(mint)]
+			e.mu.RUnlock()
+			if ok && m.Source == "" && now-m.UpdatedAt < 900 {
+				continue
+			}
+			if ok && m.Source != "" && now-m.UpdatedAt < int64(metaCacheTTL.Seconds()) {
+				out[mint] = m
+				continue
+			}
 		}
 		missing = append(missing, mint)
 	}
 
 	// Layer 1: Batch query Jupiter Tokens v2 (chunks of 50).
-	if len(missing) > 0 && !e.cfg.FixtureMode {
-		for i := 0; i < len(missing); i += 50 {
-			end := i + 50
-			if end > len(missing) {
-				end = len(missing)
-			}
-			batch := missing[i:end]
+	if !e.cfg.FixtureMode {
+		for batch := range slices.Chunk(missing, MetadataBatchLimit) {
 			if items, err := e.fetchJupiterTokensV2(ctx, strings.Join(batch, ",")); err == nil {
 				for _, m := range items {
 					if prev, ok := out[m.Mint]; ok && strings.HasPrefix(prev.LogoURI, "/wen/") {
@@ -1736,16 +1754,14 @@ func (e *Engine) LookupMints(ctx context.Context, mints []string, reader Account
 			stillMissing = append(stillMissing, mint)
 		}
 	}
-	if len(stillMissing) > 0 && reader != nil {
+	if len(stillMissing) > 0 && reader != nil && ctx.Err() == nil {
 		e.resolveOnchainMetadata(ctx, stillMissing, reader, out)
 	}
 	return out
 }
 
-func (e *Engine) resolveOnchainMetadata(ctx context.Context, mints []string, reader AccountReader, out map[string]TokenMeta) {
-	if len(mints) > 25 {
-		mints = mints[:25]
-	}
+func (e *Engine) resolveOnchainMetadata(ctx context.Context, mints []string, reader *AccountReader, out map[string]TokenMeta) {
+	mints = mints[:min(len(mints), MetadataBatchLimit)]
 	addrs := make([]string, 0, len(mints)*2)
 	pdaIdx := make([]int, len(mints))
 	for i, mint := range mints {
@@ -1758,8 +1774,8 @@ func (e *Engine) resolveOnchainMetadata(ctx context.Context, mints []string, rea
 			pdaIdx[i] = -1
 		}
 	}
-	res, err := reader(ctx, addrs)
-	if err != nil || len(res.Accounts) == 0 {
+	res, err := reader.Read(ctx, reader.WalletID, addrs)
+	if err != nil || ctx.Err() != nil || len(res.Accounts) == 0 {
 		return
 	}
 	now := e.cfg.Now().Unix()
@@ -1802,15 +1818,9 @@ func (e *Engine) resolveOnchainMetadata(ctx context.Context, mints []string, rea
 			name, symbol, uri, source = n, s, u, "onchain-metaplex"
 		}
 		if name == "" && symbol == "" {
-			e.mu.Lock()
-			if e.negMeta == nil {
-				e.negMeta = make(map[string]int64)
+			if mintIdx < len(res.Accounts) && pdaIdx[i] < len(res.Accounts) {
+				e.cacheReaderMeta(reader.key(mint), TokenMeta{UpdatedAt: now})
 			}
-			if len(e.negMeta) > 512 {
-				clear(e.negMeta)
-			}
-			e.negMeta[mint] = now + 900 // 15m negative cache for bare/Devnet mints
-			e.mu.Unlock()
 			continue
 		}
 		var remoteImg string
@@ -1829,9 +1839,20 @@ func (e *Engine) resolveOnchainMetadata(ctx context.Context, mints []string, rea
 			Source:        source,
 			UpdatedAt:     now,
 		}
-		e.upsertMeta(ctx, m)
+		if ctx.Err() == nil {
+			e.cacheReaderMeta(reader.key(mint), m)
+		}
 		out[mint] = m
 	}
+}
+
+func (e *Engine) cacheReaderMeta(key tokenKey, m TokenMeta) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.readerMeta == nil || len(e.readerMeta) >= 512 {
+		e.readerMeta = make(map[tokenKey]TokenMeta)
+	}
+	e.readerMeta[key] = m
 }
 
 func (e *Engine) fetchOffchainImageURI(ctx context.Context, metaURL string) string {
@@ -2053,7 +2074,7 @@ func (e *Engine) fetchKrakenSOLUSD(ctx context.Context) (float64, error) {
 
 // EnrichBalance merges signer-queried balances (Helius DAS or dual SPL/Token-2022) with
 // 3-layer metadata, Shield safety flags, CSP-safe proxy icon paths, and live USD valuations.
-func (e *Engine) EnrichBalance(ctx context.Context, bal custody.BalanceResult, reader AccountReader) custody.BalanceResult {
+func (e *Engine) EnrichBalance(ctx context.Context, bal custody.BalanceResult, reader *AccountReader) custody.BalanceResult {
 	if e == nil {
 		return bal
 	}
@@ -2165,7 +2186,7 @@ func (e *Engine) EnrichBalance(ctx context.Context, bal custody.BalanceResult, r
 }
 
 // EnrichHistory resolves symbols and CSP-safe icon paths for token deltas in on-chain tx history.
-func (e *Engine) EnrichHistory(ctx context.Context, txs []custody.OnchainTxRecord, reader AccountReader) []custody.OnchainTxRecord {
+func (e *Engine) EnrichHistory(ctx context.Context, txs []custody.OnchainTxRecord, reader *AccountReader) []custody.OnchainTxRecord {
 	if e == nil || len(txs) == 0 {
 		return txs
 	}

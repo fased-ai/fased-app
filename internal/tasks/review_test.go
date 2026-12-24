@@ -354,7 +354,7 @@ func TestDeploymentInterruptedSchedule(t *testing.T) {
 
 func TestDeploymentApprovalClaimRestart(t *testing.T) {
 	ctx := t.Context()
-	cfg := Config{DataDir: t.TempDir()}
+	cfg := Config{DataDir: t.TempDir(), ReadPaperExposure: flatPaperExposure(time.Now)}
 	e, err := NewEngine(cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -665,7 +665,7 @@ func TestDeploymentFinalRunWaitsForApproval(t *testing.T) {
 	for _, schedule := range []ScheduleKind{ScheduleOnce, ScheduleInterval} {
 		t.Run(string(schedule), func(t *testing.T) {
 			ctx := t.Context()
-			cfg := Config{DataDir: t.TempDir()}
+			cfg := Config{DataDir: t.TempDir(), ReadPaperExposure: flatPaperExposure(time.Now)}
 			e, err := NewEngine(cfg)
 			if err != nil {
 				t.Fatal(err)
@@ -998,5 +998,110 @@ func TestPaperReviewDispatch(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestDeploymentApprovalRiskRecheck(t *testing.T) {
+	ctx := t.Context()
+	now := time.Unix(1900000000, 0)
+	loss := 10.0
+	e, err := NewEngine(Config{DataDir: t.TempDir(), Now: func() time.Time { return now }, ReadPaperExposure: func(_ context.Context, id string) (PaperExposure, error) {
+		return PaperExposure{TaskID: id, AsOf: now, InitialCapitalUSD: 1000, OpenLossUSD: loss}, nil
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	a, err := e.CreateTask(ctx, Task{Name: "review", GoalDomain: GoalTrading, Status: StatusActive, Constraints: TaskConstraints{DailyLossCapUSD: 10}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = e.Store().RecordRun(ctx, TaskRun{TaskID: a.ID, ID: "run", Status: "pending_approval", ResultJSON: `{"context":{"pendingOrder":{"approvalId":"a"}}}`}, 0); err != nil {
+		t.Fatal(err)
+	}
+	claim := func() error { return e.ClaimOrder(ctx, a.ID, "run", "a", a.PolicyHash, now.Unix()) }
+	if claim() == nil {
+		t.Fatal("claim ignored open loss at daily cap")
+	}
+	loss = 1
+	if err := claim(); err != nil {
+		t.Fatal(err)
+	}
+	if claim() == nil {
+		t.Fatal("duplicate claim")
+	}
+}
+
+func TestDeploymentApprovalEventAfterCommit(t *testing.T) {
+	ctx := t.Context()
+	e, err := NewEngine(Config{DataDir: t.TempDir(), DomainRunner: func(context.Context, Task, RunInput) (RunOutput, error) {
+		return RunOutput{Status: "pending_approval", ResultJSON: `{"context":{"pendingOrder":{"approvalId":"review"}}}`}, nil
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	a, err := e.CreateTask(ctx, Task{Name: "waiting", GoalDomain: GoalPortfolio, Status: StatusActive, ExecMode: ExecStandalone})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ch, stop := e.Subscribe()
+	defer stop()
+	run, err := e.RunTaskNow(ctx, a.ID, RunInput{})
+	if err != nil || run.Status != "pending_approval" {
+		t.Fatal(run, err)
+	}
+	count := 0
+	for len(ch) > 0 {
+		ev := <-ch
+		if ev.Event == "task.approval.created" {
+			count++
+			if ev.ApprovalID != "review" || ev.TaskID != a.ID || e.CheckPendingOrder(ctx, a, run.ID, ev.ApprovalID, e.now().Unix()) != nil {
+				t.Fatal("missing committed review", ev)
+			}
+		}
+	}
+	if count != 1 {
+		t.Fatal("approval events", count)
+	}
+}
+
+func TestC2StoppedRevision(t *testing.T) {
+	e, err := NewEngine(Config{DataDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	e.Stop()
+	for _, rollback := range []bool{false, true} {
+		if _, _, err := e.SelectRevision(t.Context(), "missing", "rev", rollback); err == nil || err.Error() != "tasks stopped" {
+			t.Errorf("stopped engine reached revision storage: %v", err)
+		}
+	}
+}
+
+func TestC2ExplicitRollback(t *testing.T) {
+	ctx := t.Context()
+	e, err := NewEngine(Config{DataDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	a, err := e.CreateTask(ctx, Task{Name: "review", GoalDomain: GoalNews})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rev, err := e.Store().CreateRevision(ctx, TaskRevision{TaskID: a.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err = e.SelectRevision(ctx, a.ID, rev.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err = e.SelectRevision(ctx, a.ID, "missing", true); err == nil {
+		t.Fatal("missing target selected a different revision")
+	}
+	if cur, err := e.GetTask(ctx, a.ID); err != nil || cur.ActiveRevision != rev.Version {
+		t.Fatalf("changed revision: %d, %v", cur.ActiveRevision, err)
 	}
 }

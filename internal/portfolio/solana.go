@@ -111,6 +111,23 @@ func (res *SolanaSwapMarkersResponse) mark(quote soltokens.TokenPrice, now time.
 	}
 }
 
+func (out *WalletSolanaPnLResponse) addHolding(item SolanaHoldingPnL) {
+	out.Holdings = append(out.Holdings, item)
+	out.ByMint[item.Mint] = item
+	out.TotalCostUSD += item.NetPosition * item.CostBasisUSD
+	out.TotalValueUSD += item.CurrentValueUSD
+	out.UnrealizedPnLUSD += item.UnrealizedPnLUSD
+	out.RealizedPnLUSD += item.RealizedPnLUSD
+}
+
+func scopedWallet(ctx context.Context, cs custody.Backend, id string) (custody.WalletPublic, error) {
+	w, err := cs.GetWallet(ctx, id)
+	if err == nil && w.ID != id {
+		return custody.WalletPublic{}, errors.New("wallet history identity mismatch")
+	}
+	return w, err
+}
+
 // BuildWalletSolanaPnL returns confirmed on-chain cost basis & unrealized PnL across all traded Solana mints for a wallet.
 func (s *Source) BuildWalletSolanaPnL(ctx context.Context, walletID string) (WalletSolanaPnLResponse, error) {
 	wid := strings.TrimSpace(walletID)
@@ -175,12 +192,7 @@ func (s *Source) BuildWalletSolanaPnL(ctx context.Context, walletID string) (Wal
 			},
 		}
 		for _, item := range items {
-			out.Holdings = append(out.Holdings, item)
-			out.ByMint[item.Mint] = item
-			out.TotalCostUSD += item.NetPosition * item.CostBasisUSD
-			out.TotalValueUSD += item.CurrentValueUSD
-			out.UnrealizedPnLUSD += item.UnrealizedPnLUSD
-			out.RealizedPnLUSD += item.RealizedPnLUSD
+			out.addHolding(item)
 		}
 		out.Fixture = true
 		return out, nil
@@ -191,12 +203,9 @@ func (s *Source) BuildWalletSolanaPnL(ctx context.Context, walletID string) (Wal
 		out.Partial = true
 		return out, csErr
 	}
-	w, err := cs.GetWallet(ctx, wid)
+	w, err := scopedWallet(ctx, cs, wid)
 	if err != nil {
 		return out, err
-	}
-	if w.ID != wid {
-		return out, errors.New("wallet history identity mismatch")
 	}
 	window, _, err := accounting.ReadWallet(ctx, cs, w)
 	if err != nil {
@@ -246,7 +255,6 @@ func (s *Source) BuildWalletSolanaPnL(ctx context.Context, walletID string) (Wal
 		if calc.MissingBasis || calc.NetPosition > 0 && (calc.PriceState != "current" || calc.CostBasisUSD <= 0) {
 			out.Partial = true
 		}
-		costTotal := calc.NetPosition * calc.CostBasisUSD
 		curPx, curVal, uPnL, uPct := calc.CurrentPriceUSD, calc.CurrentValueUSD, calc.UnrealizedPnLUSD, calc.UnrealizedPnLPct
 		src := "confirmed-tx-cache"
 		item := SolanaHoldingPnL{
@@ -266,12 +274,7 @@ func (s *Source) BuildWalletSolanaPnL(ctx context.Context, walletID string) (Wal
 			ConfirmedTrades:  calc.Count,
 			Source:           src,
 		}
-		out.Holdings = append(out.Holdings, item)
-		out.ByMint[mint] = item
-		out.TotalCostUSD += costTotal
-		out.TotalValueUSD += curVal
-		out.UnrealizedPnLUSD += uPnL
-		out.RealizedPnLUSD += calc.RealizedPnLUSD
+		out.addHolding(item)
 	}
 	return out, nil
 }
@@ -367,12 +370,9 @@ func (s *Source) SwapMarkers(ctx context.Context, walletID, mintRaw string, limi
 			}
 			wallets = walletsvc.AggregateWallets(list, walletsvc.MainnetSigners)
 		} else {
-			w, err := cs.GetWallet(ctx, wid)
+			w, err := scopedWallet(ctx, cs, wid)
 			if err != nil {
 				return res, err
-			}
-			if w.ID != wid {
-				return res, errors.New("wallet history identity mismatch")
 			}
 			wallets = []custody.WalletPublic{w}
 		}

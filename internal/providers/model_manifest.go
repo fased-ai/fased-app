@@ -329,6 +329,28 @@ func resolveModelFromDirManifest(dir, provider, modelID string) (CurrentModel, b
 	return overlay, true
 }
 
+func (entry ModelManifestEntry) overlay(base *OpenAIModelPolicy) *OpenAIModelPolicy {
+	if base == nil {
+		return nil
+	}
+	p := *base
+	if entry.ContextTokens > 0 {
+		p.ContextTokens = entry.ContextTokens
+	}
+	if entry.OutputTokens > 0 {
+		p.OutputTokens = entry.OutputTokens
+	}
+	if entry.Input > 0 && entry.Output > 0 {
+		p.InputMicrousdPerMillion = entry.Input
+		p.CachedMicrousdPerMillion = entry.Cached
+		p.OutputMicrousdPerMillion = entry.Output
+	}
+	if entry.Reasoning != "" {
+		p.Reasoning = entry.Reasoning
+	}
+	return &p
+}
+
 func enrichCatalogFromDirManifest(dir string, v AIConnectionView, catalog *ProviderCatalog) {
 	if catalog == nil || dir == "" || v.Provider == "" || v.Provider == "local" {
 		return
@@ -349,51 +371,15 @@ func enrichCatalogFromDirManifest(dir string, v AIConnectionView, catalog *Provi
 			m.Name = entry.Name
 		}
 		if m.Policy == nil {
-			pol := DynamicModelPolicy(v.Provider, m.ID, m.Method)
-			m.Policy = pol
+			m.Policy = DynamicModelPolicy(v.Provider, m.ID, m.Method)
 		}
-		if m.Policy != nil {
-			p := *m.Policy
-			if entry.ContextTokens > 0 {
-				p.ContextTokens = entry.ContextTokens
-			}
-			if entry.OutputTokens > 0 {
-				p.OutputTokens = entry.OutputTokens
-			}
-			if entry.Input > 0 && entry.Output > 0 {
-				p.InputMicrousdPerMillion = entry.Input
-				p.CachedMicrousdPerMillion = entry.Cached
-				p.OutputMicrousdPerMillion = entry.Output
-			}
-			if entry.Reasoning != "" {
-				p.Reasoning = entry.Reasoning
-			}
-			m.Policy = &p
-		}
+		m.Policy = entry.overlay(m.Policy)
 	}
 	for _, entry := range rec.manifest.Models {
 		if entry.Provider != v.Provider || existing[entry.ID] {
 			continue
 		}
-		pol := DynamicModelPolicy(v.Provider, entry.ID, v.AuthMethod)
-		if pol != nil {
-			p := *pol
-			if entry.ContextTokens > 0 {
-				p.ContextTokens = entry.ContextTokens
-			}
-			if entry.OutputTokens > 0 {
-				p.OutputTokens = entry.OutputTokens
-			}
-			if entry.Input > 0 && entry.Output > 0 {
-				p.InputMicrousdPerMillion = entry.Input
-				p.CachedMicrousdPerMillion = entry.Cached
-				p.OutputMicrousdPerMillion = entry.Output
-			}
-			if entry.Reasoning != "" {
-				p.Reasoning = entry.Reasoning
-			}
-			pol = &p
-		}
+		pol := entry.overlay(DynamicModelPolicy(v.Provider, entry.ID, v.AuthMethod))
 		name := entry.Name
 		if name == "" {
 			name = entry.ID
@@ -455,6 +441,17 @@ func (s *Connections) ModelManifestStatus(_ context.Context) ModelManifestStatus
 		ModelCount: len(rec.manifest.Models),
 		Models:     models,
 	}
+}
+
+func (s *Connections) ApplyModelManifest(ctx context.Context, url, source string, raw json.RawMessage) (ModelManifestStatus, error) {
+	inline := len(raw) > 0 && !bytes.Equal(raw, []byte("null"))
+	if (strings.TrimSpace(url) != "") == inline {
+		return ModelManifestStatus{}, errors.New("provide either url or manifest")
+	}
+	if inline {
+		return s.SaveModelManifest(ctx, raw, source)
+	}
+	return s.FetchAndSaveModelManifest(ctx, url)
 }
 
 func (s *Connections) SaveModelManifest(ctx context.Context, raw []byte, source string) (ModelManifestStatus, error) {

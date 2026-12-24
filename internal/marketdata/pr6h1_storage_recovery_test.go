@@ -264,3 +264,104 @@ func TestPR6H1SyncWorkerDefaultIntervalsAndExecution(t *testing.T) {
 	}
 	t.Fatalf("sync worker did not complete job in time: %+v", svc.GetSyncStatus())
 }
+
+func TestE2InterruptedFeedDelete(t *testing.T) {
+	ctx := t.Context()
+	cfg := Config{DataDir: t.TempDir(), FixtureMode: true}
+	open := func() *Service {
+		s, err := NewService(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { s.Close() })
+		return s
+	}
+	svc := open()
+	req := IngestCandlesRequest{Symbol: "TEST", Interval: "1h", Format: "csv", CSV: "timestamp,open,high,low,close,volume\n1735689600,10,11,9,10,1\n1738368000,11,12,10,11,2\n"}
+	if _, err := svc.IngestCustomCandles(ctx, req); err != nil {
+		t.Fatal(err)
+	}
+	trigger := func(sql string) {
+		h, err := svc.store.borrowPartitionDB("2025_01", false)
+		if err != nil || h == nil {
+			t.Fatal("partition", err)
+		}
+		defer svc.store.releasePartitionDB(h)
+		if _, err = h.db.ExecContext(ctx, sql); err != nil {
+			t.Fatal(err)
+		}
+	}
+	trigger("CREATE TRIGGER stop_delete BEFORE DELETE ON candles BEGIN SELECT RAISE(ABORT,'interrupted'); END")
+	if err := svc.DeleteCustomFeed(ctx, VenueCustom, "TEST", "1h"); err == nil {
+		t.Error("failure reported as success")
+	}
+	svc.Close()
+	svc = open()
+	if feeds, err := svc.ListCustomFeeds(ctx); err != nil || len(feeds) != 1 {
+		t.Error("lost retry metadata", err)
+	}
+	trigger("DROP TRIGGER stop_delete")
+	if _, err := svc.store.metaDB.ExecContext(ctx, "CREATE TRIGGER stop_meta BEFORE DELETE ON custom_feeds BEGIN SELECT RAISE(ABORT,'interrupted'); END"); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.DeleteCustomFeed(ctx, VenueCustom, "TEST", "1h"); err == nil {
+		t.Error("lost metadata failure")
+	}
+	svc.Close()
+	svc = open()
+	if _, err := svc.store.metaDB.ExecContext(ctx, "DROP TRIGGER stop_meta"); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.DeleteCustomFeed(ctx, VenueCustom, "TEST", "1h"); err != nil {
+		t.Fatal("restart retry", err)
+	}
+	if rows, err := svc.store.QueryCandles(ctx, VenueCustom, "TEST", "1h", 0, 0, 10); err != nil || len(rows) != 0 {
+		t.Fatal("remaining bars", len(rows), err)
+	}
+	if feeds, err := svc.ListCustomFeeds(ctx); err != nil || len(feeds) != 0 {
+		t.Fatal("remaining metadata", err)
+	}
+}
+
+func TestE2CancelledEmptyHistory(t *testing.T) {
+	svc, err := NewService(Config{DataDir: t.TempDir(), FixtureMode: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err = svc.ScanStorageGaps(ctx, GapScanRequest{}); err != context.Canceled {
+		t.Error("cancelled scan", err)
+	}
+	if _, err = svc.RepairStorageGaps(ctx, GapRepairRequest{}); err != context.Canceled {
+		t.Error("cancelled repair", err)
+	}
+	var b bytes.Buffer
+	if _, err = svc.ExportCandlesJSON(ctx, &b, VenueCustom, "TEST", "1h", 0, 0); err != context.Canceled {
+		t.Error("cancelled export", err)
+	}
+}
+
+func TestE2GapQueryReadFailure(t *testing.T) {
+	svc, err := NewService(Config{DataDir: t.TempDir(), FixtureMode: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+	ctx := t.Context()
+	h, err := svc.store.borrowPartitionDB("2025_01", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.store.releasePartitionDB(h)
+	if _, err = h.db.ExecContext(ctx, "ALTER TABLE candles RENAME TO unavailable"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = svc.store.querySeriesTimestamps(ctx, VenueHyperliquid, "BTC", "1h"); err == nil {
+		t.Error("failed gap read returned success")
+	}
+	if _, err = svc.StorageInventory(ctx, VenueHyperliquid); err == nil {
+		t.Error("failed inventory returned success")
+	}
+}

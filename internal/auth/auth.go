@@ -1,12 +1,14 @@
 package auth
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/hex"
+	"errors"
 	"strings"
 	"sync"
 	"time"
@@ -15,7 +17,24 @@ import (
 
 // ValidPassword checks UTF-8 validity, trimmed minimum rune count, and maximum byte bound for owner passwords.
 func ValidPassword(password string) bool {
-	return utf8.ValidString(password) && utf8.RuneCountInString(strings.TrimSpace(password)) >= 8 && len(password) <= 1024
+	return CheckPassword(password, true) == nil
+}
+
+var (
+	ErrLocalPassword  = errors.New("use a password of at least 6 characters and at most 1024 bytes")
+	ErrRemotePassword = errors.New("use a password of at least 8 characters and at most 1024 bytes")
+)
+
+// CheckPassword applies the existing local or remote owner password limits.
+func CheckPassword(password string, remote bool) error {
+	minimum, invalid := 6, ErrLocalPassword
+	if remote {
+		minimum, invalid = 8, ErrRemotePassword
+	}
+	if len(password) > 1024 || !utf8.ValidString(password) || utf8.RuneCountInString(strings.TrimSpace(password)) < minimum {
+		return invalid
+	}
+	return nil
 }
 
 // RandomToken returns a 43-character base64url encoding of 32 random bytes.
@@ -307,4 +326,51 @@ func (g *GlobalBackoff) ResetKey(key string) {
 	g.mu.Lock()
 	delete(g.entries, k)
 	g.mu.Unlock()
+}
+
+// LocalLaunch is a process-only handoff. Core serializes replacement and
+// redemption with the same lock as the session transaction.
+type LocalLaunch struct {
+	digest  string
+	expires time.Time
+}
+
+func (l *LocalLaunch) Issue(ctx context.Context, now time.Time) (string, error) {
+	code, err := RandomToken()
+	if err != nil {
+		return "", err
+	}
+	if err = ctx.Err(); err != nil {
+		return "", err
+	}
+	*l = LocalLaunch{digest: TokenHash(code), expires: now.Add(2 * time.Minute)}
+	return code, nil
+}
+
+func (l *LocalLaunch) Take(code string, now time.Time) bool {
+	if len(code) != 43 || !now.Before(l.expires) || !ConstantTimeEqual([]byte(l.digest), []byte(TokenHash(code))) {
+		return false
+	}
+	*l = LocalLaunch{}
+	return true
+}
+
+// LocalCredential gives an existing Core password precedence over first
+// signer unlock. Peer verification and password-required mode stay in Core.
+type LocalCredential uint8
+
+const (
+	LocalAutomatic LocalCredential = iota
+	LocalPassword
+	LocalWalletUnlock
+)
+
+func LocalAccess(password, signer bool) LocalCredential {
+	if password {
+		return LocalPassword
+	}
+	if signer {
+		return LocalWalletUnlock
+	}
+	return LocalAutomatic
 }

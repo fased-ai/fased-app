@@ -2,6 +2,8 @@ package core
 
 import (
 	"testing"
+
+	"github.com/fased-ai/fased-app/internal/trade"
 )
 
 func TestPortfolioMissingStreamRefusesReset(t *testing.T) {
@@ -12,7 +14,7 @@ func TestPortfolioMissingStreamRefusesReset(t *testing.T) {
 	if _, err := s.EvaluatePortfolioDrawdown(t.Context()); err == nil {
 		t.Error("missing account accepted")
 	}
-	if _, err := s.ResetPortfolioDrawdownBreaker(t.Context()); err == nil {
+	if _, err := s.portfolioDrawdown(t.Context(), trade.DrawdownReset, nil); err == nil {
 		t.Error("missing account allowed reset")
 	}
 }

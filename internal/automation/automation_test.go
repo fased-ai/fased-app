@@ -546,7 +546,7 @@ func TestAutomationPersistsLastFiredAtBeforeAgentPromptCompletion(t *testing.T) 
 	}
 }
 
-func TestKindDrawingBreachAndEvaluateMatching(t *testing.T) {
+func TestKindDrawingBreachAndEvaluateScope(t *testing.T) {
 	now := time.Date(2026, 11, 25, 20, 0, 0, 0, time.UTC)
 	drawings := map[string]marketdata.ChartDrawing{
 		"hline-1": {
@@ -630,10 +630,19 @@ func TestKindDrawingBreachAndEvaluateMatching(t *testing.T) {
 		t.Fatalf("SaveTrigger cron: %v", err)
 	}
 
-	// EvaluateMatching only evaluates KindDrawingBreach, leaving KindCron untouched.
-	sw, err := svc.EvaluateMatching(t.Context(), KindDrawingBreach)
+	if _, err := svc.EvaluateScope(t.Context(), 0); err == nil {
+		t.Fatal("unknown scope accepted")
+	}
+	if sw, err := svc.EvaluateScope(t.Context(), SweepIntel); err != nil || sw.Evaluated != 0 {
+		t.Fatalf("intel scope leaked: %+v %v", sw, err)
+	}
+	targets, err := svc.ActiveFeedTargets(t.Context())
+	if err != nil || len(targets) != 1 || targets[0] != [2]string{"hyperliquid", "BTC"} {
+		t.Fatalf("feed targets %v %v", targets, err)
+	}
+	sw, err := svc.EvaluateScope(t.Context(), SweepMarket)
 	if err != nil {
-		t.Fatalf("EvaluateMatching: %v", err)
+		t.Fatalf("EvaluateScope: %v", err)
 	}
 	if sw.Evaluated != 1 || sw.Fired != 1 {
 		t.Fatalf("expected Evaluated=1 Fired=1 for KindDrawingBreach, got %+v", sw)
@@ -1363,4 +1372,106 @@ func TestAutomationStrategyClock(t *testing.T) {
 	last.AvailableAt = 0
 	now = time.Unix(last.Time+3599, 0)
 	check(false)
+}
+
+func TestEvaluatorIntelReplacement(t *testing.T) {
+	open := func() *worldintel.Service {
+		s, err := worldintel.NewService(worldintel.Config{DataDir: t.TempDir(), FixtureMode: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { s.Close() })
+		return s
+	}
+	a, b := open(), open()
+	var f IntelFeed
+	defer f.Close()
+	f.Attach(a)
+	old := f.Events
+	ctx := t.Context()
+	ev := worldintel.StreamEvent{Type: "event", Delivery: 1, Event: &worldintel.IntelEvent{}}
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	if f.Refresh(canceled, a, ev, true) || !f.Refresh(ctx, a, ev, true) || f.Refresh(ctx, a, ev, true) {
+		t.Fatal("cancellation, source or duplicate")
+	}
+	ev.Type = "prediction"
+	ev.Delivery++
+	if f.Refresh(ctx, a, ev, true) {
+		t.Fatal("payload mismatch")
+	}
+	ev.Delivery += 2
+	if !f.Refresh(ctx, a, ev, true) {
+		t.Fatal("missed delivery")
+	}
+	if f.Refresh(ctx, b, ev, true) || f.source != b {
+		t.Fatal("stale intel feed stalled replacement")
+	}
+	select {
+	case _, ok := <-old:
+		if ok {
+			t.Fatal("old source still live")
+		}
+	default:
+		t.Fatal("subscription leaked")
+	}
+	ev.Delivery = 1
+	ev.Prediction = &worldintel.PredictionMarket{}
+	if !f.Refresh(ctx, b, ev, true) {
+		t.Fatal("replacement ignored")
+	}
+	f.Refresh(ctx, b, ev, false)
+	f.Attach(b)
+	if f.Events != nil {
+		t.Fatal("closed stream reopened")
+	}
+	f.Attach(a)
+	if f.Events == nil {
+		t.Fatal("replacement blocked")
+	}
+	f.Close()
+	f.Close()
+	f.Attach(b)
+	if f.Events != nil {
+		t.Fatal("terminal close reopened")
+	}
+}
+
+func TestD3SweepSchedule(t *testing.T) {
+	var s SweepSchedule
+	defer s.Stop()
+	s.Market.Reset()
+	first := s.Market.Ready()
+	s.Market.Reset()
+	if first != s.Market.Ready() || s.Intel.Ready() != nil {
+		t.Fatal("duplicate or cross-source timer")
+	}
+	s.Intel.Reset()
+	if s.Intel.Ready() == first {
+		t.Fatal("shared deadline")
+	}
+	s.Stop()
+	if s.Intel.Ready() != nil || s.Market.Ready() != nil {
+		t.Fatal("pending sweep after stop")
+	}
+}
+
+func TestM3HeliusDailyAlert(t *testing.T) {
+	svc, err := NewService(Config{DataDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+	record := func(key string, at int64) string {
+		n, err := svc.RecordNotification(t.Context(), Notification{Source: SourceWallets, EventKey: "helius_low_credits", Category: "rpc", Kind: "system", Title: "Low credits", DedupeKey: "helius-low:" + key, CreatedAt: at})
+		if err != nil || n.ID == "" {
+			t.Fatal(err)
+		}
+		return n.ID
+	}
+	now := time.Now().UTC().Truncate(24 * time.Hour).Unix()
+	id := record("a:day1", now)
+	if record("a:day1", now+3600) != id || record("b:day1", now+3601) == id || record("a:day2", now+86400) == id {
+		t.Error("expected one notification per project and UTC day")
+	}
 }

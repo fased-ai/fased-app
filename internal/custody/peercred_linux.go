@@ -9,29 +9,6 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-type peerCredListener struct {
-	net.Listener
-	allowedUID int
-}
-
-func newPeerCredListener(inner net.Listener, allowedUID int) net.Listener {
-	return &peerCredListener{Listener: inner, allowedUID: allowedUID}
-}
-
-func (l *peerCredListener) Accept() (net.Conn, error) {
-	for {
-		conn, err := l.Listener.Accept()
-		if err != nil {
-			return nil, err
-		}
-		if err := verifyPeerConnUID(conn, l.allowedUID); err != nil {
-			_ = conn.Close()
-			continue
-		}
-		return conn, nil
-	}
-}
-
 func verifyPeerConnUID(conn net.Conn, allowedUID int) error {
 	if allowedUID < 0 {
 		return nil

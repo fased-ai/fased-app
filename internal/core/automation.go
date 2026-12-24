@@ -178,6 +178,31 @@ func (h *HTTPHandler) automationAPI(w http.ResponseWriter, r *http.Request, toke
 	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 	defer cancel()
 
+	mutate := func(method string, jsonBody bool) bool {
+		return httpapi.RequireMethod(w, r, method) && h.v2Mutation(w, r, token, jsonBody)
+	}
+	input := func(dst any) bool {
+		return h.v2Mutation(w, r, token, true) && httpapi.DecodeStrictJSON(w, r, 64*1024, dst)
+	}
+	optional := func(dst any) bool {
+		return r.ContentLength == 0 || !strings.Contains(strings.ToLower(r.Header.Get("Content-Type")), "application/json") || httpapi.DecodeStrictJSON(w, r, 64*1024, dst)
+	}
+	result := func(value any, err error) {
+		if err != nil {
+			writeError(w, 400, err.Error())
+			return
+		}
+		writeJSON(w, 200, value)
+	}
+	read := func(value any, err error, msg string) {
+		if err != nil {
+			writeError(w, 500, msg)
+			return
+		}
+		writeJSON(w, 200, value)
+	}
+	path, trigger := strings.CutPrefix(rel, "triggers/")
+	id, op, _ := strings.Cut(path, "/")
 	var tgSvc *telegram.Service
 	if rel == "telegram" || rel == "telegram/test" || rel == "telegram/simulate" {
 		tgSvc, err = h.store.telegramService()
@@ -191,49 +216,34 @@ func (h *HTTPHandler) automationAPI(w http.ResponseWriter, r *http.Request, toke
 		switch r.Method {
 		case http.MethodGet:
 			st, err := autoSvc.GetState(ctx)
-			if err != nil {
-				writeError(w, 500, "automation state unavailable")
-				return
-			}
-			writeJSON(w, 200, st)
+			read(st, err, "automation state unavailable")
 		case http.MethodPost:
-			if !h.v2Mutation(w, r, token, true) {
-				return
-			}
 			var in struct {
 				Action string `json:"action"`
 				Reason string `json:"reason"`
 			}
-			if !httpapi.DecodeStrictJSON(w, r, 64*1024, &in) {
+			if !input(&in) {
 				return
 			}
 			act := strings.ToLower(strings.TrimSpace(in.Action))
 			autoCtx := ctx
-			if act == automation.StateActionUnkill {
-				if h.hasAnyOwnerAuth(ctx) {
-					var ok bool
-					autoCtx, ok = h.requireStepUpCtx(w, r, token, "unfreeze", "global")
-					if !ok {
-						return
-					}
-				}
-			}
-			var st automation.ControlState
-			if act == automation.StateActionKill || act == automation.StateActionUnkill {
-				state, stopErr := h.store.syncGlobalKill(autoCtx, act == automation.StateActionKill, in.Reason, "owner")
-				if stopErr != nil {
-					writeStopError(w, state, nil)
+			if act == automation.StateActionUnkill && h.hasAnyOwnerAuth(ctx) {
+				var ok bool
+				autoCtx, ok = h.requireStepUpCtx(w, r, token, "unfreeze", "global")
+				if !ok {
 					return
 				}
-				st, err = autoSvc.GetState(autoCtx)
-			} else {
-				st, err = autoSvc.SetState(autoCtx, in.Action, in.Reason, "owner")
 			}
-			if err != nil {
-				writeError(w, 400, err.Error())
+			if act != automation.StateActionKill && act != automation.StateActionUnkill {
+				result(autoSvc.SetState(autoCtx, in.Action, in.Reason, "owner"))
 				return
 			}
-			writeJSON(w, 200, st)
+			state, stopErr := h.store.syncGlobalKill(autoCtx, act == automation.StateActionKill, in.Reason, "owner")
+			if stopErr != nil {
+				writeStopError(w, state, nil)
+				return
+			}
+			result(autoSvc.GetState(autoCtx))
 		default:
 			writeError(w, 405, "method not allowed")
 		}
@@ -248,39 +258,24 @@ func (h *HTTPHandler) automationAPI(w http.ResponseWriter, r *http.Request, toke
 			}
 			writeJSON(w, 200, map[string]any{"triggers": items, "count": len(items)})
 		case http.MethodPut:
-			if !h.v2Mutation(w, r, token, true) {
-				return
-			}
 			var in automation.TriggerInput
-			if !httpapi.DecodeStrictJSON(w, r, 64*1024, &in) {
+			if !input(&in) {
 				return
 			}
-			saved, err := autoSvc.SaveTrigger(ctx, in)
-			if err != nil {
-				writeError(w, 400, err.Error())
-				return
-			}
-			writeJSON(w, 200, saved)
+			result(autoSvc.SaveTrigger(ctx, in))
 		default:
 			writeError(w, 405, "method not allowed")
 		}
 
-	case strings.HasPrefix(rel, "triggers/") && strings.HasSuffix(rel, "/test"):
-		if r.Method != http.MethodPost {
-			writeError(w, 405, "method not allowed")
+	case trigger && op == "test" && id != "":
+		if !mutate(http.MethodPost, false) {
 			return
 		}
-		if !h.v2Mutation(w, r, token, false) {
-			return
-		}
-		id := strings.TrimSuffix(strings.TrimPrefix(rel, "triggers/"), "/test")
 		var in struct {
 			DryRun bool `json:"dryRun"`
 		}
-		if strings.Contains(strings.ToLower(r.Header.Get("Content-Type")), "application/json") && r.ContentLength != 0 {
-			if !httpapi.DecodeStrictJSON(w, r, 64*1024, &in) {
-				return
-			}
+		if !optional(&in) {
+			return
 		}
 		res, err := autoSvc.EvaluateTrigger(ctx, id, in.DryRun, true)
 		if err != nil {
@@ -293,15 +288,10 @@ func (h *HTTPHandler) automationAPI(w http.ResponseWriter, r *http.Request, toke
 		}
 		writeJSON(w, 200, res)
 
-	case strings.HasPrefix(rel, "triggers/") && !strings.Contains(strings.TrimPrefix(rel, "triggers/"), "/"):
-		if r.Method != http.MethodDelete {
-			writeError(w, 405, "method not allowed")
+	case trigger && op == "" && id != "":
+		if !mutate(http.MethodDelete, false) {
 			return
 		}
-		if !h.v2Mutation(w, r, token, false) {
-			return
-		}
-		id := strings.TrimPrefix(rel, "triggers/")
 		deleted, err := autoSvc.DeleteTrigger(ctx, id)
 		if err != nil {
 			writeError(w, 400, err.Error())
@@ -314,11 +304,7 @@ func (h *HTTPHandler) automationAPI(w http.ResponseWriter, r *http.Request, toke
 		writeJSON(w, 200, map[string]any{"deleted": true, "id": id})
 
 	case rel == "evaluate":
-		if r.Method != http.MethodPost {
-			writeError(w, 405, "method not allowed")
-			return
-		}
-		if !h.v2Mutation(w, r, token, false) {
+		if !mutate(http.MethodPost, false) {
 			return
 		}
 		sweep, err := autoSvc.EvaluateNow(ctx)
@@ -349,57 +335,10 @@ func (h *HTTPHandler) automationAPI(w http.ResponseWriter, r *http.Request, toke
 			}
 			writeJSON(w, 200, list)
 		case http.MethodPost:
-			if !h.v2Mutation(w, r, token, true) {
-				return
+			var in automation.NotificationInput
+			if input(&in) {
+				result(autoSvc.CreateNotification(ctx, in))
 			}
-			var in struct {
-				Source      string  `json:"source"`
-				Category    string  `json:"category"`
-				Kind        string  `json:"kind"`
-				Severity    string  `json:"severity"`
-				Tone        string  `json:"tone"`
-				Sound       string  `json:"sound"`
-				EventKey    string  `json:"eventKey"`
-				Title       string  `json:"title"`
-				Body        string  `json:"body"`
-				Ticker      string  `json:"ticker"`
-				Venue       string  `json:"venue"`
-				TxSignature string  `json:"txSignature"`
-				ActionRoute string  `json:"actionRoute"`
-				ActionLabel string  `json:"actionLabel"`
-				DedupeKey   string  `json:"dedupeKey"`
-				Urgency     float64 `json:"urgency"`
-			}
-			if !httpapi.DecodeStrictJSON(w, r, 64*1024, &in) {
-				return
-			}
-			if strings.TrimSpace(in.Title) == "" {
-				writeError(w, 400, "title is required")
-				return
-			}
-			saved, err := autoSvc.RecordNotification(ctx, automation.Notification{
-				Source:      in.Source,
-				Category:    in.Category,
-				Kind:        in.Kind,
-				Severity:    in.Severity,
-				Tone:        in.Tone,
-				Sound:       in.Sound,
-				EventKey:    in.EventKey,
-				Title:       in.Title,
-				Body:        in.Body,
-				Ticker:      in.Ticker,
-				Venue:       in.Venue,
-				TxSignature: in.TxSignature,
-				ActionRoute: in.ActionRoute,
-				ActionLabel: in.ActionLabel,
-				DedupeKey:   in.DedupeKey,
-				Urgency:     in.Urgency,
-			})
-			if err != nil {
-				writeError(w, 400, err.Error())
-				return
-			}
-			writeJSON(w, 200, saved)
 		case http.MethodDelete:
 			if !h.v2Mutation(w, r, token, false) {
 				return
@@ -418,35 +357,19 @@ func (h *HTTPHandler) automationAPI(w http.ResponseWriter, r *http.Request, toke
 		switch r.Method {
 		case http.MethodGet:
 			prefs, err := autoSvc.GetNotificationPreferences(ctx)
-			if err != nil {
-				writeError(w, 500, "notification preferences unavailable")
-				return
-			}
-			writeJSON(w, 200, prefs)
+			read(prefs, err, "notification preferences unavailable")
 		case http.MethodPut:
-			if !h.v2Mutation(w, r, token, true) {
-				return
-			}
 			var in automation.NotificationPreferences
-			if !httpapi.DecodeStrictJSON(w, r, 64*1024, &in) {
+			if !input(&in) {
 				return
 			}
-			prefs, err := autoSvc.SaveNotificationPreferences(ctx, in)
-			if err != nil {
-				writeError(w, 400, err.Error())
-				return
-			}
-			writeJSON(w, 200, prefs)
+			result(autoSvc.SaveNotificationPreferences(ctx, in))
 		default:
 			writeError(w, 405, "method not allowed")
 		}
 
 	case rel == "notifications/retry-webhook":
-		if r.Method != http.MethodPost {
-			writeError(w, 405, "method not allowed")
-			return
-		}
-		if !h.v2Mutation(w, r, token, true) {
+		if !mutate(http.MethodPost, true) {
 			return
 		}
 		var input struct {
@@ -462,18 +385,11 @@ func (h *HTTPHandler) automationAPI(w http.ResponseWriter, r *http.Request, toke
 		}
 		writeJSON(w, 200, map[string]string{"deliveryStatus": status})
 	case rel == "notifications/read":
-		if r.Method != http.MethodPost {
-			writeError(w, 405, "method not allowed")
-			return
-		}
-		if !h.v2Mutation(w, r, token, true) {
-			return
-		}
 		var in struct {
 			ID  string `json:"id"`
 			All bool   `json:"all"`
 		}
-		if !httpapi.DecodeStrictJSON(w, r, 64*1024, &in) {
+		if !httpapi.RequireMethod(w, r, http.MethodPost) || !input(&in) {
 			return
 		}
 		updated, err := autoSvc.MarkNotificationsRead(ctx, in.ID, in.All)
@@ -484,179 +400,82 @@ func (h *HTTPHandler) automationAPI(w http.ResponseWriter, r *http.Request, toke
 		writeJSON(w, 200, map[string]int{"updated": updated})
 
 	case rel == "notifications/test":
-		if r.Method != http.MethodPost {
-			writeError(w, 405, "method not allowed")
+		if !mutate(http.MethodPost, false) {
 			return
 		}
-		if !h.v2Mutation(w, r, token, false) {
-			return
+		var in automation.TestNotificationInput
+		if optional(&in) {
+			result(autoSvc.RecordTestNotification(ctx, in.Notification()))
 		}
-		var in struct {
-			Source      string `json:"source"`
-			Severity    string `json:"severity"`
-			Tone        string `json:"tone"`
-			Sound       string `json:"sound"`
-			Title       string `json:"title"`
-			Body        string `json:"body"`
-			Ticker      string `json:"ticker"`
-			Venue       string `json:"venue"`
-			ActionRoute string `json:"actionRoute"`
-			ActionLabel string `json:"actionLabel"`
-		}
-		if strings.Contains(strings.ToLower(r.Header.Get("Content-Type")), "application/json") && r.ContentLength != 0 {
-			if !httpapi.DecodeStrictJSON(w, r, 64*1024, &in) {
-				return
-			}
-		}
-		saved, err := autoSvc.RecordTestNotification(ctx, automation.Notification{
-			Source: in.Source, Severity: in.Severity, Tone: in.Tone, Sound: in.Sound,
-			Title: in.Title, Body: in.Body, Ticker: in.Ticker, Venue: in.Venue, ActionRoute: in.ActionRoute, ActionLabel: in.ActionLabel,
-		})
-		if err != nil {
-			writeError(w, 400, err.Error())
-			return
-		}
-		writeJSON(w, 200, saved)
-
 	case rel == "webhook":
 		switch r.Method {
 		case http.MethodGet:
 			cfg, err := autoSvc.GetWebhookConfig(ctx)
-			if err != nil {
-				writeError(w, 500, "webhook configuration unavailable")
-				return
-			}
-			writeJSON(w, 200, cfg)
+			read(cfg, err, "webhook configuration unavailable")
 		case http.MethodPut:
-			if !h.v2Mutation(w, r, token, true) {
-				return
-			}
 			var in automation.WebhookInput
-			if !httpapi.DecodeStrictJSON(w, r, 64*1024, &in) {
+			if !input(&in) {
 				return
 			}
-			cfg, err := autoSvc.SaveWebhookConfig(ctx, in)
-			if err != nil {
-				writeError(w, 400, err.Error())
-				return
-			}
-			writeJSON(w, 200, cfg)
+			result(autoSvc.SaveWebhookConfig(ctx, in))
 		default:
 			writeError(w, 405, "method not allowed")
 		}
 
 	case rel == "webhook/test":
-		if r.Method != http.MethodPost {
-			writeError(w, 405, "method not allowed")
+		if !mutate(http.MethodPost, false) {
 			return
 		}
-		if !h.v2Mutation(w, r, token, false) {
-			return
-		}
-		cfg, err := autoSvc.SendWebhookTest(ctx)
-		if err != nil {
-			writeError(w, 400, err.Error())
-			return
-		}
-		writeJSON(w, 200, cfg)
+		result(autoSvc.SendWebhookTest(ctx))
 
 	case rel == "inbound-webhook":
 		switch r.Method {
 		case http.MethodGet:
 			cfg, err := autoSvc.GetInboundWebhookConfig(ctx)
-			if err != nil {
-				writeError(w, 500, "inbound webhook configuration unavailable")
-				return
-			}
-			writeJSON(w, 200, cfg)
+			read(cfg, err, "inbound webhook configuration unavailable")
 		case http.MethodPut:
-			if !h.v2Mutation(w, r, token, true) {
-				return
-			}
 			var in automation.InboundWebhookInput
-			if !httpapi.DecodeStrictJSON(w, r, 64*1024, &in) {
+			if !input(&in) {
 				return
 			}
-			cfg, err := autoSvc.SaveInboundWebhookConfig(ctx, in)
-			if err != nil {
-				writeError(w, 400, err.Error())
-				return
-			}
-			writeJSON(w, 200, cfg)
+			result(autoSvc.SaveInboundWebhookConfig(ctx, in))
 		default:
 			writeError(w, 405, "method not allowed")
 		}
 
 	case rel == "inbound-webhook/rotate":
-		if r.Method != http.MethodPost {
-			writeError(w, 405, "method not allowed")
+		if !mutate(http.MethodPost, true) {
 			return
 		}
-		if !h.v2Mutation(w, r, token, true) {
-			return
-		}
-		resp, err := autoSvc.RotateInboundWebhookSecret(ctx)
-		if err != nil {
-			writeError(w, 400, err.Error())
-			return
-		}
-		writeJSON(w, 200, resp)
+		result(autoSvc.RotateInboundWebhookSecret(ctx))
 
 	case rel == "telegram":
 		switch r.Method {
 		case http.MethodGet:
 			cfg, err := tgSvc.GetConfig(ctx)
-			if err != nil {
-				writeError(w, 500, "telegram configuration unavailable")
-				return
-			}
-			writeJSON(w, 200, cfg)
+			read(cfg, err, "telegram configuration unavailable")
 		case http.MethodPut:
-			if !h.v2Mutation(w, r, token, true) {
-				return
-			}
 			var in telegram.ConfigInput
-			if !httpapi.DecodeStrictJSON(w, r, 64*1024, &in) {
+			if !input(&in) {
 				return
 			}
-			cfg, err := tgSvc.SaveConfig(ctx, in)
-			if err != nil {
-				writeError(w, 400, err.Error())
-				return
-			}
-			writeJSON(w, 200, cfg)
+			result(tgSvc.SaveConfig(ctx, in))
 		default:
 			writeError(w, 405, "method not allowed")
 		}
 
 	case rel == "telegram/test":
-		if r.Method != http.MethodPost {
-			writeError(w, 405, "method not allowed")
+		if !mutate(http.MethodPost, false) {
 			return
 		}
-		if !h.v2Mutation(w, r, token, false) {
-			return
-		}
-		cfg, err := tgSvc.SendTest(ctx)
-		if err != nil {
-			writeError(w, 400, err.Error())
-			return
-		}
-		writeJSON(w, 200, cfg)
+		result(tgSvc.SendTest(ctx))
 
 	case rel == "telegram/simulate":
-		if r.Method != http.MethodPost {
-			writeError(w, 405, "method not allowed")
-			return
-		}
-		if !h.v2Mutation(w, r, token, true) {
-			return
-		}
 		var in struct {
 			ChatID int64  `json:"chatId"`
 			Text   string `json:"text"`
 		}
-		if !httpapi.DecodeStrictJSON(w, r, 64*1024, &in) {
+		if !httpapi.RequireMethod(w, r, http.MethodPost) || !input(&in) {
 			return
 		}
 		reply, err := tgSvc.SimulateCommand(ctx, in.ChatID, in.Text)
@@ -664,11 +483,7 @@ func (h *HTTPHandler) automationAPI(w http.ResponseWriter, r *http.Request, toke
 			writeError(w, 400, err.Error())
 			return
 		}
-		autoSvc.PublishStream(automation.StreamEvent{
-			Type:      "telegram_command",
-			Timestamp: h.store.now().UTC().UnixMilli(),
-			Command:   reply.Command,
-		})
+		autoSvc.PublishTelegramCommand(reply.Command)
 		writeJSON(w, 200, reply)
 
 	case rel == "stream":

@@ -144,7 +144,7 @@ func TestStepBMarketRecorderPointsLLMsMCPAndWorkflow(t *testing.T) {
 		t.Fatalf("PUT recorder/config disable = %d: %s", offW.Code, offW.Body.String())
 	}
 
-	if _, err := readMCPResource(ctx, s, "fased://market/options"); err == nil {
+	if _, err := s.mcpHost().ReadToolResource(ctx, "fased://market/options"); err == nil {
 		t.Fatal("options resource exposed")
 	}
 	if _, ok := lookupAgentV2Tool("get_options_gex"); ok || agents.MCPReadTools["get_options_gex"] {
@@ -152,9 +152,9 @@ func TestStepBMarketRecorderPointsLLMsMCPAndWorkflow(t *testing.T) {
 	}
 	// 7. MCP resources & read tools work cleanly
 	for _, uri := range []string{"fased://market/recorder", "fased://market/composite"} {
-		res, rErr := readMCPResource(ctx, s, uri)
+		res, rErr := s.mcpHost().ReadToolResource(ctx, uri)
 		if rErr != nil || res == nil {
-			t.Fatalf("readMCPResource(%s) err=%v", uri, rErr)
+			t.Fatalf("ReadToolResource(%s) err=%v", uri, rErr)
 		}
 	}
 	toolCases := []struct {

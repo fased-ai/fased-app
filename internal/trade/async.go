@@ -547,6 +547,12 @@ func (p *OrderPlan) applyObservation(v VenueReceipt, now int64) (bool, bool) {
 		}
 		v.Filled = p.PendingFilled
 	}
+	if p.Strategy == StrategyGrid && (v.Status == StatusFilled || v.Filled > p.PendingFilled) {
+		idx := p.PendingGrid - 1
+		if idx < 0 || idx >= len(p.GridLevelFilled) || len(p.GridLevelSides) != len(p.GridLevelFilled) || p.GridLevelFilled[idx] || p.GridLevelSides[idx] != side || (side != SideBuy && side != SideSell) {
+			return false, false
+		}
+	}
 	delta := v.Filled - p.PendingFilled
 	if delta > 0 {
 		if p.PendingExit {
@@ -589,23 +595,7 @@ func (p *OrderPlan) applyObservation(v VenueReceipt, now int64) (bool, bool) {
 			p.Status = StatusCompleted
 		}
 	case StrategyGrid:
-		idx := p.PendingGrid - 1
-		if idx < 0 || idx >= len(p.GridLevelFilled) || len(p.GridLevelSides) != len(p.GridLevelFilled) {
-			return false, false
-		}
-		p.GridLevelFilled[idx] = true
-		p.GridFills++
-		next, other := idx+1, SideSell
-		if side == SideSell {
-			next, other = idx-1, SideBuy
-		}
-		if next >= 0 && next < len(p.GridLevelSides) {
-			p.GridLevelSides[next] = other
-			p.GridLevelFilled[next] = false
-		}
-		if p.GridFills >= p.GridLevels {
-			p.Status = StatusCompleted
-		}
+		p.advanceGrid(p.PendingGrid-1, side)
 	default:
 		if p.PendingExit {
 			p.Status = StatusTriggered

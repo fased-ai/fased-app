@@ -5,23 +5,16 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
 	"time"
 
-	"github.com/fased-ai/fased-app/internal/decision"
 	"github.com/fased-ai/fased-app/internal/worldintel"
 )
-
-func (s *Store) loadedWorldIntelService() *worldintel.Service {
-	if s == nil {
-		return nil
-	}
-
-	return s.worldIntelSvc.current.Load()
-}
 
 func (s *Store) worldIntelService() (*worldintel.Service, error) {
 	if s == nil {
@@ -37,12 +30,9 @@ func (s *Store) openWorldIntelService(in serviceInputs) (*worldintel.Service, er
 			s.notifyWorldIntelConfigChanged()
 			return s.feeds.ProjectSources(rows)
 		},
-		FixtureMode:   in.fixture,
-		Now:           in.now,
-		HTTPTransport: s.worldIntelTransport,
-		Scorer: func(_ context.Context, req decision.EvaluateRequest) (decision.EvaluateResponse, error) {
-			return decision.EvaluateFallback(req, s.now())
-		},
+		FixtureMode:     in.fixture,
+		Now:             in.now,
+		HTTPTransport:   s.worldIntelTransport,
 		MarketSnapshot:  worldintel.Snapshots(s.marketDataService, s.now),
 		AIComplete:      worldintel.Completion(s.AI),
 		CloudTriage:     worldintel.Triage(s.AI, s.now),
@@ -70,20 +60,46 @@ func (h *HTTPHandler) worldIntelAPI(w http.ResponseWriter, r *http.Request, toke
 	ctx, cancel := context.WithTimeout(r.Context(), timeout)
 	defer cancel()
 
-	switch {
-	case rel == "events":
-		if r.Method != http.MethodGet {
+	method := func(want string) bool {
+		if r.Method != want {
 			writeError(w, 405, "method not allowed")
-			return
+			return false
 		}
-		limit, err := queryPositiveInt(q.Get("limit"), 100, 500)
+		return true
+	}
+	bad := func(err error) bool {
 		if err != nil {
 			writeError(w, 400, err.Error())
+		}
+		return err != nil
+	}
+	respond := func(value any, err error) {
+		if !bad(err) {
+			writeJSON(w, 200, value)
+		}
+	}
+	respondLookup := func(value any, err error, message string) {
+		if errors.Is(err, os.ErrNotExist) {
+			writeError(w, 404, message)
+			return
+		}
+		respond(value, err)
+	}
+	optionalBody := func(dst any) bool {
+		return r.ContentLength == 0 || !strings.Contains(strings.ToLower(r.Header.Get("Content-Type")), "application/json") || decodeJSON(w, r, dst)
+	}
+
+	switch {
+	case rel == "events":
+		if !method(http.MethodGet) {
+			return
+		}
+		limit, err := queryPositiveInt(q.Get("limit"), 100, worldintel.MaxListLimit)
+		if bad(err) {
 			return
 		}
 		minUrgency, err := queryOptionalFloat(q.Get("minUrgency"))
-		if err != nil {
-			writeError(w, 400, err.Error())
+		if bad(err) {
 			return
 		}
 		var since int64
@@ -95,7 +111,6 @@ func (h *HTTPHandler) worldIntelAPI(w http.ResponseWriter, r *http.Request, toke
 			}
 			since = parsedSince
 		}
-		signalOnly := strings.EqualFold(strings.TrimSpace(q.Get("signalOnly")), "true") || strings.TrimSpace(q.Get("signalOnly")) == "1"
 		items, err := svc.ListEvents(ctx, worldintel.EventFilter{
 			Category:      q.Get("category"),
 			Region:        q.Get("region"),
@@ -105,60 +120,43 @@ func (h *HTTPHandler) worldIntelAPI(w http.ResponseWriter, r *http.Request, toke
 			Since:         since,
 			Lang:          q.Get("lang"),
 			TranslateLang: q.Get("translateLang"),
-			SignalOnly:    signalOnly,
+			SignalOnly:    intelFlag(strings.TrimSpace(q.Get("signalOnly"))),
 			Limit:         limit,
 		})
-		if err != nil {
-			writeError(w, 400, err.Error())
+		if bad(err) {
 			return
 		}
 		writeJSON(w, 200, map[string]any{"events": items, "count": len(items)})
 
 	case rel == "map":
-		if r.Method != http.MethodGet {
-			writeError(w, 405, "method not allowed")
+		if !method(http.MethodGet) {
 			return
 		}
 		minUrgency, err := queryOptionalFloat(q.Get("minUrgency"))
-		if err != nil {
-			writeError(w, 400, err.Error())
+		if bad(err) {
 			return
 		}
-		hours, err := queryPositiveInt(q.Get("hours"), 72, 720)
-		if err != nil {
-			writeError(w, 400, err.Error())
+		hours, err := queryPositiveInt(q.Get("hours"), 72, worldintel.MaxLookbackHours)
+		if bad(err) {
 			return
 		}
-		summary, err := svc.GetMapSummaryFiltered(ctx, q.Get("category"), minUrgency, hours, q.Get("lang"), q.Get("translateLang"))
-		if err != nil {
-			writeError(w, 400, err.Error())
-			return
-		}
-		writeJSON(w, 200, summary)
+		respond(svc.GetMapSummaryFiltered(ctx, q.Get("category"), minUrgency, hours, q.Get("lang"), q.Get("translateLang")))
 
 	case rel == "predictions":
-		if r.Method != http.MethodGet {
-			writeError(w, 405, "method not allowed")
+		if !method(http.MethodGet) {
 			return
 		}
-		limit, err := queryPositiveInt(q.Get("limit"), 100, 500)
-		if err != nil {
-			writeError(w, 400, err.Error())
+		limit, err := queryPositiveInt(q.Get("limit"), 100, worldintel.MaxListLimit)
+		if bad(err) {
 			return
 		}
-		includeSports := q.Get("includeSports") == "1" || strings.EqualFold(q.Get("includeSports"), "true")
-		list, err := svc.ListPredictions(ctx, worldintel.PredictionFilter{
+		respond(svc.ListPredictions(ctx, worldintel.PredictionFilter{
 			Venue:         q.Get("venue"),
 			Category:      q.Get("category"),
 			Query:         q.Get("q"),
 			Limit:         limit,
-			IncludeSports: includeSports,
-		})
-		if err != nil {
-			writeError(w, 400, err.Error())
-			return
-		}
-		writeJSON(w, 200, list)
+			IncludeSports: intelFlag(q.Get("includeSports")),
+		}))
 
 	case rel == "sources":
 		switch r.Method {
@@ -170,29 +168,17 @@ func (h *HTTPHandler) worldIntelAPI(w http.ResponseWriter, r *http.Request, toke
 			}
 			writeJSON(w, 200, map[string]any{"sources": sources, "count": len(sources)})
 		case http.MethodPut:
-			if !h.v2Mutation(w, r, token, true) {
-				return
-			}
 			var in worldintel.SourceInput
-			if !decodeJSON(w, r, &in) {
+			if !h.decodeMutation(w, r, token, true, 16*1024, &in) {
 				return
 			}
-			saved, err := svc.SaveSource(ctx, in)
-			if err != nil {
-				writeError(w, 400, err.Error())
-				return
-			}
-			writeJSON(w, 200, saved)
+			respond(svc.SaveSource(ctx, in))
 		default:
 			writeError(w, 405, "method not allowed")
 		}
 
 	case strings.HasPrefix(rel, "sources/") && strings.HasSuffix(rel, "/retry"):
-		if r.Method != http.MethodPost {
-			writeError(w, 405, "method not allowed")
-			return
-		}
-		if !h.v2Mutation(w, r, token, false) {
+		if !method(http.MethodPost) || !h.v2Mutation(w, r, token, false) {
 			return
 		}
 		id := strings.TrimSuffix(strings.TrimPrefix(rel, "sources/"), "/retry")
@@ -201,30 +187,16 @@ func (h *HTTPHandler) worldIntelAPI(w http.ResponseWriter, r *http.Request, toke
 			return
 		}
 		src, syncRes, err := svc.RetrySource(ctx, id)
-		if err != nil {
-			if errors.Is(err, os.ErrNotExist) {
-				writeError(w, 404, "intel source not found")
-				return
-			}
-			writeError(w, 400, err.Error())
-			return
-		}
-		writeJSON(w, 200, map[string]any{
-			"source": src,
-			"sync":   syncRes,
-		})
+		respondLookup(map[string]any{"source": src, "sync": syncRes}, err, "intel source not found")
 
-	case strings.HasPrefix(rel, "sources/") && strings.HasSuffix(rel, "/toggle"):
-		if r.Method != http.MethodPost {
-			writeError(w, 405, "method not allowed")
+	case (strings.HasPrefix(rel, "sources/") || strings.HasPrefix(rel, "packs/")) && strings.HasSuffix(rel, "/toggle"):
+		if !method(http.MethodPost) || !h.v2Mutation(w, r, token, true) {
 			return
 		}
-		if !h.v2Mutation(w, r, token, true) {
-			return
-		}
-		id := strings.TrimSuffix(strings.TrimPrefix(rel, "sources/"), "/toggle")
+		group, rest, _ := strings.Cut(rel, "/")
+		id := strings.TrimSuffix(rest, "/toggle")
 		if id == "" || strings.Contains(id, "/") {
-			writeError(w, 400, "invalid source id")
+			writeError(w, 400, "invalid "+strings.TrimSuffix(group, "s")+" id")
 			return
 		}
 		var body struct {
@@ -233,29 +205,21 @@ func (h *HTTPHandler) worldIntelAPI(w http.ResponseWriter, r *http.Request, toke
 		if !decodeJSON(w, r, &body) {
 			return
 		}
-		saved, err := svc.ToggleSourceEnabled(ctx, id, body.Enabled)
-		if err != nil {
-			if errors.Is(err, os.ErrNotExist) {
-				writeError(w, 404, "intel source not found")
-				return
-			}
-			writeError(w, 400, err.Error())
+		if group == "packs" {
+			result, err := svc.ChangePack(ctx, id, body.Enabled)
+			respondLookup(result, err, "source pack not found")
 			return
 		}
-		writeJSON(w, 200, saved)
+		saved, err := svc.ToggleSourceEnabled(ctx, id, body.Enabled)
+		respondLookup(saved, err, "intel source not found")
 
 	case strings.HasPrefix(rel, "sources/") && !strings.Contains(strings.TrimPrefix(rel, "sources/"), "/"):
-		if r.Method != http.MethodDelete {
-			writeError(w, 405, "method not allowed")
-			return
-		}
-		if !h.v2Mutation(w, r, token, false) {
+		if !method(http.MethodDelete) || !h.v2Mutation(w, r, token, false) {
 			return
 		}
 		id := strings.TrimPrefix(rel, "sources/")
 		deleted, err := svc.DeleteSource(ctx, id)
-		if err != nil {
-			writeError(w, 400, err.Error())
+		if bad(err) {
 			return
 		}
 		if !deleted {
@@ -265,72 +229,25 @@ func (h *HTTPHandler) worldIntelAPI(w http.ResponseWriter, r *http.Request, toke
 		writeJSON(w, 200, map[string]any{"deleted": true, "id": id})
 
 	case rel == "sync":
-		if r.Method != http.MethodPost {
-			writeError(w, 405, "method not allowed")
-			return
-		}
-		if !h.v2Mutation(w, r, token, false) {
+		if !method(http.MethodPost) || !h.v2Mutation(w, r, token, false) {
 			return
 		}
 		var body worldintel.SyncRequest
-		if strings.Contains(strings.ToLower(r.Header.Get("Content-Type")), "application/json") && r.ContentLength != 0 {
-			if !decodeJSON(w, r, &body) {
-				return
-			}
+		if !optionalBody(&body) {
+			return
 		}
 		res, err := svc.Sync(ctx, body.SourceID)
-		if err != nil {
-			if errors.Is(err, os.ErrNotExist) {
-				writeError(w, 404, "intel source not found")
-				return
-			}
-			writeError(w, 400, err.Error())
-			return
-		}
-		writeJSON(w, 200, res)
+		respondLookup(res, err, "intel source not found")
 
 	case rel == "stories":
-		if r.Method != http.MethodGet {
-			writeError(w, 405, "method not allowed")
+		if !method(http.MethodGet) {
 			return
 		}
-		limit, err := queryPositiveInt(q.Get("limit"), 100, 500)
-		if err != nil {
-			writeError(w, 400, err.Error())
+		filter, err := intelStoryFilter(q)
+		if bad(err) {
 			return
 		}
-		hours, err := queryPositiveInt(q.Get("hours"), 72, 720)
-		if err != nil {
-			writeError(w, 400, err.Error())
-			return
-		}
-		minImp, err := queryNonNegativeInt(q.Get("minImportance"), 0, 100)
-		if err != nil {
-			writeError(w, 400, err.Error())
-			return
-		}
-		minCred, err := queryNonNegativeInt(q.Get("minCredibility"), 0, 100)
-		if err != nil {
-			writeError(w, 400, err.Error())
-			return
-		}
-		excludeNoise := q.Get("excludeNoise") == "1" || strings.EqualFold(q.Get("excludeNoise"), "true")
-		sinceMs := h.store.now().UTC().UnixMilli() - int64(hours)*3_600_000
-		page, err := svc.StoryPage(ctx, worldintel.StoryFilter{
-			Category:       q.Get("category"),
-			Catalyst:       q.Get("catalyst"),
-			Region:         q.Get("region"),
-			Ticker:         q.Get("ticker"),
-			Lane:           q.Get("lane"),
-			Query:          q.Get("q"),
-			MinImportance:  minImp,
-			MinCredibility: minCred,
-			ExcludeNoise:   excludeNoise,
-			SinceMs:        sinceMs,
-			Lang:           q.Get("lang"),
-			TranslateLang:  q.Get("translateLang"),
-			Limit:          limit,
-		})
+		page, err := svc.StoryPage(ctx, filter)
 		if err != nil {
 			writeError(w, 500, "world intelligence stories unavailable")
 			return
@@ -338,11 +255,7 @@ func (h *HTTPHandler) worldIntelAPI(w http.ResponseWriter, r *http.Request, toke
 		writeJSON(w, 200, page)
 
 	case strings.HasPrefix(rel, "stories/") && strings.HasSuffix(rel, "/triage"):
-		if r.Method != http.MethodPost {
-			writeError(w, 405, "method not allowed")
-			return
-		}
-		if !h.v2Mutation(w, r, token, false) {
+		if !method(http.MethodPost) || !h.v2Mutation(w, r, token, false) {
 			return
 		}
 		storyID := strings.TrimSuffix(strings.TrimPrefix(rel, "stories/"), "/triage")
@@ -353,42 +266,24 @@ func (h *HTTPHandler) worldIntelAPI(w http.ResponseWriter, r *http.Request, toke
 		var body struct {
 			Force bool `json:"force"`
 		}
-		if strings.Contains(strings.ToLower(r.Header.Get("Content-Type")), "application/json") && r.ContentLength != 0 {
-			if !decodeJSON(w, r, &body) {
-				return
-			}
-		}
-		analysis, err := svc.TriageStory(ctx, storyID, body.Force)
-		if err != nil {
-			if errors.Is(err, os.ErrNotExist) {
-				writeError(w, 404, "story not found")
-				return
-			}
-			writeError(w, 400, err.Error())
+		if !optionalBody(&body) {
 			return
 		}
-		writeJSON(w, 200, analysis)
+		analysis, err := svc.TriageStory(ctx, storyID, body.Force)
+		respondLookup(analysis, err, "story not found")
 
 	case rel == "pulse":
-		if r.Method != http.MethodGet {
-			writeError(w, 405, "method not allowed")
+		if !method(http.MethodGet) {
 			return
 		}
 		hours, err := queryPositiveInt(q.Get("hours"), 24, 168)
-		if err != nil {
-			writeError(w, 400, err.Error())
+		if bad(err) {
 			return
 		}
-		pulse, err := svc.GetPulseSnapshot(ctx, hours, q.Get("category"))
-		if err != nil {
-			writeError(w, 400, err.Error())
-			return
-		}
-		writeJSON(w, 200, pulse)
+		respond(svc.GetPulseSnapshot(ctx, hours, q.Get("category")))
 
 	case rel == "packs":
-		if r.Method != http.MethodGet {
-			writeError(w, 405, "method not allowed")
+		if !method(http.MethodGet) {
 			return
 		}
 		packs, err := svc.ListSourcePacksWithStatus(ctx)
@@ -399,11 +294,7 @@ func (h *HTTPHandler) worldIntelAPI(w http.ResponseWriter, r *http.Request, toke
 		writeJSON(w, 200, map[string]any{"packs": packs, "count": len(packs)})
 
 	case rel == "packs/activate":
-		if r.Method != http.MethodPost {
-			writeError(w, 405, "method not allowed")
-			return
-		}
-		if !h.v2Mutation(w, r, token, true) {
+		if !method(http.MethodPost) || !h.v2Mutation(w, r, token, true) {
 			return
 		}
 		var body struct {
@@ -413,46 +304,10 @@ func (h *HTTPHandler) worldIntelAPI(w http.ResponseWriter, r *http.Request, toke
 		if !decodeJSON(w, r, &body) {
 			return
 		}
-		result, err := svc.ActivatePacks(ctx, body.PackIDs, body.Sync)
-		if err != nil {
-			writeError(w, 400, err.Error())
-			return
-		}
-		writeJSON(w, 200, result)
-
-	case strings.HasPrefix(rel, "packs/") && strings.HasSuffix(rel, "/toggle"):
-		if r.Method != http.MethodPost {
-			writeError(w, 405, "method not allowed")
-			return
-		}
-		if !h.v2Mutation(w, r, token, true) {
-			return
-		}
-		packID := strings.TrimSuffix(strings.TrimPrefix(rel, "packs/"), "/toggle")
-		if packID == "" || strings.Contains(packID, "/") {
-			writeError(w, 400, "invalid pack id")
-			return
-		}
-		var body struct {
-			Enabled bool `json:"enabled"`
-		}
-		if !decodeJSON(w, r, &body) {
-			return
-		}
-		result, err := svc.ChangePack(ctx, packID, body.Enabled)
-		if err != nil {
-			if errors.Is(err, os.ErrNotExist) {
-				writeError(w, 404, "source pack not found")
-				return
-			}
-			writeError(w, 400, err.Error())
-			return
-		}
-		writeJSON(w, 200, result)
+		respond(svc.ActivatePacks(ctx, body.PackIDs, body.Sync))
 
 	case rel == "scorecards":
-		if r.Method != http.MethodGet {
-			writeError(w, 405, "method not allowed")
+		if !method(http.MethodGet) {
 			return
 		}
 		cards, err := svc.ListSourceScorecards(ctx)
@@ -463,13 +318,11 @@ func (h *HTTPHandler) worldIntelAPI(w http.ResponseWriter, r *http.Request, toke
 		writeJSON(w, 200, map[string]any{"scorecards": cards, "count": len(cards)})
 
 	case rel == "outcomes":
-		if r.Method != http.MethodGet {
-			writeError(w, 405, "method not allowed")
+		if !method(http.MethodGet) {
 			return
 		}
 		limit, err := queryPositiveInt(q.Get("limit"), 50, 200)
-		if err != nil {
-			writeError(w, 400, err.Error())
+		if bad(err) {
 			return
 		}
 		outcomes, err := svc.ListOutcomeCheckpoints(ctx, limit)
@@ -484,64 +337,24 @@ func (h *HTTPHandler) worldIntelAPI(w http.ResponseWriter, r *http.Request, toke
 		case http.MethodGet:
 			writeJSON(w, 200, svc.GetStage2Config())
 		case http.MethodPut:
-			if !h.v2Mutation(w, r, token, true) {
-				return
-			}
 			var in worldintel.Stage2Config
-			if !decodeJSON(w, r, &in) {
+			if !h.decodeMutation(w, r, token, true, 16*1024, &in) {
 				return
 			}
-			saved, err := svc.SaveStage2Config(ctx, in)
-			if err != nil {
-				writeError(w, 400, err.Error())
-				return
-			}
-			writeJSON(w, 200, saved)
+			respond(svc.SaveStage2Config(ctx, in))
 		default:
 			writeError(w, 405, "method not allowed")
 		}
 
 	case rel == "directory":
-		if r.Method != http.MethodGet {
-			writeError(w, 405, "method not allowed")
+		if !method(http.MethodGet) {
 			return
 		}
-		offset := 0
-		if rawOff := strings.TrimSpace(q.Get("offset")); rawOff != "" {
-			parsed, pErr := strconv.Atoi(rawOff)
-			if pErr != nil || parsed < 0 {
-				writeError(w, 400, "offset must be a non-negative integer")
-				return
-			}
-			offset = parsed
-		}
-		limit, err := queryPositiveInt(q.Get("limit"), 40, 100)
-		if err != nil {
-			writeError(w, 400, err.Error())
+		filter, err := intelDirectoryFilter(q)
+		if bad(err) {
 			return
 		}
-		tier := 0
-		if rawTier := strings.TrimSpace(q.Get("tier")); rawTier != "" {
-			parsedTier, pErr := strconv.Atoi(rawTier)
-			if pErr != nil || parsedTier < 0 || parsedTier > 4 {
-				writeError(w, 400, "tier must be 0..4")
-				return
-			}
-			tier = parsedTier
-		}
-		enabledOnly := strings.EqualFold(strings.TrimSpace(q.Get("enabledOnly")), "true") || strings.TrimSpace(q.Get("enabledOnly")) == "1"
-		res, err := svc.ListDirectory(ctx, worldintel.DirectoryFilter{
-			Lang:        q.Get("lang"),
-			Topic:       q.Get("topic"),
-			Category:    q.Get("category"),
-			Region:      q.Get("region"),
-			Method:      q.Get("method"),
-			Tier:        tier,
-			Query:       q.Get("q"),
-			EnabledOnly: enabledOnly,
-			Offset:      offset,
-			Limit:       limit,
-		})
+		res, err := svc.ListDirectory(ctx, filter)
 		if err != nil {
 			writeError(w, 500, "feed directory unavailable")
 			return
@@ -549,45 +362,29 @@ func (h *HTTPHandler) worldIntelAPI(w http.ResponseWriter, r *http.Request, toke
 		writeJSON(w, 200, res)
 
 	case rel == "directory/toggle":
-		if r.Method != http.MethodPost {
-			writeError(w, 405, "method not allowed")
-			return
-		}
-		if !h.v2Mutation(w, r, token, true) {
-			return
-		}
 		var in struct {
 			ID      string `json:"id"`
 			Enabled bool   `json:"enabled"`
 		}
-		if !decodeJSON(w, r, &in) {
+		if !method(http.MethodPost) || !h.decodeMutation(w, r, token, true, 16*1024, &in) {
 			return
 		}
 		src, entry, err := svc.ToggleDirectoryEntry(ctx, in.ID, in.Enabled)
-		if err != nil {
-			writeError(w, 400, err.Error())
+		if bad(err) {
 			return
 		}
 		writeJSON(w, 200, map[string]any{"entry": entry, "source": src})
 
 	case rel == "directory/bulk":
-		if r.Method != http.MethodPost {
-			writeError(w, 405, "method not allowed")
-			return
-		}
-		if !h.v2Mutation(w, r, token, true) {
-			return
-		}
 		var in struct {
 			IDs     []string `json:"ids"`
 			Enabled bool     `json:"enabled"`
 		}
-		if !decodeJSON(w, r, &in) {
+		if !method(http.MethodPost) || !h.decodeMutation(w, r, token, true, 16*1024, &in) {
 			return
 		}
 		updated, err := svc.BulkToggleDirectory(ctx, in.IDs, in.Enabled)
-		if err != nil {
-			writeError(w, 400, err.Error())
+		if bad(err) {
 			return
 		}
 		writeJSON(w, 200, map[string]any{"updated": len(updated), "sources": updated})
@@ -599,11 +396,7 @@ func (h *HTTPHandler) worldIntelAPI(w http.ResponseWriter, r *http.Request, toke
 		h.worldIntelConnectorTestAPI(ctx, w, r, token, svc)
 
 	case rel == "translate":
-		if r.Method != http.MethodPost {
-			writeError(w, 405, "method not allowed")
-			return
-		}
-		if !h.v2Mutation(w, r, token, false) {
+		if !method(http.MethodPost) || !h.v2Mutation(w, r, token, false) {
 			return
 		}
 		var req worldintel.TranslateRequest
@@ -611,19 +404,10 @@ func (h *HTTPHandler) worldIntelAPI(w http.ResponseWriter, r *http.Request, toke
 			return
 		}
 		tr, err := svc.TranslateItem(ctx, req)
-		if err != nil {
-			if errors.Is(err, os.ErrNotExist) {
-				writeError(w, 404, "headline not found")
-				return
-			}
-			writeError(w, 400, err.Error())
-			return
-		}
-		writeJSON(w, 200, tr)
+		respondLookup(tr, err, "headline not found")
 
 	case rel == "stream":
-		if r.Method != http.MethodGet {
-			writeError(w, 405, "method not allowed")
+		if !method(http.MethodGet) {
 			return
 		}
 		h.worldIntelStreamSSE(w, r, token, svc)
@@ -661,7 +445,7 @@ func (h *HTTPHandler) worldIntelStreamSSE(w http.ResponseWriter, r *http.Request
 }
 
 func toolGetWorldIntel(ctx context.Context, s *Store, _ string, rawArgs json.RawMessage) (any, error) {
-	var args worldintel.BriefingQuery
+	args := worldintel.BriefingQuery{Limit: 25}
 	if err := decodeToolArgs(rawArgs, &args); err != nil {
 		return nil, err
 	}
@@ -673,12 +457,7 @@ func toolGetWorldIntel(ctx context.Context, s *Store, _ string, rawArgs json.Raw
 }
 
 func toolGetPredictionMarkets(ctx context.Context, s *Store, _ string, rawArgs json.RawMessage) (any, error) {
-	var args struct {
-		Venue    string `json:"venue"`
-		Category string `json:"category"`
-		Query    string `json:"query"`
-		Limit    int    `json:"limit"`
-	}
+	args := worldintel.PredictionFilter{Limit: 30}
 	if err := decodeToolArgs(rawArgs, &args); err != nil {
 		return nil, err
 	}
@@ -686,25 +465,85 @@ func toolGetPredictionMarkets(ctx context.Context, s *Store, _ string, rawArgs j
 	if err != nil {
 		return nil, err
 	}
-	if args.Limit <= 0 {
-		args.Limit = 30
+	if err := worldintel.ValidateListLimit(args.Limit); err != nil {
+		return nil, err
 	}
-	return svc.ListPredictions(ctx, worldintel.PredictionFilter{
-		Venue:    args.Venue,
-		Category: args.Category,
-		Query:    args.Query,
-		Limit:    args.Limit,
-	})
+	return svc.ListPredictions(ctx, args)
 }
 
-func queryNonNegativeInt(raw string, def, maxVal int) (int, error) {
+func queryNonNegativeInt(raw string, maxVal int) (int, error) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
-		return def, nil
+		return 0, nil
 	}
 	v, err := strconv.Atoi(trimmed)
 	if err != nil || v < 0 || v > maxVal {
 		return 0, fmt.Errorf("parameter must be an integer between 0 and %d", maxVal)
 	}
 	return v, nil
+}
+
+func intelFlag(raw string) bool {
+	return raw == "1" || strings.EqualFold(raw, "true")
+}
+
+func intelStoryFilter(q url.Values) (worldintel.StoryFilter, error) {
+	limit, err := queryPositiveInt(q.Get("limit"), 100, worldintel.MaxListLimit)
+	if err != nil {
+		return worldintel.StoryFilter{}, err
+	}
+	hours, err := queryPositiveInt(q.Get("hours"), 72, worldintel.MaxLookbackHours)
+	if err != nil {
+		return worldintel.StoryFilter{}, err
+	}
+	minImp, err := queryNonNegativeInt(q.Get("minImportance"), 100)
+	if err != nil {
+		return worldintel.StoryFilter{}, err
+	}
+	minCred, err := queryNonNegativeInt(q.Get("minCredibility"), 100)
+	if err != nil {
+		return worldintel.StoryFilter{}, err
+	}
+	return worldintel.StoryFilter{
+		Category:       q.Get("category"),
+		Catalyst:       q.Get("catalyst"),
+		Region:         q.Get("region"),
+		Ticker:         q.Get("ticker"),
+		Lane:           q.Get("lane"),
+		Query:          q.Get("q"),
+		MinImportance:  minImp,
+		MinCredibility: minCred,
+		ExcludeNoise:   intelFlag(q.Get("excludeNoise")),
+		Hours:          hours,
+		Lang:           q.Get("lang"),
+		TranslateLang:  q.Get("translateLang"),
+		Limit:          limit,
+	}, nil
+}
+
+func intelDirectoryFilter(q url.Values) (worldintel.DirectoryFilter, error) {
+	offset, err := queryNonNegativeInt(q.Get("offset"), math.MaxInt)
+	if err != nil {
+		return worldintel.DirectoryFilter{}, errors.New("offset must be a non-negative integer")
+	}
+	limit, err := queryPositiveInt(q.Get("limit"), 40, 100)
+	if err != nil {
+		return worldintel.DirectoryFilter{}, err
+	}
+	tier, err := queryNonNegativeInt(q.Get("tier"), 4)
+	if err != nil {
+		return worldintel.DirectoryFilter{}, errors.New("tier must be 0..4")
+	}
+	return worldintel.DirectoryFilter{
+		Lang:        q.Get("lang"),
+		Topic:       q.Get("topic"),
+		Category:    q.Get("category"),
+		Region:      q.Get("region"),
+		Method:      q.Get("method"),
+		Tier:        tier,
+		Query:       q.Get("q"),
+		EnabledOnly: intelFlag(strings.TrimSpace(q.Get("enabledOnly"))),
+		Offset:      offset,
+		Limit:       limit,
+	}, nil
 }

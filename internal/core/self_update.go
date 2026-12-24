@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/ed25519"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -72,6 +73,8 @@ type ExternalUpdatePolicySnapshot struct {
 // SelfUpdateStatusView describes current self-update capability, mode status, and
 // live apply/restart progress returned by GET/POST /api/v1/updates/apply.
 type SelfUpdateStatusView struct {
+	RequestedAt       int64  `json:"requestedAt,omitempty"` // Legacy trigger timestamp.
+	RequestID         string `json:"requestId,omitempty"`
 	CanApply          bool   `json:"canApply"`
 	AutoUpdateActive  bool   `json:"autoUpdateActive"`
 	Reason            string `json:"reason,omitempty"`
@@ -98,21 +101,12 @@ type SelfUpdateController struct {
 	exePath      string
 	manifestURL  string
 	pubKey       ed25519.PublicKey
-	canApply     bool
-	reason       string
 
-	mu                sync.Mutex
-	inFlight          bool
-	phase             string
-	targetVersion     string
-	lastCheckedAt     int64
-	lastAttemptAt     int64
-	lastAppliedAt     int64
-	lastError         string
-	rolledBack        bool
-	signatureVerified bool
-	restarting        bool
-	restartScheduled  bool
+	externalMu sync.Mutex
+	mu         sync.Mutex
+	// Capability and current version are immutable. Copy progress under mu
+	// before enriching a response with policy or external status.
+	status SelfUpdateStatusView
 }
 
 func probeDirWritable(dir string) error {
@@ -201,9 +195,12 @@ func newSelfUpdateController(store *Store, releaseCache *desktopReleaseCache, ru
 		exePath:      exePath,
 		manifestURL:  manifestURL,
 		pubKey:       bytes.Clone(cfg.ManifestPubKey),
-		canApply:     canApply,
-		reason:       reason,
-		phase:        "idle",
+		status: SelfUpdateStatusView{
+			CanApply:       canApply,
+			Reason:         reason,
+			CurrentVersion: cfg.CurrentVersion,
+			Phase:          "idle",
+		},
 	}
 	ctrl.confirmPendingUpdateStartup()
 	return ctrl
@@ -242,26 +239,9 @@ func (c *SelfUpdateController) confirmPendingUpdateStartup() {
 	}
 }
 
-func (c *SelfUpdateController) snapshotLocked() SelfUpdateStatusView {
-	return SelfUpdateStatusView{
-		CanApply:          c.canApply,
-		Reason:            c.reason,
-		Phase:             c.phase,
-		CurrentVersion:    c.cfg.CurrentVersion,
-		TargetVersion:     c.targetVersion,
-		LastCheckedAt:     c.lastCheckedAt,
-		LastAttemptAt:     c.lastAttemptAt,
-		LastAppliedAt:     c.lastAppliedAt,
-		LastError:         c.lastError,
-		RolledBack:        c.rolledBack,
-		SignatureVerified: c.signatureVerified,
-		Restarting:        c.restarting,
-	}
-}
-
 // CanApply reports whether verified self-update swaps or external updater triggers are active.
 func (c *SelfUpdateController) CanApply() bool {
-	return c != nil && c.canApply
+	return c != nil && c.status.CanApply
 }
 
 // Status returns the current self-update capability and live progress snapshot.
@@ -274,54 +254,67 @@ func (c *SelfUpdateController) Status(ctx context.Context) SelfUpdateStatusView 
 			CurrentVersion: Version,
 		}
 	}
+	if strings.TrimSpace(c.cfg.ExternalTriggerPath) != "" {
+		out, _ := c.externalStatus(ctx, false)
+		return out
+	}
 	c.mu.Lock()
-	out := c.snapshotLocked()
+	out := c.status
 	c.mu.Unlock()
-	c.overlayExternalStatus(&out)
 	c.fillAutoUpdateFlag(ctx, &out)
 	return out
 }
 
-func (c *SelfUpdateController) overlayExternalStatus(out *SelfUpdateStatusView) {
-	if c == nil || out == nil {
-		return
+// Only admissions serialize. The CLI moves the request to .ack before work,
+// so readers check those paths in that order before trusting a result.
+func (c *SelfUpdateController) externalStatus(ctx context.Context, submit bool) (SelfUpdateStatusView, error) {
+	if submit {
+		c.externalMu.Lock()
+		defer c.externalMu.Unlock()
 	}
-	if statusPath := strings.TrimSpace(c.cfg.ExternalStatusPath); statusPath != "" {
-		if raw, err := ReadPrivateFile(statusPath); err == nil {
-			var ext SelfUpdateStatusView
-			if json.Unmarshal(raw, &ext) == nil {
-				outLatest := max(out.LastCheckedAt, out.LastAttemptAt)
-				extLatest := max(ext.LastCheckedAt, ext.LastAttemptAt)
-				if extLatest >= outLatest {
-					if ext.Phase != "" {
-						out.Phase = ext.Phase
-					}
-					if ext.TargetVersion != "" {
-						out.TargetVersion = ext.TargetVersion
-					}
-					if ext.LastCheckedAt > 0 {
-						out.LastCheckedAt = ext.LastCheckedAt
-					}
-					if ext.LastAttemptAt > 0 {
-						out.LastAttemptAt = ext.LastAttemptAt
-					}
-					if ext.LastAppliedAt > 0 {
-						out.LastAppliedAt = ext.LastAppliedAt
-					}
-					out.LastError = ext.LastError
-					out.RolledBack = ext.RolledBack
-					out.SignatureVerified = ext.SignatureVerified
-				}
+	path, now := strings.TrimSpace(c.cfg.ExternalTriggerPath), c.cfg.Now()
+	out := c.status
+files:
+	for _, file := range []string{path, path + ".ack", strings.TrimSpace(c.cfg.ExternalStatusPath)} {
+		if _, err := os.Lstat(file); os.IsNotExist(err) {
+			continue
+		}
+		raw, err := ReadPrivateFile(file)
+		var v SelfUpdateStatusView
+		invalid := err != nil || json.Unmarshal(raw, &v) != nil
+		terminal := v.LastCheckedAt > 0 && (v.Phase == "error" || v.Phase == "up_to_date" && !v.RolledBack)
+		switch marker := file == path || file == path+".ack"; {
+		case os.IsNotExist(err), out.Phase == "applying" && (invalid || !terminal || v.RequestID != out.RequestID || v.RequestID == ""):
+			continue
+		case invalid, marker && max(v.LastAttemptAt, v.RequestedAt) <= 0, !marker && !terminal && v.Phase != "applying":
+			out.Phase, out.LastError = "error", "Update status unavailable"
+			return out, errors.New(out.LastError)
+		case marker:
+			out = SelfUpdateStatusView{Phase: "applying", RequestID: v.RequestID, LastAttemptAt: max(v.LastAttemptAt, v.RequestedAt)}
+			if file == path {
+				break files
 			}
+		default:
+			out = v
+			out.LastError = providers.SanitizeDiagValue(v.LastError, 240)
 		}
 	}
-	if trigPath := strings.TrimSpace(c.cfg.ExternalTriggerPath); trigPath != "" {
-		if info, err := os.Lstat(trigPath); err == nil && info.Mode().IsRegular() {
-			if out.Phase == "idle" || out.Phase == "up_to_date" || out.Phase == "error" {
-				out.Phase = "applying"
-			}
+	if out.Phase == "applying" && now.Sub(time.UnixMilli(out.LastAttemptAt)).Abs() > 5*time.Minute {
+		out.Phase, out.LastError = "error", "Update outcome unknown. Check the installed version before retrying."
+	}
+	if submit && out.Phase != "applying" {
+		out = SelfUpdateStatusView{Phase: "applying", RequestID: rand.Text(), LastAttemptAt: now.UnixMilli()}
+		if err := WritePrivateJSON(path, out); err != nil {
+			return c.status, err
+		}
+		if c.store != nil {
+			c.store.RecordSecurityAudit(c.runCtx, "updates.self_apply.requested", "self-update", "/api/v1/updates/apply", "ok", "external-trigger")
 		}
 	}
+	out.CurrentVersion, out.CanApply, out.Reason = c.cfg.CurrentVersion, c.CanApply(), c.status.Reason
+	out.Restarting, out.AutoUpdateActive = false, false
+	c.fillAutoUpdateFlag(ctx, &out)
+	return out, nil
 }
 
 // SyncPolicy mirrors update policy preferences to PolicySyncPath for external updater units.
@@ -329,6 +322,9 @@ func (c *SelfUpdateController) SyncPolicy(ctx context.Context) error {
 	if c == nil || c.store == nil || strings.TrimSpace(c.cfg.PolicySyncPath) == "" {
 		return nil
 	}
+	// Serialize the read and publication with preference commits and other syncs.
+	c.store.updatePrefsMu.Lock()
+	defer c.store.updatePrefsMu.Unlock()
 	prefs, err := c.store.UpdatePreferences(ctx)
 	if err != nil {
 		return err
@@ -339,6 +335,9 @@ func (c *SelfUpdateController) SyncPolicy(ctx context.Context) error {
 		Pin:      prefs.Policy.Pin,
 		Policy:   prefs.Policy,
 		SyncedAt: c.cfg.Now().UTC().UnixMilli(),
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	return WritePrivateJSON(c.cfg.PolicySyncPath, snap)
 }
@@ -374,64 +373,44 @@ func (c *SelfUpdateController) ApplySync(ctx context.Context) (SelfUpdateStatusV
 }
 
 func (c *SelfUpdateController) apply(ctx context.Context, background bool) (SelfUpdateStatusView, error) {
-	if c == nil || !c.canApply {
+	if !c.CanApply() {
 		return c.Status(ctx), c.unavailableErr()
 	}
 	if trigPath := strings.TrimSpace(c.cfg.ExternalTriggerPath); trigPath != "" {
-		return c.triggerExternalApply(ctx, trigPath)
+		return c.externalStatus(ctx, true)
 	}
 	nowMs := c.cfg.Now().UTC().UnixMilli()
 	c.mu.Lock()
-	if c.inFlight || c.restarting {
-		out := c.snapshotLocked()
-		c.mu.Unlock()
-		c.fillAutoUpdateFlag(ctx, &out)
-		return out, nil
+	start := c.status.Phase != "applying" && !c.status.Restarting
+	if start {
+		c.status.Phase = "applying"
+		c.status.LastAttemptAt = nowMs
+		c.status.TargetVersion = ""
+		c.status.SignatureVerified = false
+		c.status.LastError = ""
+		c.status.RolledBack = false
 	}
-	c.inFlight = true
-	c.phase = "applying"
-	c.lastAttemptAt = nowMs
-	c.lastError = ""
-	c.rolledBack = false
-	if !background {
-		c.mu.Unlock()
+	out := c.status
+	c.mu.Unlock()
+
+	if start && !background {
 		return c.runApply(ctx)
 	}
-	out := c.snapshotLocked()
-	c.mu.Unlock()
-
 	c.fillAutoUpdateFlag(ctx, &out)
-	go func() {
-		defer recoverBackgroundPanic("self-update-apply")
-		_, _ = c.runApply(c.runCtx)
-	}()
-	return out, nil
-}
-
-func (c *SelfUpdateController) triggerExternalApply(ctx context.Context, trigPath string) (SelfUpdateStatusView, error) {
-	nowMs := c.cfg.Now().UTC().UnixMilli()
-	if err := WritePrivateJSON(trigPath, map[string]any{"requestedAt": nowMs}); err != nil {
-		return c.Status(ctx), fmt.Errorf("write update trigger: %w", err)
+	if start {
+		go func() {
+			defer recoverBackgroundPanic("self-update-apply")
+			_, _ = c.runApply(c.runCtx)
+		}()
 	}
-	c.mu.Lock()
-	c.phase = "applying"
-	c.lastAttemptAt = nowMs
-	c.lastError = ""
-	c.rolledBack = false
-	out := c.snapshotLocked()
-	c.mu.Unlock()
-	if c.store != nil {
-		c.store.RecordSecurityAudit(c.runCtx, "updates.self_apply.requested", "self-update", "/api/v1/updates/apply", "ok", "external-trigger")
-	}
-	c.fillAutoUpdateFlag(ctx, &out)
 	return out, nil
 }
 
 func (c *SelfUpdateController) unavailableErr() error {
-	if c == nil || strings.TrimSpace(c.reason) == "" {
+	if c == nil || strings.TrimSpace(c.status.Reason) == "" {
 		return errSelfUpdateUnavailable
 	}
-	return fmt.Errorf("%w: %s", errSelfUpdateUnavailable, c.reason)
+	return fmt.Errorf("%w: %s", errSelfUpdateUnavailable, c.status.Reason)
 }
 
 func (c *SelfUpdateController) runApply(ctx context.Context) (SelfUpdateStatusView, error) {
@@ -500,38 +479,23 @@ func (c *SelfUpdateController) runApply(ctx context.Context) (SelfUpdateStatusVi
 	}
 	res, err := update.SelfUpdateCLI(applyCtx, opts)
 	nowMs := c.cfg.Now().UTC().UnixMilli()
-	var scheduleRestart bool
 	c.mu.Lock()
-	c.inFlight = false
-	c.lastCheckedAt = nowMs
-	if err != nil {
-		c.phase = "error"
-		c.lastError = providers.SanitizeDiagValue(err.Error(), 240)
-		c.rolledBack = res.RolledBack
-		if res.LatestVersion != "" {
-			c.targetVersion = res.LatestVersion
-		}
-		c.signatureVerified = res.SignatureOK
-	} else if !res.UpdateAvailable || !res.Applied {
-		c.phase = "up_to_date"
-		c.targetVersion = res.LatestVersion
-		c.signatureVerified = res.SignatureOK
-		c.lastError = ""
-		c.rolledBack = false
-	} else {
-		c.phase = "restarting"
-		c.restarting = true
-		c.targetVersion = res.LatestVersion
-		c.signatureVerified = res.SignatureOK
-		c.lastAppliedAt = nowMs
-		c.lastError = ""
-		c.rolledBack = false
-		if !c.restartScheduled && c.cfg.OnRestart != nil {
-			c.restartScheduled = true
-			scheduleRestart = true
-		}
+	c.status.LastCheckedAt = nowMs
+	c.status.TargetVersion = res.LatestVersion
+	c.status.SignatureVerified = res.SignatureOK
+	switch {
+	case err != nil:
+		c.status.Phase = "error"
+		c.status.LastError = providers.SanitizeDiagValue(err.Error(), 240)
+		c.status.RolledBack = res.RolledBack
+	case res.UpdateAvailable && res.Applied:
+		c.status.Phase = "restarting"
+		c.status.Restarting = true
+		c.status.LastAppliedAt = nowMs
+	default:
+		c.status.Phase = "up_to_date"
 	}
-	out := c.snapshotLocked()
+	out := c.status
 	c.mu.Unlock()
 
 	if c.releaseCache != nil {
@@ -542,19 +506,18 @@ func (c *SelfUpdateController) runApply(ctx context.Context) (SelfUpdateStatusVi
 	} else if err != nil && c.store != nil {
 		c.store.RecordSecurityAudit(c.runCtx, "updates.self_apply.failed", "self-update", "/api/v1/updates/apply", "error", providers.SanitizeDiagValue(err.Error(), 120))
 	}
-	if scheduleRestart {
-		delay := c.cfg.RestartDelay
-		exePath := c.exePath
-		onRestart := c.cfg.OnRestart
+	if out.Restarting && c.cfg.OnRestart != nil {
 		go func() {
 			defer recoverBackgroundPanic("self-update-restart")
-			timer := time.NewTimer(delay)
+			timer := time.NewTimer(c.cfg.RestartDelay)
 			defer timer.Stop()
 			select {
 			case <-c.runCtx.Done():
 				return
 			case <-timer.C:
-				onRestart(exePath)
+				if c.runCtx.Err() == nil {
+					c.cfg.OnRestart(c.exePath)
+				}
 			}
 		}()
 	}
@@ -581,7 +544,7 @@ func (c *SelfUpdateController) runAutoUpdateLoop(ctx context.Context) {
 		}
 
 		wait = c.cfg.AutoCheckInterval
-		if !c.canApply || c.store == nil {
+		if !c.CanApply() || c.store == nil {
 			continue
 		}
 		if externalMode {
@@ -645,7 +608,7 @@ func (s *Server) ConfigureSelfUpdate(cfg SelfUpdateConfig) {
 
 	ctrl := newSelfUpdateController(s.Store, &h.desktopRelease, s.serverCtx, cfg)
 	h.selfUpdate.Store(ctrl)
-	if s.agentFixture || !ctrl.canApply || os.Getenv("FASED_DISABLE_UPDATE_CHECK") == "1" {
+	if s.agentFixture || !ctrl.CanApply() || os.Getenv("FASED_DISABLE_UPDATE_CHECK") == "1" {
 		return
 	}
 
@@ -664,53 +627,40 @@ func (s *Server) ConfigureSelfUpdate(cfg SelfUpdateConfig) {
 }
 
 func (h *HTTPHandler) selfUpdateAPI(w http.ResponseWriter, r *http.Request, token string) {
-	ctrl := h.selfUpdate.Load()
-	switch r.Method {
-	case http.MethodGet:
-		if len(r.URL.Query()) != 0 {
-			writeError(w, 400, "unexpected query parameters")
-			return
-		}
-		writeJSON(w, 200, ctrl.Status(r.Context()))
-	case http.MethodPost:
-		if !h.mutation(w, r) || !h.csrf(w, r, token) {
-			return
-		}
-		if len(r.URL.Query()) != 0 {
-			writeError(w, 400, "unexpected query parameters")
-			return
-		}
-		r.Body = http.MaxBytesReader(w, r.Body, 16*1024)
-		defer r.Body.Close()
-		raw, err := io.ReadAll(r.Body)
-		if err != nil {
-			writeError(w, 400, "invalid JSON request")
-			return
-		}
-		if trimmed := bytes.TrimSpace(raw); len(trimmed) > 0 {
-			var body struct{}
-			dec := json.NewDecoder(bytes.NewReader(trimmed))
-			dec.DisallowUnknownFields()
-			if err := dec.Decode(&body); err != nil {
-				writeError(w, 400, "invalid JSON request")
-				return
-			}
-			if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
-				writeError(w, 400, "one JSON object required")
-				return
-			}
-		}
-		status, err := ctrl.StartApply(r.Context())
-		if errors.Is(err, errSelfUpdateUnavailable) {
-			writeError(w, 409, status.Reason)
-			return
-		}
-		if err != nil {
-			writeError(w, 500, err.Error())
-			return
-		}
-		writeJSON(w, 202, status)
-	default:
+	if r.Method != http.MethodGet && r.Method != http.MethodPost {
 		writeError(w, 405, "method not allowed")
+		return
+	}
+	if r.Method == http.MethodPost && !h.v2Mutation(w, r, token, true) {
+		return
+	}
+	if r.URL.RawQuery != "" {
+		writeError(w, 400, "unexpected query parameters")
+		return
+	}
+	ctrl := h.selfUpdate.Load()
+	if r.Method == http.MethodGet {
+		writeJSON(w, 200, ctrl.Status(r.Context()))
+		return
+	}
+
+	// Older clients omit the body. A supplied JSON value must be an empty object.
+	defer r.Body.Close()
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 16<<10))
+	raw = bytes.Trim(raw, " \t\r\n")
+	var body map[string]struct{}
+	if err != nil || len(raw) > 0 && (json.Unmarshal(raw, &body) != nil || body == nil || len(body) != 0) {
+		writeError(w, 400, "invalid JSON request")
+		return
+	}
+
+	status, err := ctrl.StartApply(r.Context())
+	switch {
+	case errors.Is(err, errSelfUpdateUnavailable):
+		writeError(w, 409, status.Reason)
+	case err != nil:
+		writeError(w, 500, "could not start update")
+	default:
+		writeJSON(w, 202, status)
 	}
 }

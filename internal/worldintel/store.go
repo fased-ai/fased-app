@@ -548,44 +548,9 @@ ON CONFLICT(id) DO UPDATE SET
 	}
 	defer stmt.Close()
 
-	for _, ev := range events {
-		tickBytes, _ := json.Marshal(ev.Tickers)
-		verifiedInt, linkInt, opInt, histInt := boolToInt(ev.Verified), boolToInt(ev.LinkVerified), boolToInt(ev.IsOpinion), boolToInt(ev.IsHistorical)
-		lane := ev.Lane
-		if lane == "" {
-			lane = LaneBroad
-		}
-		cat := ev.Catalyst
-		if cat == "" {
-			cat = CatalystGeneral
-		}
-		phase := ev.Phase
-		if phase == "" {
-			phase = PhaseBreaking
-		}
-		uniqPub := ev.UniquePublishers
-		if uniqPub <= 0 {
-			uniqPub = 1
-		}
-		vel := ev.Velocity
-		if vel <= 0 {
-			vel = 1
-		}
-		recvMs := ev.ReceivedAtMs
-		if recvMs <= 0 && ev.IngestedAt > 0 {
-			recvMs = ev.IngestedAt * 1000
-		}
-		if _, err := stmt.ExecContext(ctx,
-			ev.ID, ev.SourceID, ev.SourceName, ev.Category, ev.Title, ev.Summary, ev.URL,
-			ev.Region, ev.CountryCode, ev.Lat, ev.Lon, string(tickBytes),
-			ev.PublishedAt, ev.IngestedAt, ev.Urgency, ev.Sentiment, ev.Confidence, ev.ScoreProvider, verifiedInt,
-			recvMs, ev.BodySHA256, lane, ev.StoryID, cat, ev.Importance, ev.Credibility, phase,
-			uniqPub, vel, linkInt, opInt, histInt,
-		); err != nil {
-			return err
-		}
+	if err := writeIntelEvents(ctx, stmt, events); err != nil {
+		return err
 	}
-
 	return tx.Commit()
 }
 
@@ -635,6 +600,11 @@ ON CONFLICT(id) DO UPDATE SET
 	}
 	defer stmt.Close()
 
+	return writeIntelEvents(ctx, stmt, events)
+}
+
+// Both conflict policies bind the same columns and defaults.
+func writeIntelEvents(ctx context.Context, stmt *sql.Stmt, events []IntelEvent) error {
 	for _, ev := range events {
 		tickBytes, _ := json.Marshal(ev.Tickers)
 		verifiedInt := boolToInt(ev.Verified)
@@ -855,10 +825,7 @@ func (s *store) listEvents(ctx context.Context, filter EventFilter) ([]IntelEven
 	if s.closed || s.db == nil {
 		return nil, errors.New("worldintel store closed")
 	}
-	limit := filter.Limit
-	if limit <= 0 || limit > 500 {
-		limit = 100
-	}
+	limit := listLimit(filter.Limit)
 
 	clauses := []string{"1=1"}
 	args := []any{}
@@ -934,16 +901,13 @@ LIMIT ?`
 	return out, rows.Err()
 }
 
-func (s *store) listPredictions(ctx context.Context, filter PredictionFilter) ([]PredictionMarket, error) {
+func (s *store) listPredictions(ctx context.Context, filter PredictionFilter, visible func(PredictionMarket) bool) ([]PredictionMarket, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	if s.closed || s.db == nil {
 		return nil, errors.New("worldintel store closed")
 	}
-	limit := filter.Limit
-	if limit <= 0 || limit > 500 {
-		limit = 100
-	}
+	limit := listLimit(filter.Limit)
 
 	if v := strings.ToLower(strings.TrimSpace(filter.Venue)); v != "" && v != VenuePolymarket && v != "all" {
 		return []PredictionMarket{}, nil
@@ -959,15 +923,14 @@ func (s *store) listPredictions(ctx context.Context, filter PredictionFilter) ([
 		pat := "%" + q + "%"
 		args = append(args, pat, pat)
 	}
-	args = append(args, limit)
+	// Limit the eligible rows, so high-volume expired markets cannot hide current ones.
 
 	query := `
 SELECT id, venue, slug, question, category, yes_prob, no_prob, volume_24h, liquidity,
        change_24h, url, end_date, tickers_json, region, lat, lon, updated_at, yes_token_id, no_token_id
 FROM intel_predictions
 WHERE ` + strings.Join(clauses, " AND ") + `
-ORDER BY volume_24h DESC, updated_at DESC, id ASC
-LIMIT ?`
+ORDER BY volume_24h DESC, updated_at DESC, id ASC`
 
 	rows, err := s.reader().QueryContext(ctx, query, args...)
 	if err != nil {
@@ -976,7 +939,7 @@ LIMIT ?`
 	defer rows.Close()
 
 	out := []PredictionMarket{}
-	for rows.Next() {
+	for len(out) < limit && rows.Next() {
 		var m PredictionMarket
 		var tickJSON string
 		if err := rows.Scan(
@@ -985,6 +948,9 @@ LIMIT ?`
 			&m.Region, &m.Lat, &m.Lon, &m.UpdatedAt, &m.YesTokenID, &m.NoTokenID,
 		); err != nil {
 			return nil, err
+		}
+		if visible != nil && !visible(m) {
+			continue
 		}
 		_ = json.Unmarshal([]byte(tickJSON), &m.Tickers)
 		out = append(out, m)

@@ -50,7 +50,7 @@ func TestSessionCacheHitExpiryAndInvalidation(t *testing.T) {
 	if !s.Session(t.Context(), tok2) {
 		t.Fatal("expected second session valid")
 	}
-	if err := s.Logout(t.Context(), tok2); err != nil {
+	if err := s.endSession(t.Context(), tok2, signOut); err != nil {
 		t.Fatal(err)
 	}
 	if s.Session(t.Context(), tok2) {
@@ -87,17 +87,15 @@ func TestSessionCacheCapEvictionGenBarrierAndClose(t *testing.T) {
 		t.Fatal("expected newest session to remain valid")
 	}
 
-	// Capture cache generation before Logout and ensure cacheSessionIfGen refuses
+	// Capture cache generation before Logout and ensure Remember refuses
 	// to resurrect the invalidated session afterward.
 	tokLive := tokens[len(tokens)-1]
 	thLive := tokenHash(tokLive)
-	s.sessionCacheMu.Lock()
-	staleGen := s.sessionCacheGen
-	s.sessionCacheMu.Unlock()
-	if err := s.Logout(t.Context(), tokLive); err != nil {
+	staleGen := s.sessions.Revision()
+	if err := s.endSession(t.Context(), tokLive, signOut); err != nil {
 		t.Fatal(err)
 	}
-	s.cacheSessionIfGen(thLive, now.Add(time.Hour).Unix(), now.Unix(), now.Unix(), staleGen)
+	s.sessions.Remember(thLive, 120, now.Unix(), staleGen)
 	if s.Session(t.Context(), tokLive) {
 		t.Fatal("expected stale-generation cache write after Logout to be dropped")
 	}
@@ -110,10 +108,132 @@ func TestSessionCacheCapEvictionGenBarrierAndClose(t *testing.T) {
 	if err := s.Close(); err != nil {
 		t.Fatal(err)
 	}
-	s.sessionCacheMu.Lock()
-	remaining := len(s.sessionCache)
-	s.sessionCacheMu.Unlock()
-	if remaining != 0 {
-		t.Fatalf("expected Store.Close to clear sessionCache, found %d entries for %s", remaining, tok3[:6])
+	if s.Session(t.Context(), tok3) {
+		t.Fatal("closed store retained a session")
+	}
+}
+
+func TestD5ClaimActivityRollback(t *testing.T) {
+	s := fixtureStore(t)
+	ctx := t.Context()
+	code, err := s.IssueClaimCode(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.db.Exec("CREATE TRIGGER fail_activity BEFORE INSERT ON session_activity BEGIN SELECT RAISE(ABORT,'fixture'); END"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.Claim(ctx, code.Code, testPassword); err == nil {
+		t.Fatal("claim committed without activity")
+	}
+	if claimed, err := s.Claimed(ctx); err != nil || claimed {
+		t.Error("partial owner claim", err)
+	}
+	if _, err = s.db.Exec("DROP TRIGGER fail_activity"); err != nil {
+		t.Fatal(err)
+	}
+	tok, err := s.Claim(ctx, code.Code, testPassword)
+	if err != nil || !s.Session(ctx, tok) {
+		t.Fatal("claim could not retry", err)
+	}
+}
+
+func TestD5IdlePolicyRollback(t *testing.T) {
+	s := fixtureStore(t)
+	ctx := t.Context()
+	tok, err := s.NewSession(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.db.Exec("CREATE TRIGGER fail_idle BEFORE UPDATE ON session_activity BEGIN SELECT RAISE(ABORT,'fixture'); END"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.SetSessionAutoLockMinutes(ctx, 0); err == nil {
+		t.Error("policy published despite failed activity write")
+	}
+	if s.SessionAutoLockMinutes(ctx) != 120 || !s.Session(ctx, tok) {
+		t.Error("failed update changed cached policy")
+	}
+	var n int
+	if err = s.db.QueryRow("SELECT count(*) FROM instance_security_meta WHERE k='session_idle_minutes'").Scan(&n); err != nil || n != 0 {
+		t.Error("failed update changed durable policy", err)
+	}
+	if _, err = s.db.Exec("DROP TRIGGER fail_idle"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.SetSessionAutoLockMinutes(ctx, 5); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestD5ExpiredSessionNotRenewed(t *testing.T) {
+	s := fixtureStore(t)
+	ctx := t.Context()
+	now := time.Now()
+	s.now = func() time.Time { return now }
+	tok, err := s.NewSession(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(3 * time.Hour)
+	if list, err := s.ListActiveSessions(ctx, tok); err != nil || len(list) != 0 {
+		t.Error("idle session listed as active", err)
+	}
+	if _, err = s.SetSessionAutoLockMinutes(ctx, 0); err != nil {
+		t.Fatal(err)
+	}
+	if s.Session(ctx, tok) {
+		t.Fatal("policy change revived expired session")
+	}
+}
+
+func TestD5ConcurrentInvalidation(t *testing.T) {
+	s := fixtureStore(t)
+	ctx := t.Context()
+	for range 5 {
+		tok, err := s.NewSession(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		start := make(chan struct{})
+		done := make(chan bool, 8)
+		for range cap(done) {
+			go func() { <-start; s.Session(ctx, tok); done <- true }()
+		}
+		close(start)
+		if err = s.endSession(ctx, tok, lockSession); err != nil {
+			t.Fatal(err)
+		}
+		for range cap(done) {
+			<-done
+		}
+		if s.Session(ctx, tok) {
+			t.Fatal("late cache write after invalidation")
+		}
+	}
+}
+
+func TestD5RefreshRollback(t *testing.T) {
+	s := fixtureStore(t)
+	ctx := t.Context()
+	now := time.Now()
+	s.now = func() time.Time { return now }
+	tok, err := s.NewSession(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.db.Exec("CREATE TRIGGER hold_touch BEFORE INSERT ON session_activity BEGIN SELECT RAISE(ABORT,'fixture'); END"); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(time.Minute)
+	if s.Session(ctx, tok) {
+		t.Fatal("failed renewal was cached")
+	}
+	var expires int64
+	if err = s.db.QueryRow("SELECT expires FROM sessions WHERE token_hash=?", tokenHash(tok)).Scan(&expires); err != nil || expires != now.Add(SessionLifetime-time.Minute).Unix() {
+		t.Fatal("failed renewal changed deadline", err)
+	}
+	if _, err = s.db.Exec("DROP TRIGGER hold_touch"); err != nil || !s.Session(ctx, tok) {
+		t.Fatal("renewal retry failed", err)
 	}
 }

@@ -539,6 +539,15 @@ func (s *store) listPlans(ctx context.Context, status string, limit int) ([]Orde
 	if limit <= 0 || limit > 200 {
 		limit = 100
 	}
+	return s.queryPlans(ctx, status, limit)
+}
+
+// Active obligations survive restart independently of the history page size.
+func (s *store) activePlans(ctx context.Context) ([]OrderPlan, error) {
+	return s.queryPlans(ctx, StatusActive, -1)
+}
+
+func (s *store) queryPlans(ctx context.Context, status string, limit int) ([]OrderPlan, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	if s.closed || s.readerDB() == nil {
@@ -571,6 +580,9 @@ func (s *store) listPlans(ctx context.Context, status string, limit int) ([]Orde
 		}
 		var p OrderPlan
 		if uErr := json.Unmarshal([]byte(raw), &p); uErr != nil {
+			if limit < 0 {
+				return nil, fmt.Errorf("decode active plan: %w", uErr)
+			}
 			continue
 		}
 		out = append(out, p)
@@ -584,8 +596,40 @@ func (s *store) getPolicy(ctx context.Context) (RiskPolicy, error) {
 	if s.closed || s.readerDB() == nil {
 		return RiskPolicy{}, errors.New("trade store closed")
 	}
+	return readPolicy(ctx, s.readerDB())
+}
+
+// ReadDrawdown reads an unopened ledger without running migrations or recovery.
+func ReadDrawdown(ctx context.Context, loaded *Service, dir string, now time.Time, total, unrealized float64, venues []DrawdownVenueBreakdown) (PortfolioDrawdownStatus, error) {
+	if loaded != nil {
+		return loaded.ReadDrawdown(ctx, total, unrealized, venues)
+	}
+	path := filepath.Join(dir, tradeDirName, tradeDBName)
+	pol := DefaultRiskPolicy()
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		db, err := sqliteutil.Open(path, sqliteutil.OpenOptions{ReadOnly: true})
+		if err != nil {
+			return PortfolioDrawdownStatus{}, err
+		}
+		defer db.Close()
+		pol, err = readPolicy(ctx, db)
+		if err != nil {
+			return PortfolioDrawdownStatus{}, err
+		}
+	}
+	status, _, _, err := pol.projectDrawdown(now.UTC(), total, unrealized, venues, DrawdownRead)
+	return status, err
+}
+
+// Both the ordinary store and the receipt transaction use the same policy row.
+type policyDB interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}
+
+func readPolicy(ctx context.Context, db policyDB) (RiskPolicy, error) {
 	var raw string
-	err := s.readerDB().QueryRowContext(ctx, `SELECT payload_json FROM trade_policy WHERE id = 1`).Scan(&raw)
+	err := db.QueryRowContext(ctx, `SELECT payload_json FROM trade_policy WHERE id = 1`).Scan(&raw)
 	if err != nil {
 		return RiskPolicy{}, err
 	}
@@ -650,12 +694,8 @@ func (s *store) applyExternalLoss(ctx context.Context, event ExternalLoss, now t
 	if time.UnixMilli(event.OccurredMS).UTC().Format(time.DateOnly) != today {
 		return ErrLossReconciliation
 	}
-	var raw string
-	if err = tx.QueryRowContext(ctx, `SELECT payload_json FROM trade_policy WHERE id=1`).Scan(&raw); err != nil {
-		return err
-	}
-	var policy RiskPolicy
-	if err = json.Unmarshal([]byte(raw), &policy); err != nil {
+	policy, err := readPolicy(ctx, tx)
+	if err != nil {
 		return err
 	}
 	rollPolicyDay(&policy, today)
@@ -682,16 +722,8 @@ func (s *store) applyExternalLoss(ctx context.Context, event ExternalLoss, now t
 	} else {
 		policy.DailyLossUSD = roundUSD(policy.DailyLossUSD + float64(cents)/100)
 	}
-	encoded, err := json.Marshal(policy)
-	if err != nil {
+	if err = writePolicy(ctx, tx, policy, now); err != nil {
 		return err
-	}
-	result, err = tx.ExecContext(ctx, `UPDATE trade_policy SET payload_json=?,updated_at=? WHERE id=1`, string(encoded), now.Unix())
-	if err != nil {
-		return err
-	}
-	if n, e := result.RowsAffected(); e != nil || n != 1 {
-		return errors.Join(errors.New("external loss policy update failed"), e)
 	}
 	if sandbox != nil {
 		return tx.Commit()
@@ -707,10 +739,6 @@ func (s *store) applyExternalLoss(ctx context.Context, event ExternalLoss, now t
 }
 
 func (s *store) savePolicy(ctx context.Context, p RiskPolicy) error {
-	raw, err := json.Marshal(p)
-	if err != nil {
-		return err
-	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	if s.closed || s.db == nil {
@@ -718,11 +746,22 @@ func (s *store) savePolicy(ctx context.Context, p RiskPolicy) error {
 	}
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
-	_, err = s.db.ExecContext(ctx,
-		`UPDATE trade_policy SET payload_json = ?, updated_at = ? WHERE id = 1`,
-		string(raw), s.now().UTC().Unix(),
-	)
-	return err
+	return writePolicy(ctx, s.db, p, s.now())
+}
+
+func writePolicy(ctx context.Context, db policyDB, p RiskPolicy, now time.Time) error {
+	raw, err := json.Marshal(p)
+	if err != nil {
+		return err
+	}
+	result, err := db.ExecContext(ctx, `UPDATE trade_policy SET payload_json=?,updated_at=? WHERE id=1`, string(raw), now.UTC().Unix())
+	if err != nil {
+		return err
+	}
+	if n, err := result.RowsAffected(); err != nil || n != 1 {
+		return errors.Join(errors.New("trade policy update failed"), err)
+	}
+	return nil
 }
 
 // Snapshot IDs before changing statuses. Never page through a shrinking set.

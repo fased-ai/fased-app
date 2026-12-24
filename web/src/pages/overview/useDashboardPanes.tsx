@@ -1,3 +1,4 @@
+import { portfolioHoldings } from "../../components/wallets/wallet-helpers";
 import type { DashboardData } from "./useDashboardData";
 import type { DashboardSession } from "./useDashboardSession";
 import type { OverviewLayout } from "./useOverviewLayout";
@@ -116,12 +117,17 @@ export function useDashboardPanes(
         <div className="dash-card-body">
           {session.wallets.length > 0 ? (
             session.wallets.slice(0, 8).map((wallet) => {
-              const bal = session.balances[wallet.id];
-              const solText = bal
-                ? formatSol(Number.parseFloat(bal.sol))
-                : wallet.rpc?.configured
-                  ? "—"
-                  : session.t("Set up RPC");
+              const bal = portfolioHoldings(
+                [],
+                [wallet],
+                session.balances,
+              ).liveSol;
+              const solText =
+                bal != null
+                  ? formatSol(bal)
+                  : wallet.rpc?.configured
+                    ? "—"
+                    : session.t("Set up RPC");
               return (
                 <button
                   key={wallet.id}
@@ -299,7 +305,7 @@ export function useDashboardPanes(
               <button
                 type="button"
                 className="secondary"
-                disabled={session.controlBusy}
+                disabled={dashboardData.controlDisabled}
                 onClick={() => void dashboardData.toggleAutomationState()}
               >
                 {session.t(

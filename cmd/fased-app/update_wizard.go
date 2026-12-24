@@ -581,15 +581,21 @@ func selfUpdateCLICommand(args []string, out, errOut io.Writer) error {
 		dir = filepath.Dir(exe)
 	}
 
+	trigPath, extStatusPath := strings.TrimSpace(*triggerFile), strings.TrimSpace(*statusFile)
+	var request core.SelfUpdateStatusView
 	triggered := false
-	if trigPath := strings.TrimSpace(*triggerFile); trigPath != "" {
+	if trigPath != "" && !*checkOnly {
 		if info, statErr := os.Lstat(trigPath); statErr == nil {
-			if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+			if !info.Mode().IsRegular() {
 				_ = os.Remove(trigPath)
 				return fmt.Errorf("refusing non-regular trigger file %s", trigPath)
 			}
-			if rmErr := os.Remove(trigPath); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
-				return fmt.Errorf("consume trigger file: %w", rmErr)
+			if err := os.Rename(trigPath, trigPath+".ack"); err != nil {
+				return fmt.Errorf("acknowledge update: %w", err)
+			}
+			raw, _, err := readRegularNoFollowBounded(trigPath+".ack", maxHardenedConfigBytes)
+			if err != nil || json.Unmarshal(raw, &request) != nil {
+				return errors.New("invalid update request")
 			}
 			triggered = true
 		} else if !errors.Is(statErr, os.ErrNotExist) {
@@ -631,43 +637,38 @@ func selfUpdateCLICommand(args []string, out, errOut io.Writer) error {
 		opts.BeforeSwap, opts.AfterSwap, opts.AfterRollback = buildSelfUpdateLifecycleHooks(*dataDir, dir, *noRestart)
 	}
 
-	attemptMs := time.Now().UTC().UnixMilli()
-	extStatusPath := strings.TrimSpace(*statusFile)
-	if extStatusPath != "" && !*checkOnly {
-		writeExternalUpdateStatus(extStatusPath, core.SelfUpdateStatusView{
-			CanApply:       true,
-			Phase:          "applying",
-			CurrentVersion: core.Version,
-			LastAttemptAt:  attemptMs,
-		})
+	view := core.SelfUpdateStatusView{
+		RequestID:      request.RequestID,
+		CanApply:       true,
+		Phase:          "applying",
+		CurrentVersion: core.Version,
+		LastAttemptAt:  time.Now().UnixMilli(),
+	}
+	if extStatusPath != "" && !*checkOnly && !triggered {
+		if err := writeExternalUpdateStatus(extStatusPath, view); err != nil {
+			return err
+		}
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
 	res, err := update.SelfUpdateCLI(ctx, opts)
-	doneMs := time.Now().UTC().UnixMilli()
 	if extStatusPath != "" && !*checkOnly {
-		view := core.SelfUpdateStatusView{
-			CanApply:          true,
-			CurrentVersion:    core.Version,
-			TargetVersion:     res.LatestVersion,
-			LastCheckedAt:     doneMs,
-			LastAttemptAt:     attemptMs,
-			RolledBack:        res.RolledBack,
-			SignatureVerified: res.SignatureOK,
+		view.LastCheckedAt = time.Now().UnixMilli()
+		view.TargetVersion = res.LatestVersion
+		view.RolledBack, view.SignatureVerified = res.RolledBack, res.SignatureOK
+		view.Phase = "up_to_date"
+		if err != nil {
+			view.Phase, view.LastError = "error", err.Error()
+		} else if res.UpdateAvailable && res.Applied {
+			view.CurrentVersion, view.LastAppliedAt = res.LatestVersion, view.LastCheckedAt
 		}
-		switch {
-		case err != nil:
-			view.Phase = "error"
-			view.LastError = err.Error()
-		case !res.UpdateAvailable || !res.Applied:
-			view.Phase = "up_to_date"
-		default:
-			view.Phase = "up_to_date"
-			view.CurrentVersion = res.LatestVersion
-			view.LastAppliedAt = doneMs
+		if publishErr := writeExternalUpdateStatus(extStatusPath, view); publishErr != nil {
+			return errors.Join(err, publishErr)
 		}
-		writeExternalUpdateStatus(extStatusPath, view)
+	}
+	if triggered {
+		err = errors.Join(err, os.Remove(trigPath+".ack"))
 	}
 	if err != nil {
 		if *jsonOut && (res.RolledBack || res.PreflightError != "") {
@@ -863,23 +864,22 @@ func waitUntilHardenedMiningIdle(ctx context.Context, listen string, maxWait tim
 	}
 }
 
-func writeExternalUpdateStatus(statusPath string, view core.SelfUpdateStatusView) {
+func writeExternalUpdateStatus(statusPath string, view core.SelfUpdateStatusView) error {
 	dir := filepath.Dir(statusPath)
 	if err := ensureHardenedPrivateDir(dir); err != nil {
-		return
+		return err
 	}
 	raw, err := json.MarshalIndent(view, "", "  ")
 	if err != nil {
-		return
+		return err
 	}
 	raw = append(raw, '\n')
 	uid, gid := -1, -1
 	if runtime.GOOS == "linux" && os.Geteuid() == 0 {
-		if u, g, uErr := lookupLinuxUserGroup("fased-app"); uErr == nil {
-			uid, gid = u, g
-		} else {
-			return
+		uid, gid, err = lookupLinuxUserGroup("fased-app")
+		if err != nil {
+			return err
 		}
 	}
-	_ = writeHardenedFileAtomic(statusPath, raw, 0o600, uid, gid)
+	return writeHardenedFileAtomic(statusPath, raw, 0o600, uid, gid)
 }

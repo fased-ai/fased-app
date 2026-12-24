@@ -11,9 +11,8 @@ import {
   Upload,
 } from "../icons";
 import {
-  downloadEncryptedBackup,
+  downloadSystemBackup,
   formatSystemBytes,
-  generateRecoveryKey,
   restoreSystemBackupFile,
   verifySystemBackupFile,
   type RecoveryKeyResponse,
@@ -78,7 +77,10 @@ export function SystemBackupRestoreModal({
     setBusy(true);
     setError("");
     try {
-      const res = await generateRecoveryKey(core);
+      const res = await core.request<RecoveryKeyResponse>(
+        "system/backup/recovery-key",
+        "POST",
+      );
       setRecoveryKey(res);
       setRecoverySaved(false);
       setPassphrase("");
@@ -126,16 +128,14 @@ export function SystemBackupRestoreModal({
         "system-backup",
         "*",
         async (stepUpToken) => {
-          const result = await downloadEncryptedBackup(
-            core,
-            {
-              passphrase: effectivePass,
-              includeCustody,
-              excludeVaultKeys: includeCustody && excludeVaultKeys,
-              includeMarketData,
-            },
+          const result = await downloadSystemBackup(core, {
+            mode: "full",
             stepUpToken,
-          );
+            passphrase: effectivePass,
+            includeCustody,
+            excludeVaultKeys: includeCustody && excludeVaultKeys,
+            includeMarketData,
+          });
           setPassphrase("");
           setConfirmPassphrase("");
           setRecoveryKey(null);

@@ -13,7 +13,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/fased-ai/fased-app/internal/agents"
 	"github.com/fased-ai/fased-app/internal/custody"
 	"github.com/fased-ai/fased-app/internal/httpapi"
 	"github.com/fased-ai/fased-app/internal/providers"
@@ -165,7 +164,7 @@ func (s *Store) startTaskEventBridge(ctx context.Context, eng *tasks.Engine) {
 
 		var mine *wenmining.Engine
 		attach := func() {
-			feeds.Attach(s.loadedMarketDataService(), s.loadedWorldIntelService(), s.now().Unix())
+			feeds.Attach(s.marketData.current.Load(), s.worldIntelSvc.current.Load(), s.now().Unix())
 			if next := s.loadedWENMiningEngine(); next != mine {
 				if miningUnsub != nil {
 					miningUnsub()
@@ -191,9 +190,9 @@ func (s *Store) startTaskEventBridge(ctx context.Context, eng *tasks.Engine) {
 				busCh = s.busNotifyChannel()
 				attach()
 			case ev, ok := <-feeds.Market:
-				feeds.OnMarket(bridgeCtx, eng, s.loadedMarketDataService(), ev, ok, s.now().Unix())
+				feeds.OnMarket(bridgeCtx, eng, s.marketData.current.Load(), ev, ok, s.now().Unix())
 			case ev, ok := <-feeds.Intel:
-				feeds.OnIntel(bridgeCtx, eng, s.loadedWorldIntelService(), ev, ok, s.now().Unix())
+				feeds.OnIntel(bridgeCtx, eng, s.worldIntelSvc.current.Load(), ev, ok, s.now().Unix())
 			case ev, ok := <-miningCh:
 				if !ok {
 					miningCh = nil
@@ -267,15 +266,7 @@ func (s *Store) syncTasksKill(ctx context.Context, active bool, reason, actor st
 	if active {
 		return eng.KillAll(ctx, reason, actor)
 	}
-	count, err := eng.ActiveCount(ctx)
-	if err != nil {
-		return nil, err
-	}
-	if count > 0 {
-		return nil, errors.New("active tasks remain after stop")
-	}
-	eng.ClearKill()
-	return nil, nil
+	return nil, eng.ClearKill(ctx)
 }
 
 func miningTaskPlan(a tasks.TaskAttachments, id string, saved wenmining.SavedStrategy, found bool) (*[5]uint16, error) {
@@ -975,13 +966,12 @@ func (c taskHTTP) read(ctx context.Context, id, section string) {
 			result, err = c.eng.ReadDetail(ctx, id)
 			break
 		}
-		list, e := c.eng.ListTasks(ctx, tasks.TaskFilter{
+		result, err = c.eng.ReadList(ctx, tasks.TaskFilter{
 			WithProgress: true,
-			GoalDomain:   tasks.GoalDomain(strings.TrimSpace(q.Get("goal"))),
-			Status:       tasks.TaskStatus(strings.TrimSpace(q.Get("status"))),
+			GoalDomain:   tasks.GoalDomain(q.Get("goal")),
+			Status:       tasks.TaskStatus(q.Get("status")),
 			Query:        strings.TrimSpace(q.Get("q")), Limit: limit,
 		})
-		result, err = map[string]any{"tasks": list}, e
 	case "libraries":
 		result, err = c.eng.ListLibraries(ctx)
 	case "pulses":
@@ -1023,19 +1013,11 @@ func (c taskHTTP) result(status int, body any, err error) {
 	writeJSON(c.w, status, body)
 }
 
-func (c taskHTTP) authorize(ctx context.Context, t tasks.Task, key string) bool {
+func (c taskHTTP) authorize(t tasks.Task, key string) bool {
 	if !t.NeedsOwnerStepUpToActivate() {
 		return true
 	}
-	configured, err := c.h.ownerAuthConfigured(ctx)
-	if err != nil {
-		writeError(c.w, 500, "owner authentication unavailable")
-		return false
-	}
-	if !configured {
-		return true
-	}
-	_, ok := c.h.requireStepUpCtx(c.w, c.r, c.token, "task-activate", key)
+	_, ok := c.h.requireStepUpIfOwnerAuthConfigured(c.w, c.r, c.token, "task-activate", key)
 	return ok
 }
 
@@ -1067,7 +1049,7 @@ func (c taskHTTP) save(ctx context.Context, id string, fromTemplate bool) {
 		writeError(c.w, 400, err.Error())
 		return
 	}
-	if task.Status == tasks.StatusActive && !c.authorize(ctx, task, key) {
+	if task.Status == tasks.StatusActive && !c.authorize(task, key) {
 		return
 	}
 	status := http.StatusCreated
@@ -1142,7 +1124,7 @@ func (c taskHTTP) control(ctx context.Context, taskID, action string) {
 					return
 				}
 			}
-		} else if !c.authorize(ctx, cur, taskID) {
+		} else if !c.authorize(cur, taskID) {
 			return
 		}
 		task, err = eng.ActivateReviewed(ctx, review)
@@ -1220,7 +1202,7 @@ func (c taskHTTP) revision(ctx context.Context, id, revID, action string) {
 				writeTaskReadError(c.w, err)
 				return
 			}
-			if !c.authorize(ctx, cur, id) {
+			if !c.authorize(cur, id) {
 				return
 			}
 		}
@@ -1229,183 +1211,6 @@ func (c taskHTTP) revision(ctx context.Context, id, revID, action string) {
 	default:
 		writeError(c.w, 404, "not found")
 	}
-}
-
-func toolTasksList(ctx context.Context, s *Store, _ string, rawArgs json.RawMessage) (any, error) {
-	var args struct {
-		Goal   string `json:"goal"`
-		Status string `json:"status"`
-	}
-	if err := decodeToolArgs(rawArgs, &args); err != nil {
-		return nil, err
-	}
-	eng, err := s.tasksEngine()
-	if err != nil {
-		return nil, err
-	}
-	list, err := eng.ListTasks(ctx, tasks.TaskFilter{
-		GoalDomain: tasks.GoalDomain(strings.TrimSpace(args.Goal)),
-		Status:     tasks.TaskStatus(strings.TrimSpace(args.Status)),
-		Limit:      50,
-	})
-	if err != nil {
-		return nil, err
-	}
-	return map[string]any{"tasks": list}, nil
-}
-
-func toolTasksLibraries(ctx context.Context, s *Store, _ string, raw json.RawMessage) (any, error) {
-	if err := decodeToolArgs(raw, &struct{}{}); err != nil {
-		return nil, err
-	}
-	eng, err := s.tasksEngine()
-	if err != nil {
-		return nil, err
-	}
-	return eng.ListLibraries(ctx)
-}
-
-func previewDraftTaskV2(_ context.Context, _ *Store, _ string, rawArgs json.RawMessage) (agents.Draft, error) {
-	a, err := tasks.ParseDraft(rawArgs)
-	if err != nil {
-		return agents.Draft{}, err
-	}
-	payload, _ := json.Marshal(a)
-	return agents.Draft{
-		Title:       "Draft Task: " + a.Name,
-		Summary:     fmt.Sprintf("%s · %s (%s) — saved as draft for owner review", a.GoalDomain, nonEmpty(a.ExecMode, "standalone"), nonEmpty(a.ScheduleKind, "interval")),
-		PayloadJSON: string(payload),
-	}, nil
-}
-
-func taskDraftTainted(ctx context.Context, s *Store, fallback string) bool {
-	id := nonEmpty(agents.AgentThreadIDFromCtx(ctx), strings.TrimSpace(fallback))
-	if agents.IsContextTainted(ctx) {
-		return true
-	}
-	if id == "" {
-		return false
-	}
-	ts, _ := s.History.GetThreadTaint(ctx, id)
-	return ts > 0
-}
-
-func executeDraftTaskV2(ctx context.Context, s *Store, profileOrThreadID string, rawArgs json.RawMessage) (any, error) {
-	a, err := tasks.ParseDraft(rawArgs)
-	if err != nil {
-		return nil, err
-	}
-	eng, err := s.tasksEngine()
-	if err != nil {
-		return nil, err
-	}
-	tainted := taskDraftTainted(ctx, s, profileOrThreadID)
-	created, err := eng.SaveDraft(ctx, a, tainted)
-	if err != nil {
-		return nil, err
-	}
-	return map[string]any{"status": "draft_saved", "task": created}, nil
-}
-
-func toolTasksRuns(ctx context.Context, s *Store, _ string, rawArgs json.RawMessage) (any, error) {
-	eng, taskID, limit, err := taskRead(s, rawArgs)
-	if err != nil {
-		return nil, err
-	}
-	if taskID == "" {
-		return nil, errors.New("taskId is required")
-	}
-	if limit <= 0 {
-		limit = 20
-	}
-	if limit > 50 {
-		limit = 50
-	}
-	runs, err := eng.ListRuns(ctx, taskID, limit)
-	if err != nil {
-		return nil, err
-	}
-	return map[string]any{"taskId": taskID, "runs": runs, "count": len(runs)}, nil
-}
-
-func previewDraftTaskControl(ctx context.Context, s *Store, _ string, rawArgs json.RawMessage) (agents.Draft, error) {
-	var a tasks.Control
-	if err := decodeToolArgs(rawArgs, &a); err != nil {
-		return agents.Draft{}, err
-	}
-	eng, err := s.tasksEngine()
-	if err != nil {
-		return agents.Draft{}, err
-	}
-	a, tk, err := eng.ReviewControl(ctx, a)
-	if err != nil {
-		return agents.Draft{}, err
-	}
-	payload, _ := json.Marshal(a)
-	summary := fmt.Sprintf("%s task %q (%s)", strings.ToUpper(a.Action), tk.Name, tk.ID)
-	if a.Reason != "" {
-		summary += " — " + a.Reason
-	}
-	return agents.Draft{
-		Title:       "Task Control: " + tk.Name,
-		Summary:     summary,
-		PayloadJSON: string(payload),
-	}, nil
-}
-
-func executeDraftTaskControl(ctx context.Context, s *Store, _ string, rawArgs json.RawMessage) (any, error) {
-	var a tasks.Control
-	if err := decodeToolArgs(rawArgs, &a); err != nil {
-		return nil, err
-	}
-	eng, err := s.tasksEngine()
-	if err != nil {
-		return nil, err
-	}
-	return eng.ApplyControl(ctx, a, agents.IsContextTainted(ctx))
-}
-
-type draftKillSwitchArgs struct {
-	Engaged bool   `json:"engaged"`
-	Reason  string `json:"reason"`
-}
-
-func previewDraftKillSwitch(_ context.Context, _ *Store, _ string, rawArgs json.RawMessage) (agents.Draft, error) {
-	var a draftKillSwitchArgs
-	if err := decodeToolArgs(rawArgs, &a); err != nil {
-		return agents.Draft{}, err
-	}
-	a.Reason = strings.TrimSpace(a.Reason)
-	payload, _ := json.Marshal(a)
-	title := "Engage Emergency Stop"
-	summary := "Halt trading orders, tasks, and automated strategies immediately"
-	if !a.Engaged {
-		return agents.Draft{}, errors.New("resume requires owner step-up in the local UI")
-	}
-	if a.Reason != "" {
-		summary += " — " + a.Reason
-	}
-	return agents.Draft{
-		Title:       title,
-		Summary:     summary,
-		PayloadJSON: string(payload),
-	}, nil
-}
-
-func executeDraftKillSwitch(ctx context.Context, s *Store, _ string, rawArgs json.RawMessage) (any, error) {
-	var a draftKillSwitchArgs
-	if err := decodeToolArgs(rawArgs, &a); err != nil {
-		return nil, err
-	}
-	if !a.Engaged {
-		return nil, errors.New("resume requires owner step-up in the local UI")
-	}
-	why := nonEmpty(strings.TrimSpace(a.Reason), "agent_approved")
-	ks, err := s.syncGlobalKill(ctx, a.Engaged, why, "agent_approved")
-	if err != nil {
-		return nil, err
-	}
-	return map[string]any{"status": "updated", "killSwitch": ks}, nil
 }
 
 func (h *HTTPHandler) tasksStreamSSE(w http.ResponseWriter, r *http.Request, token string, eng *tasks.Engine) {

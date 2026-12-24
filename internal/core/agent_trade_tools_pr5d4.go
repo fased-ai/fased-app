@@ -9,7 +9,6 @@ import (
 
 	"github.com/fased-ai/fased-app/internal/agents"
 	"github.com/fased-ai/fased-app/internal/custody"
-	"github.com/fased-ai/fased-app/internal/desk"
 	"github.com/fased-ai/fased-app/internal/quantlab"
 	"github.com/fased-ai/fased-app/internal/soltokens"
 	"github.com/fased-ai/fased-app/internal/tasks"
@@ -17,247 +16,28 @@ import (
 	"github.com/fased-ai/fased-app/internal/tradeexec"
 )
 
-func pr5d4AgentToolEntries() []agentToolEntry {
-	return []agentToolEntry{
-		{
-			spec: AgentToolSpec{
-				Name:        "optimize_strategy",
-				Tier:        agents.ToolTierRead,
-				Description: "Run a bounded parameter grid optimization sweep across a FasedScript indicator/strategy and rank top parameter sets by objective (sharpe, return, profit_factor, or calmar).",
-				Parameters: map[string]any{
-					"type": "object",
-					"properties": map[string]any{
-						"scriptId":     map[string]any{"type": "string", "description": "Stored FasedScript ID."},
-						"source":       map[string]any{"type": "string", "description": "Optional inline FasedScript source if scriptId is omitted."},
-						"objective":    map[string]any{"type": "string", "description": "Ranking metric: sharpe, return, profit_factor, or calmar."},
-						"venue":        map[string]any{"type": "string", "description": "Market venue (hyperliquid, binance, bybit, etc.)."},
-						"symbol":       map[string]any{"type": "string", "description": "Instrument ticker symbol."},
-						"interval":     map[string]any{"type": "string", "description": "Candle timeframe (e.g. 5m, 15m, 1h, 4h, 1d)."},
-						"limit":        map[string]any{"type": "integer", "description": "Candle lookback count (50-2000)."},
-						"feeBps":       map[string]any{"type": "number", "description": "Override fee in bps."},
-						"slippageBps":  map[string]any{"type": "number", "description": "Override slippage in bps."},
-						"fundingBps8h": map[string]any{"type": "number", "description": "Override 8h funding rate in bps."},
-						"leverage":     map[string]any{"type": "number", "description": "Simulation leverage multiplier."},
-					},
-				},
-			},
-			execute: toolOptimizeStrategy,
-		},
-		{
-			spec: AgentToolSpec{
-				Name:        "analyze_journal",
-				Tier:        agents.ToolTierRead,
-				Description: "Compute Tradervue-grade Trade Journal expectancy, win rate, profit factor, max drawdown, MAE/MFE, and attribution by setup, symbol, side, source, and UTC hour.",
-				Parameters:  agents.JournalParameters(),
-			},
-			execute: toolAnalyzeJournal,
-		},
-		{
-			spec: AgentToolSpec{
-				Name:        "get_sol_token_safety",
-				Tier:        agents.ToolTierRead,
-				Description: "Audit a Solana SPL or Token-2022 mint for mint/freeze authority, LP lock, top holder concentration, bundled launches, and Token-2022 extensions via RugCheck, Jupiter v2, GoPlus, and optional wallet RPC.",
-				Parameters: map[string]any{
-					"type": "object",
-					"properties": map[string]any{
-						"mint":     map[string]any{"type": "string", "description": "Solana token mint base58 public address."},
-						"walletId": map[string]any{"type": "string", "description": "Optional wallet ID for live on-chain mint account fallback."},
-						"fresh":    map[string]any{"type": "boolean", "description": "Set true to bypass the 45s safety cache before rug-sensitive actions."},
-					},
-					"required": []string{"mint"},
-				},
-			},
-			execute: toolGetSolTokenSafety,
-		},
-		{
-			spec: AgentToolSpec{
-				Name:        "draft_live_trade_order",
-				Tier:        agents.ToolTierAction,
-				Description: "Propose a live trade order on a configured Hyperliquid or Solana account (subject to global kill switch, risk policy, and explicit owner approval).",
-				Parameters: map[string]any{
-					"type": "object",
-					"properties": map[string]any{
-						"venue":           map[string]any{"type": "string", "description": "hyperliquid or solana."},
-						"accountId":       map[string]any{"type": "string", "description": "Configured live execution accountId (e.g. venue:... or wlt_...)."},
-						"symbol":          map[string]any{"type": "string", "description": "Instrument ticker symbol or Solana pair."},
-						"strategy":        map[string]any{"type": "string", "description": "market, limit, bracket, trigger, dca, or twap."},
-						"side":            map[string]any{"type": "string", "description": "buy or sell."},
-						"quantity":        map[string]any{"type": "number", "description": "Order quantity in base asset units."},
-						"entryPrice":      map[string]any{"type": "number", "description": "Limit or reference price."},
-						"stopPrice":       map[string]any{"type": "number", "description": "Optional stop loss price."},
-						"targetPrice":     map[string]any{"type": "number", "description": "Optional take profit price."},
-						"leverage":        map[string]any{"type": "integer", "description": "Optional Hyperliquid leverage."},
-						"marginMode":      map[string]any{"type": "string", "description": "isolated or cross."},
-						"timeInForce":     map[string]any{"type": "string", "description": "Gtc, Ioc, or Alo."},
-						"reduceOnly":      map[string]any{"type": "boolean", "description": "Reduce-only flag."},
-						"triggerPrice":    map[string]any{"type": "number", "description": "Trigger activation price."},
-						"triggerIsMarket": map[string]any{"type": "boolean", "description": "Execute trigger as market."},
-						"tpsl":            map[string]any{"type": "string", "description": "tp or sl."},
-						"grouping":        map[string]any{"type": "string", "description": "na, normalTpsl, or positionTpsl."},
-						"agentNote":       map[string]any{"type": "string", "description": "Concise thesis or reason."},
-					},
-					"required": []string{"venue", "accountId", "symbol", "side", "quantity"},
-				},
-			},
-			preview: previewDraftLiveTradeOrder,
-			execute: executeDraftLiveTradeOrder,
-		},
-		{
-			spec: AgentToolSpec{
-				Name:        "draft_trade_modify",
-				Tier:        agents.ToolTierAction,
-				Description: "Propose modifying an existing Hyperliquid resting or trigger order price, size, or TP/SL parameters via native L1 modify. Requires owner approval.",
-				Parameters: map[string]any{
-					"type": "object",
-					"properties": map[string]any{
-						"accountId":       map[string]any{"type": "string", "description": "Hyperliquid venue accountId (e.g. venue:... or raw ID)."},
-						"orderId":         map[string]any{"type": "string", "description": "Numeric Hyperliquid order ID (oid)."},
-						"symbol":          map[string]any{"type": "string", "description": "Hyperliquid market symbol."},
-						"side":            map[string]any{"type": "string", "description": "buy or sell."},
-						"price":           map[string]any{"type": "number", "description": "New order price."},
-						"size":            map[string]any{"type": "number", "description": "New order quantity."},
-						"reduceOnly":      map[string]any{"type": "boolean", "description": "Reduce-only flag."},
-						"timeInForce":     map[string]any{"type": "string", "description": "Gtc, Ioc, or Alo."},
-						"leverage":        map[string]any{"type": "integer", "description": "Optional leverage."},
-						"triggerPrice":    map[string]any{"type": "number", "description": "Optional trigger price."},
-						"triggerIsMarket": map[string]any{"type": "boolean", "description": "Trigger as market."},
-						"tpsl":            map[string]any{"type": "string", "description": "tp or sl."},
-					},
-					"required": []string{"accountId", "orderId", "symbol", "side", "price", "size"},
-				},
-			},
-			preview: previewDraftTradeModify,
-			execute: executeDraftTradeModify,
-		},
-		{
-			spec: AgentToolSpec{
-				Name:        "draft_trade_cancel",
-				Tier:        agents.ToolTierAction,
-				Description: "Propose canceling an active order plan (planId), Solana trigger (triggerId), or live Hyperliquid resting order (accountId + symbol + orderId). Requires owner approval.",
-				Parameters: map[string]any{
-					"type": "object",
-					"properties": map[string]any{
-						"planId":    map[string]any{"type": "string", "description": "Unified trade OrderPlan ID to cancel."},
-						"triggerId": map[string]any{"type": "string", "description": "Solana trigger/recurring ID to cancel."},
-						"accountId": map[string]any{"type": "string", "description": "Live venue account ID for direct exchange order cancel."},
-						"symbol":    map[string]any{"type": "string", "description": "Market symbol when canceling by accountId + orderId."},
-						"orderId":   map[string]any{"type": "string", "description": "Exchange order ID when canceling by accountId + orderId."},
-					},
-				},
-			},
-			preview: previewDraftTradeCancel,
-			execute: executeDraftTradeCancel,
-		},
-		{
-			spec: AgentToolSpec{
-				Name:        "draft_position_close",
-				Tier:        agents.ToolTierAction,
-				Description: "Propose closing an open paper position (by positionId or symbol) or reducing/closing an open live Hyperliquid position. Requires owner approval.",
-				Parameters: map[string]any{
-					"type": "object",
-					"properties": map[string]any{
-						"mode":        map[string]any{"type": "string", "description": "paper or live (defaults to live if accountId provided, else paper)."},
-						"accountId":   map[string]any{"type": "string", "description": "Live Hyperliquid venue account ID."},
-						"positionId":  map[string]any{"type": "string", "description": "Paper position ID or symbol."},
-						"symbol":      map[string]any{"type": "string", "description": "Market symbol."},
-						"quantity":    map[string]any{"type": "number", "description": "Optional partial close quantity (0 = full close)."},
-						"slippageBps": map[string]any{"type": "integer", "description": "Optional Hyperliquid IOC close slippage tolerance in bps."},
-					},
-				},
-			},
-			preview: previewDraftPositionClose,
-			execute: executeDraftPositionClose,
-		},
-		{
-			spec: AgentToolSpec{
-				Name:        "draft_hl_leverage",
-				Tier:        agents.ToolTierAction,
-				Description: "Propose updating Hyperliquid perpetual leverage and margin mode (isolated or cross) on a configured venue account. Requires owner approval.",
-				Parameters: map[string]any{
-					"type": "object",
-					"properties": map[string]any{
-						"accountId":  map[string]any{"type": "string", "description": "Hyperliquid venue accountId."},
-						"symbol":     map[string]any{"type": "string", "description": "Hyperliquid perp symbol."},
-						"leverage":   map[string]any{"type": "integer", "description": "Target leverage multiple."},
-						"marginMode": map[string]any{"type": "string", "description": "isolated or cross."},
-					},
-					"required": []string{"accountId", "symbol", "leverage"},
-				},
-			},
-			preview: previewDraftHLLeverage,
-			execute: executeDraftHLLeverage,
-		},
-		{
-			spec: AgentToolSpec{
-				Name:        "edit_workflow_graph",
-				Tier:        agents.ToolTierAction,
-				Description: "Propose updating the visual DAG workflow graph {version, nodes, edges, viewport} of an existing Universal Task after DAG validation. Requires owner approval.",
-				Parameters: map[string]any{
-					"type": "object",
-					"properties": map[string]any{
-						"taskId": map[string]any{"type": "string", "description": "Existing Universal Task ID."},
-						"graph":  map[string]any{"type": "object", "description": "Valid tasks.WorkflowGraph object {version, nodes, edges, viewport}."},
-						"note":   map[string]any{"type": "string", "description": "Short summary of workflow graph changes."},
-					},
-					"required": []string{"taskId", "graph"},
-				},
-			},
-			preview: previewEditWorkflowGraph,
-			execute: executeEditWorkflowGraph,
-		},
-	}
-}
-
 func toolOptimizeStrategy(ctx context.Context, s *Store, _ string, rawArgs json.RawMessage) (any, error) {
 	var args struct {
-		ScriptID     string             `json:"scriptId"`
-		Source       string             `json:"source"`
-		Objective    string             `json:"objective"`
-		Venue        string             `json:"venue"`
-		Symbol       string             `json:"symbol"`
-		Interval     string             `json:"interval"`
-		Limit        int                `json:"limit"`
-		FeeBps       float64            `json:"feeBps"`
-		SlippageBps  float64            `json:"slippageBps"`
-		FundingBps8h float64            `json:"fundingBps8h"`
-		Leverage     float64            `json:"leverage"`
-		Params       map[string]float64 `json:"params"`
+		quantlab.ResearchInput
+		Objective    string   `json:"objective"`
+		FeeBps       *float64 `json:"feeBps"`
+		SlippageBps  *float64 `json:"slippageBps"`
+		FundingBps8h *float64 `json:"fundingBps8h"`
+		Leverage     float64  `json:"leverage"`
 	}
-	if err := decodeToolArgs(rawArgs, &args); err != nil {
-		return nil, err
-	}
-	svc, err := s.quantLabService()
+	svc, err := researchService(s, rawArgs, &args)
 	if err != nil {
 		return nil, err
 	}
+	cfg := args.Config()
+	cfg.SetCostOverrides(args.FeeBps, args.SlippageBps, args.FundingBps8h)
+	cfg.Leverage = args.Leverage
 	return svc.OptimizeParameters(ctx, quantlab.OptimizeRequest{
-		ScriptID:  strings.TrimSpace(args.ScriptID),
+		ScriptID:  args.ScriptID,
 		Source:    args.Source,
-		Objective: strings.TrimSpace(args.Objective),
-		Config: quantlab.BacktestConfig{
-			Venue:        strings.TrimSpace(args.Venue),
-			Symbol:       strings.TrimSpace(args.Symbol),
-			Interval:     strings.TrimSpace(args.Interval),
-			Limit:        args.Limit,
-			FeeBps:       args.FeeBps,
-			SlippageBps:  args.SlippageBps,
-			FundingBps8h: args.FundingBps8h,
-			Leverage:     args.Leverage,
-			Params:       args.Params,
-		},
+		Objective: args.Objective,
+		Config:    cfg,
 	})
-}
-
-func toolAnalyzeJournal(ctx context.Context, s *Store, _ string, rawArgs json.RawMessage) (any, error) {
-	var args desk.JournalFilter
-	if err := decodeToolArgs(rawArgs, &args); err != nil {
-		return nil, err
-	}
-	svc, err := s.deskService()
-	if err != nil {
-		return nil, err
-	}
-	return svc.AnalyzeJournal(ctx, args)
 }
 
 func toolGetSolTokenSafety(ctx context.Context, s *Store, _ string, rawArgs json.RawMessage) (any, error) {
@@ -277,22 +57,20 @@ func toolGetSolTokenSafety(ctx context.Context, s *Store, _ string, rawArgs json
 	if err != nil {
 		return nil, err
 	}
-	var reader soltokens.AccountReader
-	if wid := strings.TrimSpace(args.WalletID); wid != "" {
-		if cs, cErr := s.custodyBackend(); cErr == nil && cs != nil {
-			reader = s.walletAccountReader(cs, wid)
-		}
+	reader := tokenReader(ctx, s, args.WalletID, false)
+	return eng.AuditToken(ctx, canonMint, reader, soltokens.AuditOptions{Fresh: args.Fresh}), nil
+}
+
+func decodeLiveOrder(raw json.RawMessage) (trade.OrderRequest, error) {
+	var args tradeexec.LiveOrderDraft
+	if err := decodeToolArgs(raw, &args); err != nil {
+		return trade.OrderRequest{}, err
 	}
-	audit := eng.AuditToken(ctx, canonMint, reader, soltokens.AuditOptions{Fresh: args.Fresh})
-	return audit, nil
+	return args.Request()
 }
 
 func previewDraftLiveTradeOrder(ctx context.Context, s *Store, _ string, rawArgs json.RawMessage) (agents.Draft, error) {
-	var args tradeexec.LiveOrderDraft
-	if err := decodeToolArgs(rawArgs, &args); err != nil {
-		return agents.Draft{}, err
-	}
-	norm, err := args.Request()
+	norm, err := decodeLiveOrder(rawArgs)
 	if err != nil {
 		return agents.Draft{}, err
 	}
@@ -300,26 +78,17 @@ func previewDraftLiveTradeOrder(ctx context.Context, s *Store, _ string, rawArgs
 	if err != nil {
 		return agents.Draft{}, err
 	}
-	payload, err := json.Marshal(struct {
+	review := struct {
 		trade.OrderRequest
 		AccountPolicy string `json:"accountPolicy"`
-	}{norm, policy})
-	if err != nil {
-		return agents.Draft{}, err
-	}
-	return agents.Draft{
-		Title:       fmt.Sprintf("LIVE Order (%s %s %.6g %s)", norm.Venue, norm.Strategy, norm.Quantity, norm.Symbol),
-		Summary:     fmt.Sprintf("LIVE %s %.6g %s @ %.6g (account=%s)", strings.ToUpper(norm.Side), norm.Quantity, norm.Symbol, norm.EntryPrice, norm.AccountID),
-		PayloadJSON: string(payload),
-	}, nil
+	}{norm, policy}
+	title := fmt.Sprintf("LIVE Order (%s %s %.6g %s)", norm.Venue, norm.Strategy, norm.Quantity, norm.Symbol)
+	summary := fmt.Sprintf("LIVE %s %.6g %s @ %.6g (account=%s)", strings.ToUpper(norm.Side), norm.Quantity, norm.Symbol, norm.EntryPrice, norm.AccountID)
+	return agents.NewDraft(title, summary, review)
 }
 
 func executeDraftLiveTradeOrder(ctx context.Context, s *Store, _ string, rawArgs json.RawMessage) (any, error) {
-	var args tradeexec.LiveOrderDraft
-	if err := decodeToolArgs(rawArgs, &args); err != nil {
-		return nil, err
-	}
-	req, err := args.Request()
+	req, err := decodeLiveOrder(rawArgs)
 	if err != nil {
 		return nil, err
 	}
@@ -338,12 +107,9 @@ func previewDraftTradeModify(_ context.Context, _ *Store, _ string, rawArgs json
 	if err != nil {
 		return agents.Draft{}, err
 	}
-	payload, _ := json.Marshal(a)
-	return agents.Draft{
-		Title:       fmt.Sprintf("Modify HL Order #%d (%s)", oid, a.Symbol),
-		Summary:     fmt.Sprintf("%s %.6g %s @ %.6g (account=%s)", strings.ToUpper(a.Side), a.Size, a.Symbol, a.Price, a.AccountID),
-		PayloadJSON: string(payload),
-	}, nil
+	title := fmt.Sprintf("Modify HL Order #%d (%s)", oid, a.Symbol)
+	summary := fmt.Sprintf("%s %.6g %s @ %.6g (account=%s)", strings.ToUpper(a.Side), a.Size, a.Symbol, a.Price, a.AccountID)
+	return agents.NewDraft(title, summary, a)
 }
 
 func executeDraftTradeModify(ctx context.Context, s *Store, _ string, rawArgs json.RawMessage) (any, error) {
@@ -359,18 +125,7 @@ func previewDraftTradeCancel(_ context.Context, _ *Store, _ string, rawArgs json
 	if err != nil {
 		return agents.Draft{}, err
 	}
-	payload, _ := json.Marshal(a)
-	target := a.PlanID
-	if a.TriggerID != "" {
-		target = "trigger:" + a.TriggerID
-	} else if a.OrderID != "" {
-		target = fmt.Sprintf("%s:%s #%s", a.AccountID, a.Symbol, a.OrderID)
-	}
-	return agents.Draft{
-		Title:       "Cancel Order / Plan",
-		Summary:     fmt.Sprintf("Cancel %s", target),
-		PayloadJSON: string(payload),
-	}, nil
+	return agents.NewDraft("Cancel Order / Plan", "Cancel "+a.Target(), a)
 }
 
 func executeDraftTradeCancel(ctx context.Context, s *Store, _ string, rawArgs json.RawMessage) (any, error) {
@@ -378,32 +133,7 @@ func executeDraftTradeCancel(ctx context.Context, s *Store, _ string, rawArgs js
 	if err != nil {
 		return nil, err
 	}
-	if a.TriggerID != "" {
-		svc, sErr := s.tradeService()
-		if sErr != nil {
-			return nil, sErr
-		}
-		tr, err := svc.GetSolanaTrigger(ctx, a.TriggerID)
-		if err != nil {
-			return nil, err
-		}
-		_, exec, result, err := s.solanaExecution().PrepareEscrow(ctx, svc, custody.WalletPublic{}, trade.CreateSolanaTriggerRequest{}, 0, &tr)
-		if err != nil || exec == nil {
-			return result, err
-		}
-		return exec(ctx)
-	}
-	if a.PlanID != "" {
-		svc, sErr := s.tradeService()
-		if sErr != nil {
-			return nil, sErr
-		}
-		return svc.CancelPlan(ctx, a.PlanID)
-	}
-	if err := s.orderChanges().CancelAccount(ctx, &s.hl, &s.lt, a.AccountID, a.Symbol, a.OrderID, ""); err != nil {
-		return nil, err
-	}
-	return map[string]any{"status": "canceled", "accountId": a.AccountID, "symbol": a.Symbol, "orderId": a.OrderID}, nil
+	return s.orderChanges().CancelDraft(ctx, a, &s.hl, &s.lt, s.solanaExecution())
 }
 
 func previewDraftPositionClose(_ context.Context, _ *Store, _ string, rawArgs json.RawMessage) (agents.Draft, error) {
@@ -411,17 +141,14 @@ func previewDraftPositionClose(_ context.Context, _ *Store, _ string, rawArgs js
 	if err != nil {
 		return agents.Draft{}, err
 	}
-	payload, _ := json.Marshal(a)
-	target := firstNonEmptyStr(a.Symbol, a.PositionID)
+	target := a.Target()
 	qtyDesc := "100%"
 	if a.Quantity > 0 {
 		qtyDesc = fmt.Sprintf("%.6g", a.Quantity)
 	}
-	return agents.Draft{
-		Title:       fmt.Sprintf("Close %s Position (%s)", strings.ToUpper(a.Mode), target),
-		Summary:     fmt.Sprintf("Close %s %s (%s)", qtyDesc, target, firstNonEmptyStr(a.AccountID, "paper")),
-		PayloadJSON: string(payload),
-	}, nil
+	title := fmt.Sprintf("Close %s Position (%s)", strings.ToUpper(a.Mode), target)
+	summary := fmt.Sprintf("Close %s %s (%s)", qtyDesc, target, nonEmpty(a.AccountID, "paper"))
+	return agents.NewDraft(title, summary, a)
 }
 
 func executeDraftPositionClose(ctx context.Context, s *Store, _ string, rawArgs json.RawMessage) (any, error) {
@@ -429,14 +156,7 @@ func executeDraftPositionClose(ctx context.Context, s *Store, _ string, rawArgs 
 	if err != nil {
 		return nil, err
 	}
-	if a.Mode == "live" {
-		return s.hl.CloseDraft(ctx, a)
-	}
-	svc, err := s.tradeService()
-	if err != nil {
-		return nil, err
-	}
-	return svc.ClosePaperPosition(ctx, firstNonEmptyStr(a.PositionID, a.Symbol), a.Quantity)
+	return s.execution.ClosePositionDraft(ctx, a, &s.hl)
 }
 
 func previewDraftHLLeverage(_ context.Context, _ *Store, _ string, rawArgs json.RawMessage) (agents.Draft, error) {
@@ -444,12 +164,9 @@ func previewDraftHLLeverage(_ context.Context, _ *Store, _ string, rawArgs json.
 	if err != nil {
 		return agents.Draft{}, err
 	}
-	payload, _ := json.Marshal(a)
-	return agents.Draft{
-		Title:       fmt.Sprintf("Set %s Leverage (%dx)", a.Symbol, a.Leverage),
-		Summary:     fmt.Sprintf("%s %dx %s (account=%s)", a.Symbol, a.Leverage, firstNonEmptyStr(a.MarginMode, "isolated"), a.AccountID),
-		PayloadJSON: string(payload),
-	}, nil
+	title := fmt.Sprintf("Set %s Leverage (%dx)", a.Symbol, a.Leverage)
+	summary := fmt.Sprintf("%s %dx %s (account=%s)", a.Symbol, a.Leverage, nonEmpty(a.MarginMode, "isolated"), a.AccountID)
+	return agents.NewDraft(title, summary, a)
 }
 
 func executeDraftHLLeverage(ctx context.Context, s *Store, _ string, rawArgs json.RawMessage) (any, error) {
@@ -461,11 +178,7 @@ func executeDraftHLLeverage(ctx context.Context, s *Store, _ string, rawArgs jso
 }
 
 func previewEditWorkflowGraph(ctx context.Context, s *Store, _ string, rawArgs json.RawMessage) (agents.Draft, error) {
-	var a tasks.GraphEdit
-	if err := decodeToolArgs(rawArgs, &a); err != nil {
-		return agents.Draft{}, err
-	}
-	eng, err := s.tasksEngine()
+	eng, a, err := decodeTaskTool[tasks.GraphEdit](s, rawArgs)
 	if err != nil {
 		return agents.Draft{}, err
 	}
@@ -473,28 +186,15 @@ func previewEditWorkflowGraph(ctx context.Context, s *Store, _ string, rawArgs j
 	if err != nil {
 		return agents.Draft{}, err
 	}
-	payload, err := json.Marshal(a)
-	if err != nil {
-		return agents.Draft{}, err
+	summary := fmt.Sprintf("%d nodes, %d edges", len(a.Graph.Nodes), len(a.Graph.Edges))
+	if note := strings.TrimSpace(a.Note); note != "" {
+		summary += " — " + note
 	}
-	return agents.Draft{
-		Title: fmt.Sprintf("Edit Workflow DAG (%s)", a.TaskID),
-		Summary: fmt.Sprintf("%d nodes, %d edges%s", len(a.Graph.Nodes), len(a.Graph.Edges), func() string {
-			if strings.TrimSpace(a.Note) != "" {
-				return " — " + strings.TrimSpace(a.Note)
-			}
-			return ""
-		}()),
-		PayloadJSON: string(payload),
-	}, nil
+	return agents.NewDraft(fmt.Sprintf("Edit Workflow DAG (%s)", a.TaskID), summary, a)
 }
 
 func executeEditWorkflowGraph(ctx context.Context, s *Store, _ string, rawArgs json.RawMessage) (any, error) {
-	var a tasks.GraphEdit
-	if err := decodeToolArgs(rawArgs, &a); err != nil {
-		return nil, err
-	}
-	eng, err := s.tasksEngine()
+	eng, a, err := decodeTaskTool[tasks.GraphEdit](s, rawArgs)
 	if err != nil {
 		return nil, err
 	}
@@ -509,11 +209,4 @@ func executeEditWorkflowGraph(ctx context.Context, s *Store, _ string, rawArgs j
 		"nodes":   len(a.Graph.Nodes),
 		"edges":   len(a.Graph.Edges),
 	}, nil
-}
-
-func firstNonEmptyStr(a, b string) string {
-	if strings.TrimSpace(a) != "" {
-		return strings.TrimSpace(a)
-	}
-	return strings.TrimSpace(b)
 }

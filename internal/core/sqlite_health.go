@@ -7,8 +7,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
+	"time"
 
 	"github.com/fased-ai/fased-app/internal/providers"
 	"github.com/fased-ai/fased-app/internal/sqliteutil"
@@ -37,24 +38,27 @@ func InspectSQLiteHealth(ctx context.Context, dbPath string) SQLiteHealthReport 
 		}
 		return report
 	}
+	report.Exists = true
 	if !info.Mode().IsRegular() {
 		report.QuickCheck = "non-regular"
 		return report
 	}
-	report.Exists = true
 	report.Bytes = info.Size()
 	if walInfo, walErr := os.Lstat(dbPath + "-wal"); walErr == nil && walInfo.Mode().IsRegular() {
 		report.WALBytes = walInfo.Size()
 	}
-	db, err := sql.Open("sqlite", sqliteutil.FileURI(dbPath, "mode=ro&_pragma=busy_timeout(3000)"))
+	if ctx.Err() != nil {
+		report.QuickCheck = ctx.Err().Error()
+		return report
+	}
+	db, err := sqliteutil.Open(dbPath, sqliteutil.OpenOptions{ReadOnly: true, MaxOpenConns: 1, BusyTimeoutMs: 3000})
 	if err != nil {
 		report.QuickCheck = "open-error"
 		return report
 	}
 	defer db.Close()
-	db.SetMaxOpenConns(1)
 	if err := sqliteQuickCheck(ctx, db, report.Name); err != nil {
-		report.QuickCheck = providers.SanitizeDiagValue(err.Error(), 120)
+		report.QuickCheck = err.Error()
 		return report
 	}
 	report.QuickCheck = "ok"
@@ -62,59 +66,47 @@ func InspectSQLiteHealth(ctx context.Context, dbPath string) SQLiteHealthReport 
 	return report
 }
 
-// SnapshotSQLite creates a consistent standalone snapshot of srcPath at dstPath
-// using SQLite VACUUM INTO (safe while Fased Core holds WAL readers/writers).
+// InspectStateSQLiteHealth keeps both doctors on the same inventory. Only
+// absent optional stores are omitted. Custody remains a separate CLI check.
+func InspectStateSQLiteHealth(ctx context.Context, dir string) []SQLiteHealthReport {
+	var reports []SQLiteHealthReport
+	for _, rel := range append([]string{"core.sqlite", "agents.sqlite"}, DiscoverOptionalStateSQLitePaths(dir)...) {
+		report := InspectSQLiteHealth(ctx, filepath.Join(dir, filepath.FromSlash(rel)))
+		if report.QuickCheck == "missing" && rel != "core.sqlite" && rel != "agents.sqlite" {
+			continue
+		}
+		report.Name = rel
+		reports = append(reports, report)
+	}
+	return reports
+}
+
+// SnapshotSQLite rejects aliases before staging a private standalone copy.
 func SnapshotSQLite(ctx context.Context, srcPath, dstPath string) error {
-	srcAbs, err := filepath.Abs(srcPath)
+	if strings.ContainsAny(srcPath+dstPath, "\x00\r\n") || dstPath == "" ||
+		strings.HasSuffix(dstPath, "-wal") || strings.HasSuffix(dstPath, "-shm") || strings.HasSuffix(dstPath, "-journal") {
+		return errors.New("invalid snapshot path")
+	}
+	src, err := os.Lstat(srcPath)
 	if err != nil {
 		return err
 	}
-	dstAbs, err := filepath.Abs(dstPath)
-	if err != nil {
-		return err
-	}
-	if strings.ContainsAny(dstAbs, "\x00\r\n") {
-		return errors.New("invalid snapshot destination path")
-	}
-	info, err := os.Lstat(srcAbs)
-	if err != nil {
-		return err
-	}
-	if !info.Mode().IsRegular() {
+	if !src.Mode().IsRegular() {
 		return errors.New("sqlite source must be a regular file")
 	}
-	if err := os.Remove(dstAbs); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-	db, err := sql.Open("sqlite", sqliteutil.FileURI(srcAbs, "_pragma=busy_timeout(5000)"))
-	if err != nil {
-		return err
-	}
-	defer db.Close()
-	db.SetMaxOpenConns(1)
-	if _, err := db.ExecContext(ctx, "VACUUM INTO ?", dstAbs); err != nil {
-		_ = os.Remove(dstAbs)
-		return fmt.Errorf("snapshot %s failed: %w", filepath.Base(srcAbs), err)
-	}
-	if err := os.Chmod(dstAbs, 0600); err != nil {
-		_ = os.Remove(dstAbs)
-		return err
+	if err = sqliteutil.Snapshot(ctx, srcPath, dstPath); err != nil {
+		return fmt.Errorf("snapshot %s failed: %w", filepath.Base(srcPath), err)
 	}
 	return nil
 }
 
-// sqliteQuickCheck runs SQLite's bounded integrity check (PRAGMA quick_check(1))
-// at store startup so corrupted state surfaces explicitly before serving.
+// Core owns diagnostic labels and redaction for startup and doctor reports.
 func sqliteQuickCheck(ctx context.Context, db *sql.DB, name string) error {
-	if db == nil {
-		return errors.New("sqlite database is nil")
-	}
-	var result string
-	if err := db.QueryRowContext(ctx, "PRAGMA quick_check(1)").Scan(&result); err != nil {
-		return fmt.Errorf("%s integrity check failed: %w", name, err)
-	}
-	if !strings.EqualFold(strings.TrimSpace(result), "ok") {
-		return fmt.Errorf("%s integrity check failed: %s", name, providers.SanitizeDiagValue(result, 120))
+	if err := sqliteutil.QuickCheck(ctx, db); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return errors.New(providers.SanitizeDiagValue(name+" integrity check failed: "+err.Error(), 120))
 	}
 	return nil
 }
@@ -140,51 +132,28 @@ func OptionalStateSQLitePaths() []string {
 	}
 }
 
-func isValidPartitionDigits(s string) bool {
-	if len(s) == 0 {
-		return false
-	}
-	for i := 0; i < len(s); i++ {
-		if s[i] < '0' || s[i] > '9' {
-			return false
-		}
-	}
-	return true
-}
-
 func isMarketDataPartitionRelPath(rel string) bool {
-	if !strings.HasPrefix(rel, "marketdata/") || !strings.HasSuffix(rel, ".sqlite") {
+	name, ok := strings.CutPrefix(rel, "marketdata/")
+	if !ok {
 		return false
 	}
-	base := strings.TrimPrefix(rel, "marketdata/")
-	if strings.Contains(base, "/") || strings.Contains(base, "\\") {
+	var layout string
+	switch {
+	case strings.HasPrefix(name, "candles_"):
+		layout = "candles_2006_01.sqlite"
+	case strings.HasPrefix(name, "recorder_"):
+		layout = "recorder_2006_01_02.sqlite"
+	default:
 		return false
 	}
-	stem := strings.TrimSuffix(base, ".sqlite")
-	if strings.HasPrefix(stem, "candles_") {
-		// candles_YYYY_MM.sqlite
-		parts := strings.Split(strings.TrimPrefix(stem, "candles_"), "_")
-		return len(parts) == 2 && len(parts[0]) == 4 && len(parts[1]) == 2 &&
-			isValidPartitionDigits(parts[0]) && isValidPartitionDigits(parts[1])
-	}
-	if strings.HasPrefix(stem, "recorder_") {
-		// recorder_YYYY_MM_DD.sqlite
-		parts := strings.Split(strings.TrimPrefix(stem, "recorder_"), "_")
-		return len(parts) == 3 && len(parts[0]) == 4 && len(parts[1]) == 2 && len(parts[2]) == 2 &&
-			isValidPartitionDigits(parts[0]) && isValidPartitionDigits(parts[1]) && isValidPartitionDigits(parts[2])
-	}
-	return false
+	_, err := time.Parse(layout, name)
+	return err == nil
 }
 
 // IsAllowedOptionalStateSQLitePath reports whether rel is an allowed optional
 // engine SQLite path (including dynamic marketdata candle/recorder partitions).
 func IsAllowedOptionalStateSQLitePath(rel string) bool {
-	for _, p := range OptionalStateSQLitePaths() {
-		if rel == p {
-			return true
-		}
-	}
-	return isMarketDataPartitionRelPath(rel)
+	return slices.Contains(OptionalStateSQLitePaths(), rel) || isMarketDataPartitionRelPath(rel)
 }
 
 // DiscoverOptionalStateSQLitePaths returns all static optional engine SQLite paths
@@ -195,78 +164,20 @@ func DiscoverOptionalStateSQLitePaths(dataDir string) []string {
 		return out
 	}
 	mdDir := filepath.Join(dataDir, "marketdata")
-	entries, err := os.ReadDir(mdDir)
-	if err != nil {
+	info, err := os.Lstat(mdDir)
+	if err != nil || !info.IsDir() {
 		return out
 	}
-	var dynamic []string
-	for _, ent := range entries {
-		if ent.IsDir() {
-			continue
+	entries, _ := os.ReadDir(mdDir) // already ordered by file name
+	for _, entry := range entries {
+		rel := "marketdata/" + entry.Name()
+		if isMarketDataPartitionRelPath(rel) {
+			if info, err := entry.Info(); err == nil && info.Mode().IsRegular() {
+				out = append(out, rel)
+			}
 		}
-		rel := "marketdata/" + ent.Name()
-		if !isMarketDataPartitionRelPath(rel) {
-			continue
-		}
-		info, sErr := os.Lstat(filepath.Join(mdDir, ent.Name()))
-		if sErr != nil || !info.Mode().IsRegular() {
-			continue
-		}
-		dynamic = append(dynamic, rel)
 	}
-	sort.Strings(dynamic)
-	return append(out, dynamic...)
-}
-
-const walTruncateThresholdBytes = 4 * 1024 * 1024
-
-func checkpointSQLiteDB(ctx context.Context, db *sql.DB, dbPath string) error {
-	return sqliteutil.Maintain(ctx, db, dbPath, sqliteutil.MaintainOptions{
-		IncrementalPages: sqliteutil.DefaultIncrementalPages,
-		RunOptimize:      true,
-	})
-}
-
-func checkpointSQLiteDBShutdown(ctx context.Context, db *sql.DB, dbPath string) error {
-	return sqliteutil.Maintain(ctx, db, dbPath, sqliteutil.MaintainOptions{
-		IncrementalPages: sqliteutil.DefaultIncrementalPages,
-		ForceTruncate:    true,
-	})
-}
-
-func checkpointSQLitePath(ctx context.Context, dbPath string, forceTruncate bool) error {
-	// Prefer the active in-process handle when registered to avoid transient sql.Open lock fights.
-	if live := sqliteutil.LookupRegisteredDB(dbPath); live != nil {
-		return sqliteutil.Maintain(ctx, live, dbPath, sqliteutil.MaintainOptions{
-			IncrementalPages: sqliteutil.DefaultIncrementalPages,
-			ForceTruncate:    forceTruncate,
-			RunOptimize:      !forceTruncate,
-		})
-	}
-	info, err := os.Lstat(dbPath)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil
-		}
-		return err
-	}
-	if !info.Mode().IsRegular() {
-		return nil
-	}
-	// Avoid opening a duplicate transient sql.DB pool when no non-empty WAL sidecar exists.
-	walInfo, walErr := os.Lstat(dbPath + "-wal")
-	if walErr != nil || !walInfo.Mode().IsRegular() || walInfo.Size() == 0 {
-		return nil
-	}
-	db, err := sql.Open("sqlite", sqliteutil.FileURI(dbPath, "_pragma=busy_timeout(3000)"))
-	if err != nil {
-		return err
-	}
-	defer db.Close()
-	db.SetMaxOpenConns(1)
-	return sqliteutil.Maintain(ctx, db, dbPath, sqliteutil.MaintainOptions{
-		ForceTruncate: forceTruncate,
-	})
+	return out
 }
 
 // CheckpointWAL performs periodic WAL checkpointing + bounded incremental_vacuum + PRAGMA optimize
@@ -285,44 +196,29 @@ func (s *Store) checkpointWALMode(ctx context.Context, forceTruncate bool) error
 	if s == nil {
 		return nil
 	}
-	var firstErr error
+	var first error
+	run := func(db *sql.DB, rel string) {
+		path := ""
+		if s.dir != "" {
+			path = filepath.Join(s.dir, filepath.FromSlash(rel))
+		}
+		if err := sqliteutil.Checkpoint(ctx, db, path, forceTruncate); err != nil && first == nil {
+			first = err
+		}
+	}
 	if s.db != nil {
-		corePath := ""
-		if s.dir != "" {
-			corePath = filepath.Join(s.dir, "core.sqlite")
-		}
-		var err error
-		if forceTruncate {
-			err = checkpointSQLiteDBShutdown(ctx, s.db, corePath)
-		} else {
-			err = checkpointSQLiteDB(ctx, s.db, corePath)
-		}
-		if err != nil {
-			firstErr = err
-		}
+		run(s.db, "core.sqlite")
 	}
-	v2 := s.agentV2.current.Load()
-	if v2 != nil && v2.DB != nil {
-		agentsPath := ""
-		if s.dir != "" {
-			agentsPath = filepath.Join(s.dir, "agents.sqlite")
-		}
-		var err error
-		if forceTruncate {
-			err = checkpointSQLiteDBShutdown(ctx, v2.DB, agentsPath)
-		} else {
-			err = checkpointSQLiteDB(ctx, v2.DB, agentsPath)
-		}
-		if err != nil && firstErr == nil {
-			firstErr = err
-		}
+	if agent := s.agentV2.current.Load(); agent != nil && agent.DB != nil {
+		run(agent.DB, "agents.sqlite")
 	}
-	if s.dir != "" {
+	if s.dir != "" && ctx.Err() == nil {
 		for _, rel := range DiscoverOptionalStateSQLitePaths(s.dir) {
-			if err := checkpointSQLitePath(ctx, filepath.Join(s.dir, filepath.FromSlash(rel)), forceTruncate); err != nil && firstErr == nil {
-				firstErr = err
-			}
+			run(nil, rel)
 		}
 	}
-	return firstErr
+	if first != nil {
+		return first
+	}
+	return ctx.Err()
 }

@@ -82,3 +82,12 @@ func TestEvaluateFallbackDeterministicAndValidation(t *testing.T) {
 		t.Fatal("expected empty state rejected")
 	}
 }
+
+func TestD7FallbackClock(t *testing.T) {
+	start := time.Unix(100, 0)
+	req := EvaluateRequest{State: "breaking news", Questions: map[string]QuestionSpec{"urgent": {Type: TypeNoul, Instructions: "Rate urgency."}}}
+	res, err := EvaluateFallbackWithClock(req, start, func() time.Time { return start.Add(37 * time.Millisecond) })
+	if err != nil || res.LatencyMs != 37 {
+		t.Fatalf("replay latency %d err %v", res.LatencyMs, err)
+	}
+}

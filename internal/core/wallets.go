@@ -2,339 +2,207 @@ package core
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/fased-ai/fased-app/internal/custody"
 	"github.com/fased-ai/fased-app/internal/httpapi"
-	"github.com/fased-ai/fased-app/internal/venuecrypto"
 	"github.com/fased-ai/fased-app/internal/wallets"
 	"github.com/fased-ai/fased-app/internal/wenmining"
 )
 
-func (s *Store) ConfigureCustodySocket(sockPath string) {
-	if s == nil {
-		return
-	}
-	s.custodyMu.Lock()
-	defer s.custodyMu.Unlock()
-	s.custodySocketPath = strings.TrimSpace(sockPath)
-	if s.custodySocketPath != "" {
-		s.custodyUnavailableReason = ""
-	}
+func (s *Store) ConfigureCustodySocket(path string) {
+	s.configureSigner(strings.TrimSpace(path), "")
 }
 
-// ConfigureCustodyUnavailable latches custody fail-closed (no in-process plaintext fallback)
-// when an isolated local signer cannot acquire an OS-protected KEK.
 func (s *Store) ConfigureCustodyUnavailable(reason string) {
+	s.configureSigner("", nonEmpty(strings.TrimSpace(reason), "isolated custody signer unavailable"))
+}
+
+// Serialize replacement with owner changes. A failed attachment must never
+// resurrect an old client or fall back to an in-process signer.
+func (s *Store) configureSigner(path, reason string) {
+	if s == nil {
+		return
+	}
+	s.mainnetMu.Lock()
+	defer s.mainnetMu.Unlock()
+	s.custodyMu.Lock()
+	defer s.custodyMu.Unlock()
+	if s.custodyClient != nil {
+		_ = s.custodyClient.Close()
+	}
+	s.custodySocketPath, s.custodyClient = path, nil
+	if path != "" || reason != "" {
+		s.custodyUnavailableReason = reason
+	}
+	s.invalidateMainnetLocked()
+}
+
+func (s *Store) invalidateMainnetLocked() {
+	s.signerRevision++
+	s.signerMainnetCheckedAt = time.Time{}
+	s.signerMainnetLive = false
+}
+
+func (s *Store) ConfigureCustodyOwnerSocket(path string) {
 	if s == nil {
 		return
 	}
 	s.custodyMu.Lock()
 	defer s.custodyMu.Unlock()
-	s.custodyUnavailableReason = strings.TrimSpace(reason)
-	if s.custodyUnavailableReason == "" {
-		s.custodyUnavailableReason = "isolated custody signer unavailable"
+	if s.custodyOwnerClient != nil {
+		_ = s.custodyOwnerClient.Close()
 	}
+	s.custodyOwnerSocketPath, s.custodyOwnerClient = strings.TrimSpace(path), nil
 }
 
-// ConfigureCustodyOwnerSocket sets an optional Local-only owner Unix domain socket
-// (0600, same-UID) used exclusively for initial local owner credential enrollment
-// when fased-signer enforces --require-owner-auth on a single-user workstation.
-func (s *Store) ConfigureCustodyOwnerSocket(sockPath string) {
-	if s == nil {
-		return
-	}
-	s.custodyMu.Lock()
-	defer s.custodyMu.Unlock()
-	s.custodyOwnerSocketPath = strings.TrimSpace(sockPath)
-}
-
-// ConfigureCustodyBootstrapTokenFile sets an optional 0600 one-time root-minted
-// bootstrap token file consumed once on initial remote signer owner enrollment.
 func (s *Store) ConfigureCustodyBootstrapTokenFile(path string) {
 	if s == nil {
 		return
 	}
 	s.custodyMu.Lock()
-	defer s.custodyMu.Unlock()
 	s.custodyBootstrapTokenFile = strings.TrimSpace(path)
-}
-
-func (s *Store) custodyBootstrapToken() string {
-	if s == nil {
-		return ""
-	}
-	s.custodyMu.Lock()
-	tokenFile := strings.TrimSpace(s.custodyBootstrapTokenFile)
 	s.custodyMu.Unlock()
-	if tokenFile == "" {
-		return ""
-	}
-	raw, err := ReadPrivateFile(tokenFile)
-	if err != nil {
-		return ""
-	}
-	tok := strings.TrimSpace(string(raw))
-	clear(raw)
-	if len(tok) < 32 {
-		return ""
-	}
-	return tok
 }
 
 func (s *Store) clearCustodyBootstrapToken() {
-	if s == nil {
-		return
-	}
 	s.custodyMu.Lock()
-	tokenFile := strings.TrimSpace(s.custodyBootstrapTokenFile)
-	s.custodyMu.Unlock()
-	if tokenFile != "" {
-		_ = os.Remove(tokenFile)
+	defer s.custodyMu.Unlock()
+	if path := s.custodyBootstrapTokenFile; path != "" {
+		_ = os.Remove(path)
 	}
 }
 
-// ConfigureLiveCustody enables explicit mainnet native custody signing & broadcast
-// when --allow-live-custody or --execution-profile=mainnet-capped is configured.
 func (s *Store) ConfigureLiveCustody(enabled bool) {
 	if s == nil {
 		return
 	}
 	s.custodyMu.Lock()
-	defer s.custodyMu.Unlock()
 	s.allowLiveCustody = enabled
+	s.invalidateMainnetLocked()
+	s.custodyMu.Unlock()
 }
 
-// ConfigureForbidLiveCustody hard-locks Mainnet live custody off at the Core process level,
-// overriding both --allow-live-custody and the signer vault toggle.
 func (s *Store) ConfigureForbidLiveCustody(forbid bool) {
 	if s == nil {
 		return
 	}
+	s.mainnetMu.Lock()
+	defer s.mainnetMu.Unlock()
 	s.custodyMu.Lock()
-	defer s.custodyMu.Unlock()
 	s.forbidLiveCustody = forbid
-}
-
-func (s *Store) setCachedSignerMainnetLive(enabled bool) {
-	if s == nil {
-		return
-	}
-	s.custodyMu.Lock()
-	s.signerMainnetLive = enabled
-	s.signerMainnetCheckedAt = s.now()
+	s.invalidateMainnetLocked()
 	s.custodyMu.Unlock()
-}
-
-func (s *Store) readSignerMainnetLiveCached() bool {
-	if s == nil {
-		return false
-	}
-	now := s.now()
-	s.custodyMu.Lock()
-	if !s.signerMainnetCheckedAt.IsZero() && now.Sub(s.signerMainnetCheckedAt) < 5*time.Second {
-		val := s.signerMainnetLive
-		s.custodyMu.Unlock()
-		return val
-	}
-	var existing custody.Backend
-	if s.custodyClient != nil {
-		existing = s.custodyClient
-	} else if s.custodySvc != nil {
-		existing = s.custodySvc
-	}
-	sockPath := strings.TrimSpace(s.custodySocketPath)
-	s.custodyMu.Unlock()
-	if existing == nil && sockPath != "" {
-		if cli, err := custody.NewSocketClient(sockPath); err == nil {
-			s.custodyMu.Lock()
-			if s.custodyClient == nil {
-				s.custodyClient = cli
-			}
-			existing = s.custodyClient
-			s.custodyMu.Unlock()
-		}
-	}
-	if existing == nil {
-		return false
-	}
-	probeCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	sec, sErr := existing.SecurityStatus(probeCtx)
-	cancel()
-	if sErr != nil {
-		return false
-	}
-	s.setCachedSignerMainnetLive(sec.MainnetLiveEnabled && !sec.MainnetLiveForbidden)
-	return sec.MainnetLiveEnabled && !sec.MainnetLiveForbidden
 }
 
 func (s *Store) liveCustodyEnabled() bool {
-	if s == nil {
+	if s == nil || s.closing.Load() {
 		return false
 	}
+	capped, _ := s.stage4MainnetCapped()
 	s.custodyMu.Lock()
-	forbid := s.forbidLiveCustody
-	enabled := s.allowLiveCustody
-	s.custodyMu.Unlock()
-	if forbid {
-		return false
-	}
-	if enabled {
-		return true
-	}
-	if rt := s.stage4Runtime(); rt != nil && rt.profile == venuecrypto.ExecutionProfileMainnetCapped {
-		return true
-	}
-	return s.readSignerMainnetLiveCached()
-}
-
-func (s *Store) custodyBackend() (custody.Backend, error) {
-	if s == nil {
-		return nil, errors.New("workspace store unavailable")
-	}
-	s.custodyMu.Lock()
-	if s.closing.Load() {
-		s.custodyMu.Unlock()
-		return nil, errors.New("workspace store closed")
-	}
-	unavailReason := strings.TrimSpace(s.custodyUnavailableReason)
-	sockPath := strings.TrimSpace(s.custodySocketPath)
-	if sockPath == "" && unavailReason != "" {
-		s.custodyMu.Unlock()
-		return nil, fmt.Errorf("%w: %s", custody.ErrProtectedKEKUnavailable, unavailReason)
-	}
-	if sockPath != "" {
-		if s.custodyClient != nil {
-			c := s.custodyClient
-			s.custodyMu.Unlock()
-			return c, nil
-		}
-		client, err := custody.NewSocketClient(sockPath)
-		if err != nil {
-			s.custodyMu.Unlock()
-			return nil, err
-		}
-		client.SetRPCUsageObserver(s.recordSolanaRPCUsage)
-		client.SetRPCQuotaChecker(s.checkSolanaRPCQuota)
-		s.custodyClient = client
-		s.custodyMu.Unlock()
-		return client, nil
-	}
-	s.custodyMu.Unlock()
-	svc, err := s.custodyService()
-	if err != nil {
-		return nil, err
-	}
-	return svc, nil
-}
-
-func (s *Store) custodyOwnerBackend() (custody.Backend, error) {
-	if s == nil {
-		return nil, errors.New("workspace store unavailable")
-	}
-	s.custodyMu.Lock()
-	if s.closing.Load() {
-		s.custodyMu.Unlock()
-		return nil, errors.New("workspace store closed")
-	}
-	sockPath := strings.TrimSpace(s.custodyOwnerSocketPath)
-	if sockPath == "" {
-		s.custodyMu.Unlock()
-		return nil, nil
-	}
-	if s.custodyOwnerClient != nil {
-		c := s.custodyOwnerClient
-		s.custodyMu.Unlock()
-		return c, nil
-	}
-	client, err := custody.NewSocketClient(sockPath)
-	if err != nil {
-		s.custodyMu.Unlock()
-		return nil, err
-	}
-	client.SetRPCUsageObserver(s.recordSolanaRPCUsage)
-	client.SetRPCQuotaChecker(s.checkSolanaRPCQuota)
-	s.custodyOwnerClient = client
-	s.custodyMu.Unlock()
-	return client, nil
-}
-
-func (s *Store) custodyService() (*custody.Service, error) {
-	if s == nil || s.dir == "" {
-		return nil, errors.New("workspace store unavailable")
-	}
-	rt := s.stage4Runtime()
-	s.custodyMu.Lock()
-	if s.closing.Load() {
-		s.custodyMu.Unlock()
-		return nil, errors.New("workspace store closed")
-	}
 	defer s.custodyMu.Unlock()
+	if s.forbidLiveCustody || s.custodyUnavailableReason != "" {
+		return false
+	}
+	if s.custodySocketPath == "" && s.custodySvc == nil {
+		return s.allowLiveCustody || capped
+	}
+	if age := s.now().Sub(s.signerMainnetCheckedAt); age >= 0 && age < 5*time.Second && !s.signerMainnetCheckedAt.IsZero() {
+		return s.signerMainnetLive
+	}
+	// Never hold custodyMu over IPC or publish a read older than a toggle.
+	version := s.signerRevision
+	s.custodyMu.Unlock()
+	svc, err := s.custodyBackend()
+	var sec custody.SecurityStatus
+	if err == nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		sec, err = svc.SecurityStatus(ctx)
+		cancel()
+	}
+	s.custodyMu.Lock()
+	if version == s.signerRevision {
+		s.cacheMainnetLocked(sec, capped, err)
+	}
+	return s.signerMainnetLive && !s.closing.Load()
+}
+
+func (s *Store) custodyBackend() (custody.Backend, error) { return s.signerBackend(false) }
+
+// An absent owner socket is optional. Only the application path can initialize local custody.
+func (s *Store) signerBackend(owner bool) (custody.Backend, error) {
+	if s == nil {
+		return nil, errors.New("workspace store unavailable")
+	}
+	capped, _ := s.stage4MainnetCapped()
+	s.custodyMu.Lock()
+	defer s.custodyMu.Unlock()
+	if s.closing.Load() {
+		return nil, errors.New("workspace store closed")
+	}
+	if reason := s.custodyUnavailableReason; reason != "" {
+		return nil, fmt.Errorf("%w: %s", custody.ErrProtectedKEKUnavailable, reason)
+	}
+	path, slot := s.custodySocketPath, &s.custodyClient
+	if owner {
+		path, slot = s.custodyOwnerSocketPath, &s.custodyOwnerClient
+		if path == "" {
+			return nil, nil
+		}
+	}
+	if path != "" {
+		if *slot == nil {
+			client, err := custody.NewSocketClient(path)
+			if err != nil {
+				return nil, err
+			}
+			client.SetRPCUsageObserver(s.recordSolanaRPCUsage)
+			client.SetRPCQuotaChecker(s.checkSolanaRPCQuota)
+			*slot = client
+		}
+		return *slot, nil
+	}
+	if s.dir == "" {
+		return nil, errors.New("workspace store unavailable")
+	}
 	if s.custodySvc != nil {
 		return s.custodySvc, nil
 	}
-	forbidMainnet := s.forbidLiveCustody
-	allowMainnet := !forbidMainnet && (s.allowLiveCustody || (rt != nil && rt.profile == venuecrypto.ExecutionProfileMainnetCapped))
 	svc, err := custody.NewService(custody.Config{
-		DataDir:              s.dir,
-		FixtureMode:          s.providerFixture,
-		FastKDF:              s.providerFixture,
-		AllowMainnetCustody:  allowMainnet,
-		ForbidMainnetCustody: forbidMainnet,
+		DataDir: s.dir, FixtureMode: s.providerFixture, FastKDF: s.providerFixture,
+		AllowMainnetCustody:  !s.forbidLiveCustody && (s.allowLiveCustody || capped),
+		ForbidMainnetCustody: s.forbidLiveCustody,
 		MinOwnerPassChars:    6,
-		RPCTransport:         s.marketDataTransport,
-		OnRPCUsage:           s.recordSolanaRPCUsage,
-		CheckRPCQuota:        s.checkSolanaRPCQuota,
-		SOLPriceUSD:          s.funds.SOLPriceUSD,
-		Now:                  s.now,
+		RPCTransport:         s.marketDataTransport, OnRPCUsage: s.recordSolanaRPCUsage,
+		CheckRPCQuota: s.checkSolanaRPCQuota, SOLPriceUSD: s.funds.SOLPriceUSD, Now: s.now,
 	})
 	if err != nil {
 		return nil, err
 	}
 	if !s.providerFixture {
-		if sock, sErr := custody.StartSocketServer(svc); sErr == nil {
-			s.custodySock = sock
-		}
+		s.custodySock, _ = custody.StartSocketServer(svc)
 	}
 	s.custodySvc = svc
 	return svc, nil
 }
 
-// hasNativeSigningWallet reports whether any non-watch native signing wallet exists in custody
-// without lazily initializing a new signer-vault directory when none exists yet.
+// The host supplies attachment state. Wallets decides whether auto-entry must be blocked.
 func (s *Store) hasNativeSigningWallet(ctx context.Context) bool {
 	if s == nil {
 		return false
 	}
 	s.custodyMu.Lock()
-	sockPath := strings.TrimSpace(s.custodySocketPath)
-	loaded := s.custodySvc != nil || s.custodyClient != nil
+	configured := s.custodySvc != nil || s.custodyClient != nil || s.custodySocketPath != "" || s.custodyUnavailableReason != ""
 	s.custodyMu.Unlock()
-	if !loaded && sockPath == "" {
-		if s.dir == "" {
-			return false
-		}
-		if _, err := os.Stat(filepath.Join(s.dir, "signer-vault", "custody.sqlite")); err != nil {
-			return false
-		}
-	}
-	cs, err := s.custodyBackend()
-	if err != nil || cs == nil {
-		// Fail closed: if custody is configured or signer-vault exists on disk but is temporarily
-		// unreachable, assume a native signing wallet exists so passwordless auto-enter stays off.
-		return true
-	}
-	return s.funds.HasSigner(ctx, cs)
+	return s.funds.HasSigner(ctx, configured)
 }
 
 func writeCustodyError(w http.ResponseWriter, err error) {
@@ -403,6 +271,24 @@ func (pf walletRemovalPreflight) writeError(w http.ResponseWriter, err error) {
 	}{conflict, pf.WalletRemovalPreflight})
 }
 
+// walletBackend keeps both wallet APIs on the same signer availability contract.
+func (h *HTTPHandler) walletBackend(w http.ResponseWriter) custody.Backend {
+	svc, err := h.store.custodyBackend()
+	if err == nil && svc != nil {
+		return svc
+	}
+	if errors.Is(err, custody.ErrProtectedKEKUnavailable) {
+		writeCustodyError(w, err)
+	} else {
+		writeError(w, 500, "custody signer unavailable")
+	}
+	return nil
+}
+
+func (h *HTTPHandler) walletMethod(w http.ResponseWriter, r *http.Request, token, want string, sensitive bool) bool {
+	return httpapi.RequireMethod(w, r, want) && (want == http.MethodGet || h.v2Mutation(w, r, token, sensitive))
+}
+
 func (h *HTTPHandler) walletsAPI(w http.ResponseWriter, r *http.Request, token string) {
 	rateKey := "wallets"
 	rateLimit := 240
@@ -414,22 +300,19 @@ func (h *HTTPHandler) walletsAPI(w http.ResponseWriter, r *http.Request, token s
 		writeError(w, 429, ErrRateLimited.Error())
 		return
 	}
-	svc, err := h.store.custodyBackend()
-	if err != nil {
-		if errors.Is(err, custody.ErrProtectedKEKUnavailable) {
-			writeCustodyError(w, err)
-			return
-		}
-		writeError(w, 500, "custody signer unavailable")
+	svc := h.walletBackend(w)
+	if svc == nil {
 		return
 	}
 	rel := strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/v1/wallets"), "/")
 	ctx := r.Context()
-
+	method := func(want string, sensitive bool) bool {
+		return h.walletMethod(w, r, token, want, sensitive)
+	}
+	result := walletReply(w, "")
 	switch {
 	case rel == "":
-		if r.Method != http.MethodGet {
-			writeError(w, 405, "method not allowed")
+		if !method(http.MethodGet, false) {
 			return
 		}
 		out, err := wallets.Discovery(ctx, svc)
@@ -440,8 +323,7 @@ func (h *HTTPHandler) walletsAPI(w http.ResponseWriter, r *http.Request, token s
 		out["ownerPasswordSet"], _ = h.store.hasPassword(ctx)
 		writeJSON(w, 200, out)
 	case rel == "audit/verify":
-		if r.Method != http.MethodGet {
-			writeError(w, 405, "method not allowed")
+		if !method(http.MethodGet, false) {
 			return
 		}
 		auditCount, auditErr := svc.VerifyAuditChain(ctx)
@@ -449,45 +331,19 @@ func (h *HTTPHandler) walletsAPI(w http.ResponseWriter, r *http.Request, token s
 			writeError(w, 500, "custody signer unavailable")
 			return
 		}
-		errMsg := ""
+		var message string
 		if auditErr != nil {
-			errMsg = auditErr.Error()
+			message = auditErr.Error()
 		}
-		writeJSON(w, 200, map[string]any{
-			"auditChainCount":    auditCount,
-			"auditChainVerified": auditErr == nil,
-			"error":              errMsg,
-		})
-
+		writeJSON(w, 200, map[string]any{"auditChainCount": auditCount, "auditChainVerified": auditErr == nil, "error": message})
 	case rel == "address-book" || strings.HasPrefix(rel, "address-book/"):
 		h.handleAddressBookAPI(w, r, token, rel)
 
 	case rel == "venues" || strings.HasPrefix(rel, "venues/") || rel == "bridge/hyperliquid/quote" || rel == "bridge/hyperliquid/prepare":
 		h.handleVenueAccountsAPI(w, r, token, rel)
 
-	case rel == "jupiter/config":
-		switch r.Method {
-		case http.MethodGet:
-			writeJSON(w, 200, h.store.feeds.GetJupiterConfig())
-		case http.MethodPut:
-			if !h.v2Mutation(w, r, token, true) {
-				return
-			}
-			var in struct {
-				APIKey string `json:"apiKey"`
-			}
-			if !httpapi.DecodeStrictJSON(w, r, 4*1024, &in) {
-				return
-			}
-			cfg, err := h.store.feeds.SaveJupiterConfig(in.APIKey)
-			if err != nil {
-				writeError(w, 400, err.Error())
-				return
-			}
-			writeJSON(w, 200, cfg)
-		default:
-			writeError(w, 405, "method not allowed")
-		}
+	case rel == "jupiter/config" || rel == "rpc/helius-usage":
+		h.walletProviderSettings(w, r, token, rel)
 
 	case rel == "watch" || strings.HasPrefix(rel, "watch/"):
 		h.handleWalletWatchAPI(w, r, token, rel)
@@ -496,111 +352,75 @@ func (h *HTTPHandler) walletsAPI(w http.ResponseWriter, r *http.Request, token s
 		h.handleTaxExport(w, r)
 
 	case rel == "vault/lock" || rel == "vault/unlock" || rel == "vault/idle-lock":
-		h.handleVaultLockAPI(w, r, token, svc, rel)
-
-	case rel == "clusters" || strings.HasPrefix(rel, "clusters/") || strings.HasPrefix(rel, "batch/"):
-		h.handleWalletClustersAndBatchAPI(w, r, token, rel)
-
-	case rel == "rpc/helius-usage":
-		switch r.Method {
-		case http.MethodGet:
-			writeJSON(w, 200, h.store.feeds.FetchHeliusAdminUsage(ctx))
-		case http.MethodPut:
-			if !h.v2Mutation(w, r, token, true) {
+		reply := walletReply(w, "vaultLock")
+		switch {
+		case rel == "vault/lock" && r.Method == http.MethodGet:
+			reply(svc.GetVaultLockStatus(ctx))
+		case rel == "vault/idle-lock":
+			if !method(http.MethodPut, true) {
 				return
 			}
+			auth, ok := h.requireStepUpCtx(w, r, token, "vault-policy", "*")
 			var in struct {
-				Action       string `json:"action"`
-				ID           string `json:"id"`
-				Label        string `json:"label"`
-				ProjectID    string `json:"projectId"`
-				APIKey       string `json:"apiKey"`
-				LowCreditPct int    `json:"lowCreditPct"`
+				IdleLockMinutes int `json:"idleLockMinutes"`
+			}
+			if ok && httpapi.DecodeStrictJSON(w, r, 4*1024, &in) {
+				reply(svc.SetIdleLockMinutes(auth, in.IdleLockMinutes, "owner"))
+			}
+		case !method(http.MethodPost, true):
+			return
+		case rel == "vault/lock":
+			var in struct {
+				Reason string `json:"reason"`
+			}
+			if r.Body == nil || r.ContentLength == 0 || httpapi.DecodeStrictJSON(w, r, 4*1024, &in) {
+				reply(svc.LockVault(ctx, in.Reason, "owner"))
+			}
+		default:
+			var in struct {
+				Password string `json:"password"`
 			}
 			if !httpapi.DecodeStrictJSON(w, r, 8*1024, &in) {
 				return
 			}
-			authCtx, ok := h.requireStepUpCtx(w, r, token, "rpc", "helius-usage")
-			if !ok {
-				return
-			}
-			var err error
-			switch strings.TrimSpace(in.Action) {
-			case "delete":
-				err = h.store.feeds.DeleteHeliusProject(in.ID)
-			case "clear":
-				err = h.store.feeds.ClearHeliusProjects()
-			default:
-				if strings.TrimSpace(in.ProjectID) == "" && strings.TrimSpace(in.Action) == "" {
-					err = h.store.feeds.ClearHeliusProjects()
-				} else {
-					err = h.store.feeds.UpsertHeliusProject(in.ID, in.Label, in.ProjectID, in.APIKey, in.LowCreditPct)
+			if strings.TrimSpace(in.Password) == "" && strings.TrimSpace(r.Header.Get(stepUpHeaderName)) != "" {
+				var ok bool
+				ctx, ok = h.requireStepUpCtx(w, r, token, "vault-unlock", "*")
+				if !ok {
+					return
 				}
 			}
-			if err != nil {
-				writeError(w, 400, err.Error())
-				return
-			}
-			writeJSON(w, 200, h.store.feeds.FetchHeliusAdminUsage(authCtx))
-		default:
-			writeError(w, 405, "method not allowed")
+			reply(svc.UnlockVault(ctx, in.Password))
 		}
+
+	case rel == "clusters" || strings.HasPrefix(rel, "clusters/") || strings.HasPrefix(rel, "batch/"):
+		h.handleWalletClustersAndBatchAPI(w, r, token, rel)
 
 	case rel == "balances/summary":
 		if r.Method != http.MethodGet && r.Method != http.MethodPost {
 			writeError(w, 405, "method not allowed")
 			return
 		}
-		force := strings.TrimSpace(r.URL.Query().Get("force")) == "1"
-		out, batchedCalls, err := h.store.funds.Summary(ctx, svc, force)
-		if err != nil {
-			writeCustodyError(w, err)
-			return
-		}
-		writeJSON(w, 200, map[string]any{"balances": out, "batchedCalls": batchedCalls})
-
+		out, calls, err := h.store.funds.Summary(ctx, svc, walletForce(r))
+		result(map[string]any{"balances": out, "batchedCalls": calls}, err)
 	case rel == "rpc/default":
-		switch r.Method {
-		case http.MethodGet:
-			st, err := svc.GetDefaultRPC(ctx)
-			if err != nil {
-				writeCustodyError(w, err)
-				return
-			}
-			writeJSON(w, 200, map[string]any{"defaultRpc": st})
-		case http.MethodPut:
-			if !h.v2Mutation(w, r, token, true) {
-				return
-			}
-			var in struct {
-				PrimaryRPCURL  string `json:"primaryRpcUrl"`
-				FallbackRPCURL string `json:"fallbackRpcUrl"`
-			}
-			if !httpapi.DecodeStrictJSON(w, r, 16*1024, &in) {
-				return
-			}
-			authCtx, ok := h.requireStepUpCtx(w, r, token, "rpc", "default")
-			if !ok {
-				return
-			}
-			st, err := svc.SetDefaultRPC(authCtx, in.PrimaryRPCURL, in.FallbackRPCURL, "owner")
-			if err != nil {
-				writeCustodyError(w, err)
-				return
-			}
-			h.store.syncSolanaRPCPluginFromCustody(authCtx, st.Cluster, in.PrimaryRPCURL)
-			h.store.funds.Invalidate("")
-			writeJSON(w, 200, map[string]any{"defaultRpc": st})
-		default:
-			writeError(w, 405, "method not allowed")
-		}
-
-	case rel == "create" || rel == "attach" || rel == "restore":
-		if r.Method != http.MethodPost {
-			writeError(w, 405, "method not allowed")
+		reply := walletReply(w, "defaultRpc")
+		if r.Method == http.MethodGet {
+			reply(svc.GetDefaultRPC(ctx))
 			return
 		}
-		if !h.v2Mutation(w, r, token, true) {
+		auth, in, ok := h.walletRPCInput(w, r, token, "default")
+		if !ok {
+			return
+		}
+		st, err := svc.SetDefaultRPC(auth, in.PrimaryRPCURL, in.FallbackRPCURL, "owner")
+		if err == nil {
+			h.store.syncSolanaRPCPluginFromCustody(auth, st.Cluster, in.PrimaryRPCURL)
+			h.store.funds.Invalidate("")
+		}
+		reply(st, err)
+	case rel == "create" || rel == "attach" || rel == "restore":
+		if !method(http.MethodPost, true) {
 			return
 		}
 		var in wallets.Enrollment
@@ -624,88 +444,65 @@ func (h *HTTPHandler) walletsAPI(w http.ResponseWriter, r *http.Request, token s
 				return
 			}
 		}
-		resp, err := h.store.funds.Enroll(ctx, svc, in, h.store.syncSolanaRPCPluginFromCustody)
+		result(h.store.funds.Enroll(ctx, svc, in, h.store.syncSolanaRPCPluginFromCustody))
+	case rel == "panic-evacuate":
+		writeError(w, 404, "unknown wallets operation")
+	default:
+		id, op, _ := strings.Cut(rel, "/")
+		h.walletItem(w, r, token, svc, id, op)
+	}
+}
+
+func walletForce(r *http.Request) bool { return strings.TrimSpace(r.URL.Query().Get("force")) == "1" }
+
+func walletReply(w http.ResponseWriter, key string) func(any, error) {
+	return func(data any, err error) {
 		if err != nil {
 			writeCustodyError(w, err)
 			return
 		}
-		writeJSON(w, 200, resp)
+		if key != "" {
+			data = map[string]any{key: data}
+		}
+		writeJSON(w, 200, data)
+	}
+}
 
-	case strings.HasSuffix(rel, "/policy"):
-		id := strings.TrimSuffix(rel, "/policy")
-		switch r.Method {
-		case http.MethodGet:
+func (h *HTTPHandler) walletItem(w http.ResponseWriter, r *http.Request, token string, svc custody.Backend, id, op string) {
+	ctx := r.Context()
+	method := func(want string, sensitive bool) bool { return h.walletMethod(w, r, token, want, sensitive) }
+	transferAllowed := func() bool {
+		if h.store.isGlobalKillActive(ctx) {
+			writeError(w, 403, errGlobalKillSwitchActive.Error())
+			return false
+		}
+		return true
+	}
+	result := walletReply(w, "")
+	switch op {
+	case "policy":
+		if r.Method == http.MethodGet {
 			rec, err := wallets.Lookup(ctx, svc, id)
-			if err != nil {
-				writeCustodyError(w, err)
-				return
-			}
-			writeJSON(w, 200, map[string]any{"policy": rec.Policy, "wallet": rec})
-		case http.MethodPut:
-			if !h.v2Mutation(w, r, token, true) {
-				return
-			}
-			var in wallets.PolicyChange
-			if !httpapi.DecodeStrictJSON(w, r, 32*1024, &in) {
-				return
-			}
-			cur, gErr := wallets.Lookup(ctx, svc, id)
-			if gErr != nil {
-				writeCustodyError(w, gErr)
-				return
-			}
-			digest, err := in.SettingsProof(cur)
-			if err != nil {
-				writeCustodyError(w, err)
-				return
-			}
-			callCtx := ctx
-			if digest != "" {
-				var ok bool
-				callCtx, ok = h.requireStepUpCtxBound(w, r, token, "policy", id, digest)
-				if !ok {
-					return
-				}
-			}
-			rec, err := in.Apply(callCtx, svc, id)
-			if err != nil {
-				writeCustodyError(w, err)
-				return
-			}
-			writeJSON(w, 200, map[string]any{"wallet": rec})
-		default:
-			writeError(w, 405, "method not allowed")
-		}
-
-	case strings.HasSuffix(rel, "/removal-preflight"):
-		if r.Method != http.MethodGet {
-			writeError(w, 405, "method not allowed")
+			result(map[string]any{"policy": rec.Policy, "wallet": rec}, err)
 			return
 		}
-		id := strings.TrimSuffix(rel, "/removal-preflight")
+		walletPolicy(h, w, r, token, svc, id, &wallets.PolicyChange{})
+	case "removal-preflight", "drain", "archive", "unarchive":
+		if op == "removal-preflight" {
+			if !method(http.MethodGet, false) {
+				return
+			}
+		} else if !method(http.MethodPost, true) {
+			return
+		}
 		cur, err := wallets.Lookup(ctx, svc, id)
 		if err != nil {
 			writeCustodyError(w, err)
 			return
 		}
-		writeJSON(w, 200, map[string]any{"preflight": h.buildWalletRemovalPreflight(ctx, svc, cur)})
-
-	case strings.HasSuffix(rel, "/drain"), strings.HasSuffix(rel, "/archive"), strings.HasSuffix(rel, "/unarchive"):
-		if r.Method != http.MethodPost {
-			writeError(w, 405, "method not allowed")
-			return
-		}
-		if !h.v2Mutation(w, r, token, true) {
-			return
-		}
-		slash := strings.LastIndexByte(rel, '/')
-		id, action := rel[:slash], rel[slash+1:]
-		cur, err := wallets.Lookup(ctx, svc, id)
-		if err != nil {
-			writeCustodyError(w, err)
-			return
-		}
-		switch action {
+		switch op {
+		case "removal-preflight":
+			writeJSON(w, 200, map[string]any{"preflight": h.buildWalletRemovalPreflight(ctx, svc, cur)})
 		case "archive":
 			pf := h.buildWalletRemovalPreflight(ctx, svc, cur)
 			archived, err := pf.decision.Archive(ctx)
@@ -715,17 +512,17 @@ func (h *HTTPHandler) walletsAPI(w http.ResponseWriter, r *http.Request, token s
 			}
 			writeJSON(w, 200, map[string]any{"wallet": archived, "preflight": pf})
 		case "unarchive":
-			if change, ok := wallets.Reactivate.Change(cur); ok {
-				authCtx, ok := h.requireStepUpCtxBound(w, r, token, "policy", id, custody.PolicyProof(cur, change.Policy, nil))
+			if change, digest, needed := wallets.Reactivation(cur); needed {
+				authCtx, ok := h.requireStepUpCtxBound(w, r, token, "policy", id, digest)
 				if !ok {
 					return
 				}
-				cur, err = change.Apply(authCtx, svc, cur.ID)
+				updated, err := change.Apply(authCtx, svc, cur.ID)
 				if err != nil {
 					writeCustodyError(w, err)
 					return
 				}
-				ctx = authCtx
+				cur, ctx = updated, authCtx
 			}
 			if cur.Role == custody.RoleMining {
 				if eng, eErr := h.store.wenMiningEngine(); eErr == nil && eng != nil {
@@ -767,319 +564,77 @@ func (h *HTTPHandler) walletsAPI(w http.ResponseWriter, r *http.Request, token s
 			})
 		}
 
-	case strings.HasSuffix(rel, "/freeze"):
-		walletFreeze(h, w, r, token, strings.TrimSuffix(rel, "/freeze"), svc.SetFreeze)
-
-	case strings.HasSuffix(rel, "/connections"):
-		if r.Method != http.MethodPut {
-			writeError(w, 405, "method not allowed")
-			return
-		}
-		if !h.v2Mutation(w, r, token, true) {
-			return
-		}
-		id := strings.TrimSuffix(rel, "/connections")
+	case "freeze":
+		walletFreeze(h, w, r, token, id, svc.SetFreeze)
+	case "connections":
 		var in custody.WalletConnections
-		if !httpapi.DecodeStrictJSON(w, r, 32*1024, &in) {
+		if !method(http.MethodPut, true) || !httpapi.DecodeStrictJSON(w, r, 32*1024, &in) {
 			return
 		}
-		authCtx, ok := h.requireStepUpCtx(w, r, token, "connections", id)
-		if !ok {
-			return
+		if auth, ok := h.requireStepUpCtx(w, r, token, "connections", id); ok {
+			walletReply(w, "wallet")(svc.UpdateConnections(auth, id, in, "owner"))
 		}
-		rec, err := svc.UpdateConnections(authCtx, id, in, "owner")
-		if err != nil {
-			writeCustodyError(w, err)
-			return
+	case "rpc":
+		walletRPC(h, w, r, token, id, svc.SetWalletRPC)
+	case "balance":
+		if method(http.MethodPost, false) {
+			result(h.store.funds.Balance(ctx, svc, id, walletForce(r)))
 		}
-		writeJSON(w, 200, map[string]any{"wallet": rec})
-
-	case strings.HasSuffix(rel, "/rpc"):
-		walletRPC(h, w, r, token, strings.TrimSuffix(rel, "/rpc"), svc.SetWalletRPC)
-
-	case strings.HasSuffix(rel, "/balance"):
-		if r.Method != http.MethodPost {
-			writeError(w, 405, "method not allowed")
-			return
+	case "history":
+		if method(http.MethodGet, false) {
+			walletReply(w, "transactions")(h.store.funds.History(ctx, svc, id, walletLimit(r, 15, 20)))
 		}
-		if !h.v2Mutation(w, r, token, false) {
-			return
+	case "backup":
+		h.walletBackup(w, r, token, id, ".fased-recovery.json", svc.ExportEncryptedRecovery)
+	case "sweep/plan":
+		if method(http.MethodPost, false) {
+			result(h.store.funds.SweepPlan(ctx, svc, id))
 		}
-		id := strings.TrimSuffix(rel, "/balance")
-		force := strings.TrimSpace(r.URL.Query().Get("force")) == "1"
-		bal, err := h.store.funds.Balance(ctx, svc, id, force)
-		if err != nil {
-			writeCustodyError(w, err)
-			return
+	case "sweep/prepare":
+		if method(http.MethodPost, false) && transferAllowed() {
+			plan, reviews, err := h.store.funds.PrepareSweep(ctx, svc, id)
+			result(map[string]any{"plan": plan, "reviews": reviews}, err)
 		}
-		writeJSON(w, 200, bal)
-
-	case strings.HasSuffix(rel, "/history"):
-		if r.Method != http.MethodGet {
-			writeError(w, 405, "method not allowed")
-			return
+	case "activity":
+		if method(http.MethodGet, false) {
+			reviews, ledger, audit, err := svc.ListActivity(ctx, id)
+			result(map[string]any{"reviews": reviews, "ledger": ledger, "audit": audit}, err)
 		}
-		id := strings.TrimSuffix(rel, "/history")
-		limit := 15
-		if rawLim := strings.TrimSpace(r.URL.Query().Get("limit")); rawLim != "" {
-			if n, pErr := strconv.Atoi(rawLim); pErr == nil && n > 0 && n <= 20 {
-				limit = n
-			}
-		}
-		txs, err := svc.FetchWalletHistory(ctx, id, limit)
-		if err != nil {
-			writeCustodyError(w, err)
-			return
-		}
-		if eng, eErr := h.store.solTokens(); eErr == nil && eng != nil {
-			txs = eng.EnrichHistory(ctx, txs, h.store.walletAccountReader(svc, id))
-		}
-		writeJSON(w, 200, map[string]any{"transactions": txs})
-
-	case strings.HasSuffix(rel, "/backup"):
-		if r.Method != http.MethodPost {
-			writeError(w, 405, "method not allowed")
-			return
-		}
-		if !h.v2Mutation(w, r, token, true) {
-			return
-		}
-		id := strings.TrimSuffix(rel, "/backup")
-		var in struct {
-			Passphrase string `json:"passphrase"`
-		}
-		if !httpapi.DecodeStrictJSON(w, r, 8*1024, &in) {
-			return
-		}
-		authCtx, ok := h.requireStepUpCtx(w, r, token, "backup", id)
-		if !ok {
-			return
-		}
-		archiveBytes, fp, err := svc.ExportEncryptedRecovery(authCtx, id, in.Passphrase, "owner")
-		if err != nil {
-			writeCustodyError(w, err)
-			return
-		}
-		sum := sha256.Sum256(archiveBytes)
-		_ = hex.EncodeToString(sum[:])
-		w.Header().Set("Cache-Control", "no-store")
-		writeJSON(w, 200, map[string]any{
-			"archive":     json.RawMessage(archiveBytes),
-			"fingerprint": fp,
-			"filename":    id + ".fased-recovery.json",
-		})
-
-	case strings.HasSuffix(rel, "/sweep/plan"):
-		if r.Method != http.MethodPost {
-			writeError(w, 405, "method not allowed")
-			return
-		}
-		if !h.v2Mutation(w, r, token, false) {
-			return
-		}
-		id := strings.TrimSuffix(rel, "/sweep/plan")
-		plan, err := h.store.funds.SweepPlan(ctx, svc, id)
-		if err != nil {
-			writeCustodyError(w, err)
-			return
-		}
-		writeJSON(w, 200, plan)
-
-	case strings.HasSuffix(rel, "/sweep/prepare"):
-		if r.Method != http.MethodPost {
-			writeError(w, 405, "method not allowed")
-			return
-		}
-		if !h.v2Mutation(w, r, token, false) {
-			return
-		}
-		if h.store.isGlobalKillActive(ctx) {
-			writeError(w, 403, errGlobalKillSwitchActive.Error())
-			return
-		}
-		id := strings.TrimSuffix(rel, "/sweep/prepare")
-
-		plan, reviews, err := h.store.funds.PrepareSweep(ctx, svc, id)
-		if err != nil {
-			writeCustodyError(w, err)
-			return
-		}
-		writeJSON(w, 200, map[string]any{"plan": plan, "reviews": reviews})
-
-	case strings.HasSuffix(rel, "/activity"):
-		if r.Method != http.MethodGet {
-			writeError(w, 405, "method not allowed")
-			return
-		}
-		id := strings.TrimSuffix(rel, "/activity")
-		reviews, ledger, audit, err := svc.ListActivity(ctx, id)
-		if err != nil {
-			writeCustodyError(w, err)
-			return
-		}
-		writeJSON(w, 200, map[string]any{
-			"reviews": reviews,
-			"ledger":  ledger,
-			"audit":   audit,
-		})
-
-	case strings.HasSuffix(rel, "/jupiter/quote"):
-		id := strings.TrimSuffix(rel, "/jupiter/quote")
+	case "jupiter/quote":
 		h.handleJupiterQuoteAPI(w, r, token, id)
-
-	case strings.HasSuffix(rel, "/pnl"):
-		if r.Method != http.MethodGet {
-			writeError(w, 405, "method not allowed")
-			return
+	case "pnl":
+		if method(http.MethodGet, false) {
+			result(h.store.portfolioSource().BuildWalletSolanaPnL(ctx, id))
 		}
-		id := strings.TrimSuffix(rel, "/pnl")
-		pnl, pErr := h.store.portfolioSource().BuildWalletSolanaPnL(ctx, id)
-		if pErr != nil {
-			writeCustodyError(w, pErr)
-			return
-		}
-		writeJSON(w, 200, pnl)
-
-	case strings.HasSuffix(rel, "/reviews"):
-		if r.Method != http.MethodPost {
-			writeError(w, 405, "method not allowed")
-			return
-		}
-		if !h.v2Mutation(w, r, token, false) {
-			return
-		}
-		if h.store.isGlobalKillActive(ctx) {
-			writeError(w, 403, errGlobalKillSwitchActive.Error())
-			return
-		}
-		id := strings.TrimSuffix(rel, "/reviews")
-
+	case "reviews":
 		var in custody.PrepareReviewRequest
-		if !httpapi.DecodeStrictJSON(w, r, 16*1024, &in) {
-			return
+		if method(http.MethodPost, false) && transferAllowed() && httpapi.DecodeStrictJSON(w, r, 16*1024, &in) {
+			walletReply(w, "review")(h.store.funds.ManualReview(ctx, svc, id, in))
 		}
-		rev, err := h.store.funds.ManualReview(ctx, svc, id, in)
-		if err != nil {
-			writeCustodyError(w, err)
-			return
-		}
-		writeJSON(w, 200, map[string]any{"review": rev})
-
-	case strings.Contains(rel, "/reviews/"):
-		if r.Method != http.MethodPost {
+	case "":
+		if r.Method != http.MethodPatch && r.Method != http.MethodDelete {
 			writeError(w, 405, "method not allowed")
-			return
-		}
-		parts := strings.Split(rel, "/")
-		if len(parts) != 4 || parts[1] != "reviews" {
-			writeError(w, 404, "unknown review route")
-			return
-		}
-		walletID, reviewID, action := parts[0], parts[2], parts[3]
-		if h.store.isGlobalKillActive(ctx) {
-			writeError(w, 403, errGlobalKillSwitchActive.Error())
-			return
-		}
-		if action != "execute" && action != "submit-signed" {
-			writeError(w, 404, "unknown review action")
 			return
 		}
 		if !h.v2Mutation(w, r, token, true) {
 			return
 		}
-		var signed *string
-		if action == "execute" {
-
-			rev, autoAllowed, rErr := h.store.funds.ExecutionReview(ctx, svc, walletID, reviewID)
-			if rErr != nil {
-				writeCustodyError(w, rErr)
-				return
-			}
-			authCtx := ctx
-			if !autoAllowed {
-				var ok bool
-				authCtx, ok = h.requireStepUpCtxBound(w, r, token, "execute", walletID, rev.TxDigest)
-				if !ok {
-					return
-				}
-			}
-			ctx = authCtx
-		} else {
-			var in struct {
-				SignedTxBase64 string `json:"signedTxBase64"`
-			}
-			if !httpapi.DecodeStrictJSON(w, r, 32*1024, &in) {
-				return
-			}
-			signed = &in.SignedTxBase64
-		}
-		entry, err := h.store.funds.SubmitManual(ctx, svc, walletID, reviewID, signed)
-		if err != nil {
-			if entry.ID != "" {
-				writeJSON(w, 202, map[string]any{"entry": entry, "error": err.Error()})
-				return
-			}
-			writeCustodyError(w, err)
-			return
-		}
-
-		writeJSON(w, 200, map[string]any{"entry": entry})
-
-	case strings.Contains(rel, "/ledger/") && strings.HasSuffix(rel, "/reconcile"):
-		if r.Method != http.MethodPost {
-			writeError(w, 405, "method not allowed")
-			return
-		}
-		if !h.v2Mutation(w, r, token, false) {
-			return
-		}
-		parts := strings.Split(rel, "/")
-		if len(parts) != 4 || parts[1] != "ledger" || parts[3] != "reconcile" {
-			writeError(w, 404, "unknown ledger route")
-			return
-		}
-		entry, err := h.store.funds.Reconcile(ctx, svc, parts[0], parts[2], h.store.loadedOrExistingTradeService)
-		if err != nil {
-			writeCustodyError(w, err)
-			return
-		}
-		writeJSON(w, 200, map[string]any{"entry": entry})
-
-	case rel == "panic-evacuate":
-		writeError(w, 404, "unknown wallets operation")
-	case !strings.Contains(rel, "/"):
-		switch r.Method {
-		case http.MethodPatch:
-			if !h.v2Mutation(w, r, token, true) {
-				return
-			}
+		if r.Method == http.MethodPatch {
 			var in struct {
 				Name string `json:"name"`
 			}
 			if !httpapi.DecodeStrictJSON(w, r, 4*1024, &in) {
 				return
 			}
-			rec, err := svc.RenameWallet(ctx, rel, in.Name, "owner")
-			if err != nil {
-				writeCustodyError(w, err)
-				return
-			}
-			writeJSON(w, 200, map[string]any{"wallet": rec})
-			return
-		case http.MethodDelete:
-		default:
-			writeError(w, 405, "method not allowed")
+			walletReply(w, "wallet")(svc.RenameWallet(ctx, id, in.Name, "owner"))
 			return
 		}
-		if !h.v2Mutation(w, r, token, true) {
-			return
-		}
-		digest := h.presentedStepUpDigest(r, token, "delete", rel)
-		authCtx, ok := h.requireStepUpCtxBound(w, r, token, "delete", rel, digest)
+		digest := h.presentedStepUpDigest(r, token, "delete", id)
+		authCtx, ok := h.requireStepUpCtxBound(w, r, token, "delete", id, digest)
 		if !ok {
 			return
 		}
-		cur, err := wallets.Lookup(authCtx, svc, rel)
+		cur, err := wallets.Lookup(authCtx, svc, id)
 		if err != nil {
 			writeCustodyError(w, err)
 			return
@@ -1095,185 +650,201 @@ func (h *HTTPHandler) walletsAPI(w http.ResponseWriter, r *http.Request, token s
 			writeError(w, 404, "wallet not found")
 			return
 		}
-		writeJSON(w, 200, map[string]any{"deleted": true, "id": rel})
+		writeJSON(w, 200, map[string]any{"deleted": true, "id": id})
 
 	default:
-		writeError(w, 404, "unknown wallets operation")
-	}
-}
-
-func (h *HTTPHandler) handleVaultLockAPI(w http.ResponseWriter, r *http.Request, token string, svc custody.Backend, rel string) {
-	ctx := r.Context()
-	switch rel {
-	case "vault/lock":
-		switch r.Method {
-		case http.MethodGet:
-			st, err := svc.GetVaultLockStatus(ctx)
+		kind, rest, _ := strings.Cut(op, "/")
+		ref, action, found := strings.Cut(rest, "/")
+		if !found || ref == "" || strings.Contains(action, "/") {
+			writeError(w, 404, "unknown wallets operation")
+			return
+		}
+		switch {
+		case kind == "ledger" && action == "reconcile":
+			if method(http.MethodPost, false) {
+				walletReply(w, "entry")(h.store.funds.Reconcile(ctx, svc, id, ref, h.store.loadedOrExistingTradeService))
+			}
+		case kind == "reviews" && (action == "execute" || action == "submit-signed"):
+			if r.Method != http.MethodPost {
+				writeError(w, 405, "method not allowed")
+				return
+			}
+			if !transferAllowed() || !h.v2Mutation(w, r, token, true) {
+				return
+			}
+			var signed *string
+			if action == "submit-signed" {
+				var in struct {
+					SignedTxBase64 string `json:"signedTxBase64"`
+				}
+				if !httpapi.DecodeStrictJSON(w, r, 32*1024, &in) {
+					return
+				}
+				signed = &in.SignedTxBase64
+			}
+			digest, err := h.store.funds.ManualProof(ctx, svc, id, ref, signed != nil)
 			if err != nil {
 				writeCustodyError(w, err)
 				return
 			}
-			writeJSON(w, 200, map[string]any{"vaultLock": st})
-		case http.MethodPost:
-			if !h.v2Mutation(w, r, token, true) {
-				return
-			}
-			var in struct {
-				Reason string `json:"reason"`
-			}
-			if r.Body != nil && r.ContentLength != 0 {
-				if !httpapi.DecodeStrictJSON(w, r, 4*1024, &in) {
+			if digest != "" {
+				var ok bool
+				ctx, ok = h.requireStepUpCtxBound(w, r, token, "execute", id, digest)
+				if !ok {
 					return
 				}
 			}
-			st, err := svc.LockVault(ctx, in.Reason, "owner")
-			if err != nil {
-				writeCustodyError(w, err)
+			entry, err := h.store.funds.SubmitManual(ctx, svc, id, ref, signed)
+			if err != nil && entry.ID != "" {
+				writeJSON(w, 202, map[string]any{"entry": entry, "error": err.Error()})
 				return
 			}
-			writeJSON(w, 200, map[string]any{"vaultLock": st})
+			result(map[string]any{"entry": entry}, err)
 		default:
-			writeError(w, 405, "method not allowed")
+			writeError(w, 404, "unknown wallets operation")
 		}
-	case "vault/unlock":
-		if r.Method != http.MethodPost {
-			writeError(w, 405, "method not allowed")
-			return
-		}
-		if !h.v2Mutation(w, r, token, true) {
-			return
-		}
-		var in struct {
-			Password string `json:"password"`
-		}
-		if !httpapi.DecodeStrictJSON(w, r, 8*1024, &in) {
-			return
-		}
-		unlockCtx := ctx
-		if strings.TrimSpace(in.Password) == "" && strings.TrimSpace(r.Header.Get(stepUpHeaderName)) != "" {
-			authCtx, ok := h.requireStepUpCtx(w, r, token, "vault-unlock", "*")
-			if !ok {
-				return
-			}
-			unlockCtx = authCtx
-		}
-		st, err := svc.UnlockVault(unlockCtx, in.Password)
-		if err != nil {
-			writeCustodyError(w, err)
-			return
-		}
-		writeJSON(w, 200, map[string]any{"vaultLock": st})
-	case "vault/idle-lock":
-		if r.Method != http.MethodPut {
-			writeError(w, 405, "method not allowed")
-			return
-		}
-		if !h.v2Mutation(w, r, token, true) {
-			return
-		}
-		authCtx, ok := h.requireStepUpCtx(w, r, token, "vault-policy", "*")
-		if !ok {
-			return
-		}
-		var in struct {
-			IdleLockMinutes int `json:"idleLockMinutes"`
-		}
-		if !httpapi.DecodeStrictJSON(w, r, 4*1024, &in) {
-			return
-		}
-		st, err := svc.SetIdleLockMinutes(authCtx, in.IdleLockMinutes, "owner")
-		if err != nil {
-			writeCustodyError(w, err)
-			return
-		}
-		writeJSON(w, 200, map[string]any{"vaultLock": st})
 	}
 }
 
-func (h *HTTPHandler) securityMainnetLiveAPI(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
-	token := h.session(r)
-	if !h.ownerSession(r, token) {
-		writeError(w, 401, "owner authentication required")
+func walletLimit(r *http.Request, fallback, max int) int {
+	n, err := strconv.Atoi(strings.TrimSpace(r.URL.Query().Get("limit")))
+	if err != nil || n <= 0 || n > max {
+		return fallback
+	}
+	return n
+}
+
+func walletPolicy[T any](h *HTTPHandler, w http.ResponseWriter, r *http.Request, token string, svc custody.Backend, id string, in interface {
+	Prepare(context.Context, custody.Backend, string) (string, string, func(context.Context) (T, error), error)
+}) {
+	if !h.walletMethod(w, r, token, http.MethodPut, true) || !httpapi.DecodeStrictJSON(w, r, 32*1024, in) {
 		return
 	}
-	svc, err := h.store.custodyBackend()
+	ctx := r.Context()
+	wid, digest, apply, err := in.Prepare(ctx, svc, id)
+	if err != nil {
+		writeCustodyError(w, err)
+		return
+	}
+	if digest != "" {
+		var ok bool
+		ctx, ok = h.requireStepUpCtxBound(w, r, token, "policy", wid, digest)
+		if !ok {
+			return
+		}
+	}
+	walletReply(w, "wallet")(apply(ctx))
+}
+
+func (s *Store) mainnetStatus(ctx context.Context, svc custody.Backend, change *bool) (custody.SecurityStatus, wallets.MainnetAccess, error) {
+	var sec custody.SecurityStatus
+	var err error
+	if change == nil {
+		sec, err = svc.SecurityStatus(ctx)
+	} else {
+		sec, err = svc.SetMainnetLiveEnabled(ctx, *change, "owner")
+	}
+	capped, _ := s.stage4MainnetCapped()
+	s.custodyMu.Lock()
+	defer s.custodyMu.Unlock()
+	// A late signer reply cannot authorize an account or populate a live cache.
+	if err == nil {
+		err = ctx.Err()
+	}
+	return sec, s.cacheMainnetLocked(sec, capped, err), err
+}
+
+func (s *Store) cacheMainnetLocked(sec custody.SecurityStatus, capped bool, err error) wallets.MainnetAccess {
+	access := wallets.Mainnet(sec, s.allowLiveCustody || capped, s.forbidLiveCustody)
+	s.signerRevision++
+	s.signerMainnetLive = err == nil && access.Enabled
+	s.signerMainnetCheckedAt = s.now()
+	return access
+}
+
+func (h *HTTPHandler) mainnetProof(w http.ResponseWriter, r *http.Request, token string, enable bool) (context.Context, bool) {
+	if enable && h.store.forbidLiveCustody {
+		writeError(w, 403, "mainnet custody execution is locked by --forbid-live-custody")
+		return nil, false
+	}
+	return h.requireStepUpCtx(w, r, token, "custody-mainnet-toggle", "*")
+}
+
+func (h *HTTPHandler) securityMainnetLiveAPI(w http.ResponseWriter, r *http.Request) {
+	token, ok := h.ownerSessionToken(w, r)
+	if !ok {
+		return
+	}
+	ctx, s := r.Context(), h.store
+	var change *bool
+	if r.Method != http.MethodGet {
+		var in struct {
+			Enabled bool `json:"enabled"`
+		}
+		if !h.walletMethod(w, r, token, http.MethodPut, true) || !httpapi.DecodeStrictJSON(w, r, 4*1024, &in) {
+			return
+		}
+		change = &in.Enabled
+	}
+	s.mainnetMu.Lock()
+	defer s.mainnetMu.Unlock()
+	svc, err := s.custodyBackend()
 	if err != nil || svc == nil {
 		writeError(w, 503, "custody signer unavailable")
 		return
 	}
-	switch r.Method {
-	case http.MethodGet:
-		sec, sErr := svc.SecurityStatus(ctx)
-		if sErr != nil {
-			writeCustodyError(w, sErr)
+	if change != nil {
+		ctx, ok = h.mainnetProof(w, r, token, *change)
+		if !ok {
 			return
 		}
-		h.store.setCachedSignerMainnetLive(sec.MainnetLiveEnabled && !sec.MainnetLiveForbidden)
-		h.store.custodyMu.Lock()
-		forbidCore := h.store.forbidLiveCustody
-		h.store.custodyMu.Unlock()
-		forbidden := forbidCore || sec.MainnetLiveForbidden
-		enabled := !forbidden && h.store.liveCustodyEnabled()
-		source := sec.MainnetLiveSource
-		if forbidden {
-			source = "forbidden"
-		} else if enabled && source == "disabled" {
-			source = "cli"
-		}
-		writeJSON(w, 200, map[string]any{
-			"mainnetLiveEnabled":   enabled,
-			"mainnetLiveSource":    source,
-			"mainnetLiveForbidden": forbidden,
-			"security":             sec,
-		})
-	case http.MethodPut:
-		if !h.v2Mutation(w, r, token, true) {
-			return
-		}
-		h.store.custodyMu.Lock()
-		forbidCore := h.store.forbidLiveCustody
-		h.store.custodyMu.Unlock()
-		var in struct {
-			Enabled bool `json:"enabled"`
-		}
-		if !httpapi.DecodeStrictJSON(w, r, 4*1024, &in) {
-			return
-		}
-		if forbidCore && in.Enabled {
-			writeError(w, 403, "mainnet custody execution is locked by --forbid-live-custody")
-			return
-		}
-		authCtx, stepOK := h.requireStepUpCtx(w, r, token, "custody-mainnet-toggle", "*")
-		if !stepOK {
-			return
-		}
-		sec, sErr := svc.SetMainnetLiveEnabled(authCtx, in.Enabled, "owner")
-		if sErr != nil {
-			writeCustodyError(w, sErr)
-			return
-		}
-		h.store.setCachedSignerMainnetLive(sec.MainnetLiveEnabled && !sec.MainnetLiveForbidden)
-		h.store.RecordSecurityAudit(ctx, "security.mainnet_live.updated", h.ratePeerKey(r), r.URL.Path, "ok", fmt.Sprintf("enabled=%t source=%s", sec.MainnetLiveEnabled, sec.MainnetLiveSource))
-		execStatus := h.store.executionStatus(ctx)
-		writeJSON(w, 200, map[string]any{
-			"mainnetLiveEnabled":   !forbidCore && h.store.liveCustodyEnabled(),
-			"mainnetLiveSource":    sec.MainnetLiveSource,
-			"mainnetLiveForbidden": forbidCore || sec.MainnetLiveForbidden,
-			"security":             sec,
-			"execution":            execStatus,
-		})
-	default:
-		writeError(w, 405, "method not allowed")
 	}
+	sec, access, err := s.mainnetStatus(ctx, svc, change)
+	if err != nil {
+		writeCustodyError(w, err)
+		return
+	}
+	var execution *ExecutionStatusView
+	if change != nil {
+		s.RecordSecurityAudit(ctx, "security.mainnet_live.updated", h.ratePeerKey(r), r.URL.Path, "ok", fmt.Sprintf("enabled=%t source=%s", sec.MainnetLiveEnabled, sec.MainnetLiveSource))
+		execution = new(s.executionStatus(ctx))
+	}
+	writeJSON(w, 200, struct {
+		wallets.MainnetAccess
+		Security  custody.SecurityStatus `json:"security"`
+		Execution *ExecutionStatusView   `json:"execution,omitempty"`
+	}{access, sec, execution})
+}
+
+func (h *HTTPHandler) walletBackup(w http.ResponseWriter, r *http.Request, token, id, suffix string, export func(context.Context, string, string, string) ([]byte, string, error)) {
+	if !h.walletMethod(w, r, token, http.MethodPost, true) {
+		return
+	}
+	var in struct {
+		Passphrase string `json:"passphrase"`
+	}
+	if !httpapi.DecodeStrictJSON(w, r, 8*1024, &in) {
+		return
+	}
+	authCtx, ok := h.requireStepUpCtx(w, r, token, "backup", id)
+	if !ok {
+		return
+	}
+	archiveBytes, fp, err := export(authCtx, id, in.Passphrase, "owner")
+	if err != nil {
+		writeCustodyError(w, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, 200, map[string]any{
+		"archive":     json.RawMessage(archiveBytes),
+		"fingerprint": fp,
+		"filename":    id + suffix,
+	})
 }
 
 func walletFreeze[T any](h *HTTPHandler, w http.ResponseWriter, r *http.Request, token, id string, set func(context.Context, string, bool, string, string) (T, error)) {
-	if r.Method != http.MethodPost {
-		writeError(w, 405, "method not allowed")
-		return
-	}
-	if !h.v2Mutation(w, r, token, false) {
+	if !h.walletMethod(w, r, token, http.MethodPost, false) {
 		return
 	}
 
@@ -1292,31 +863,25 @@ func walletFreeze[T any](h *HTTPHandler, w http.ResponseWriter, r *http.Request,
 			return
 		}
 	}
-	rec, err := set(callCtx, id, in.Frozen, in.Reason, "owner")
-	if err != nil {
-		writeCustodyError(w, err)
-		return
+	walletReply(w, "wallet")(set(callCtx, id, in.Frozen, in.Reason, "owner"))
+}
+
+type walletRPCChange struct {
+	PrimaryRPCURL  string `json:"primaryRpcUrl"`
+	FallbackRPCURL string `json:"fallbackRpcUrl"`
+}
+
+func (h *HTTPHandler) walletRPCInput(w http.ResponseWriter, r *http.Request, token, id string) (context.Context, walletRPCChange, bool) {
+	var in walletRPCChange
+	if !h.walletMethod(w, r, token, http.MethodPut, true) || !httpapi.DecodeStrictJSON(w, r, 16*1024, &in) {
+		return nil, in, false
 	}
-	writeJSON(w, 200, map[string]any{"wallet": rec})
+	ctx, ok := h.requireStepUpCtx(w, r, token, "rpc", id)
+	return ctx, in, ok
 }
 
 func walletRPC[T any](h *HTTPHandler, w http.ResponseWriter, r *http.Request, token, id string, set func(context.Context, string, string, string, string) (T, error)) {
-	if r.Method != http.MethodPut {
-		writeError(w, 405, "method not allowed")
-		return
-	}
-	if !h.v2Mutation(w, r, token, true) {
-		return
-	}
-
-	var in struct {
-		PrimaryRPCURL  string `json:"primaryRpcUrl"`
-		FallbackRPCURL string `json:"fallbackRpcUrl"`
-	}
-	if !httpapi.DecodeStrictJSON(w, r, 16*1024, &in) {
-		return
-	}
-	authCtx, ok := h.requireStepUpCtx(w, r, token, "rpc", id)
+	authCtx, in, ok := h.walletRPCInput(w, r, token, id)
 	if !ok {
 		return
 	}

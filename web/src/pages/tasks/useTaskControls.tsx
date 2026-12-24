@@ -169,7 +169,9 @@ export function useTaskControls(session: TaskSession, taskData: TaskData) {
         .then((st) => {
           if (alive) session.setDrawdownStatus(st);
         })
-        .catch(() => {});
+        .catch(() => {
+          if (alive) session.setDrawdownStatus(null);
+        });
     };
     pull();
     const timer = window.setInterval(pull, 15000);

@@ -361,7 +361,7 @@ func (s *Service) rebuildPaperWatchLocked(ctx context.Context) (*paperWatchIndex
 	if pErr != nil {
 		return nil, pErr
 	}
-	activePlans, lErr := s.store.listPlans(ctx, StatusActive, 200)
+	activePlans, lErr := s.store.activePlans(ctx)
 	if lErr != nil {
 		return nil, lErr
 	}

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/fased-ai/fased-app/internal/custody"
+	"github.com/fased-ai/fased-app/internal/tailnet"
 )
 
 func TestLocalOwnerLaunchIsPrivateSingleUseAndPreservesPassword(t *testing.T) {
@@ -119,7 +120,7 @@ func TestLocalOwnerLaunchExpiresAndDoesNotCrossRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := s.now()
-	s.now = func() time.Time { return now.Add(localLaunchLifetime) }
+	s.now = func() time.Time { return now.Add(2 * time.Minute) }
 	if _, err = s.exchangeLocalLaunch(t.Context(), code); err == nil {
 		t.Fatal("expired proof admitted")
 	}
@@ -708,5 +709,102 @@ func TestRemoteOwnerPasswordRequires12CharsAndBootstrapToken(t *testing.T) {
 	h.ServeHTTP(wStep, stepReq)
 	if wStep.Code != http.StatusOK || !strings.Contains(wStep.Body.String(), `"stepUpToken"`) {
 		t.Fatalf("expected 200 stepUpToken immediately after remote owner password enrollment, got %d: %s", wStep.Code, wStep.Body.String())
+	}
+}
+
+func TestF3LaunchCancellationRollbackAndSingleUse(t *testing.T) {
+	s := fixtureStore(t)
+	ctx := t.Context()
+	issue := func() string {
+		t.Helper()
+		code, err := s.issueLocalLaunch(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return code
+	}
+	old, code := issue(), issue()
+	if _, err := s.exchangeLocalLaunch(ctx, old); err == nil {
+		t.Fatal("superseded launch accepted")
+	}
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	if got, err := s.issueLocalLaunch(canceled); err != context.Canceled || got != "" {
+		t.Fatal("canceled launch replaced an active proof", err)
+	}
+	if _, err := s.exchangeLocalLaunch(canceled, code); err != context.Canceled {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec("CREATE TRIGGER pause_local BEFORE INSERT ON session_activity BEGIN SELECT RAISE(ABORT,'fixture'); END"); err != nil {
+		t.Fatal(err)
+	}
+	if tok, err := s.exchangeLocalLaunch(ctx, code); err == nil || tok != "" {
+		t.Fatal("published failed session")
+	}
+	var count int
+	if err := s.db.QueryRow("SELECT count(*) FROM sessions").Scan(&count); err != nil || count != 0 {
+		t.Fatal("partial session", count, err)
+	}
+	if claimed, err := s.Claimed(ctx); err != nil || claimed {
+		t.Fatal("partial owner", err)
+	}
+	if _, err := s.db.Exec("DROP TRIGGER pause_local"); err != nil {
+		t.Fatal(err)
+	}
+	results := make(chan string, 8)
+	for range cap(results) {
+		go func() {
+			token, err := s.exchangeLocalLaunch(ctx, code)
+			if err != nil && err != ErrUnauthorized {
+				t.Error(err)
+			}
+			results <- token
+		}()
+	}
+	winners := 0
+	for range cap(results) {
+		if tok := <-results; tok != "" && s.Session(ctx, tok) {
+			winners++
+		}
+	}
+	if winners != 1 {
+		t.Fatal("launch winners", winners)
+	}
+}
+
+func TestF3LocalBoundaryAndLockedSigner(t *testing.T) {
+	s := fixtureStore(t)
+	const origin = "http://127.0.0.1:7331"
+	h, err := NewHTTPHandler(s, origin, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.loopbackPeerUID = func(_, _ *net.TCPAddr) (int, bool, error) { return os.Getuid(), true, nil }
+	post := func(ctx context.Context, body string) int {
+		r := httptest.NewRequestWithContext(ctx, "POST", origin+"/api/v1/auth/local", strings.NewReader(body))
+		r.Header.Set("Origin", origin)
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("X-Fased-Local", "1")
+		w := httptest.NewRecorder()
+		h.localOwnerAPI(w, r)
+		return w.Code
+	}
+	code, err := s.issueLocalLaunch(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	remote := context.WithValue(t.Context(), remoteIdentityKey{}, tailnet.Identity{UserID: 7, NodeID: "remote", Login: "fixture@test"})
+	if status := post(remote, `{"action":"exchange","code":"`+code+`"}`); status != 403 {
+		t.Error("remote identity used local grant", status)
+	}
+	s.ConfigureCustodyUnavailable("locked fixture")
+	if status := post(t.Context(), `{"action":"browser"}`); status != 403 {
+		t.Error("locked signer browser", status)
+	}
+	if status := post(t.Context(), `{"action":"unlock-password","password":"fixture-only"}`); status != 503 {
+		t.Error("locked signer unlock", status)
+	}
+	if claimed, err := s.Claimed(t.Context()); err != nil || claimed {
+		t.Fatal("failed admission changed workspace", err)
 	}
 }

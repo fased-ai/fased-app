@@ -11,11 +11,7 @@ import {
   Upload,
 } from "../icons";
 import {
-  downloadZeroSecretsBackup,
-  fetchBackupStatus,
-  fetchSupportBundle,
-  fetchSystemAuditLog,
-  fetchSystemDoctor,
+  downloadSystemBackup,
   formatBackupAge,
   formatSystemBytes,
   formatSystemUptime,
@@ -48,25 +44,22 @@ export function SystemAdminPanel() {
     setError("");
     try {
       const [docRes, audRes, bkRes] = await Promise.allSettled([
-        fetchSystemDoctor(core),
-        fetchSystemAuditLog(core, 50),
-        fetchBackupStatus(core),
+        core.request<SystemDoctorView>("system/doctor"),
+        core.request<SystemAuditLogView>("system/audit-log?limit=50"),
+        core.request<SystemBackupStatus>("system/backup/status"),
       ]);
       if (docRes.status === "fulfilled") {
         setDoctor(docRes.value);
       } else {
+        setDoctor(null);
         setError(
           docRes.reason instanceof Error
             ? docRes.reason.message
             : t("System health check failed."),
         );
       }
-      if (audRes.status === "fulfilled") {
-        setAudit(audRes.value);
-      }
-      if (bkRes.status === "fulfilled") {
-        setBackupStatus(bkRes.value);
-      }
+      setAudit(audRes.status === "fulfilled" ? audRes.value : null);
+      setBackupStatus(bkRes.status === "fulfilled" ? bkRes.value : null);
     } finally {
       setLoading(false);
     }
@@ -82,9 +75,10 @@ export function SystemAdminPanel() {
     setError("");
     setStatusMsg("");
     try {
-      const res = await downloadZeroSecretsBackup(core);
+      const res = await downloadSystemBackup(core, { mode: "zero_secrets" });
       setStatusMsg(`${res.filename} (${formatSystemBytes(res.bytes)})`);
-      void fetchSystemAuditLog(core, 50)
+      void core
+        .request<SystemAuditLogView>("system/audit-log?limit=50")
         .then(setAudit)
         .catch(() => {});
     } catch (err) {
@@ -101,7 +95,9 @@ export function SystemAdminPanel() {
     setError("");
     setStatusMsg("");
     try {
-      const bundle = await fetchSupportBundle(core);
+      const bundle = await core.request<Record<string, unknown>>(
+        "system/support-bundle",
+      );
       const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
       const filename = `fased-support-${stamp}.json`;
       const blob = new Blob([JSON.stringify(bundle, null, 2) + "\n"], {

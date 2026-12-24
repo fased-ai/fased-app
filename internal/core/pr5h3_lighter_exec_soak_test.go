@@ -661,7 +661,7 @@ func TestPR5H3LighterTestnetExecSoakPrivateWSAndJournalFIFO(t *testing.T) {
 	if check.Check(t.Context(), selector) == nil {
 		t.Fatal("global unlock should not activate Lighter")
 	}
-	if _, err := s.accounts.SetLive(mainCreated.Account, true); err != nil {
+	if _, err := s.accounts.SetLive(mainCreated.Account, true, func() error { return nil }); err != nil {
 		t.Fatal(err)
 	}
 	if err := check.Check(t.Context(), selector); err != nil {

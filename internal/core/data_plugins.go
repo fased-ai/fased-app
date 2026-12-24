@@ -8,7 +8,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -127,11 +126,7 @@ func (s *Store) sealPluginValue(pluginID, field, plain string) (*sealedPluginSec
 	if err != nil {
 		return nil, err
 	}
-	return &sealedPluginSecret{
-		Nonce:      nonce,
-		Ciphertext: ct,
-		Masked:     dataplugins.MaskPluginSecret(trimmed),
-	}, nil
+	return &sealedPluginSecret{Nonce: nonce, Ciphertext: ct, Masked: dataplugins.MaskPluginSecret(trimmed)}, nil
 }
 
 func (s *Store) unsealPluginValue(pluginID, field string, sec *sealedPluginSecret) (string, error) {
@@ -143,6 +138,20 @@ func (s *Store) unsealPluginValue(pluginID, field string, sec *sealedPluginSecre
 		return "", err
 	}
 	defer clear(key)
+	return pluginReadKey(key).open(pluginID, field, sec)
+}
+
+type pluginReadKey []byte
+
+func openPluginReader(s *Store) (dataplugins.Unsealer, func(), error) {
+	key, err := s.pluginSecretKey(false)
+	if err != nil {
+		return nil, nil, err
+	}
+	return pluginReadKey(key).open, func() { clear(key) }, nil
+}
+
+func (key pluginReadKey) open(pluginID, field string, sec *sealedPluginSecret) (string, error) {
 	plain, err := vault.OpenAESGCM(key, sec.Nonce, sec.Ciphertext, pluginAAD(pluginID, field))
 	if err != nil {
 		return "", err
@@ -181,134 +190,129 @@ func (s *Store) syncSolanaRPCPluginFromCustody(ctx context.Context, cluster, raw
 	}
 }
 
+// The wallet routes share transport checks, but Helius project mutations
+// additionally require a scoped owner confirmation.
+func (h *HTTPHandler) walletProviderSettings(w http.ResponseWriter, r *http.Request, token, rel string) {
+	feeds, ctx := &h.store.feeds, r.Context()
+	if r.Method != http.MethodGet && !h.walletMethod(w, r, token, http.MethodPut, true) {
+		return
+	}
+	switch {
+	case rel == "jupiter/config" && r.Method == http.MethodGet:
+		writeJSON(w, 200, feeds.GetJupiterConfig())
+	case rel == "jupiter/config":
+		var in struct {
+			APIKey string `json:"apiKey"`
+		}
+		if httpapi.DecodeStrictJSON(w, r, 4*1024, &in) {
+			cfg, err := feeds.SaveJupiterConfig(in.APIKey)
+			if err != nil {
+				writeError(w, 400, err.Error())
+				return
+			}
+			writeJSON(w, 200, cfg)
+		}
+	case rel == "rpc/helius-usage":
+		if r.Method == http.MethodPut {
+			var in dataplugins.HeliusProjectChange
+			if !httpapi.DecodeStrictJSON(w, r, 8*1024, &in) {
+				return
+			}
+			var ok bool
+			ctx, ok = h.requireStepUpCtx(w, r, token, "rpc", "helius-usage")
+			if !ok {
+				return
+			}
+			if err := feeds.ChangeHeliusProject(in); err != nil {
+				writePluginFailure(w, err)
+				return
+			}
+		}
+		writeJSON(w, 200, feeds.FetchHeliusAdminUsage(ctx))
+	}
+}
+
 func (h *HTTPHandler) dataPluginsAPI(w http.ResponseWriter, r *http.Request, token string) {
 	if !h.allowRate(r, "data-plugins", 120) {
 		writeError(w, 429, ErrRateLimited.Error())
 		return
 	}
-	rel := strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/v1/data-plugins"), "/")
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
-
+	r = r.WithContext(ctx)
+	feeds := &h.store.feeds
+	const root = "/api/v1/data-plugins"
+	rel, child := strings.CutPrefix(r.URL.Path, root+"/")
+	id, tail, sub := strings.Cut(rel, "/")
+	var result any
+	var err error
 	switch {
-	case rel == "":
-		if r.Method != http.MethodGet {
-			writeError(w, 405, "method not allowed")
+	case r.URL.Path == root:
+		if !httpapi.RequireMethod(w, r, http.MethodGet) {
 			return
 		}
-		resp, err := h.store.feeds.ListDataPlugins()
-		if err != nil {
-			writeError(w, 500, "data plugins unavailable")
-			return
-		}
-		writeJSON(w, 200, resp)
-
-	case rel == "custom":
-		if r.Method != http.MethodPost {
-			writeError(w, 405, "method not allowed")
-			return
-		}
-		if !h.v2Mutation(w, r, token, true) {
-			return
-		}
+		result, err = feeds.ListDataPlugins()
+	case !child, !dataplugins.ValidPluginID(id), strings.Contains(strings.ToLower(r.URL.RawPath), "%2f"),
+		sub && !dataplugins.ValidPluginID(tail), sub && id != "custom" && tail != "test":
+		writeError(w, 404, "unknown data-plugins operation")
+		return
+	case id == "custom" && !sub:
 		var in dataplugins.CustomDataPluginInput
-		if !httpapi.DecodeStrictJSON(w, r, 64*1024, &in) {
+		if !httpapi.RequireMethod(w, r, http.MethodPost) || !h.decodeMutation(w, r, token, true, 64<<10, &in) {
 			return
 		}
-		created, err := h.store.feeds.AddCustomDataPlugin(ctx, in)
-		if err != nil {
-			writeError(w, 400, err.Error())
+		result, err = feeds.AddCustomDataPlugin(ctx, in)
+	case id == "custom":
+		if !httpapi.RequireMethod(w, r, http.MethodDelete) || !h.v2Mutation(w, r, token, false) {
 			return
 		}
-		writeJSON(w, 200, created)
-
-	case strings.HasPrefix(rel, "custom/") && !strings.Contains(strings.TrimPrefix(rel, "custom/"), "/"):
-		if r.Method != http.MethodDelete {
-			writeError(w, 405, "method not allowed")
-			return
-		}
-		if !h.v2Mutation(w, r, token, false) {
-			return
-		}
-		id := strings.TrimPrefix(rel, "custom/")
-		deleted, err := h.store.feeds.DeleteCustomDataPlugin(ctx, id)
-		if err != nil {
-			writeError(w, 400, err.Error())
-			return
-		}
-		if !deleted {
+		var deleted bool
+		deleted, err = feeds.DeleteCustomDataPlugin(ctx, tail)
+		if err == nil && !deleted {
 			writeError(w, 404, "custom plugin not found")
 			return
 		}
-		writeJSON(w, 200, map[string]any{"deleted": true, "id": id})
-
-	case strings.HasSuffix(rel, "/test"):
-		if r.Method != http.MethodPost {
-			writeError(w, 405, "method not allowed")
+		result = map[string]any{"deleted": deleted, "id": tail}
+	case tail == "test":
+		if !httpapi.RequireMethod(w, r, http.MethodPost) || !h.v2Mutation(w, r, token, false) {
 			return
 		}
-		if !h.v2Mutation(w, r, token, false) {
+		result, err = feeds.TestDataPlugin(ctx, id)
+	default:
+		var patch *dataplugins.DataPluginPatch
+		if !httpapi.RequireMethod(w, r, http.MethodPut) || !h.decodeMutation(w, r, token, true, 64<<10, &patch) {
 			return
 		}
-		id := strings.TrimSuffix(rel, "/test")
-		view, err := h.store.feeds.TestDataPlugin(ctx, id)
-		if err != nil {
-			if errors.Is(err, os.ErrNotExist) {
-				writeError(w, 404, "data plugin not found")
-				return
-			}
-			writeError(w, 400, err.Error())
-			return
-		}
-		writeJSON(w, 200, view)
-
-	case !strings.Contains(rel, "/"):
-		if r.Method != http.MethodPut {
-			writeError(w, 405, "method not allowed")
-			return
-		}
-		if !h.v2Mutation(w, r, token, true) {
-			return
-		}
-		var patch dataplugins.DataPluginPatch
-		if !httpapi.DecodeStrictJSON(w, r, 64*1024, &patch) {
+		if patch == nil {
+			writeError(w, 400, "plugin settings required")
 			return
 		}
 		if patch.Endpoint != nil || patch.APIKey != nil || patch.APISecret != nil || patch.TradingEnabled != nil {
-			if _, ok := h.requireStepUpIfOwnerAuthConfigured(w, r, token, "data-plugin", "*", false); !ok {
+			if _, ok := h.requireStepUpIfOwnerAuthConfigured(w, r, token, "data-plugin", "*"); !ok {
 				return
 			}
 		}
-		updated, err := h.store.feeds.UpdateDataPlugin(ctx, rel, patch)
-		if err != nil {
-			if errors.Is(err, os.ErrNotExist) {
-				writeError(w, 404, "data plugin not found")
-				return
-			}
-			writeError(w, 400, err.Error())
-			return
-		}
-		writeJSON(w, 200, updated)
+		result, err = feeds.UpdateDataPlugin(ctx, id, *patch)
+	}
+	// A wrapped filesystem error is a storage failure, not an unknown ID.
+	if err == nil {
+		writeJSON(w, 200, result)
+	} else if err == os.ErrNotExist {
+		writeError(w, 404, "data plugin not found")
+	} else {
+		writePluginFailure(w, err)
+	}
+}
 
-	default:
-		writeError(w, 404, "unknown data-plugins operation")
+func writePluginFailure(w http.ResponseWriter, err error) {
+	if invalid, ok := errors.AsType[dataplugins.ValidationError](err); ok {
+		writeError(w, 400, invalid.Error())
+	} else {
+		writeError(w, 500, "data plugins unavailable")
 	}
 }
 
 func isLoopbackPluginURL(rawURL string) bool {
 	u, err := url.Parse(strings.TrimSpace(rawURL))
-	if err != nil {
-		return false
-	}
-	host := strings.TrimSpace(u.Hostname())
-	if host == "" {
-		return false
-	}
-	if netguard.IsLoopbackHostname(host) {
-		return true
-	}
-	if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {
-		return true
-	}
-	return false
+	return err == nil && netguard.IsLoopbackHostname(u.Hostname())
 }

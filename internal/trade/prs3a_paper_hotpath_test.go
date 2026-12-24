@@ -2,6 +2,7 @@ package trade
 
 import (
 	"context"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -176,5 +177,54 @@ func TestPRS3APaperAllMidsLimitTriggerAndCrossLiquidation(t *testing.T) {
 	openPos, err := svc.ListPaperPositions(ctx, "open", 10)
 	if err != nil || len(openPos) != 1 || openPos[0].Symbol != "SOL" {
 		t.Fatalf("expected filled SOL paper position after allMids cross, got %+v err=%v", openPos, err)
+	}
+}
+
+func TestEvaluatorPaperTargetsCanceled(t *testing.T) {
+	svc, err := NewService(Config{DataDir: t.TempDir(), FixtureMode: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if targets, err := svc.ActivePaperFeedTargets(ctx); targets != nil || err == nil {
+		t.Fatal("cancellation reported as successful empty targets")
+	}
+	if targets, err := svc.ActivePaperFeedTargets(t.Context()); err != nil || len(targets) != 0 {
+		t.Fatalf("retry %v %v", targets, err)
+	}
+}
+
+func TestEvaluatorActivePlanRecovery(t *testing.T) {
+	cfg := Config{DataDir: t.TempDir(), FixtureMode: true}
+	s, err := NewService(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctx := t.Context()
+	for i := 0; i < 201; i++ {
+		id := fmt.Sprintf("P%03d", i)
+		if err := s.store.savePlan(ctx, OrderPlan{ID: id, Symbol: id, Venue: marketdata.VenueLighter, Status: StatusActive, Simulated: true, UpdatedAt: int64(i + 1)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := NewService(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	if targets, err := reopened.ActivePaperFeedTargets(ctx); err != nil || len(targets) != 201 {
+		t.Errorf("restored %d targets, err %v", len(targets), err)
+	}
+	if _, _, plans, err := reopened.readEvalSnapshot(ctx); err != nil || len(plans) != 201 {
+		t.Errorf("restored %d active plans, err %v", len(plans), err)
+	}
+	if plans, err := reopened.store.listPlans(ctx, StatusActive, 200); err != nil || len(plans) != 200 {
+		t.Fatal("history page changed")
 	}
 }

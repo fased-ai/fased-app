@@ -1,4 +1,7 @@
-import { saveTaskDraft } from "../../tasks";
+import {
+  handoffTaskDraftToTasks,
+  type TaskComposerDraftSeed,
+} from "../../tasks";
 import type { NewsSession } from "./useNewsSession";
 import type { NewsFeed } from "./useNewsFeed";
 import type { NewsFilters } from "./useNewsFilters";
@@ -14,9 +17,11 @@ import {
   translateIntelItem,
   triageIntelStory,
   type IntelEvent,
+  type PredictionMarket,
 } from "../../news";
 import {
   buildNewsEventWorkflowGraph,
+  buildPolymarketWorkflowGraph,
   buildStrategyWorkflowGraph,
 } from "../../components/trade/strategy-workflow-templates";
 import { searchPolymarketMarkets } from "../../predictions";
@@ -113,47 +118,79 @@ export function useNewsActions(
     }
   }
 
+  function openDraft(draft: TaskComposerDraftSeed) {
+    if (!handoffTaskDraftToTasks(draft, () => session.navigate("tasks")))
+      session.setError(session.t("Unavailable"));
+  }
+  function createSymbolTask({
+    symbol,
+    venue,
+    headline,
+  }: {
+    symbol: string;
+    venue?: string;
+    headline?: string;
+  }) {
+    openDraft({
+      name: `${symbol} News Catalyst`,
+      goalDomain: "news",
+      goalObjective: headline
+        ? `Monitor ${symbol} on: ${headline.slice(0, 120)}`
+        : `Monitor ${symbol} news catalysts`,
+      scheduleKind: "event",
+      eventFilter: "news.fast",
+      symbol,
+      venue,
+      approvalPolicy: "manual",
+    });
+  }
+  function createPredictionTask(mkt: PredictionMarket) {
+    openDraft({
+      name: `Polymarket · ${mkt.question.slice(0, 42)}`,
+      goalDomain: "news",
+      goalObjective: `Execute Polymarket YES/NO rule-audited order on: ${mkt.question}`,
+      scheduleKind: "event",
+      eventFilter: "prediction.odds_shift",
+      execMode: "hybrid",
+      approvalPolicy: "manual",
+      workflowGraph: buildPolymarketWorkflowGraph(mkt),
+    });
+  }
   function createAlertFromEvent(ev: IntelEvent) {
-    try {
-      const topMarket =
-        newsFilters.selectedEvent?.id === ev.id
-          ? (session.matchedMarkets[0] ?? null)
-          : null;
-      const workflowGraph = buildNewsEventWorkflowGraph(ev, topMarket);
-      saveTaskDraft({
-        name: `${ev.tickers?.[0] || ev.category.toUpperCase()} Catalyst Watch`,
-        goalDomain: "news",
-        goalObjective: `Monitor & react to ${ev.sentiment} ${ev.category} catalyst: ${ev.title.slice(0, 140)}`,
-        scheduleKind: "event",
-        eventFilter: ev.lane === "fast" ? "news.fast" : "world.urgent",
-        symbol: ev.tickers?.[0] || "",
-        workflowGraph,
-      });
-    } catch {}
-    session.navigate("tasks");
+    const topMarket =
+      newsFilters.selectedEvent?.id === ev.id
+        ? (session.matchedMarkets[0] ?? null)
+        : null;
+    const workflowGraph = buildNewsEventWorkflowGraph(ev, topMarket);
+    openDraft({
+      name: `${ev.tickers?.[0] || ev.category.toUpperCase()} Catalyst Watch`,
+      goalDomain: "news",
+      goalObjective: `Monitor & react to ${ev.sentiment} ${ev.category} catalyst: ${ev.title.slice(0, 140)}`,
+      scheduleKind: "event",
+      eventFilter: ev.lane === "fast" ? "news.fast" : "world.urgent",
+      symbol: ev.tickers?.[0] || "",
+      workflowGraph,
+    });
   }
 
   function createMacroBlackoutTask(calEv?: EconomicCalendarEvent) {
-    try {
-      const workflowGraph = buildStrategyWorkflowGraph(
-        "wf-news-macro-blackout-sizer",
-        { venue: "hyperliquid", symbol: "BTC" },
-      );
-      saveTaskDraft({
-        name: calEv
-          ? `Macro Blackout: ${calEv.shortLabel || calEv.title}`
-          : "Macro Blackout Regime Sizer",
-        goalDomain: "news",
-        goalObjective: calEv
-          ? `Tighten stops and scale down exposure around ${calEv.title} (${calEv.country || "MACRO"})`
-          : "Tighten stops and scale down exposure around high-impact CPI/FOMC macro releases",
-        scheduleKind: "event",
-        eventFilter: "world.urgent",
-        macroBlackoutMin: 30,
-        workflowGraph,
-      });
-    } catch {}
-    session.navigate("tasks");
+    const workflowGraph = buildStrategyWorkflowGraph(
+      "wf-news-macro-blackout-sizer",
+      { venue: "hyperliquid", symbol: "BTC" },
+    );
+    openDraft({
+      name: calEv
+        ? `Macro Blackout: ${calEv.shortLabel || calEv.title}`
+        : "Macro Blackout Regime Sizer",
+      goalDomain: "news",
+      goalObjective: calEv
+        ? `Tighten stops and scale down exposure around ${calEv.title} (${calEv.country || "MACRO"})`
+        : "Tighten stops and scale down exposure around high-impact CPI/FOMC macro releases",
+      scheduleKind: "event",
+      eventFilter: "world.urgent",
+      macroBlackoutMin: 30,
+      workflowGraph,
+    });
   }
 
   async function handleEnableStarterDesk() {
@@ -240,6 +277,8 @@ export function useNewsActions(
     askAgent,
     handleAnalyzeStoryId,
     handleTranslateEvent,
+    createSymbolTask,
+    createPredictionTask,
     createAlertFromEvent,
     createMacroBlackoutTask,
     handleEnableStarterDesk,

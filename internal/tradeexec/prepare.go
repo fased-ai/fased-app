@@ -13,9 +13,15 @@ import (
 
 var ErrManualSwapStrategy = errors.New("use a market swap or an explicitly authorized Solana trigger")
 
-// PrepareManualOrder pins a normalized draft to the selected account. The wallet
+type InvalidManualOrder struct{ error }
+
+// PrepareManualOrder normalizes a draft and pins it to the selected account. The wallet
 // ID scopes swap approval. SubmitOrder rechecks the binding before reservation.
 func PrepareManualOrder(ctx context.Context, accounts tradeaccounts.Service, q trade.OrderRequest) (trade.OrderRequest, string, error) {
+	q, err := trade.NormalizeOrderRequest(q)
+	if err != nil {
+		return trade.OrderRequest{}, "", InvalidManualOrder{err}
+	}
 	binding, err := accounts.BindManual(ctx, q)
 	if err != nil {
 		return trade.OrderRequest{}, "", err

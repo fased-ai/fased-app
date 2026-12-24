@@ -137,7 +137,7 @@ func TestOSProtectedVaultLifecycleAndRestartUnseal(t *testing.T) {
 		t.Fatal("passwordless unlock failed", err)
 	}
 	// Logout revokes interactive access while signed out; NewSession auto-restores.
-	if err = n.Logout(t.Context(), token); err != nil {
+	if err = n.endSession(t.Context(), token, signOut); err != nil {
 		t.Fatal(err)
 	}
 	if afterLogout, err := n.AI.AIConnection(added.Ref); err != nil || !afterLogout.Locked {

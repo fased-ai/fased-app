@@ -440,12 +440,6 @@ func (e *Engine) publish(ev TaskEvent) {
 	e.subMu.Unlock()
 }
 
-// ClearKill resets the internal killed flag (for owner unkill workflows).
-func (e *Engine) ClearKill() {
-	e.killed.Store(false)
-	e.signalWake()
-}
-
 func (e *Engine) killBlocked(ctx context.Context) bool {
 	if e.killed.Load() {
 		return true
@@ -647,7 +641,7 @@ func (e *Engine) KillAll(ctx context.Context, reason, actor string) ([]string, e
 	if strings.TrimSpace(reason) == "" {
 		reason = "emergency kill switch"
 	}
-	ids, err := e.store.KillAllTasks(ctx, fmt.Sprintf("%s (%s)", reason, actor))
+	ids, err := e.store.killAllTasks(ctx, reason, actor, randomHexID("stop-"))
 	if err != nil {
 		return nil, err
 	}
@@ -898,6 +892,71 @@ func (e *Engine) workContext(ctx context.Context) (context.Context, func(), erro
 	return ctx, func() { detach(); cancel(); e.wg.Done() }, nil
 }
 
+// Admission and approval claims use the same exposure and cost limits.
+// A delayed review may decline an order but must not pause a replacement deployment.
+func (e *Engine) checkRunRisk(ctx context.Context, t Task, nowTime time.Time, pause bool) error {
+	var err error
+	pauseRisk := func(reason string) error {
+		if !pause {
+			return errors.New(reason)
+		}
+		_, _ = e.Pause(ctx, t.ID, reason)
+		_, _ = e.store.AddLesson(ctx, TaskLesson{TaskID: t.ID, Category: "risk", Severity: "critical", Lesson: "Auto-paused: " + reason, RevisionVersion: t.ActiveRevision})
+		return errors.New(reason)
+	}
+
+	var exposure PaperExposure
+	if t.GoalDomain == GoalTrading && (t.Constraints.DailyLossCapUSD > 0 || t.ReflectionPolicy.MaxDrawdownPct > 0) {
+		if e.readPaperExposure == nil {
+			return errors.New("paper exposure unavailable: missing reader")
+		}
+		exposure, err = e.readPaperExposure(ctx, t.ID)
+		if err != nil {
+			return fmt.Errorf("paper exposure unavailable: %w", err)
+		}
+		if exposure.TaskID != t.ID || exposure.AsOf.Before(nowTime) || exposure.AsOf.After(e.now()) ||
+			!(exposure.OpenLossUSD >= 0) || math.IsInf(exposure.OpenLossUSD, 0) ||
+			!(exposure.InitialCapitalUSD > 0) || math.IsInf(exposure.InitialCapitalUSD, 0) {
+			return errors.New("paper exposure unavailable: invalid observation")
+		}
+	}
+	if t.Constraints.DailyLossCapUSD > 0 {
+		dayStart := time.Date(nowTime.Year(), nowTime.Month(), nowTime.Day(), 0, 0, 0, 0, time.UTC).Unix()
+		dailyLossMicro, lErr := e.store.DailyLossMicroUSD(ctx, t.ID, dayStart)
+		if lErr != nil {
+			return fmt.Errorf("daily loss cap verification failed (fail-closed): %w", lErr)
+		}
+		capMicro := int64(t.Constraints.DailyLossCapUSD * 1_000_000)
+		if dailyLossMicro >= capMicro || exposure.OpenLossUSD >= float64(capMicro-dailyLossMicro)/1e6 {
+			reason := fmt.Sprintf("daily loss cap reached ($%.2f / $%.2f)", float64(dailyLossMicro)/1e6, t.Constraints.DailyLossCapUSD)
+			if exposure.OpenLossUSD > 0 {
+				reason = fmt.Sprintf("realized+unrealized loss $%.2f reached daily cap $%.2f", float64(dailyLossMicro)/1e6+exposure.OpenLossUSD, t.Constraints.DailyLossCapUSD)
+			}
+			return pauseRisk(reason)
+		}
+	}
+	if t.Constraints.MaxSpendUSD > 0 {
+		spentMicro, sErr := e.store.CumulativeCostMicroUSD(ctx, t.ID)
+		if sErr != nil {
+			return fmt.Errorf("max spend cap verification failed (fail-closed): %w", sErr)
+		}
+		capMicro := int64(t.Constraints.MaxSpendUSD * 1_000_000)
+		if spentMicro >= capMicro {
+			reason := fmt.Sprintf("max spend cap reached ($%.2f / $%.2f)", float64(spentMicro)/1e6, t.Constraints.MaxSpendUSD)
+			return pauseRisk(reason)
+		}
+	}
+
+	if limit := t.ReflectionPolicy.MaxDrawdownPct; limit > 0 && exposure.InitialCapitalUSD > 0 {
+		if dd := 100 * exposure.OpenLossUSD / exposure.InitialCapitalUSD; dd >= limit {
+			reason := fmt.Sprintf("open drawdown %.2f%% reached limit %.2f%%", dd, limit)
+			return pauseRisk(reason)
+		}
+	}
+
+	return nil
+}
+
 // RunTaskNow executes a task synchronously and persists its run and telemetry.
 func (e *Engine) RunTaskNow(ctx context.Context, id string, input RunInput) (TaskRun, error) {
 	ctx, done, err := e.workContext(ctx)
@@ -979,62 +1038,10 @@ func (e *Engine) RunTaskNow(ctx context.Context, id string, input RunInput) (Tas
 		return TaskRun{}, errors.New(reason)
 	}
 
-	// Enforce DailyLossCapUSD and cumulative MaxSpendUSD fail-closed before executing.
-	pauseRisk := func(reason string) error {
-		_, _ = e.Pause(ctx, t.ID, reason)
-		_, _ = e.store.AddLesson(ctx, TaskLesson{TaskID: t.ID, Category: "risk", Severity: "critical", Lesson: "Auto-paused: " + reason, RevisionVersion: t.ActiveRevision})
-		return errors.New(reason)
-	}
 	nowTime := e.now().UTC()
-	var exposure PaperExposure
-	if t.GoalDomain == GoalTrading && (t.Constraints.DailyLossCapUSD > 0 || t.ReflectionPolicy.MaxDrawdownPct > 0) {
-		if e.readPaperExposure == nil {
-			return TaskRun{}, errors.New("paper exposure unavailable: missing reader")
-		}
-		exposure, err = e.readPaperExposure(ctx, t.ID)
-		if err != nil {
-			return TaskRun{}, fmt.Errorf("paper exposure unavailable: %w", err)
-		}
-		if exposure.TaskID != t.ID || exposure.AsOf.Before(nowTime) || exposure.AsOf.After(e.now()) ||
-			!(exposure.OpenLossUSD >= 0) || math.IsInf(exposure.OpenLossUSD, 0) ||
-			!(exposure.InitialCapitalUSD > 0) || math.IsInf(exposure.InitialCapitalUSD, 0) {
-			return TaskRun{}, errors.New("paper exposure unavailable: invalid observation")
-		}
+	if err := e.checkRunRisk(ctx, t, nowTime, true); err != nil {
+		return TaskRun{}, err
 	}
-	if t.Constraints.DailyLossCapUSD > 0 {
-		dayStart := time.Date(nowTime.Year(), nowTime.Month(), nowTime.Day(), 0, 0, 0, 0, time.UTC).Unix()
-		dailyLossMicro, lErr := e.store.DailyLossMicroUSD(ctx, t.ID, dayStart)
-		if lErr != nil {
-			return TaskRun{}, fmt.Errorf("daily loss cap verification failed (fail-closed): %w", lErr)
-		}
-		capMicro := int64(t.Constraints.DailyLossCapUSD * 1_000_000)
-		if dailyLossMicro >= capMicro || exposure.OpenLossUSD >= float64(capMicro-dailyLossMicro)/1e6 {
-			reason := fmt.Sprintf("daily loss cap reached ($%.2f / $%.2f)", float64(dailyLossMicro)/1e6, t.Constraints.DailyLossCapUSD)
-			if exposure.OpenLossUSD > 0 {
-				reason = fmt.Sprintf("realized+unrealized loss $%.2f reached daily cap $%.2f", float64(dailyLossMicro)/1e6+exposure.OpenLossUSD, t.Constraints.DailyLossCapUSD)
-			}
-			return TaskRun{}, pauseRisk(reason)
-		}
-	}
-	if t.Constraints.MaxSpendUSD > 0 {
-		spentMicro, sErr := e.store.CumulativeCostMicroUSD(ctx, t.ID)
-		if sErr != nil {
-			return TaskRun{}, fmt.Errorf("max spend cap verification failed (fail-closed): %w", sErr)
-		}
-		capMicro := int64(t.Constraints.MaxSpendUSD * 1_000_000)
-		if spentMicro >= capMicro {
-			reason := fmt.Sprintf("max spend cap reached ($%.2f / $%.2f)", float64(spentMicro)/1e6, t.Constraints.MaxSpendUSD)
-			return TaskRun{}, pauseRisk(reason)
-		}
-	}
-
-	if limit := t.ReflectionPolicy.MaxDrawdownPct; limit > 0 && exposure.InitialCapitalUSD > 0 {
-		if dd := 100 * exposure.OpenLossUSD / exposure.InitialCapitalUSD; dd >= limit {
-			reason := fmt.Sprintf("open drawdown %.2f%% reached limit %.2f%%", dd, limit)
-			return TaskRun{}, pauseRisk(reason)
-		}
-	}
-
 	if input.TriggerSource == "" {
 		input.TriggerSource = "manual"
 	}
@@ -1286,7 +1293,11 @@ func (e *Engine) RunTaskNow(ctx context.Context, id string, input RunInput) (Tas
 		updatedTask, _ = e.Pause(context.Background(), t.ID, out.PauseReason)
 	}
 	e.publish(TaskEvent{Event: RunCompleted, TaskID: t.ID, Task: &updatedTask, Run: &run})
-	if !t.Imported() && e.notifyHook != nil && len(updatedTask.ExecutionBinding.NotificationChannels) > 0 && (run.SignalEmitted || run.ThresholdHit || run.Status == "failed") {
+	approvalID := run.PendingApprovalID()
+	if approvalID != "" {
+		e.publish(TaskEvent{Event: ApprovalCreated, TaskID: t.ID, ApprovalID: approvalID, Reason: run.DecisionSummary})
+	}
+	if !t.Imported() && e.notifyHook != nil && (approvalID != "" || len(updatedTask.ExecutionBinding.NotificationChannels) > 0 && (run.SignalEmitted || run.ThresholdHit || run.Status == "failed" || run.Status == "uncertain")) {
 		taskSnap, runSnap := updatedTask, run
 		e.spawnTracked(func(parentCtx context.Context) {
 			nCtx, nCancel := context.WithTimeout(parentCtx, 10*time.Second)
@@ -1605,4 +1616,13 @@ func (e *Engine) DispatchWebhook(ctx context.Context, id, payload string) (TaskR
 	}
 	run, err := e.RunTaskNow(ctx, t.ID, RunInput{TriggerSource: "webhook:tradingview", EventTopic: "webhook.tradingview", EventPayloadJSON: payload, queuedPolicy: ComputeTaskPolicyHash(t)})
 	return run, 0, err
+}
+
+// MaintainHistory applies the Tasks retention policy to an already loaded engine.
+func (e *Engine) MaintainHistory(ctx context.Context) error {
+	if e.store == nil {
+		return nil
+	}
+	_, err := e.store.PruneRetention(ctx, 500, 50)
+	return err
 }

@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -16,14 +15,6 @@ import (
 	"github.com/fased-ai/fased-app/internal/marketdata"
 	"github.com/fased-ai/fased-app/internal/portfolio"
 )
-
-func (s *Store) loadedMarketDataService() *marketdata.Service {
-	if s == nil {
-		return nil
-	}
-
-	return s.marketData.current.Load()
-}
 
 func (s *Store) marketDataService() (*marketdata.Service, error) {
 	if s == nil {
@@ -141,21 +132,28 @@ func (h *HTTPHandler) marketDataAPI(w http.ResponseWriter, r *http.Request, toke
 	ctx, cancel := context.WithTimeout(r.Context(), reqTimeout)
 	defer cancel()
 
+	optionalPost := func(dst any, limit int64) bool {
+		if !httpapi.RequireMethod(w, r, http.MethodPost) || !h.v2Mutation(w, r, token, false) {
+			return false
+		}
+		return r.Body == nil || r.ContentLength == 0 || httpapi.DecodeStrictJSON(w, r, limit, dst)
+	}
+	respond := func(value any, err error) {
+		if err != nil {
+			writeError(w, 400, err.Error())
+			return
+		}
+		writeJSON(w, 200, value)
+	}
+
 	switch {
 	case rel == "core-feeds/start", rel == "feeds/bootstrap":
-		if r.Method != http.MethodPost {
-			writeError(w, 405, "method not allowed")
-			return
-		}
-		if !h.v2Mutation(w, r, token, false) {
-			return
-		}
 		var req struct {
 			Scope      string `json:"scope,omitempty"`
 			ForceReset bool   `json:"forceReset,omitempty"`
 		}
-		if r.Body != nil && r.ContentLength != 0 {
-			_ = json.NewDecoder(io.LimitReader(r.Body, 8*1024)).Decode(&req)
+		if !optionalPost(&req, 8*1024) {
+			return
 		}
 		res, eErr := h.store.feeds.BootstrapMarketFeeds(req.Scope, req.ForceReset)
 		if eErr != nil {
@@ -165,143 +163,61 @@ func (h *HTTPHandler) marketDataAPI(w http.ResponseWriter, r *http.Request, toke
 		writeJSON(w, 200, res)
 
 	case rel == "telemetry":
-		if r.Method != http.MethodGet {
-			writeError(w, 405, "method not allowed")
+		if !httpapi.RequireMethod(w, r, http.MethodGet) {
 			return
 		}
 		telem := svc.GetVenueTelemetry()
 		writeJSON(w, 200, map[string]any{"venues": telem, "count": len(telem)})
 
 	case rel == "storage/inventory":
-		if r.Method != http.MethodGet {
-			writeError(w, 405, "method not allowed")
+		if !httpapi.RequireMethod(w, r, http.MethodGet) {
 			return
 		}
-		inv, iErr := svc.StorageInventory(ctx, q.Get("venue"))
-		if iErr != nil {
-			writeError(w, 400, iErr.Error())
-			return
-		}
-		writeJSON(w, 200, inv)
+		respond(svc.StorageInventory(ctx, q.Get("venue")))
 
 	case rel == "storage/scan-gaps":
-		if r.Method != http.MethodPost {
-			writeError(w, 405, "method not allowed")
-			return
-		}
-		if !h.v2Mutation(w, r, token, false) {
-			return
-		}
 		var req marketdata.GapScanRequest
-		if r.Body != nil && r.ContentLength != 0 {
-			if !httpapi.DecodeStrictJSON(w, r, 16*1024, &req) {
-				return
-			}
-		}
-		res, sErr := svc.ScanStorageGaps(ctx, req)
-		if sErr != nil {
-			writeError(w, 400, sErr.Error())
+		if !optionalPost(&req, 16*1024) {
 			return
 		}
-		writeJSON(w, 200, res)
+		respond(svc.ScanStorageGaps(ctx, req))
 
 	case rel == "storage/repair-gaps":
-		if r.Method != http.MethodPost {
-			writeError(w, 405, "method not allowed")
-			return
-		}
-		if !h.v2Mutation(w, r, token, false) {
-			return
-		}
 		var req marketdata.GapRepairRequest
-		if r.Body != nil && r.ContentLength != 0 {
-			if !httpapi.DecodeStrictJSON(w, r, 16*1024, &req) {
-				return
-			}
+		if !optionalPost(&req, 16*1024) {
+			return
 		}
 		rc := http.NewResponseController(w)
 		_ = rc.SetWriteDeadline(time.Now().Add(120 * time.Second))
-		res, rErr := svc.RepairStorageGaps(ctx, req)
-		if rErr != nil {
-			writeError(w, 400, rErr.Error())
-			return
-		}
-		writeJSON(w, 200, res)
+		respond(svc.RepairStorageGaps(ctx, req))
 
 	case rel == "storage/export":
-		if r.Method != http.MethodGet {
-			writeError(w, 405, "method not allowed")
+		if !httpapi.RequireMethod(w, r, http.MethodGet) {
 			return
 		}
-		venueParam := strings.TrimSpace(q.Get("venue"))
-		if venueParam == "" {
-			writeError(w, 400, "venue query parameter required")
+		export, err := svc.PrepareHistoryExport(q)
+		if err != nil {
+			writeError(w, 400, err.Error())
 			return
 		}
-		formatParam := strings.ToLower(strings.TrimSpace(q.Get("format")))
-		if formatParam == "" {
-			if strings.TrimSpace(q.Get("symbol")) == "" {
-				formatParam = "zip"
-			} else {
-				formatParam = "csv"
-			}
-		}
-		var fromSec, toSec int64
-		if raw := strings.TrimSpace(q.Get("from")); raw != "" {
-			if v, pErr := strconv.ParseInt(raw, 10, 64); pErr == nil && v >= 0 {
-				fromSec = v
-			}
-		}
-		if raw := strings.TrimSpace(q.Get("to")); raw != "" {
-			if v, pErr := strconv.ParseInt(raw, 10, 64); pErr == nil && v >= 0 {
-				toSec = v
-			}
-		}
-		rc := http.NewResponseController(w)
-		_ = rc.SetWriteDeadline(time.Now().Add(120 * time.Second))
-		safeVenue := strings.Map(func(r rune) rune {
-			if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_' {
-				return r
-			}
-			return '_'
-		}, venueParam)
-		switch formatParam {
+		_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(120 * time.Second))
+		switch export.Format {
 		case "zip":
 			w.Header().Set("Content-Type", "application/zip")
-			w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="fased-%s-history.zip"`, safeVenue))
-			w.Header().Set("Cache-Control", "no-store")
-			if _, eErr := svc.ExportVenueZip(ctx, w, venueParam, q.Get("interval"), fromSec, toSec); eErr != nil {
-				return
-			}
 		case "json":
-			symParam := strings.TrimSpace(q.Get("symbol"))
-			ivParam := nonEmpty(q.Get("interval"), "1h")
-			if symParam == "" {
-				writeError(w, 400, "symbol query parameter required for json export (use format=zip for whole venue)")
-				return
-			}
 			w.Header().Set("Content-Type", "application/json; charset=utf-8")
-			w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="fased-%s-%s-%s.json"`, safeVenue, sanitizeExportFilenamePart(symParam), sanitizeExportFilenamePart(ivParam)))
-			w.Header().Set("Cache-Control", "no-store")
-			_, _ = svc.ExportCandlesJSON(ctx, w, venueParam, symParam, ivParam, fromSec, toSec)
 		case "csv":
-			symParam := strings.TrimSpace(q.Get("symbol"))
-			ivParam := nonEmpty(q.Get("interval"), "1h")
-			if symParam == "" {
-				writeError(w, 400, "symbol query parameter required for csv export (use format=zip for whole venue)")
-				return
-			}
 			w.Header().Set("Content-Type", "text/csv; charset=utf-8")
-			w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="fased-%s-%s-%s.csv"`, safeVenue, sanitizeExportFilenamePart(symParam), sanitizeExportFilenamePart(ivParam)))
-			w.Header().Set("Cache-Control", "no-store")
-			_, _ = svc.ExportCandlesCSV(ctx, w, venueParam, symParam, ivParam, fromSec, toSec)
-		default:
-			writeError(w, 400, "format must be csv, json, or zip")
+		}
+		w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", export.Filename))
+		w.Header().Set("Cache-Control", "no-store")
+		if err := export.Write(ctx, w); err != nil {
+			// Never append a JSON error or complete a truncated download.
+			panic(http.ErrAbortHandler)
 		}
 
 	case rel == "storage/series":
-		if r.Method != http.MethodDelete {
-			writeError(w, 405, "method not allowed")
+		if !httpapi.RequireMethod(w, r, http.MethodDelete) {
 			return
 		}
 		if !h.v2Mutation(w, r, token, false) {
@@ -315,25 +231,15 @@ func (h *HTTPHandler) marketDataAPI(w http.ResponseWriter, r *http.Request, toke
 		writeJSON(w, 200, map[string]any{"deleted": true, "barsDeleted": deleted})
 
 	case rel == "sync/status":
-		if r.Method != http.MethodGet {
-			writeError(w, 405, "method not allowed")
+		if !httpapi.RequireMethod(w, r, http.MethodGet) {
 			return
 		}
 		writeJSON(w, 200, svc.GetSyncStatus())
 
 	case rel == "sync/trigger":
-		if r.Method != http.MethodPost {
-			writeError(w, 405, "method not allowed")
-			return
-		}
-		if !h.v2Mutation(w, r, token, false) {
-			return
-		}
 		var req marketdata.SyncTriggerRequest
-		if r.Body != nil && r.ContentLength != 0 {
-			if !httpapi.DecodeStrictJSON(w, r, 32*1024, &req) {
-				return
-			}
+		if !optionalPost(&req, 32*1024) {
+			return
 		}
 		status, queued, sErr := svc.TriggerSync(ctx, req)
 		if sErr != nil {
@@ -343,8 +249,7 @@ func (h *HTTPHandler) marketDataAPI(w http.ResponseWriter, r *http.Request, toke
 		writeJSON(w, 200, map[string]any{"status": status, "queued": queued})
 
 	case rel == "icon":
-		if r.Method != http.MethodGet {
-			writeError(w, 405, "method not allowed")
+		if !httpapi.RequireMethod(w, r, http.MethodGet) {
 			return
 		}
 		sym := strings.TrimSpace(q.Get("symbol"))
@@ -359,8 +264,7 @@ func (h *HTTPHandler) marketDataAPI(w http.ResponseWriter, r *http.Request, toke
 		})
 
 	case rel == "icons":
-		if r.Method != http.MethodGet {
-			writeError(w, 405, "method not allowed")
+		if !httpapi.RequireMethod(w, r, http.MethodGet) {
 			return
 		}
 		rawSyms := strings.TrimSpace(q.Get("symbols"))
@@ -378,16 +282,14 @@ func (h *HTTPHandler) marketDataAPI(w http.ResponseWriter, r *http.Request, toke
 		})
 
 	case rel == "candles", rel == "footprint", rel == "orderbook", rel == "trades":
-		if r.Method != http.MethodGet {
-			writeError(w, 405, "method not allowed")
+		if !httpapi.RequireMethod(w, r, http.MethodGet) {
 			return
 		}
 		data, err := svc.ChartRead(ctx, rel, q)
 		writeMarketRead(w, data, err)
 
 	case rel == "mids", rel == "instruments", rel == "macro", rel == "sec", rel == "cohorts", strings.HasPrefix(rel, "intel/"):
-		if r.Method != http.MethodGet {
-			writeError(w, 405, "method not allowed")
+		if !httpapi.RequireMethod(w, r, http.MethodGet) {
 			return
 		}
 		snap, err := svc.ProviderSnapshot(ctx, rel, q)
@@ -398,8 +300,7 @@ func (h *HTTPHandler) marketDataAPI(w http.ResponseWriter, r *http.Request, toke
 		writeMarketRead(w, snap, err)
 
 	case rel == "dex/pools":
-		if r.Method != http.MethodGet {
-			writeError(w, 405, "method not allowed")
+		if !httpapi.RequireMethod(w, r, http.MethodGet) {
 			return
 		}
 		pools, pErr := svc.ListMultiChainDEXPools(ctx, q.Get("chain"), q.Get("q"))
@@ -419,43 +320,11 @@ func (h *HTTPHandler) marketDataAPI(w http.ResponseWriter, r *http.Request, toke
 			writeJSON(w, 200, map[string]any{"watchlists": items, "count": len(items)})
 			return
 		}
-		if r.Method != http.MethodPut {
-			writeError(w, 405, "method not allowed")
-			return
-		}
-		if !h.v2Mutation(w, r, token, true) {
-			return
-		}
 		var wl marketdata.Watchlist
-		if !decodeJSON(w, r, &wl) {
+		if !httpapi.RequireMethod(w, r, http.MethodPut) || !h.decodeMutation(w, r, token, true, 16*1024, &wl) {
 			return
 		}
-		saved, err := svc.SaveWatchlist(ctx, wl)
-		if err != nil {
-			writeError(w, 400, err.Error())
-			return
-		}
-		writeJSON(w, 200, saved)
-
-	case strings.HasPrefix(rel, "watchlists/"):
-		if r.Method != http.MethodDelete {
-			writeError(w, 405, "method not allowed")
-			return
-		}
-		if !h.v2Mutation(w, r, token, false) {
-			return
-		}
-		id := strings.TrimPrefix(rel, "watchlists/")
-		deleted, err := svc.DeleteWatchlist(ctx, id)
-		if err != nil {
-			writeError(w, 400, err.Error())
-			return
-		}
-		if !deleted {
-			writeError(w, 404, "watchlist not found")
-			return
-		}
-		writeJSON(w, 200, map[string]any{"deleted": true, "id": id})
+		respond(svc.SaveWatchlist(ctx, wl))
 
 	case rel == "drawings":
 		if r.Method == http.MethodGet {
@@ -467,136 +336,74 @@ func (h *HTTPHandler) marketDataAPI(w http.ResponseWriter, r *http.Request, toke
 			writeJSON(w, 200, map[string]any{"drawings": items, "count": len(items)})
 			return
 		}
-		if r.Method != http.MethodPut {
-			writeError(w, 405, "method not allowed")
-			return
-		}
-		if !h.v2Mutation(w, r, token, true) {
-			return
-		}
 		var drawing marketdata.ChartDrawing
-		if !decodeJSON(w, r, &drawing) {
+		if !httpapi.RequireMethod(w, r, http.MethodPut) || !h.decodeMutation(w, r, token, true, 16*1024, &drawing) {
 			return
 		}
-		saved, err := svc.SaveDrawing(ctx, drawing)
+		respond(svc.SaveDrawing(ctx, drawing))
+
+	case strings.HasPrefix(rel, "watchlists/"), strings.HasPrefix(rel, "drawings/"):
+		if !httpapi.RequireMethod(w, r, http.MethodDelete) || !h.v2Mutation(w, r, token, false) {
+			return
+		}
+		group, id, _ := strings.Cut(rel, "/")
+		var deleted bool
+		if group == "watchlists" {
+			deleted, err = svc.DeleteWatchlist(ctx, id)
+		} else {
+			deleted, err = svc.DeleteDrawing(ctx, id)
+			id = strings.TrimSpace(id)
+		}
+		if err == nil && !deleted {
+			writeError(w, 404, strings.TrimSuffix(group, "s")+" not found")
+			return
+		}
+		respond(map[string]any{"deleted": true, "id": id}, err)
+
+	case rel == "custom-feeds" && r.Method == http.MethodGet:
+		items, err := svc.ListCustomFeeds(ctx)
 		if err != nil {
-			writeError(w, 400, err.Error())
+			writeError(w, 500, "custom feeds unavailable")
 			return
 		}
-		writeJSON(w, 200, saved)
+		writeJSON(w, 200, map[string]any{"feeds": items, "count": len(items)})
 
-	case strings.HasPrefix(rel, "drawings/"):
-		if r.Method != http.MethodDelete {
-			writeError(w, 405, "method not allowed")
+	case rel == "custom-feeds", strings.HasPrefix(rel, "custom-feeds/"):
+		if !httpapi.RequireMethod(w, r, http.MethodDelete) || !h.v2Mutation(w, r, token, false) {
 			return
 		}
-		if !h.v2Mutation(w, r, token, false) {
-			return
-		}
-		id := strings.TrimPrefix(rel, "drawings/")
-		deleted, err := svc.DeleteDrawing(ctx, id)
-		if err != nil {
-			writeError(w, 400, err.Error())
-			return
-		}
-		if !deleted {
-			writeError(w, 404, "drawing not found")
-			return
-		}
-		writeJSON(w, 200, map[string]any{"deleted": true, "id": strings.TrimSpace(id)})
-
-	case rel == "custom-feeds":
-		switch r.Method {
-		case http.MethodGet:
-			items, err := svc.ListCustomFeeds(ctx)
-			if err != nil {
-				writeError(w, 500, "custom feeds unavailable")
+		venue, symbol, interval := q.Get("venue"), q.Get("symbol"), q.Get("interval")
+		if id, ok := strings.CutPrefix(rel, "custom-feeds/"); ok {
+			parts := strings.Split(id, "::")
+			if len(parts) != 3 {
+				writeError(w, 400, "custom feed id must be venue::symbol::interval")
 				return
 			}
-			writeJSON(w, 200, map[string]any{"feeds": items, "count": len(items)})
-		case http.MethodDelete:
-			if !h.v2Mutation(w, r, token, false) {
-				return
-			}
-			q := r.URL.Query()
-			if dErr := svc.DeleteCustomFeed(ctx, q.Get("venue"), q.Get("symbol"), q.Get("interval")); dErr != nil {
-				status := 400
-				if strings.Contains(dErr.Error(), "not found") {
-					status = 404
-				}
-				writeError(w, status, dErr.Error())
-				return
-			}
-			writeJSON(w, 200, map[string]any{"deleted": true})
-		default:
-			writeError(w, 405, "method not allowed")
+			venue, symbol, interval = parts[0], parts[1], parts[2]
 		}
-
-	case strings.HasPrefix(rel, "custom-feeds/"):
-		if r.Method != http.MethodDelete {
-			writeError(w, 405, "method not allowed")
+		err := svc.DeleteCustomFeed(ctx, venue, symbol, interval)
+		if errors.Is(err, marketdata.ErrCustomFeedNotFound) {
+			writeError(w, 404, err.Error())
 			return
 		}
-		if !h.v2Mutation(w, r, token, false) {
-			return
-		}
-		rawID := strings.TrimPrefix(rel, "custom-feeds/")
-		parts := strings.Split(rawID, "::")
-		if len(parts) != 3 {
-			writeError(w, 400, "custom feed id must be venue::symbol::interval")
-			return
-		}
-		if dErr := svc.DeleteCustomFeed(ctx, parts[0], parts[1], parts[2]); dErr != nil {
-			status := 400
-			if strings.Contains(dErr.Error(), "not found") {
-				status = 404
-			}
-			writeError(w, status, dErr.Error())
-			return
-		}
-		writeJSON(w, 200, map[string]any{"deleted": true})
+		respond(map[string]any{"deleted": true}, err)
 
 	case rel == "ingest":
-		if r.Method != http.MethodPost {
-			writeError(w, 405, "method not allowed")
-			return
-		}
-		if !h.v2Mutation(w, r, token, true) {
-			return
-		}
 		var req marketdata.IngestCandlesRequest
-		if !httpapi.DecodeStrictJSON(w, r, 512*1024, &req) {
+		if !httpapi.RequireMethod(w, r, http.MethodPost) || !h.decodeMutation(w, r, token, true, 512*1024, &req) {
 			return
 		}
-		summary, err := svc.IngestCustomCandles(ctx, req)
-		if err != nil {
-			writeError(w, 400, err.Error())
-			return
-		}
-		writeJSON(w, 200, summary)
+		respond(svc.IngestCustomCandles(ctx, req))
 
 	case rel == "backfill":
-		if r.Method != http.MethodPost {
-			writeError(w, 405, "method not allowed")
-			return
-		}
-		if !h.v2Mutation(w, r, token, true) {
-			return
-		}
 		var req marketdata.BackfillRequest
-		if !httpapi.DecodeStrictJSON(w, r, 64*1024, &req) {
+		if !httpapi.RequireMethod(w, r, http.MethodPost) || !h.decodeMutation(w, r, token, true, 64*1024, &req) {
 			return
 		}
-		res, err := svc.BackfillCandles(ctx, req)
-		if err != nil {
-			writeError(w, 400, err.Error())
-			return
-		}
-		writeJSON(w, 200, res)
+		respond(svc.BackfillCandles(ctx, req))
 
 	case rel == "solana/pools":
-		if r.Method != http.MethodGet {
-			writeError(w, 405, "method not allowed")
+		if !httpapi.RequireMethod(w, r, http.MethodGet) {
 			return
 		}
 		mintQuery := strings.TrimSpace(q.Get("mint"))
@@ -613,8 +420,7 @@ func (h *HTTPHandler) marketDataAPI(w http.ResponseWriter, r *http.Request, toke
 		writeJSON(w, 200, map[string]any{"pools": pools, "count": len(pools)})
 
 	case rel == "solana/markers":
-		if r.Method != http.MethodGet {
-			writeError(w, 405, "method not allowed")
+		if !httpapi.RequireMethod(w, r, http.MethodGet) {
 			return
 		}
 		limit, lErr := queryPositiveInt(q.Get("limit"), 200, 500)
@@ -622,16 +428,10 @@ func (h *HTTPHandler) marketDataAPI(w http.ResponseWriter, r *http.Request, toke
 			writeError(w, 400, lErr.Error())
 			return
 		}
-		res, mErr := h.store.portfolioSource().SwapMarkers(ctx, q.Get("walletId"), q.Get("mint"), limit)
-		if mErr != nil {
-			writeError(w, 400, mErr.Error())
-			return
-		}
-		writeJSON(w, 200, res)
+		respond(h.store.portfolioSource().SwapMarkers(ctx, q.Get("walletId"), q.Get("mint"), limit))
 
 	case rel == "stream":
-		if r.Method != http.MethodGet {
-			writeError(w, 405, "method not allowed")
+		if !httpapi.RequireMethod(w, r, http.MethodGet) {
 			return
 		}
 		h.marketDataStreamSSE(w, r, token, svc, q)
@@ -707,22 +507,6 @@ var (
 	toolGetTPOProfile             = marketTool((*marketdata.Service).ReadTPO)
 	toolGetMarketPoints           = marketTool((*marketdata.Service).QueryMarketPoints)
 )
-
-func sanitizeExportFilenamePart(raw string) string {
-	var b strings.Builder
-	for _, r := range strings.TrimSpace(raw) {
-		switch {
-		case (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_':
-			b.WriteRune(r)
-		default:
-			b.WriteByte('_')
-		}
-	}
-	if b.Len() == 0 {
-		return "data"
-	}
-	return b.String()
-}
 
 func (s *Store) portfolioSource() *portfolio.Source {
 	return &portfolio.Source{Custody: s.custodyBackend, Tokens: s.solTokens, Watch: s.funds.WatchSnapshot, Now: s.now, Fixture: s.providerFixture, FixturePnL: s.providerFixture && s.marketDataTransport == nil}

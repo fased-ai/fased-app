@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -17,6 +18,24 @@ import (
 	"github.com/fased-ai/fased-app/internal/tradeexec"
 )
 
+func TestD4RejectedDraftStaysCold(t *testing.T) {
+	s := fixtureStore(t)
+	for _, raw := range []json.RawMessage{
+		json.RawMessage(`{"venue":"hyperliquid","symbol":"BTC","side":"buy","quantity":-1}`),
+		json.RawMessage(`{"venue":"lighter","symbol":"ETH","side":"sell","quantity":1,"executionMode":"live"}`),
+	} {
+		if _, err := previewDraftTradeOrder(t.Context(), s, "", raw); err == nil {
+			t.Fatal("preview accepted invalid draft")
+		}
+		if _, err := executeDraftTradeOrder(t.Context(), s, "", raw); err == nil {
+			t.Fatal("execution accepted invalid draft")
+		}
+	}
+	if _, err := os.Stat(filepath.Join(s.dir, "trade", "trade.sqlite")); !os.IsNotExist(err) {
+		t.Fatal("invalid agent draft opened the ledger")
+	}
+}
+
 func TestTradeControllerColdRejections(t *testing.T) {
 	s := fixtureStore(t)
 	ts, token, csrf := startV2HTTPTestServer(t, s)
@@ -25,6 +44,9 @@ func TestTradeControllerColdRejections(t *testing.T) {
 		status             int
 	}{
 		{http.MethodPost, "state", csrf, 405},
+		{http.MethodPost, "drawdown", csrf, 405},
+		{http.MethodGet, "drawdown/reset", csrf, 405},
+		{http.MethodPost, "drawdown/reset", "", 403},
 		{http.MethodGet, "orders", csrf, 405},
 		{http.MethodPost, "orders", "", 403},
 		{http.MethodPost, "orders/id/extra/cancel", csrf, 404},
@@ -99,7 +121,7 @@ func TestTradeControllerFreezeParity(t *testing.T) {
 	if resp.Code != 200 || json.Unmarshal(resp.Body.Bytes(), &state) != nil || !state.KillSwitchActive || state.SignerFreeze != "independent" {
 		t.Fatal("HTTP lost independent freeze")
 	}
-	v, err := readMCPResource(ctx, s, "fased://trade/state")
+	v, err := s.mcpHost().ReadToolResource(ctx, "fased://trade/state")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -257,8 +279,8 @@ func TestUnifiedTradeEngineHTTPKillPropagationAndMCP(t *testing.T) {
 	if _, err := toolListWatchlists(t.Context(), s, "", []byte(`{}`)); err != nil {
 		t.Fatalf("toolListWatchlists: %v", err)
 	}
-	if _, err := readMCPResource(t.Context(), s, "fased://trade/state"); err != nil {
-		t.Fatalf("readMCPResource fased://trade/state: %v", err)
+	if _, err := s.mcpHost().ReadToolResource(t.Context(), "fased://trade/state"); err != nil {
+		t.Fatalf("ReadToolResource fased://trade/state: %v", err)
 	}
 
 	// Clear global kill switch -> orders succeed again cleanly.
@@ -627,6 +649,25 @@ func TestOrderBoundaryDirectCancel(t *testing.T) {
 	if err := s.orderChanges().CancelAccount(t.Context(), &s.hl, &s.lt, "one", "ETH", "12", ""); err != nil {
 		t.Fatal(err)
 	}
+	mixed := []byte(`{"accountId":"one","symbol":"ETH","orderId":"12","planId":"other"}`)
+	if _, err := previewDraftTradeCancel(t.Context(), s, "", mixed); err == nil {
+		t.Fatal("preview accepted mixed targets")
+	}
+	if _, err := executeDraftTradeCancel(t.Context(), s, "", mixed); err == nil {
+		t.Fatal("dispatch accepted mixed targets")
+	}
+	draft, err := previewDraftTradeCancel(t.Context(), s, "", []byte(`{"accountId":"venue:one","symbol":"ETH","orderId":"12"}`))
+	if err != nil || draft.Summary != "Cancel one:ETH #12" {
+		t.Fatal(draft.Summary, err)
+	}
+	result, err := executeDraftTradeCancel(t.Context(), s, "", []byte(draft.PayloadJSON))
+	if err != nil {
+		t.Fatal(err)
+	}
+	receipt, ok := result.(map[string]any)
+	if !ok || receipt["status"] != "canceled" || receipt["accountId"] != "one" || receipt["symbol"] != "ETH" || receipt["orderId"] != "12" {
+		t.Fatal(result)
+	}
 	for _, v := range [][2]string{{"ETH", "0"}, {"ETH", "bad"}, {"", "12"}} {
 		if err := s.orderChanges().CancelAccount(t.Context(), &s.hl, &s.lt, "one", v[0], v[1], ""); err == nil {
 			t.Errorf("accepted unbound cancellation %q", v)
@@ -680,4 +721,115 @@ func TestVenuePreparedReviewLifetime(t *testing.T) {
 	if hl || lt {
 		t.Error("prepared action survived workspace detach")
 	}
+}
+
+func TestK2DrawdownHTTP(t *testing.T) {
+	s := fixtureStore(t)
+	ts, token, csrf := startV2HTTPTestServer(t, s)
+	request := func(method, path string, status int) trade.PortfolioDrawdownStatus {
+		t.Helper()
+		r := stage4Req(ts.Config.Handler, method, ts.URL, "/api/v1/trade/"+path, "{}", token, ts.URL, csrf)
+		if r.Code != status || strings.Contains(r.Body.String(), "venue-accounts.json") || strings.Contains(r.Body.String(), s.dir) {
+			t.Errorf("%s status %d or internal error detail exposed", path, r.Code)
+		}
+		var got trade.PortfolioDrawdownStatus
+		if status == 200 {
+			if err := json.Unmarshal(r.Body.Bytes(), &got); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return got
+	}
+	cold := func() {
+		t.Helper()
+		if _, err := os.Stat(filepath.Join(s.dir, "trade", "trade.sqlite")); !os.IsNotExist(err) || s.loadedTradeService() != nil {
+			t.Error("read or rejected valuation initialized trading")
+		}
+	}
+	if got := request("GET", "drawdown", 200); got.TotalEquityUSD != 0 || got.Tripped || len(got.Venues) != 0 || got.SizingScale != 1 {
+		t.Fatal("invalid empty portfolio")
+	}
+	cold()
+	if err := s.writeVenueFixture([]venueAccountRecord{{VenueAccountPublic: VenueAccountPublic{ID: "b", Venue: "lighter", AccountType: "lighter_api", Network: "mainnet", LighterAccountIndex: 7, HasCredentials: true}}}); err != nil {
+		t.Fatal(err)
+	}
+	request("GET", "drawdown", 500)
+	request("POST", "drawdown/reset", 500)
+	cold()
+	if err := os.WriteFile(s.venueFixturePath(), []byte("{"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	request("GET", "drawdown", 500)
+	request("POST", "drawdown/reset", 500)
+	if err := s.writeVenueFixture(nil); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := s.portfolioDrawdown(ctx, trade.DrawdownReset, nil); err == nil {
+		t.Error("cancelled reset succeeded")
+	}
+	cold()
+}
+
+func TestK2DrawdownExistingLedger(t *testing.T) {
+	s := fixtureStore(t)
+	ts, token, csrf := startV2HTTPTestServer(t, s)
+	svc, err := trade.NewService(trade.Config{DataDir: s.dir, Now: s.now})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err = svc.EvaluateDrawdown(t.Context(), 100, 0, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err = svc.Close(); err != nil {
+		t.Fatal(err)
+	}
+	r := stage4Req(ts.Config.Handler, "GET", ts.URL, "/api/v1/trade/drawdown", "", token, ts.URL, csrf)
+	var v trade.PortfolioDrawdownStatus
+	if r.Code != 200 || json.Unmarshal(r.Body.Bytes(), &v) != nil || v.DailyPeakEquityUSD != 100 || v.DrawdownUSD != 100 {
+		t.Fatalf("missing persisted valuation: %+v", v)
+	}
+	if s.loadedTradeService() != nil {
+		t.Error("GET started recovery on an unopened ledger")
+	}
+	db, err := sql.Open("sqlite", filepath.Join(s.dir, "trade", "trade.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec("UPDATE trade_policy SET payload_json='{' WHERE id=1"); err != nil {
+		t.Fatal(err)
+	}
+	failed := stage4Req(ts.Config.Handler, "GET", ts.URL, "/api/v1/trade/drawdown", "", token, ts.URL, csrf)
+	if failed.Code != 500 || strings.Contains(failed.Body.String(), "unexpected end") || strings.Contains(failed.Body.String(), "read trade risk policy") {
+		t.Fatalf("unsafe policy failure: %d %s", failed.Code, failed.Body)
+	}
+}
+
+func TestTradeSnapshotPollingLeavesControlsAvailable(t *testing.T) {
+	s := fixtureStore(t)
+	s.providerFixture = true
+	const origin = "http://127.0.0.1:7331"
+	h, err := NewHTTPHandler(s, origin, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	token := claimFixture(t, s)
+	get := func(path string, want int) {
+		t.Helper()
+		r := stage4Req(h, http.MethodGet, origin, "/api/v1/trade/"+path, "", token, origin, csrfToken(token))
+		if r.Code != want {
+			t.Fatalf("GET %s = %d, want %d", path, r.Code, want)
+		}
+	}
+	for range 90 {
+		get("accounts", http.StatusOK)
+		get("state", http.StatusOK)
+	}
+	get("accounts", http.StatusTooManyRequests)
+	get("state", http.StatusTooManyRequests)
+	get("bots", http.StatusOK)
+	// A malformed stop must reach method validation without changing trade state.
+	get("kill", http.StatusMethodNotAllowed)
 }

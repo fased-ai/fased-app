@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
 	"net/http"
 	"strings"
 	"time"
@@ -73,32 +72,47 @@ func (h *HTTPHandler) predictionsAPI(w http.ResponseWriter, r *http.Request, tok
 	ctx, cancel := context.WithTimeout(r.Context(), reqTimeout)
 	defer cancel()
 
+	exec := h.store.predictionExecution()
+	q := r.URL.Query()
+	flag := func(key string) bool {
+		v := strings.TrimSpace(q.Get(key))
+		return strings.EqualFold(v, "true") || v == "1"
+	}
+	method := func(want string) bool {
+		if r.Method != want {
+			writeError(w, 405, "method not allowed")
+			return false
+		}
+		return true
+	}
+	requireWallet := func(raw string) (string, bool) {
+		id := strings.TrimSpace(raw)
+		if id == "" {
+			writeError(w, 400, "walletId (Custody V2 EVM wallet) is required")
+		}
+		return id, id != ""
+	}
+	type account struct {
+		WalletID string `json:"walletId"`
+		Network  string `json:"network"`
+	}
 	switch rel {
 	case "polymarket/book":
-		if r.Method != http.MethodGet {
-			writeError(w, 405, "method not allowed")
+		if !method(http.MethodGet) {
 			return
 		}
-		q := r.URL.Query()
-		book, bErr := rt.Client.FetchMarketBook(ctx, q.Get("marketId"), q.Get("slug"))
-		if bErr != nil {
-			writeError(w, 502, bErr.Error())
+		out, err := predictionBook(ctx, rt, q.Get("marketId"), q.Get("slug"), h.store.now)
+		if err != nil {
+			writeError(w, 502, err.Error())
 			return
 		}
-		audit := predictions.AuditResolutionRules(book, predictions.RuleAuditOptions{}, h.store.now().UTC())
-		writeJSON(w, 200, map[string]any{
-			"book":       book,
-			"ruleAudit":  audit,
-			"builder":    onchain.EffectivePolymarketBuilderSchedule(),
-			"evmWallets": h.store.funds.PredictionAccounts(ctx),
-		})
+		out["evmWallets"] = h.store.funds.PredictionAccounts(ctx)
+		writeJSON(w, 200, out)
 
 	case "polymarket/orders":
-		if r.Method != http.MethodGet {
-			writeError(w, 405, "method not allowed")
+		if !method(http.MethodGet) {
 			return
 		}
-		q := r.URL.Query()
 		limit, lErr := queryPositiveInt(q.Get("limit"), 50, 200)
 		if lErr != nil {
 			writeError(w, 400, lErr.Error())
@@ -115,54 +129,9 @@ func (h *HTTPHandler) predictionsAPI(w http.ResponseWriter, r *http.Request, tok
 		})
 
 	case "polymarket/order":
-		if r.Method != http.MethodPost {
-			writeError(w, 405, "method not allowed")
-			return
-		}
-		if !h.v2Mutation(w, r, token, true) {
-			return
-		}
 		var req predictions.OrderRequest
-		if err := json.NewDecoder(io.LimitReader(r.Body, 32*1024)).Decode(&req); err != nil {
-			writeError(w, 400, "invalid JSON payload")
+		if !method(http.MethodPost) || !h.decodeMutation(w, r, token, true, 32*1024, &req) {
 			return
-		}
-		writeOrderErr := func(w http.ResponseWriter, err error) {
-			var vetoErr tradeexec.PredictionVeto
-			if errors.As(err, &vetoErr) {
-				writeJSON(w, 422, map[string]any{
-					"error":     vetoErr.Error(),
-					"code":      tasks.RejectRuleAudit,
-					"ruleAudit": vetoErr.Record.RuleAudit,
-				})
-				return
-			}
-			if errors.Is(err, ErrPolymarketRuleVeto) {
-				writeJSON(w, 422, map[string]any{
-					"error": err.Error(),
-					"code":  tasks.RejectRuleAudit,
-				})
-				return
-			}
-			if errors.Is(err, trade.ErrStoryRiskRejected) {
-				writeJSON(w, 422, map[string]any{
-					"error": err.Error(),
-					"code":  tasks.RejectStoryRiskCap,
-				})
-				return
-			}
-			if errors.Is(err, predictions.ErrL2CredentialsRequired) {
-				writeJSON(w, 422, map[string]any{
-					"error": err.Error(),
-					"code":  "l2_creds_required",
-				})
-				return
-			}
-			if errors.Is(err, custody.ErrVaultLocked) || errors.Is(err, custody.ErrPolicyDenied) || errors.Is(err, custody.ErrRoleDenied) || errors.Is(err, custody.ErrWalletNotFound) || errors.Is(err, custody.ErrOwnerAuthRequired) {
-				writeCustodyError(w, err)
-				return
-			}
-			writeError(w, 400, err.Error())
 		}
 		if strings.EqualFold(strings.TrimSpace(req.ExecutionMode), "live") {
 			walletID := strings.TrimSpace(req.WalletID)
@@ -172,9 +141,9 @@ func (h *HTTPHandler) predictionsAPI(w http.ResponseWriter, r *http.Request, tok
 			}
 			if h.hasAnyOwnerAuth(ctx) {
 				res, ok := h.executeBoundEVMSign(w, r, ctx, token, rel, walletID, req, func(pCtx context.Context) (custody.EVMSignTypedDataRequest, func(context.Context) (any, error), error) {
-					_, signReq, execFn, pErr := h.store.predictionExecution().PrepareLive(pCtx, req)
+					_, signReq, execFn, pErr := exec.PrepareLive(pCtx, req)
 					return signReq, execFn, pErr
-				}, writeOrderErr)
+				}, writePredictionError)
 				if !ok {
 					return
 				}
@@ -182,27 +151,17 @@ func (h *HTTPHandler) predictionsAPI(w http.ResponseWriter, r *http.Request, tok
 				return
 			}
 		}
-		rec, err := h.store.predictionExecution().Execute(ctx, req)
+		rec, err := exec.Execute(ctx, req)
 		if err != nil {
-			if errors.Is(err, ErrPolymarketRuleVeto) {
-				writeJSON(w, 422, map[string]any{
-					"error":     err.Error(),
-					"code":      tasks.RejectRuleAudit,
-					"ruleAudit": rec.RuleAudit,
-				})
-				return
-			}
-			writeOrderErr(w, err)
+			writePredictionError(w, err)
 			return
 		}
 		writeJSON(w, 200, map[string]any{"order": rec})
 
 	case "polymarket/l2-status":
-		if r.Method != http.MethodGet {
-			writeError(w, 405, "method not allowed")
+		if !method(http.MethodGet) {
 			return
 		}
-		q := r.URL.Query()
 		status, err := h.store.predictionKeys.GetPolymarketL2Status(q.Get("walletId"), q.Get("network"))
 		if err != nil {
 			writeError(w, 400, err.Error())
@@ -211,118 +170,62 @@ func (h *HTTPHandler) predictionsAPI(w http.ResponseWriter, r *http.Request, tok
 		writeJSON(w, 200, map[string]any{"status": status})
 
 	case "polymarket/l2-derive":
-		if r.Method != http.MethodPost {
-			writeError(w, 405, "method not allowed")
+		var req account
+		if !method(http.MethodPost) || !h.decodeMutation(w, r, token, true, 8*1024, &req) {
 			return
 		}
-		if !h.v2Mutation(w, r, token, true) {
+		walletID, ok := requireWallet(req.WalletID)
+		if !ok {
 			return
-		}
-		var req struct {
-			WalletID string `json:"walletId"`
-			Network  string `json:"network"`
-		}
-		if err := json.NewDecoder(io.LimitReader(r.Body, 8*1024)).Decode(&req); err != nil {
-			writeError(w, 400, "invalid JSON payload")
-			return
-		}
-		walletID := strings.TrimSpace(req.WalletID)
-		if walletID == "" {
-			writeError(w, 400, "walletId (Custody V2 EVM wallet) is required")
-			return
-		}
-		writeDeriveErr := func(w http.ResponseWriter, err error) {
-			if errors.Is(err, custody.ErrVaultLocked) || errors.Is(err, custody.ErrPolicyDenied) || errors.Is(err, custody.ErrRoleDenied) || errors.Is(err, custody.ErrWalletNotFound) || errors.Is(err, custody.ErrOwnerAuthRequired) {
-				writeCustodyError(w, err)
-				return
-			}
-			writeError(w, 400, err.Error())
 		}
 		if h.hasAnyOwnerAuth(ctx) {
 			res, ok := h.executeBoundEVMSign(w, r, ctx, token, rel, walletID, req, func(pCtx context.Context) (custody.EVMSignTypedDataRequest, func(context.Context) (any, error), error) {
-				return h.store.predictionExecution().PrepareDerivePolymarketL2Credentials(pCtx, walletID, req.Network)
-			}, writeDeriveErr)
+				return exec.PrepareDerivePolymarketL2Credentials(pCtx, walletID, req.Network)
+			}, writeCustodyError)
 			if !ok {
 				return
 			}
 			writeJSON(w, 200, map[string]any{"status": res})
 			return
 		}
-		status, err := h.store.predictionExecution().DerivePolymarketL2Credentials(ctx, walletID, req.Network)
+		status, err := exec.DerivePolymarketL2Credentials(ctx, walletID, req.Network)
 		if err != nil {
-			writeDeriveErr(w, err)
+			writeCustodyError(w, err)
 			return
 		}
 		writeJSON(w, 200, map[string]any{"status": status})
 
 	case "polymarket/orders/cancel":
-		if r.Method != http.MethodPost {
-			writeError(w, 405, "method not allowed")
-			return
-		}
-		if !h.v2Mutation(w, r, token, true) {
-			return
-		}
 		var req struct {
 			OrderID string `json:"orderId"`
 		}
-		if err := json.NewDecoder(io.LimitReader(r.Body, 8*1024)).Decode(&req); err != nil {
-			writeError(w, 400, "invalid JSON payload")
+		if !method(http.MethodPost) || !h.decodeMutation(w, r, token, true, 8*1024, &req) {
 			return
 		}
-		execCtx := ctx
-		if existing, found, gErr := rt.Store.GetOrder(ctx, req.OrderID); gErr == nil && found && strings.EqualFold(existing.ExecutionMode, "live") {
-			cancelWalletID := strings.TrimSpace(existing.WalletID)
-			if cancelWalletID == "" {
-				writeError(w, 400, "live order missing bound walletId")
-				return
-			}
-			authCtx, ok := h.requireStepUpCtx(w, r, token, "polymarket-order", cancelWalletID)
+		denied := errors.New("step-up response sent")
+		rec, err := exec.CancelPolymarketOrder(ctx, req.OrderID, func(wallet string) (context.Context, error) {
+			auth, ok := h.requireStepUpCtx(w, r, token, "polymarket-order", wallet)
 			if !ok {
-				return
+				return nil, denied
 			}
-			execCtx = attachOwnerProofFromCtx(ctx, authCtx)
-		}
-		rec, err := h.store.predictionExecution().CancelPolymarketOrder(execCtx, req.OrderID)
+			return attachOwnerProofFromCtx(ctx, auth), nil
+		})
 		if err != nil {
-			if errors.Is(err, predictions.ErrL2CredentialsRequired) {
-				writeJSON(w, 422, map[string]any{
-					"error": err.Error(),
-					"code":  "l2_creds_required",
-				})
-				return
+			if err != denied {
+				writePredictionError(w, err)
 			}
-			writeError(w, 400, err.Error())
 			return
 		}
 		writeJSON(w, 200, map[string]any{"order": rec})
 
 	case "polymarket/orders/sync":
-		if r.Method != http.MethodPost {
-			writeError(w, 405, "method not allowed")
+		var req account
+		if !method(http.MethodPost) || !h.decodeMutation(w, r, token, true, 8*1024, &req) {
 			return
 		}
-		if !h.v2Mutation(w, r, token, true) {
-			return
-		}
-		var req struct {
-			WalletID string `json:"walletId"`
-			Network  string `json:"network"`
-		}
-		if err := json.NewDecoder(io.LimitReader(r.Body, 8*1024)).Decode(&req); err != nil {
-			writeError(w, 400, "invalid JSON payload")
-			return
-		}
-		res, err := h.store.predictionExecution().Sync(ctx, req.WalletID, req.Network)
+		res, err := exec.Sync(ctx, req.WalletID, req.Network)
 		if err != nil {
-			if errors.Is(err, predictions.ErrL2CredentialsRequired) {
-				writeJSON(w, 422, map[string]any{
-					"error": err.Error(),
-					"code":  "l2_creds_required",
-				})
-				return
-			}
-			writeError(w, 400, err.Error())
+			writePredictionError(w, err)
 			return
 		}
 		writeJSON(w, 200, map[string]any{
@@ -331,14 +234,10 @@ func (h *HTTPHandler) predictionsAPI(w http.ResponseWriter, r *http.Request, tok
 		})
 
 	case "polymarket/readiness":
-		if r.Method != http.MethodGet {
-			writeError(w, 405, "method not allowed")
+		if !method(http.MethodGet) {
 			return
 		}
-		q := r.URL.Query()
-		negRisk := strings.EqualFold(strings.TrimSpace(q.Get("negRisk")), "true") || strings.TrimSpace(q.Get("negRisk")) == "1"
-		force := strings.EqualFold(strings.TrimSpace(q.Get("force")), "true") || strings.TrimSpace(q.Get("force")) == "1"
-		readiness, err := h.store.predictionExecution().CheckPolymarketPolygonReadiness(ctx, q.Get("walletId"), q.Get("network"), negRisk, force)
+		readiness, err := exec.CheckPolymarketPolygonReadiness(ctx, q.Get("walletId"), q.Get("network"), flag("negRisk"), flag("force"))
 		if err != nil {
 			if errors.Is(err, custody.ErrVaultLocked) || errors.Is(err, custody.ErrPolicyDenied) || errors.Is(err, custody.ErrRoleDenied) || errors.Is(err, custody.ErrWalletNotFound) {
 				writeCustodyError(w, err)
@@ -354,27 +253,15 @@ func (h *HTTPHandler) predictionsAPI(w http.ResponseWriter, r *http.Request, tok
 		writeJSON(w, 200, map[string]any{"readiness": readiness})
 
 	case "polymarket/approve":
-		if r.Method != http.MethodPost {
-			writeError(w, 405, "method not allowed")
-			return
-		}
-		if !h.v2Mutation(w, r, token, true) {
-			return
-		}
 		var req struct {
-			WalletID       string  `json:"walletId"`
-			Network        string  `json:"network"`
-			IncludeNegRisk *bool   `json:"includeNegRisk,omitempty"`
-			MaxApprovalUSD float64 `json:"maxApprovalUsd,omitempty"`
-			DryRun         bool    `json:"dryRun,omitempty"`
+			WalletID string `json:"walletId"`
+			custody.PolymarketApprovalRequest
 		}
-		if err := json.NewDecoder(io.LimitReader(r.Body, 8*1024)).Decode(&req); err != nil {
-			writeError(w, 400, "invalid JSON payload")
+		if !method(http.MethodPost) || !h.decodeMutation(w, r, token, true, 8*1024, &req) {
 			return
 		}
-		walletID := strings.TrimSpace(req.WalletID)
-		if walletID == "" {
-			writeError(w, 400, "walletId (Custody V2 EVM wallet) is required")
+		walletID, ok := requireWallet(req.WalletID)
+		if !ok {
 			return
 		}
 		execCtx := ctx
@@ -391,13 +278,9 @@ func (h *HTTPHandler) predictionsAPI(w http.ResponseWriter, r *http.Request, tok
 			}
 			execCtx = attachOwnerProofFromCtx(ctx, authCtx)
 		}
-		result, readiness, err := h.store.predictionExecution().ApprovePolymarketContracts(execCtx, walletID, req.Network, req.IncludeNegRisk, req.MaxApprovalUSD, req.DryRun)
+		result, readiness, err := exec.ApprovePolymarketContracts(execCtx, walletID, req.Network, req.IncludeNegRisk, req.MaxApprovalUSD, req.DryRun)
 		if err != nil {
-			if errors.Is(err, custody.ErrVaultLocked) || errors.Is(err, custody.ErrPolicyDenied) || errors.Is(err, custody.ErrRoleDenied) || errors.Is(err, custody.ErrWalletNotFound) || errors.Is(err, custody.ErrOwnerAuthRequired) {
-				writeCustodyError(w, err)
-				return
-			}
-			writeError(w, 400, err.Error())
+			writeCustodyError(w, err)
 			return
 		}
 		writeJSON(w, 200, map[string]any{
@@ -406,13 +289,10 @@ func (h *HTTPHandler) predictionsAPI(w http.ResponseWriter, r *http.Request, tok
 		})
 
 	case "polymarket/positions":
-		if r.Method != http.MethodGet {
-			writeError(w, 405, "method not allowed")
+		if !method(http.MethodGet) {
 			return
 		}
-		q := r.URL.Query()
-		force := strings.EqualFold(strings.TrimSpace(q.Get("force")), "true") || strings.TrimSpace(q.Get("force")) == "1"
-		summary, err := h.store.predictionExecution().ListPolymarketPositions(ctx, q.Get("walletId"), force)
+		summary, err := exec.ListPolymarketPositions(ctx, q.Get("walletId"), flag("force"))
 		if err != nil {
 			if errors.Is(err, custody.ErrVaultLocked) || errors.Is(err, custody.ErrPolicyDenied) || errors.Is(err, custody.ErrRoleDenied) || errors.Is(err, custody.ErrWalletNotFound) {
 				writeCustodyError(w, err)
@@ -424,29 +304,15 @@ func (h *HTTPHandler) predictionsAPI(w http.ResponseWriter, r *http.Request, tok
 		writeJSON(w, 200, map[string]any{"summary": summary})
 
 	case "polymarket/redeem":
-		if r.Method != http.MethodPost {
-			writeError(w, 405, "method not allowed")
-			return
-		}
-		if !h.v2Mutation(w, r, token, true) {
-			return
-		}
 		var req struct {
-			WalletID       string `json:"walletId"`
-			Network        string `json:"network"`
-			ConditionID    string `json:"conditionId"`
-			NegRisk        bool   `json:"negRisk,omitempty"`
-			YesAmountAtoms string `json:"yesAmountAtoms,omitempty"`
-			NoAmountAtoms  string `json:"noAmountAtoms,omitempty"`
-			DryRun         bool   `json:"dryRun,omitempty"`
+			WalletID string `json:"walletId"`
+			custody.PolymarketRedeemRequest
 		}
-		if err := json.NewDecoder(io.LimitReader(r.Body, 8*1024)).Decode(&req); err != nil {
-			writeError(w, 400, "invalid JSON payload")
+		if !method(http.MethodPost) || !h.decodeMutation(w, r, token, true, 8*1024, &req) {
 			return
 		}
-		walletID := strings.TrimSpace(req.WalletID)
-		if walletID == "" {
-			writeError(w, 400, "walletId (Custody V2 EVM wallet) is required")
+		walletID, ok := requireWallet(req.WalletID)
+		if !ok {
 			return
 		}
 		execCtx := ctx
@@ -463,13 +329,9 @@ func (h *HTTPHandler) predictionsAPI(w http.ResponseWriter, r *http.Request, tok
 			}
 			execCtx = attachOwnerProofFromCtx(ctx, authCtx)
 		}
-		result, positions, err := h.store.predictionExecution().RedeemPolymarketPosition(execCtx, walletID, req.Network, req.ConditionID, req.NegRisk, req.YesAmountAtoms, req.NoAmountAtoms, req.DryRun)
+		result, positions, err := exec.RedeemPolymarketPosition(execCtx, walletID, req.Network, req.ConditionID, req.NegRisk, req.YesAmountAtoms, req.NoAmountAtoms, req.DryRun)
 		if err != nil {
-			if errors.Is(err, custody.ErrVaultLocked) || errors.Is(err, custody.ErrPolicyDenied) || errors.Is(err, custody.ErrRoleDenied) || errors.Is(err, custody.ErrWalletNotFound) || errors.Is(err, custody.ErrOwnerAuthRequired) {
-				writeCustodyError(w, err)
-				return
-			}
-			writeError(w, 400, err.Error())
+			writeCustodyError(w, err)
 			return
 		}
 		writeJSON(w, 200, map[string]any{
@@ -478,17 +340,15 @@ func (h *HTTPHandler) predictionsAPI(w http.ResponseWriter, r *http.Request, tok
 		})
 
 	case "polymarket/search":
-		if r.Method != http.MethodGet {
-			writeError(w, 405, "method not allowed")
+		if !method(http.MethodGet) {
 			return
 		}
-		q := r.URL.Query()
 		limit, lErr := queryPositiveInt(q.Get("limit"), 20, 50)
 		if lErr != nil {
 			writeError(w, 400, lErr.Error())
 			return
 		}
-		markets, err := h.store.predictionExecution().SearchPolymarketMarkets(ctx, q.Get("q"), limit)
+		markets, err := exec.SearchPolymarketMarkets(ctx, q.Get("q"), limit)
 		if err != nil {
 			if strings.Contains(err.Error(), "required") {
 				writeError(w, 400, err.Error())
@@ -508,19 +368,15 @@ func (h *HTTPHandler) predictionsAPI(w http.ResponseWriter, r *http.Request, tok
 	case "polymarket/wallet-config":
 		switch r.Method {
 		case http.MethodGet:
-			cfg, err := h.store.funds.GetPolymarketWalletConfig(r.URL.Query().Get("walletId"))
+			cfg, err := h.store.funds.GetPolymarketWalletConfig(q.Get("walletId"))
 			if err != nil {
 				writeError(w, 500, err.Error())
 				return
 			}
 			writeJSON(w, 200, map[string]any{"config": cfg})
 		case http.MethodPut:
-			if !h.v2Mutation(w, r, token, true) {
-				return
-			}
 			var cfg wallets.PolymarketWalletConfig
-			if err := json.NewDecoder(io.LimitReader(r.Body, 8*1024)).Decode(&cfg); err != nil {
-				writeError(w, 400, "invalid JSON payload")
+			if !h.decodeMutation(w, r, token, true, 8*1024, &cfg) {
 				return
 			}
 			saved, err := h.store.funds.SavePolymarketWalletConfig(cfg)
@@ -534,8 +390,7 @@ func (h *HTTPHandler) predictionsAPI(w http.ResponseWriter, r *http.Request, tok
 		}
 
 	case "polymarket/journal/sync":
-		if r.Method != http.MethodPost {
-			writeError(w, 405, "method not allowed")
+		if !method(http.MethodPost) {
 			return
 		}
 		if !h.v2Mutation(w, r, token, false) {
@@ -558,21 +413,45 @@ func toolPolymarketRuleAudit(ctx context.Context, s *Store, _ string, args json.
 		MarketID string `json:"marketId"`
 		Slug     string `json:"slug"`
 	}
-	if err := json.Unmarshal(args, &in); err != nil {
+	if err := decodeToolArgs(args, &in); err != nil {
 		return nil, err
 	}
 	rt, err := s.predictionsService()
 	if err != nil {
 		return nil, err
 	}
-	book, err := rt.Client.FetchMarketBook(ctx, in.MarketID, in.Slug)
+	return predictionBook(ctx, rt, in.MarketID, in.Slug, s.now)
+}
+
+func predictionBook(ctx context.Context, rt *tradeexec.PredictionRuntime, id, slug string, now func() time.Time) (map[string]any, error) {
+	book, err := rt.Client.FetchMarketBook(ctx, id, slug)
 	if err != nil {
 		return nil, err
 	}
-	audit := predictions.AuditResolutionRules(book, predictions.RuleAuditOptions{}, s.now().UTC())
+	audit := predictions.AuditResolutionRules(book, predictions.RuleAuditOptions{}, now().UTC())
 	return map[string]any{
 		"book":      book,
 		"ruleAudit": audit,
 		"builder":   onchain.EffectivePolymarketBuilderSchedule(),
 	}, nil
+}
+
+func writePredictionError(w http.ResponseWriter, err error) {
+	body := map[string]any{"error": err.Error()}
+	var veto tradeexec.PredictionVeto
+	switch {
+	case errors.Is(err, ErrPolymarketRuleVeto):
+		body["code"] = tasks.RejectRuleAudit
+		if errors.As(err, &veto) {
+			body["ruleAudit"] = veto.Record.RuleAudit
+		}
+	case errors.Is(err, trade.ErrStoryRiskRejected):
+		body["code"] = tasks.RejectStoryRiskCap
+	case errors.Is(err, predictions.ErrL2CredentialsRequired):
+		body["code"] = "l2_creds_required"
+	default:
+		writeCustodyError(w, err)
+		return
+	}
+	writeJSON(w, 422, body)
 }

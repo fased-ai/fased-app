@@ -1,6 +1,8 @@
 package core
 
 import (
+	"bytes"
+	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"database/sql"
@@ -9,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -16,6 +19,7 @@ import (
 	"time"
 
 	"github.com/fased-ai/fased-app/internal/custody"
+	"github.com/fased-ai/fased-app/internal/dataplugins"
 	"github.com/fased-ai/fased-app/internal/onchain"
 )
 
@@ -270,7 +274,14 @@ func TestWalletsV2HardenedCustodyPoliciesRPCHardwareAndRecovery(t *testing.T) {
 	}
 	_ = json.Unmarshal(rawRev, &revOut)
 
-	// Unbound execute step-up MUST be rejected fail-closed.
+	// Neither a different review digest nor an unbound token may spend this review.
+	wrong := getScopedStepUpBound("execute", created.Wallet.ID, strings.Repeat("f", 64))
+	mismatch := doV2JSONWithStepUp(t, http.MethodPost, ts.URL+"/api/v1/wallets/"+created.Wallet.ID+"/reviews/"+revOut.Review.ID+"/execute", ts.URL, token, csrf, wrong, "{}")
+	mismatch.Body.Close()
+	if mismatch.StatusCode != http.StatusForbidden {
+		t.Fatalf("wrong digest status %d", mismatch.StatusCode)
+	}
+
 	unboundExecStep := getScopedStepUp("execute", created.Wallet.ID)
 	unboundExecResp := doV2JSONWithStepUp(t, http.MethodPost, ts.URL+"/api/v1/wallets/"+created.Wallet.ID+"/reviews/"+revOut.Review.ID+"/execute", ts.URL, token, csrf, unboundExecStep, `{}`)
 	unboundExecResp.Body.Close()
@@ -729,8 +740,8 @@ func TestStepUpHeaderAndScopeContract(t *testing.T) {
 		"restore", "passkey-register", "passkey-delete", "vault-unlock",
 		"vault-policy", "hyperliquid-key", "hyperliquid-sign",
 	} {
-		if !signerActionRequiresOwnerProof(act) {
-			t.Fatalf("expected signerActionRequiresOwnerProof(%q) to be true", act)
+		if !custody.RequiresOwnerProof(act) {
+			t.Fatalf("expected custody.RequiresOwnerProof(%q) to be true", act)
 		}
 		normAct, normWID := custody.NormalizeOwnerScope(" "+act+" ", "")
 		if normAct != act || normWID != "*" {
@@ -848,5 +859,296 @@ func TestWalletBalancesSummarySingleCreditAndNonClobberingCache(t *testing.T) {
 		if err != nil || got.Cluster != w.RPC.Cluster || got.Lamports != 2_000_000_000 || len(got.Tokens) != 0 {
 			t.Errorf("summary %q reused foreign balance or tokens, cluster=%q tokens=%d err=%v", suffix, got.Cluster, len(got.Tokens), err)
 		}
+	}
+}
+
+func TestC7HostScope(t *testing.T) {
+	s := fixtureStore(t)
+	claimFixture(t, s)
+	server, token, csrf := startV2HTTPTestServer(t, s)
+	h := server.Config.Handler.(*HTTPHandler)
+	// Host-only password confirmations do not depend on a reachable signer.
+	s.ConfigureCustodySocket(filepath.Join(t.TempDir(), "absent.sock"))
+	for _, tc := range []struct {
+		action, wallet string
+		want           int
+	}{
+		{"task-activate", "*", 400}, {"polymarket-order", "", 400}, {"execute", "@wallet: *", 400},
+		{"task-activate", "task-A", 200}, {"polymarket-order", "account-A", 200}, {"polymarket-approve", "account-A", 503},
+	} {
+		body, _ := json.Marshal(map[string]string{"password": testPassword, "action": tc.action, "walletId": tc.wallet})
+		resp := stage4Req(h, "POST", server.URL, "/api/v1/auth/step-up", string(body), token, server.URL, csrf)
+		if resp.Code != tc.want {
+			t.Errorf("%s/%s status %d want %d", tc.action, tc.wallet, resp.Code, tc.want)
+			continue
+		}
+		if tc.want != 200 {
+			continue
+		}
+		var out struct{ StepUpToken string }
+		if json.Unmarshal(resp.Body.Bytes(), &out) != nil || out.StepUpToken == "" {
+			t.Fatal("missing confirmation")
+		}
+		if _, ok := h.confirmations.Consume(s.now(), out.StepUpToken, tokenHash(token), tc.action, "other", "", false); ok {
+			t.Error("wrong target")
+		}
+		if proof, ok := h.confirmations.Consume(s.now(), out.StepUpToken, tokenHash(token), tc.action, tc.wallet, "", false); !ok || proof != "" {
+			t.Error("host confirmation scope or proof")
+		}
+	}
+}
+
+func TestStageCAuditOptionalStepUpUnavailable(t *testing.T) {
+	s := fixtureStore(t)
+	s.ConfigureCustodySocket(filepath.Join(t.TempDir(), "absent.sock"))
+	h := &HTTPHandler{store: s}
+	w := httptest.NewRecorder()
+	r := httptest.NewRequest(http.MethodPost, "/", nil)
+	if _, allowed := h.requireStepUpIfOwnerAuthConfigured(w, r, "session", "task-activate", "task"); allowed || w.Code != 500 {
+		t.Fatalf("unavailable authentication treated as unconfigured: allowed=%t status=%d", allowed, w.Code)
+	}
+}
+
+func TestD1WalletRouteShape(t *testing.T) {
+	s := fixtureStore(t)
+	ts, token, csrf := startV2HTTPTestServer(t, s)
+	for _, tc := range []struct {
+		method, path string
+		want         int
+	}{
+		{"GET", "a/extra/backup", 404}, {"GET", "a/extra/reviews", 404}, {"GET", "a/extra/sweep/plan", 404},
+		{"GET", "a/backup", 405}, {"GET", "a/reviews", 405}, {"GET", "a/sweep/plan", 405},
+		{"POST", "a/reviews/r/unknown", 404}, {"POST", "a/ledger/l/extra/reconcile", 404},
+		{"POST", "a/backup", 400}, {"GET", "panic-evacuate", 404},
+	} {
+		resp := doV2JSONWithStepUp(t, tc.method, ts.URL+"/api/v1/wallets/"+tc.path, ts.URL, token, csrf, "", `{"unexpected":true}`)
+		resp.Body.Close()
+		if resp.StatusCode != tc.want {
+			t.Errorf("%s %s: %d, want %d", tc.method, tc.path, resp.StatusCode, tc.want)
+		}
+	}
+}
+
+func TestD1WalletProviderChanges(t *testing.T) {
+	s := fixtureStore(t)
+	claimFixture(t, s)
+	ts, token, csrf := startV2HTTPTestServer(t, s)
+	h := ts.Config.Handler.(*HTTPHandler)
+	url := ts.URL + "/api/v1/wallets/rpc/helius-usage"
+	for _, tc := range []struct {
+		body  string
+		proof bool
+		want  int
+	}{
+		{`{"action":"clear"}`, false, 403},
+		{`{"action":"unknown","projectId":"fixture-project","apiKey":"fixture-example"}`, true, 400},
+		{`{"action":"clear"}`, true, 200},
+	} {
+		var proof string
+		if tc.proof {
+			var err error
+			proof, _, err = h.issueStepUpTokenBound(token, "rpc", "helius-usage", "", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		resp := doV2JSONWithStepUp(t, http.MethodPut, url, ts.URL, token, csrf, proof, tc.body)
+		resp.Body.Close()
+		if resp.StatusCode != tc.want {
+			t.Errorf("project status %d, want %d", resp.StatusCode, tc.want)
+		}
+	}
+}
+
+type pendingWalletSigner struct {
+	custody.Backend
+	submissions int
+}
+
+func (*pendingWalletSigner) GetWallet(context.Context, string) (custody.WalletPublic, error) {
+	w := custody.WalletPublic{ID: "a", PublicKey: "pk", Role: custody.RoleTrading, Custody: custody.CustodyHardware}
+	w.RPC.Cluster, w.RPC.GenesisHash, w.RPC.Configured = "devnet", "genesis", true
+	w.Policy.PolicyHash = "policy"
+	return w, nil
+}
+
+func (b *pendingWalletSigner) GetReview(ctx context.Context, id, review string) (custody.WalletReview, error) {
+	w, _ := b.GetWallet(ctx, id)
+	return custody.WalletReview{ID: review, WalletID: w.ID, Role: w.Role, Custody: w.Custody, GenesisHash: w.RPC.GenesisHash, PolicyHash: w.Policy.PolicyHash, ConnectionsHash: custody.ComputeConnectionsHash(w.Connections), TxDigest: "digest"}, nil
+}
+
+func (b *pendingWalletSigner) SubmitHardwareSignedReview(context.Context, string, string, string, string) (custody.LedgerEntry, error) {
+	b.submissions++
+	return custody.LedgerEntry{ID: "pending", WalletID: "a", ReviewID: "r", Cluster: "devnet", PolicyHash: "policy", TxSignature: "sig", State: custody.LedgerBroadcast}, custody.ErrAmbiguousState
+}
+
+func TestD1WalletPendingReceipt(t *testing.T) {
+	ts, token, csrf := startV2HTTPTestServer(t, fixtureStore(t))
+	h := ts.Config.Handler.(*HTTPHandler)
+	b := &pendingWalletSigner{}
+	for _, tc := range []struct {
+		op   string
+		want int
+	}{{"reviews/r/execute", 403}, {"reviews/r/submit-signed", 202}} {
+		r := httptest.NewRequest("POST", ts.URL+"/api/v1/wallets/a/"+tc.op, strings.NewReader(`{"signedTxBase64":"fixture"}`))
+		r.Header.Set("Origin", ts.URL)
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("X-CSRF-Token", csrf)
+		w := httptest.NewRecorder()
+		h.walletItem(w, r, token, b, "a", tc.op)
+		if w.Code != tc.want {
+			t.Fatalf("%s: %d %s", tc.op, w.Code, w.Body)
+		}
+		if w.Code == 202 {
+			var out struct {
+				Entry custody.LedgerEntry
+				Error string
+			}
+			if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil || out.Entry.ID != "pending" || out.Error == "" {
+				t.Fatal("lost ambiguous receipt")
+			}
+		}
+	}
+	if b.submissions != 1 {
+		t.Fatalf("hardware submissions = %d", b.submissions)
+	}
+}
+
+func TestM1HeliusAdmission(t *testing.T) {
+	s := fixtureStore(t)
+	claimFixture(t, s)
+	ts, token, csrf := startV2HTTPTestServer(t, s)
+	h := ts.Config.Handler.(*HTTPHandler)
+	const path = "/api/v1/wallets/rpc/helius-usage"
+	const clearAll = `{"action":"clear"}`
+	if err := s.feeds.ChangeHeliusProject(dataplugins.HeliusProjectChange{ID: "entry", Label: "Fixture", ProjectID: "fixture-project", APIKey: "fixture-key", LowCreditPct: 20}); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(s.dir, "helius-admin.json")
+	original, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writes, calls, alerts := 0, 0, 0
+	s.feeds.WritePrivate = func(string, any) error { writes++; return nil }
+	s.feeds.Fixture = func() bool { return false }
+	s.feeds.Transport = func(bool) http.RoundTripper {
+		return roundTripFunc(func(*http.Request) (*http.Response, error) {
+			calls++
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"creditsUsed":99,"creditsRemaining":1}`))}, nil
+		})
+	}
+	s.feeds.LowCredits = func(context.Context, dataplugins.HeliusProjectUsageReport, string) { alerts++ }
+	for _, tc := range []struct {
+		method, body, approval string
+		want                   int
+	}{
+		{"POST", clearAll, "", 405}, {"PUT", "", "", 415}, {"PUT", "{", "", 400}, {"PUT", clearAll + "{}", "", 400},
+		{"PUT", clearAll + strings.Repeat(" ", 8192), "", 400}, {"PUT", `{"unknown":true}`, "", 400},
+		{"PUT", clearAll, "csrf", 403}, {"PUT", clearAll, "", 403}, {"PUT", clearAll, "session", 403},
+		{"PUT", clearAll, "scope", 403}, {"PUT", clearAll, "expired", 403},
+		{"PUT", "null", "ok", 400}, {"PUT", "{}", "ok", 400}, {"PUT", `{"projectId":"","apiKey":""}`, "ok", 400},
+		{"PUT", `{"action":"clear","id":"entry"}`, "ok", 400}, {"PUT", `{"action":"delete","id":"entry","apiKey":"fixture-key"}`, "ok", 400},
+		{"PUT", `{"action":"upsert","projectId":"abc"}`, "ok", 400},
+	} {
+		session, target, now, header := token, "helius-usage", s.now(), csrf
+		switch tc.approval {
+		case "csrf":
+			header = ""
+		case "session":
+			session = "other"
+		case "scope":
+			target = "other"
+		case "expired":
+			now = now.Add(-time.Hour)
+		}
+		var proof string
+		if tc.approval != "" {
+			proof, _, err = h.confirmations.Issue(now, tokenHash(session), "rpc", target, "", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		r := stage4ReqWithStepUp(h, tc.method, ts.URL, path, tc.body, token, ts.URL, header, proof)
+		if r.Code != tc.want || !json.Valid(r.Body.Bytes()) {
+			t.Errorf("%s %q approval=%s got %d want %d", tc.method, tc.body[:min(42, len(tc.body))], tc.approval, r.Code, tc.want)
+		}
+		if got, e := os.ReadFile(file); e != nil || !bytes.Equal(got, original) {
+			t.Errorf("rejected %q changed projects", tc.body)
+			if err := os.WriteFile(file, original, 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if writes != 0 || calls != 0 || alerts != 0 {
+		t.Errorf("rejected edits caused %d writes, %d requests, %d alerts", writes, calls, alerts)
+	}
+}
+
+func TestM1HeliusSaveAndRetry(t *testing.T) {
+	s := fixtureStore(t)
+	claimFixture(t, s)
+	ts, token, csrf := startV2HTTPTestServer(t, s)
+	h := ts.Config.Handler.(*HTTPHandler)
+	const path = "/api/v1/wallets/rpc/helius-usage"
+	const save = `{"projectId":"fixture-project","apiKey":"fixture-key"}`
+	approve := func() string {
+		proof, _, err := h.issueStepUpTokenBound(token, "rpc", "helius-usage", "", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return proof
+	}
+	request := func(method, route, body, proof string, want int) {
+		t.Helper()
+		r := stage4ReqWithStepUp(h, method, ts.URL, route, body, token, ts.URL, csrf, proof)
+		if r.Code != want || !json.Valid(r.Body.Bytes()) || strings.Contains(r.Body.String(), "private-fixture") || strings.Contains(r.Body.String(), "fixture-key") {
+			t.Errorf("%s %s: got %d want safe JSON %d", method, route, r.Code, want)
+		}
+	}
+	write := s.feeds.WritePrivate
+	s.feeds.WritePrivate = func(string, any) error {
+		return &os.PathError{Op: "write", Path: "private-fixture", Err: os.ErrPermission}
+	}
+	proof := approve()
+	request("PUT", path, save, proof, 500)
+	s.feeds.WritePrivate = write
+	request("PUT", path, save, proof, 403)
+	request("PUT", path, save, approve(), 200)
+	request("GET", path, "", "", 200)
+	request("PUT", path, `{"action":"clear","projectId":"","apiKey":""}`, approve(), 200)
+	if _, err := os.Stat(filepath.Join(s.dir, "helius-admin.json")); !os.IsNotExist(err) {
+		t.Error("explicit clear did not remove fixture")
+	}
+	const jupiter = "/api/v1/wallets/jupiter/config"
+	request("GET", jupiter, "", "", 200)
+	request("PUT", jupiter, `{"apiKey":"fixture-key"}`, "", 200)
+	request("PUT", jupiter, "{}"+strings.Repeat(" ", 4096), "", 400)
+}
+
+func TestM3HeliusCommittedEditWithUsageFailure(t *testing.T) {
+	s := fixtureStore(t)
+	claimFixture(t, s)
+	ts, token, csrf := startV2HTTPTestServer(t, s)
+	h := ts.Config.Handler.(*HTTPHandler)
+	proof, _, err := h.issueStepUpTokenBound(token, "rpc", "helius-usage", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.feeds.Fixture = func() bool { return false }
+	s.feeds.Transport = func(bool) http.RoundTripper {
+		return roundTripFunc(func(*http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: 429, Body: io.NopCloser(strings.NewReader("private-fixture"))}, nil
+		})
+	}
+	r := stage4ReqWithStepUp(h, "PUT", ts.URL, "/api/v1/wallets/rpc/helius-usage", `{"projectId":"fixture-project","apiKey":"fixture-key"}`, token, ts.URL, csrf, proof)
+	var got dataplugins.HeliusUsageReport
+	if r.Code != 200 || json.Unmarshal(r.Body.Bytes(), &got) != nil || !got.Configured || got.Error == "" || len(got.Projects) != 1 || !strings.Contains(got.Projects[0].Error, "429") || strings.Contains(r.Body.String(), "private-fixture") {
+		t.Fatal("committed save and usage failure not distinguished")
+	}
+	s.feeds.Fixture = func() bool { return true }
+	next := s.feeds.FetchHeliusAdminUsage(t.Context())
+	if len(next.Projects) != 1 || next.Projects[0].ID != got.Projects[0].ID || next.Error != "" {
+		t.Fatal("refresh did not recover the committed project")
 	}
 }

@@ -3,13 +3,11 @@ package core
 import (
 	"bytes"
 	"context"
-	"crypto/subtle"
 	"database/sql"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"net/http"
-	"path/filepath"
 	"strconv"
 	"strings"
 
@@ -23,58 +21,40 @@ const remoteOwnerFeature = "remote-device-owner-v1"
 var remoteOwnerSalt = []byte("fased-tail-owner-v1")
 
 type remoteIdentityKey struct{}
-type remoteOwner struct {
-	UserID        int64              `json:"userId"`
-	Devices       []tailnet.Identity `json:"devices"`
-	InviteHash    string             `json:"inviteHash,omitempty"`
-	InviteExpires int64              `json:"inviteExpires,omitempty"`
-}
 
-func (s *Store) remoteOwner(ctx context.Context) (remoteOwner, error) {
-	return readRemoteOwner(ctx, s.db)
-}
-func readRemoteOwner(ctx context.Context, r snapshotReader) (remoteOwner, error) {
+func readRemoteOwner(ctx context.Context, r snapshotReader) (tailnet.Owner, error) {
 	var version int
 	if err := r.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
-		return remoteOwner{}, err
+		return tailnet.Owner{}, err
 	}
 	if version < RemoteOwnerStateSchema {
-		return remoteOwner{}, nil
+		return tailnet.Owner{}, nil
 	}
 	var data string
 	if err := r.QueryRowContext(ctx, "SELECT document FROM remote_owner WHERE id=1").Scan(&data); err != nil {
-		return remoteOwner{}, err
+		return tailnet.Owner{}, err
 	}
-	var owner remoteOwner
-	if json.Unmarshal([]byte(data), &owner) != nil || owner.UserID <= 0 || len(owner.Devices) == 0 {
-		return owner, errors.New("Remote owner recovery required")
+	var owner tailnet.Owner
+	if json.Unmarshal([]byte(data), &owner) != nil || !owner.Valid() {
+		return tailnet.Owner{}, errors.New("Remote owner recovery required")
 	}
 	return owner, nil
 }
-func remoteDeviceAllowed(owner remoteOwner, id tailnet.Identity) bool {
-	if owner.UserID != id.UserID {
-		return false
-	}
-	for _, device := range owner.Devices {
-		if device.NodeID == id.NodeID {
-			return true
-		}
-	}
-	return false
-}
 
-func createRemoteOwner(ctx context.Context, tx *sql.Tx, id tailnet.Identity) error {
-	document, err := json.Marshal(remoteOwner{UserID: id.UserID, Devices: []tailnet.Identity{id}})
+func writeRemoteOwner(ctx context.Context, tx *sql.Tx, owner tailnet.Owner) error {
+	document, err := json.Marshal(owner)
 	if err != nil {
 		return err
 	}
-	if _, err = tx.ExecContext(ctx, `CREATE TABLE remote_owner(id INTEGER PRIMARY KEY CHECK(id=1),document TEXT NOT NULL); CREATE TABLE remote_sessions(token_hash TEXT PRIMARY KEY REFERENCES sessions(token_hash) ON DELETE CASCADE,node_id TEXT NOT NULL); PRAGMA user_version=38;`); err != nil {
+	_, err = tx.ExecContext(ctx, "INSERT INTO remote_owner VALUES(1,?) ON CONFLICT(id) DO UPDATE SET document=excluded.document", string(document))
+	return err
+}
+
+func createRemoteOwner(ctx context.Context, tx *sql.Tx, id tailnet.Identity) error {
+	if _, err := tx.ExecContext(ctx, `CREATE TABLE remote_owner(id INTEGER PRIMARY KEY CHECK(id=1),document TEXT NOT NULL); CREATE TABLE remote_sessions(token_hash TEXT PRIMARY KEY REFERENCES sessions(token_hash) ON DELETE CASCADE,node_id TEXT NOT NULL); PRAGMA user_version=38;`); err != nil {
 		return err
 	}
-	if _, err = tx.ExecContext(ctx, "INSERT INTO remote_owner VALUES(1,?)", string(document)); err != nil {
-		return err
-	}
-	return nil
+	return writeRemoteOwner(ctx, tx, tailnet.Owner{UserID: id.UserID, Devices: []tailnet.Identity{id}})
 }
 
 // Called under authMu in the password transaction. Only the verified, paired
@@ -88,20 +68,17 @@ func (s *Store) enrollPairedOwnerLocked(ctx context.Context, tx *sql.Tx, hash st
 	if err != nil || owner.UserID != 0 {
 		return err
 	}
-	if id.UserID <= 0 || id.Login == "" || len(id.NodeID) > 128 || !s.matchPairedSessionNodeLocked(hash, id.NodeID) {
+	if !id.Valid() || !s.matchPairedSessionNodeLocked(hash, id.NodeID) {
 		return ErrUnauthorized
 	}
 	if err = createRemoteOwner(ctx, tx, id); err != nil {
 		return err
 	}
-	result, err := tx.ExecContext(ctx, "INSERT INTO remote_sessions(token_hash,node_id) SELECT token_hash,? FROM sessions WHERE token_hash=? AND expires>?", id.NodeID, hash, s.now().Unix())
-	if err != nil {
-		return err
-	}
-	if n, err := result.RowsAffected(); err != nil || n != 1 {
+	if !s.sessions.Current(ctx, tx, hash, s.now().Unix()) {
 		return ErrUnauthorized
 	}
-	return nil
+	_, err = tx.ExecContext(ctx, "INSERT INTO remote_sessions(token_hash,node_id) VALUES(?,?)", hash, id.NodeID)
+	return err
 }
 
 // First enrollment requires the protected initial handoff or the existing
@@ -110,18 +87,9 @@ func (s *Store) enrollPairedOwnerLocked(ctx context.Context, tx *sql.Tx, hash st
 func (s *Store) remoteSession(ctx context.Context, id tailnet.Identity, code, existing string) (string, error) {
 	s.authMu.Lock()
 	defer s.authMu.Unlock()
-	if id.UserID <= 0 || id.NodeID == "" || len(id.NodeID) > 128 || id.Login == "" {
+	if !id.Valid() {
 		return "", ErrUnauthorized
 	}
-	token, err := auth.RandomToken()
-	if err != nil {
-		return "", err
-	}
-	marker, err := auth.RandomToken()
-	if err != nil {
-		return "", err
-	}
-	lifetime := s.effectiveSessionLifetime(ctx)
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return "", err
@@ -142,12 +110,11 @@ func (s *Store) remoteSession(ctx context.Context, id tailnet.Identity, code, ex
 			expected := remoteClaimScope(id) + tokenHash(code)
 			// Plain old-format claims are retained only for authenticated legacy readers;
 			// the new Remote wizard always issues a device-bound initial handoff.
-			if len(code) != 43 || hash == "" || expires <= s.now().Unix() || subtle.ConstantTimeCompare([]byte(hash), []byte(expected)) != 1 {
+			if len(code) != 43 || expires <= s.now().Unix() || !auth.ConstantTimeEqual([]byte(hash), []byte(expected)) {
 				return "", ErrUnauthorized
 			}
 		} else {
-			var until int64
-			if existing == "" || tx.QueryRowContext(ctx, "SELECT expires FROM sessions WHERE token_hash=?", tokenHash(existing)).Scan(&until) != nil || until <= s.now().Unix() {
+			if existing == "" || !s.sessions.Current(ctx, tx, tokenHash(existing), s.now().Unix()) {
 				return "", ErrUnauthorized
 			}
 		}
@@ -155,100 +122,65 @@ func (s *Store) remoteSession(ctx context.Context, id tailnet.Identity, code, ex
 			return "", err
 		}
 		if password == nil {
-			if _, err = tx.ExecContext(ctx, "UPDATE instance SET password_salt=?,password_hash=?,claim_hash=NULL,claim_expires=NULL WHERE id=1 AND password_hash IS NULL", remoteOwnerSalt, []byte(tokenHash(marker))); err != nil {
+			if _, err = claimPasswordlessOwner(ctx, tx, remoteOwnerSalt); err != nil {
 				return "", err
 			}
 		}
-	} else if !remoteDeviceAllowed(owner, id) {
-		if owner.UserID != id.UserID || len(owner.Devices) >= 16 || owner.InviteExpires <= s.now().Unix() || len(code) != 43 || subtle.ConstantTimeCompare([]byte(owner.InviteHash), []byte(tokenHash(code))) != 1 {
+	} else if !owner.Allows(id) {
+		if len(code) != 43 || !owner.Enroll(id, tokenHash(code), s.now().Unix()) {
 			return "", ErrUnauthorized
 		}
-		owner.Devices = append(owner.Devices, id)
-		owner.InviteHash = ""
-		owner.InviteExpires = 0
-		data, _ := json.Marshal(owner)
-		if _, err = tx.ExecContext(ctx, "UPDATE remote_owner SET document=? WHERE id=1", string(data)); err != nil {
+		if err = writeRemoteOwner(ctx, tx, owner); err != nil {
 			return "", err
 		}
 	}
-	pruned, err := pruneSessionsLocked(ctx, tx, s.now().Unix(), id.NodeID)
-	if err != nil {
-		return "", err
-	}
-	th := tokenHash(token)
-	if _, err = tx.ExecContext(ctx, "INSERT INTO sessions(token_hash,expires) VALUES(?,?)", th, s.now().Add(lifetime).Unix()); err != nil {
-		return "", err
-	}
-	if _, err = tx.ExecContext(ctx, "INSERT INTO remote_sessions(token_hash,node_id) VALUES(?,?)", th, id.NodeID); err != nil {
-		return "", err
-	}
-	if err = tx.Commit(); err != nil {
-		return "", err
-	}
-	if pruned {
-		s.invalidateAllCachedSessions(th)
-	}
-	s.recordSessionActivity(ctx, tokenHash(token), s.now().Unix())
-	s.recordTestCSRFSecret(token)
-	s.AI.RestoreOSProtectedConnections(ctx)
-	return token, nil
+	return s.commitSession(ctx, tx, id.NodeID)
 }
+
 func (h *HTTPHandler) ownerSession(r *http.Request, token string) bool {
 	if !h.store.Session(r.Context(), token) {
 		return false
 	}
-	id, private := r.Context().Value(remoteIdentityKey{}).(tailnet.Identity)
-	if !private {
-		if r.Context().Value(privateIPCKey{}) == true {
-			return true
-		}
-		owner, err := h.store.remoteOwner(r.Context())
-		if err != nil {
-			return false
-		}
-		if owner.UserID != 0 {
-			var node string
-			if h.store.db.QueryRowContext(r.Context(), "SELECT node_id FROM remote_sessions WHERE token_hash=?", tokenHash(token)).Scan(&node) == nil {
-				return false
-			}
-		}
+	ctx := r.Context()
+	id, remote := ctx.Value(remoteIdentityKey{}).(tailnet.Identity)
+	if !remote && ctx.Value(privateIPCKey{}) == true {
 		return true
 	}
-	owner, err := h.store.remoteOwner(r.Context())
-	if err != nil {
+	owner, err := readRemoteOwner(ctx, h.store.db)
+	if err != nil || remote && !owner.AcceptsUser(id) {
 		return false
 	}
-	var node string
-	if remoteDeviceAllowed(owner, id) && h.store.db.QueryRowContext(r.Context(), "SELECT node_id FROM remote_sessions WHERE token_hash=?", tokenHash(token)).Scan(&node) == nil && node == id.NodeID {
-		return true
+	hash := tokenHash(token)
+	if owner.UserID != 0 {
+		var node string
+		err = h.store.db.QueryRowContext(ctx, "SELECT node_id FROM remote_sessions WHERE token_hash=?", hash).Scan(&node)
+		if err == nil {
+			return remote && owner.Allows(id) && node == id.NodeID
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return false
+		}
 	}
-	return (owner.UserID == 0 || owner.UserID == id.UserID) && h.store.matchPairedSessionNode(tokenHash(token), id.NodeID)
+	return !remote || h.store.matchPairedSessionNode(hash, id.NodeID)
 }
-func (s *Store) markRemoteSignedOut(nodeID string) {
+
+func (s *Store) setRemoteSignedOut(nodeID string, signedOut bool) {
 	if nodeID == "" {
 		return
 	}
 	s.authMu.Lock()
 	defer s.authMu.Unlock()
+	if !signedOut {
+		delete(s.remoteSignedOut, nodeID)
+		return
+	}
 	if s.remoteSignedOut == nil {
 		s.remoteSignedOut = map[string]bool{}
 	}
 	s.remoteSignedOut[nodeID] = true
 }
 
-func (s *Store) clearRemoteSignedOut(nodeID string) {
-	if nodeID == "" {
-		return
-	}
-	s.authMu.Lock()
-	defer s.authMu.Unlock()
-	delete(s.remoteSignedOut, nodeID)
-}
-
 func (s *Store) isRemoteSignedOut(nodeID string) bool {
-	if nodeID == "" {
-		return false
-	}
 	s.authMu.Lock()
 	defer s.authMu.Unlock()
 	return s.remoteSignedOut[nodeID]
@@ -274,7 +206,7 @@ func (h *HTTPHandler) remoteOwnerAPI(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &request) {
 		return
 	}
-	owner, err := h.store.remoteOwner(r.Context())
+	owner, err := readRemoteOwner(r.Context(), h.store.db)
 	existing := h.session(r)
 	if err != nil {
 		writeError(w, 409, "Remote owner recovery required")
@@ -283,7 +215,7 @@ func (h *HTTPHandler) remoteOwnerAPI(w http.ResponseWriter, r *http.Request) {
 	if owner.UserID == 0 && h.store.Session(r.Context(), existing) && !h.csrf(w, r, existing) {
 		return
 	}
-	if owner.UserID != 0 && remoteDeviceAllowed(owner, id) && request.Code == "" && !request.Confirm && h.store.isRemoteSignedOut(id.NodeID) {
+	if owner.Allows(id) && request.Code == "" && !request.Confirm && h.store.isRemoteSignedOut(id.NodeID) {
 		writeError(w, 401, "Sign in again to reconnect.")
 		return
 	}
@@ -292,7 +224,7 @@ func (h *HTTPHandler) remoteOwnerAPI(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 401, "Use an approved device or a setup link.")
 		return
 	}
-	h.store.clearRemoteSignedOut(id.NodeID)
+	h.store.setRemoteSignedOut(id.NodeID, false)
 	h.writeSessionResponse(w, r, token)
 }
 
@@ -314,28 +246,27 @@ func (h *HTTPHandler) remotePackageSetupAPI(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	device := request.Device
-	if device.UserID <= 0 || device.NodeID == "" || len(device.NodeID) > 128 || device.Login == "" || len(device.Login) > 256 {
+	if !device.Valid() {
 		writeError(w, 400, "approved Remote device required")
 		return
 	}
-	owner, err := h.store.remoteOwner(r.Context())
+	owner, err := readRemoteOwner(r.Context(), h.store.db)
 	if err != nil {
 		writeError(w, 409, "Remote owner recovery required")
 		return
 	}
 	code := ""
 	if owner.UserID != 0 {
-		if !remoteDeviceAllowed(owner, device) {
+		if !owner.Allows(device) {
 			writeError(w, 403, "the original Remote owner is required")
 			return
 		}
 	} else {
-		claimed, e := h.store.Claimed(r.Context())
-		if e != nil || claimed {
+		claim, e := h.store.IssueRemoteClaim(r.Context(), device)
+		if errors.Is(e, ErrClaimed) {
 			writeError(w, 409, "existing owner must be preserved")
 			return
 		}
-		claim, e := h.store.IssueRemoteClaim(r.Context(), device)
 		if e != nil {
 			writeError(w, 409, "the original Remote device is required")
 			return
@@ -382,8 +313,10 @@ func (h *HTTPHandler) remoteProxy(resolve tailnet.Resolver) http.Handler {
 			writeError(w, 403, "Connect your approved Tailscale device.")
 			return
 		}
-		owner, err := h.store.remoteOwner(r.Context())
-		if err != nil || r.URL.Path != "/api/v1/health" && owner.UserID != 0 && !remoteDeviceAllowed(owner, id) && !(id.UserID == owner.UserID && (r.URL.Path == "/api/v1/auth/remote" || r.URL.Path == "/api/v1/auth/pair" || r.URL.Path == "/api/v1/auth/state" || !strings.HasPrefix(r.URL.Path, "/api/"))) {
+		owner, err := readRemoteOwner(r.Context(), h.store.db)
+		path := r.URL.Path
+		setup := path == "/api/v1/auth/remote" || path == "/api/v1/auth/pair" || path == "/api/v1/auth/state" || !strings.HasPrefix(path, "/api/")
+		if err != nil || path != "/api/v1/health" && owner.UserID != 0 && !owner.Allows(id) && !(setup && owner.AcceptsUser(id)) {
 			writeError(w, 403, "This device is not approved.")
 			return
 		}
@@ -403,7 +336,7 @@ func (h *HTTPHandler) remoteDevicesAPI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.Method == http.MethodGet {
-		owner, err := h.store.remoteOwner(r.Context())
+		owner, err := readRemoteOwner(r.Context(), h.store.db)
 		if err != nil {
 			writeError(w, 500, "Device list unavailable")
 			return
@@ -430,8 +363,7 @@ func (h *HTTPHandler) remoteDevicesAPI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for _, rh := range revokedHashes {
-		h.closeStreamsForSessionHash(rh)
-		h.clearStepUpForSessionHash(rh)
+		h.revokeSessionAccess(rh)
 	}
 	if request.Action == "revoke" {
 		h.store.RecordSecurityAudit(r.Context(), "remote.device.revoke", id.NodeID, request.NodeID, "revoked", "")
@@ -442,91 +374,55 @@ func (h *HTTPHandler) remoteDevicesAPI(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, 200, result)
 }
+
 func (s *Store) changeRemoteDevicesWithRevoked(ctx context.Context, id tailnet.Identity, action, node string) (string, []string, error) {
 	s.authMu.Lock()
 	defer s.authMu.Unlock()
-	owner, err := s.remoteOwner(ctx)
-	if err != nil {
-		return "", nil, err
-	}
-	if !remoteDeviceAllowed(owner, id) {
-		return "", nil, ErrUnauthorized
-	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return "", nil, err
 	}
 	defer tx.Rollback()
-	proof := ""
-	var revokedHashes []string
+	owner, err := readRemoteOwner(ctx, tx)
+	if err != nil {
+		return "", nil, err
+	}
+	if !owner.Allows(id) {
+		return "", nil, ErrUnauthorized
+	}
+	var proof string
+	var revoked []string
 	switch action {
 	case "invite":
-		if len(owner.Devices) >= 16 {
-			return "", nil, errors.New("Remove an unused device first")
-		}
 		proof, err = auth.RandomToken()
-		if err != nil {
-			return "", nil, err
+		if err == nil {
+			err = owner.Invite(tokenHash(proof), s.now().Add(ClaimLifetime).Unix())
 		}
-		owner.InviteHash = tokenHash(proof)
-		owner.InviteExpires = s.now().Add(ClaimLifetime).Unix()
 	case "revoke":
-		if node == "" || node == id.NodeID {
-			return "", nil, errors.New("Use another approved device before removing this one")
-		}
-		found := false
-		devices := make([]tailnet.Identity, 0, len(owner.Devices))
-		for _, device := range owner.Devices {
-			if device.NodeID == node {
-				found = true
-			} else {
-				devices = append(devices, device)
-			}
-		}
-		if !found {
-			return "", nil, errors.New("Device not found")
-		}
-		owner.Devices = devices
-		rows, rErr := tx.QueryContext(ctx, "SELECT token_hash FROM remote_sessions WHERE node_id=?", node)
-		if rErr != nil {
-			return "", nil, rErr
-		}
-		for rows.Next() {
-			var th string
-			if err := rows.Scan(&th); err != nil {
-				_ = rows.Close()
-				return "", nil, err
-			}
-			if th != "" {
-				revokedHashes = append(revokedHashes, th)
-			}
-		}
-		if rErr := rows.Err(); rErr != nil {
-			_ = rows.Close()
-			return "", nil, rErr
-		}
-		_ = rows.Close()
-		if _, err = tx.ExecContext(ctx, "DELETE FROM sessions WHERE token_hash IN (SELECT token_hash FROM remote_sessions WHERE node_id=?)", node); err != nil {
+		if err = owner.Remove(id, node); err != nil {
 			return "", nil, err
 		}
-		_, _ = tx.ExecContext(ctx, "DELETE FROM session_activity WHERE token_hash IN (SELECT token_hash FROM remote_sessions WHERE node_id=?)", node)
-		// Revoking access also invalidates any outstanding enrollment link.
-		owner.InviteHash = ""
-		owner.InviteExpires = 0
+		pairs, e := s.loadPairingStateLocked()
+		if e != nil {
+			return "", nil, e
+		}
+		revoked, err = pairs.RevokeNode(ctx, tx, node)
 	default:
 		return "", nil, errors.New("Unsupported device action")
 	}
-	document, _ := json.Marshal(owner)
-	if _, err = tx.ExecContext(ctx, "UPDATE remote_owner SET document=? WHERE id=1", string(document)); err != nil {
+	if err != nil {
+		return "", nil, err
+	}
+	if err = writeRemoteOwner(ctx, tx, owner); err != nil {
 		return "", nil, err
 	}
 	if err = tx.Commit(); err != nil {
 		return "", nil, err
 	}
-	if len(revokedHashes) > 0 {
-		s.invalidateCachedSession(revokedHashes...)
+	if len(revoked) > 0 {
+		s.sessions.Forget(revoked...)
 	}
-	return proof, revokedHashes, nil
+	return proof, revoked, nil
 }
 
 func remoteClaimScope(id tailnet.Identity) string {
@@ -540,37 +436,7 @@ func (s *Store) IssueRemoteClaim(ctx context.Context, id tailnet.Identity) (Clai
 	if id.UserID <= 0 || id.NodeID == "" || len(id.NodeID) > 128 {
 		return ClaimCode{}, ErrUnauthorized
 	}
-	s.authMu.Lock()
-	defer s.authMu.Unlock()
-	var previous string
-	if err := s.db.QueryRowContext(ctx, "SELECT COALESCE(claim_hash,'') FROM instance WHERE id=1 AND password_hash IS NULL").Scan(&previous); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return ClaimCode{}, ErrClaimed
-		}
-		return ClaimCode{}, err
-	}
-	if strings.HasPrefix(previous, "remote-v1:") {
-		pending, err := s.PendingRemoteClaim(ctx)
-		if err != nil || pending.UserID != id.UserID || pending.NodeID != id.NodeID {
-			return ClaimCode{}, ErrUnauthorized
-		}
-	}
-	code, err := auth.RandomToken()
-	if err != nil {
-		return ClaimCode{}, err
-	}
-	result := ClaimCode{Code: code, ExpiresAt: s.now().Add(ClaimLifetime)}
-	updated, err := s.compareAndSetUnclaimedCode(ctx, previous, remoteClaimScope(id)+tokenHash(code), result.ExpiresAt.Unix())
-	if err != nil {
-		return ClaimCode{}, err
-	}
-	if !updated {
-		return ClaimCode{}, ErrClaimed
-	}
-	if err = WritePrivateJSON(filepath.Join(s.dir, "claim-code.json"), result); err != nil {
-		return ClaimCode{}, err
-	}
-	return result, nil
+	return s.issueClaimCode(ctx, remoteClaimScope(id))
 }
 
 // PendingRemoteClaim is read only by the verified setup helper when reopening
@@ -580,6 +446,10 @@ func (s *Store) PendingRemoteClaim(ctx context.Context) (tailnet.Identity, error
 	if err := s.db.QueryRowContext(ctx, "SELECT COALESCE(claim_hash,'') FROM instance WHERE id=1 AND password_hash IS NULL").Scan(&hash); err != nil {
 		return tailnet.Identity{}, err
 	}
+	return parseRemoteClaim(hash)
+}
+
+func parseRemoteClaim(hash string) (tailnet.Identity, error) {
 	parts := strings.Split(hash, ":")
 	if len(parts) != 4 || parts[0] != "remote-v1" {
 		return tailnet.Identity{}, ErrUnauthorized

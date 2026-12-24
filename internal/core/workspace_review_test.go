@@ -4,12 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"math"
 	"net/http"
 	"strings"
 	"testing"
 
 	"github.com/fased-ai/fased-app/internal/agents"
 	"github.com/fased-ai/fased-app/internal/automation"
+	"github.com/fased-ai/fased-app/internal/desk"
 	"github.com/fased-ai/fased-app/internal/hub"
 	"github.com/fased-ai/fased-app/internal/providers"
 	"github.com/fased-ai/fased-app/internal/tasks"
@@ -58,7 +60,8 @@ func TestStep6HubReview(t *testing.T) {
 
 func TestStep6HubReplayPaper(t *testing.T) {
 	ctx := t.Context()
-	srv, err := StartAgentFixture(ctx, fixtureDir(t), "127.0.0.1:0", "", nil)
+	dir := fixtureDir(t)
+	srv, err := StartAgentFixture(ctx, dir, "127.0.0.1:0", "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -152,6 +155,89 @@ func TestStep6HubReplayPaper(t *testing.T) {
 		t.Errorf("duplicate Paper effect: %d plans, %v", len(snap.Plans), err)
 	}
 
+	if len(snap.PaperPositions) != 1 || len(snap.PaperFills) != 1 {
+		t.Fatalf("Paper entry: %d positions and %d fills", len(snap.PaperPositions), len(snap.PaperFills))
+	}
+	position := snap.PaperPositions[0].ID
+	closePath := "/api/v1/trade/paper/positions/" + position + "/close"
+	closePosition := func() int {
+		return stage4Req(h, "POST", srv.URL, closePath, `{"quantity":0}`, token, srv.URL, csrfToken(token)).Code
+	}
+	if code := closePosition(); code != http.StatusOK {
+		t.Fatalf("close: %d", code)
+	}
+	// Use the same authenticated read models as Overview and Journal.
+	read := func(path string, out any) {
+		t.Helper()
+		r := stage4Req(h, http.MethodGet, srv.URL, "/api/v1/"+path, "", token, srv.URL, "")
+		if err := json.Unmarshal(r.Body.Bytes(), out); r.Code != http.StatusOK || err != nil {
+			t.Fatalf("%s: status %d, decode %v", path, r.Code, err)
+		}
+	}
+	checkSettlement := func() float64 {
+		t.Helper()
+		var state trade.Snapshot
+		read("trade/state", &state)
+		a := state.PaperAccount
+		if a == nil || len(state.PaperFills) != 2 || a.OpenPositionsCount != 0 {
+			t.Fatalf("expected a flat Paper account and two fills, got %d fills", len(state.PaperFills))
+		}
+		var page struct{ Journal []desk.JournalEntry }
+		read("desk/journal?source=paper", &page)
+		if len(page.Journal) != 1 || page.Journal[0].TicketID != position {
+			t.Fatalf("expected one matching Paper journal entry, got %d", len(page.Journal))
+		}
+		net := page.Journal[0].PnLUSD
+		if math.Abs(a.CashUSD-a.InitialCapitalUSD-net) > 0.01 || math.Abs(a.CashUSD-a.EquityUSD) > 0.01 {
+			t.Fatalf("Paper cash change %.6f, journal %.2f, equity %.6f", a.CashUSD-a.InitialCapitalUSD, net, a.EquityUSD)
+		}
+		// The close is a separate P&L record, never a second workflow dispatch.
+		engine, err := srv.Store.tasksEngine()
+		if err != nil {
+			t.Fatal(err)
+		}
+		history, err := engine.Store().ListRuns(ctx, draft.ID, 10)
+		if err != nil || len(history) != 2 {
+			t.Fatalf("expected a run and settlement, got %d rows: %v", len(history), err)
+		}
+		var approved, settled bool
+		for _, run := range history {
+			if run.Status != "completed" {
+				t.Fatalf("unexpected status %s", run.Status)
+			}
+			switch run.TriggerSource {
+			case "paper_review":
+				approved = run.ID == runs[0].ID && run.ParentRunID == runs[0].ParentRunID
+			case "pnl_settlement":
+				settled = run.ID == "pnl_paper_"+position && math.Round(float64(run.PnLMicroUSD)/10000)/100 == net
+			}
+		}
+		if !approved || !settled {
+			t.Fatalf("matching approved run=%t, matching settlement=%t", approved, settled)
+		}
+		return a.CashUSD
+	}
+	cash := checkSettlement()
+	if err = srv.Close(ctx); err != nil {
+		t.Fatal(err)
+	}
+	srv, err = StartAgentFixture(ctx, dir, "127.0.0.1:0", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close(ctx)
+	h = srv.HTTP.Handler.(*HTTPHandler)
+	token, err = srv.Store.Login(ctx, testPassword)
+	if err != nil {
+		t.Fatal(err)
+	}
+	post("/paper", body, false)
+	if code := closePosition(); code >= 500 {
+		t.Fatalf("retry close: %d", code)
+	}
+	if checkSettlement() != cash {
+		t.Fatal("retry changed settled cash")
+	}
 }
 
 func TestStep6NewsScope(t *testing.T) {

@@ -478,7 +478,11 @@ func TestVenueRouteBinding(t *testing.T) {
 				t.Fatal(err)
 			}
 			q := trade.OrderRequest{AccountID: "@venue:" + id, Venue: venue, ExpectedNetwork: net}
+			q.ExpectedPolicy = "current"
 			route, err := ResolveOrderRoute(t.Context(), &hl, &lt, q)
+			if want, e := ReviewKey(q, q.ExpectedPolicy); e != nil || route.ReviewKey != want {
+				t.Fatal("review detached from policy")
+			}
 			market := venue
 			if net == "testnet" {
 				market += "_testnet"
@@ -745,5 +749,54 @@ func TestAdapterBoundaryHyperliquidDispatch(t *testing.T) {
 	p.BatchOrderIntent.Orders[1].Network = "mainnet"
 	if err := send(check); err == nil || errors.Is(err, stop) {
 		t.Error("mixed-network batch reached dispatch")
+	}
+}
+
+func TestOrderBoundaryDraftTargets(t *testing.T) {
+	decode := func(raw json.RawMessage, v any) error { return json.Unmarshal(raw, v) }
+	for _, raw := range []string{
+		`{"accountId":"venue:venue:a","symbol":"BTC","orderId":"7"}`, `{"accountId":"venue: paper","symbol":"BTC","orderId":"7"}`,
+		`{"planId":"p","triggerId":"t"}`, `{"planId":"p","accountId":"a","symbol":"BTC","orderId":"7"}`,
+		`{"triggerId":"t","orderId":"7"}`, `{"planId":"p","symbol":"ETH"}`, `{"accountId":"a","symbol":"BTC"}`,
+	} {
+		if _, err := ParseTradeCancelDraft([]byte(raw), decode); err == nil {
+			t.Errorf("accepted ambiguous cancellation %s", raw)
+		}
+	}
+	for _, raw := range []string{`{"planId":"p"}`, `{"triggerId":"t"}`, `{"accountId":"venue:a","symbol":"BTC","orderId":"7"}`} {
+		if _, err := ParseTradeCancelDraft([]byte(raw), decode); err != nil {
+			t.Error(raw, err)
+		}
+	}
+	for _, raw := range []string{
+		`{"accountId":"venue:venue:a","symbol":"BTC"}`, `{"accountId":"venue: paper","symbol":"BTC"}`,
+		`{"mode":"unknown","symbol":"BTC"}`, `{"mode":"paper","accountId":"venue:a","symbol":"BTC"}`,
+		`{"mode":"live","accountId":"paper","symbol":"BTC"}`, `{"positionId":"p","symbol":"BTC"}`,
+		`{"accountId":"venue:a","positionId":"p","symbol":"BTC"}`, `{"accountId":"venue:","symbol":"BTC"}`,
+	} {
+		if _, err := ParsePositionCloseDraft([]byte(raw), decode); err == nil {
+			t.Errorf("accepted ambiguous close %s", raw)
+		}
+	}
+	for raw, mode := range map[string]string{`{"positionId":"p"}`: "paper", `{"symbol":"BTC"}`: "paper", `{"accountId":"venue:a","symbol":"BTC"}`: "live"} {
+		if a, err := ParsePositionCloseDraft([]byte(raw), decode); err != nil || a.Mode != mode {
+			t.Error(raw, a, err)
+		}
+	}
+}
+
+func TestD4ManualOrderPreparation(t *testing.T) {
+	raw := trade.OrderRequest{Venue: "hyperliquid", Symbol: " BTC ", Side: " BUY ", Quantity: 1, AccountID: "paper", ExecutionMode: "paper"}
+	want, err := trade.NormalizeOrderRequest(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, wallet, err := PrepareManualOrder(t.Context(), tradeaccounts.Service{}, raw)
+	if err != nil || wallet != "" || got.Symbol != want.Symbol || got.Strategy != want.Strategy || got.Side != want.Side || got.Interval != want.Interval {
+		t.Fatal("manual review did not use canonical terms", err)
+	}
+	raw.Quantity = 0
+	if _, _, err = PrepareManualOrder(t.Context(), tradeaccounts.Service{}, raw); err == nil {
+		t.Fatal("invalid order reached account binding")
 	}
 }

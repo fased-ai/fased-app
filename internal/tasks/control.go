@@ -2,10 +2,32 @@ package tasks
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 )
+
+// ClearKill holds the task read lock through release so a concurrent edit
+// cannot introduce a survivor between the check and the wakeup.
+func (e *Engine) ClearKill(ctx context.Context) error {
+	ctx, done, err := e.workContext(ctx)
+	if err != nil {
+		return err
+	}
+	defer done()
+	e.store.mu.RLock()
+	defer e.store.mu.RUnlock()
+	var active bool
+	if err := e.store.db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM tasks WHERE status=?)", string(StatusActive)).Scan(&active); err != nil {
+		return err
+	}
+	if active {
+		return errors.New("active tasks remain after stop")
+	}
+	e.killed.Store(false)
+	e.signalWake()
+	return nil
+}
 
 // DraftInput is the form shared by reviewed Chat and MCP task proposals.
 type DraftInput struct {
@@ -28,11 +50,7 @@ type DraftInput struct {
 	WorkflowGraph  *WorkflowGraph `json:"workflowGraph,omitempty"`
 }
 
-func ParseDraft(raw json.RawMessage) (DraftInput, error) {
-	var a DraftInput
-	if err := json.Unmarshal(raw, &a); err != nil {
-		return a, err
-	}
+func (a DraftInput) Reviewed() (DraftInput, error) {
 	a.Name = strings.TrimSpace(a.Name)
 	if a.Name == "" {
 		return a, errors.New("task name is required")
@@ -359,4 +377,31 @@ func (e *Engine) AddEdge(ctx context.Context, edge TaskEdge) (TaskEdge, error) {
 }
 func (e *Engine) RejectRevision(ctx context.Context, id, rev string) (TaskRevision, error) {
 	return taskWork(e, ctx, func(ctx context.Context) (TaskRevision, error) { return e.store.RejectRevision(ctx, id, rev) })
+}
+
+// SelectRevision changes the reviewed draft and invalidates running work.
+func (e *Engine) SelectRevision(ctx context.Context, taskID, revID string, rollback bool) (Task, TaskRevision, error) {
+	ctx, done, err := e.workContext(ctx)
+	if err != nil {
+		return Task{}, TaskRevision{}, err
+	}
+	defer done()
+	selectRev := e.store.PromoteRevision
+	if rollback {
+		selectRev = e.store.RollbackRevision
+	}
+	updated, rev, err := selectRev(ctx, taskID, revID)
+	if err != nil {
+		return Task{}, TaskRevision{}, err
+	}
+	if updated.GoalDomain != GoalMining {
+		e.cancelTaskRuns(taskID)
+	}
+	if rollback {
+		_, _ = e.store.AddLesson(ctx, TaskLesson{TaskID: taskID, Category: "rollback", Severity: "warn", Lesson: fmt.Sprintf("Owner rolled back task to v%d", rev.Version), RevisionVersion: rev.Version})
+	} else {
+		_, _ = e.store.AppendLog(ctx, TaskLog{TaskID: taskID, Level: "info", Stage: "reflection", Message: fmt.Sprintf("Owner promoted revision v%d (%s)", rev.Version, rev.Summary)})
+	}
+	e.publish(TaskEvent{Event: "task.updated", TaskID: taskID, Task: &updated})
+	return updated, rev, nil
 }

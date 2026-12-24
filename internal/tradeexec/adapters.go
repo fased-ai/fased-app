@@ -278,15 +278,19 @@ func streamKey(r tradeaccounts.Record, target string) string {
 
 // OrderRoute keeps the proof action, preparation method and market together.
 type OrderRoute struct {
-	Account        tradeaccounts.VenueAccountPublic
-	Action, Market string
-	Prepare        func(context.Context, ManualOrder) (OrderReview, error)
+	Account                   tradeaccounts.VenueAccountPublic
+	Action, Market, ReviewKey string
+	Prepare                   func(context.Context, ManualOrder) (OrderReview, error)
 }
 
 func ResolveOrderRoute(ctx context.Context, hl *HyperliquidAdapter, lt *LighterAdapter, q trade.OrderRequest) (OrderRoute, error) {
 	var route OrderRoute
 	var rec tradeaccounts.Record
-	var err error
+	key, err := ReviewKey(q, q.ExpectedPolicy)
+	if err != nil {
+		return OrderRoute{}, errors.New("invalid order review terms")
+	}
+	route.ReviewKey = key
 	var testnet string
 	switch q.Venue {
 	case marketdata.VenueHyperliquid:

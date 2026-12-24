@@ -64,7 +64,7 @@ type Turns struct {
 	Resolve      func(context.Context, string, string, string, string, string) (Route, error)
 	Stream       func(context.Context, Route, Prompt, Callbacks) (Result, error)
 	Notify       func(context.Context, string, string, string, bool)
-	Secret       func(context.Context, AgentApproval, *AgentV2SecretSubmission) (map[string]any, error)
+	Secret       func(context.Context, AgentApproval, *AgentV2SecretSubmission, func() error) (map[string]any, error)
 	ReviewOrder  func(context.Context, AgentApproval, json.RawMessage) error
 	ExecuteOrder func(context.Context, string, json.RawMessage) (any, error)
 	RejectOrder  func(context.Context, string, json.RawMessage, string)
@@ -793,6 +793,8 @@ func (s *Turns) ResolveTelegramApproval(ctx context.Context, id, decision, note 
 	return res.Approval.Status, res.Approval.ToolName, err
 }
 
+var ErrApprovalUnavailable = errors.New("approval lookup failed")
+
 func (s *Turns) resolveApproval(ctx context.Context, approvalID, decision, note string, secret *AgentV2SecretSubmission, resume bool, emit func(AgentStreamEvent), telegram bool) (AgentV2ApprovalResult, error) {
 	var newStatus string
 	switch decision {
@@ -805,6 +807,9 @@ func (s *Turns) resolveApproval(ctx context.Context, approvalID, decision, note 
 	}
 
 	ap, err := s.History.GetApproval(ctx, approvalID)
+	if err != nil && !errors.Is(err, ErrApprovalNotFound) {
+		return AgentV2ApprovalResult{}, ErrApprovalUnavailable
+	}
 	if err != nil {
 		return AgentV2ApprovalResult{}, err
 	}
@@ -829,6 +834,14 @@ func (s *Turns) resolveApproval(ctx context.Context, approvalID, decision, note 
 		return AgentV2ApprovalResult{}, errors.New("secret input only allowed for request_secret approvals")
 	}
 
+	claim := func() error {
+		decided, err := s.History.DecideApproval(ctx, approvalID, newStatus, note)
+		if err == nil {
+			ap = decided
+		}
+		return err
+	}
+	var saveErr error
 	if newStatus == "approved" {
 		// A retired or mismatched tool cannot consume a saved approval. Owners may still reject it.
 		if tc.ToolName != ap.ToolName {
@@ -840,13 +853,15 @@ func (s *Turns) resolveApproval(ctx context.Context, approvalID, decision, note 
 				return AgentV2ApprovalResult{}, errors.New("tool no longer available")
 			}
 			switch ap.ToolName {
-			case "edit_workflow_graph", "draft_task_control", "draft_live_trade_order", "draft_trade_order":
+			case "edit_workflow_graph", "draft_task_control", "draft_event_trigger", "draft_live_trade_order", "draft_trade_order", "draft_hub_install":
 				draft, err := entry.Preview(ctx, thread.ProfileID, json.RawMessage(tc.ArgsJSON))
 				if err != nil || draft.PayloadJSON != ap.PayloadJSON {
 					return AgentV2ApprovalResult{}, errors.New("review changed, request fresh approval")
 				}
 			}
 		}
+		var res any
+		var execErr error
 		if ap.ToolName == "request_secret" {
 			if secret == nil || strings.TrimSpace(secret.Value) == "" {
 				return AgentV2ApprovalResult{}, errors.New("enter a secret value before saving")
@@ -854,67 +869,50 @@ func (s *Turns) resolveApproval(ctx context.Context, approvalID, decision, note 
 			if secret.containsInput(note) || secret.containsInput(secret.Name) {
 				return AgentV2ApprovalResult{}, errors.New("do not include secrets in approval notes or connection names")
 			}
-			res, execErr := s.Secret(ctx, ap, secret)
+			// Validate the provider input first, then claim the decision before
+			// the first durable write. Never replay an uncertain vault save.
+			res, execErr = s.Secret(ctx, ap, secret, claim)
 			if execErr != nil {
-				return AgentV2ApprovalResult{}, execErr
-			}
-			ap, err = s.History.DecideApproval(ctx, approvalID, newStatus, note)
-			if err != nil {
-				return AgentV2ApprovalResult{}, err
-			}
-			tc.Status = "completed"
-			tc.ResultJSON = EncodeToolResultJSON(res)
-		} else if ap.ToolName == "workflow_trade_order" {
-			apTainted := ap.Tainted || s.History.IsApprovalTainted(ctx, ap.ID)
-			execCtx := WithAgentThreadID(WithTaintState(ctx, apTainted), thread.ID)
-			if err = s.ReviewOrder(execCtx, ap, json.RawMessage(tc.ArgsJSON)); err != nil {
-				return AgentV2ApprovalResult{}, err
-			}
-			// DecideApproval atomically claims only pending requests. Never execute on a lost race.
-			ap, err = s.History.DecideApproval(ctx, approvalID, newStatus, note)
-			if err != nil {
-				return AgentV2ApprovalResult{}, err
-			}
-			res, execErr := s.ExecuteOrder(execCtx, ap.ID, json.RawMessage(tc.ArgsJSON))
-			if execErr != nil {
-				tc.Status = "error"
-				tc.ErrorText = execErr.Error()
-				tc.ResultJSON = EncodeToolResultJSON(map[string]any{"status": "error", "error": execErr.Error()})
-			} else {
-				tc.Status = "completed"
-				tc.ResultJSON = EncodeToolResultJSON(res)
+				if ap.Status == "pending" {
+					return AgentV2ApprovalResult{}, execErr
+				}
+				saveErr = errors.New("Could not confirm the connection. Check Settings before requesting another approval.")
+				execErr = saveErr
 			}
 		} else {
-			apTainted := ap.Tainted || s.History.IsApprovalTainted(ctx, ap.ID)
-			ap, err = s.History.DecideApproval(ctx, approvalID, newStatus, note)
-			if err != nil {
+			tainted := ap.Tainted || s.History.IsApprovalTainted(ctx, ap.ID)
+			execCtx := WithAgentThreadID(WithTaintState(ctx, tainted), thread.ID)
+			if ap.ToolName == "workflow_trade_order" {
+				if err := s.ReviewOrder(execCtx, ap, json.RawMessage(tc.ArgsJSON)); err != nil {
+					return AgentV2ApprovalResult{}, err
+				}
+			}
+			if err := claim(); err != nil {
 				return AgentV2ApprovalResult{}, err
 			}
-			entry, ok := s.currentTool(ap.ToolName)
-			if !ok || entry.Spec.Tier != ToolTierAction {
-				tc.Status = "error"
-				tc.ErrorText = "tool no longer registered"
-				tc.ResultJSON = EncodeToolResultJSON(map[string]any{"status": "error", "error": tc.ErrorText})
+			if ap.ToolName == "workflow_trade_order" {
+				res, execErr = s.ExecuteOrder(execCtx, ap.ID, json.RawMessage(tc.ArgsJSON))
+			} else if entry, ok := s.currentTool(ap.ToolName); !ok || entry.Spec.Tier != ToolTierAction {
+				execErr = errors.New("tool no longer registered")
 			} else {
-				execCtx := WithAgentThreadID(WithTaintState(ctx, apTainted), thread.ID)
 				args := tc.ArgsJSON
-				if ap.ToolName == "draft_task_control" || ap.ToolName == "edit_workflow_graph" {
+				switch ap.ToolName {
+				case "draft_task_control", "edit_workflow_graph", "draft_event_trigger", "draft_hub_install":
 					args = ap.PayloadJSON
 				}
-				res, execErr := entry.Execute(execCtx, thread.ProfileID, json.RawMessage(args))
-				if execErr != nil {
-					tc.Status = "error"
-					tc.ErrorText = execErr.Error()
-					tc.ResultJSON = EncodeToolResultJSON(map[string]any{"status": "error", "error": execErr.Error()})
-				} else {
-					tc.Status = "completed"
-					tc.ResultJSON = EncodeToolResultJSON(res)
-				}
+				res, execErr = entry.Execute(execCtx, thread.ProfileID, json.RawMessage(args))
 			}
 		}
+		if execErr != nil {
+			tc.Status = "error"
+			tc.ErrorText = execErr.Error()
+			tc.ResultJSON = EncodeToolResultJSON(map[string]any{"status": "error", "error": tc.ErrorText})
+		} else {
+			tc.Status = "completed"
+			tc.ResultJSON = EncodeToolResultJSON(res)
+		}
 	} else {
-		ap, err = s.History.DecideApproval(ctx, approvalID, newStatus, note)
-		if err != nil {
+		if err := claim(); err != nil {
 			return AgentV2ApprovalResult{}, err
 		}
 		if ap.ToolName == "workflow_trade_order" {
@@ -954,9 +952,14 @@ func (s *Turns) resolveApproval(ctx context.Context, approvalID, decision, note 
 		Approval:  &ap,
 	})
 
-	pendingRem, _ := s.History.PendingApprovalsCountForMessage(ctx, ap.MessageID)
+	pendingRem, err := s.History.PendingApprovalsCountForMessage(ctx, ap.MessageID)
+	if err != nil {
+		return AgentV2ApprovalResult{}, err
+	}
 	if pendingRem == 0 {
-		_ = s.History.CompleteMessage(ctx, ap.MessageID)
+		if err := s.History.CompleteMessage(ctx, ap.MessageID); err != nil {
+			return AgentV2ApprovalResult{}, err
+		}
 	}
 
 	result := AgentV2ApprovalResult{
@@ -965,6 +968,9 @@ func (s *Turns) resolveApproval(ctx context.Context, approvalID, decision, note 
 		AwaitingApproval: pendingRem > 0,
 	}
 
+	if saveErr != nil {
+		return result, saveErr
+	}
 	if resume && pendingRem == 0 && ap.ToolName != "workflow_trade_order" {
 		target, err := s.Resolve(ctx, "", thread.ConnectionRef, "", thread.Model, thread.ProfileID)
 		if err != nil {

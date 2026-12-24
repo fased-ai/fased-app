@@ -922,7 +922,16 @@ func (s *Service) PrepareReclaimRent(ctx context.Context, req RentReclaimRequest
 	return "rent-reclaim", manifestItems, execFn, out, nil
 }
 
-func runBatch[Request, Response any](ctx context.Context, req Request, prepare func(context.Context, Request) (string, []custody.BatchManifestItem, func(context.Context) (any, error), Response, error)) (Response, error) {
+type batchPreparation[Request, Response any] func(context.Context, Request) (string, []custody.BatchManifestItem, func(context.Context) (any, error), Response, error)
+
+// BindBatch captures the same typed request reviewed by Core for signer preparation.
+func BindBatch[Request, Response any](req Request, prepare batchPreparation[Request, Response]) tradeexec.ManifestPreparation {
+	return func(ctx context.Context) (string, []custody.BatchManifestItem, func(context.Context) (any, error), any, error) {
+		return prepare(ctx, req)
+	}
+}
+
+func runBatch[Request, Response any](ctx context.Context, req Request, prepare batchPreparation[Request, Response]) (Response, error) {
 	_, _, execute, preview, err := prepare(ctx, req)
 	if err != nil || execute == nil {
 		return preview, err

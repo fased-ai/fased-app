@@ -1,169 +1,143 @@
 package core
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/fased-ai/fased-app/internal/automation"
-	"github.com/fased-ai/fased-app/internal/httpapi"
 	"github.com/fased-ai/fased-app/internal/tasks"
 	walletsvc "github.com/fased-ai/fased-app/internal/wallets"
 )
 
-func (s *Store) publishWatch(ctx context.Context, list []walletsvc.WatchedWallet, events []walletsvc.WatchedWalletCheckEvent) {
-	if len(events) > 0 {
-		if autoSvc, aErr := s.automationService(); aErr == nil && autoSvc != nil {
-			byID := map[string]walletsvc.WatchedWallet{}
-			for _, w := range list {
-				byID[w.ID] = w
-			}
-			for _, ev := range events {
-				if w, ok := byID[ev.WalletID]; ok && w.AlertsEnabled {
-					metaRaw, _ := json.Marshal(map[string]any{
-						"watchId":   ev.WalletID,
-						"chain":     ev.Chain,
-						"address":   ev.Address,
-						"direction": ev.Direction,
-						"txHash":    ev.TxHash,
-					})
-					_, _ = autoSvc.RecordNotification(ctx, automation.Notification{
-						Source:       automation.SourceWallets,
-						Category:     "watch",
-						EventKey:     "watch",
-						Kind:         automation.KindPrice,
-						Severity:     automation.SeverityInfo,
-						Tone:         "info",
-						Title:        fmt.Sprintf("Watched wallet activity · %s", ev.Label),
-						Body:         ev.Summary,
-						ActionRoute:  "wallets/watch",
-						ActionLabel:  "View",
-						DedupeKey:    fmt.Sprintf("watch:%s:%s:%d", ev.WalletID, ev.Direction, ev.CheckedAt),
-						MetadataJSON: string(metaRaw),
-					})
-				}
+func (s *Store) publishWatch(ctx context.Context, events []walletsvc.WatchedWalletCheckEvent) {
+	auto, err := s.automationService()
+	eng := s.loadedTasksEngine()
+	for _, ev := range events {
+		if eng != nil {
+			if raw, e := json.Marshal(ev); e == nil {
+				eng.Observe(ctx, tasks.Observation{Topic: "wallet.watch.activity", Source: "watch:" + ev.WalletID + ":" + ev.Direction + ":" + nonEmpty(ev.TxHash, "balance"), Timestamp: ev.CheckedAt, Payload: raw})
 			}
 		}
-		if taskEng := s.loadedTasksEngine(); taskEng != nil {
-			for _, ev := range events {
-				if rawEv, mErr := json.Marshal(ev); mErr == nil {
-					taskEng.Observe(ctx, tasks.Observation{Topic: "wallet.watch.activity", Source: "watch:" + ev.WalletID + ":" + ev.Direction + ":" + nonEmpty(ev.TxHash, "balance"), Timestamp: ev.CheckedAt, Payload: rawEv})
-				}
-			}
+		if err != nil || auto == nil || !ev.AlertsEnabled {
+			continue
 		}
+		meta, _ := json.Marshal(map[string]string{
+			"watchId":   ev.WalletID,
+			"chain":     ev.Chain,
+			"address":   ev.Address,
+			"direction": ev.Direction,
+			"txHash":    ev.TxHash,
+		})
+		_, _ = auto.RecordNotification(ctx, automation.Notification{
+			Source:       automation.SourceWallets,
+			Category:     "watch",
+			EventKey:     "watch",
+			Kind:         automation.KindPrice,
+			Severity:     automation.SeverityInfo,
+			Title:        "Watched wallet activity · " + ev.Label,
+			Body:         ev.Summary,
+			ActionRoute:  "wallets/watch",
+			ActionLabel:  "View",
+			DedupeKey:    fmt.Sprintf("watch:%s:%s:%d", ev.WalletID, ev.Direction, ev.CheckedAt),
+			MetadataJSON: string(meta),
+		})
 	}
-
 }
+
+// Only an empty body or {} may omit the selection, regardless of transport framing.
+func watchCheckIDs(w http.ResponseWriter, r *http.Request) ([]string, bool) {
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 16<<10))
+	if err != nil || len(body) == 0 {
+		return nil, err == nil
+	}
+	dec := json.NewDecoder(bytes.NewReader(body))
+	if start, _ := dec.Token(); start != json.Delim('{') || !utf8.Valid(body) || !json.Valid(body) {
+		return nil, false
+	}
+	if !dec.More() {
+		return nil, true
+	}
+	key, _ := dec.Token()
+	var ids []string
+	ok := key == "ids" && dec.Decode(&ids) == nil && ids != nil && !dec.More()
+	return ids, ok
+}
+
 func (h *HTTPHandler) handleWalletWatchAPI(w http.ResponseWriter, r *http.Request, token, rel string) {
 	ctx := r.Context()
+	funds := &h.store.funds
+	status, failure := 200, 400
+	var result any
+	var err error
+	id, child := strings.CutPrefix(rel, "watch/")
 	switch {
+	case rel == "watch" && r.Method == http.MethodGet:
+		items, e := funds.ListWatchedWallets(ctx)
+		if e != nil {
+			writeError(w, 500, "watchlist unavailable")
+			return
+		}
+		result = map[string]any{"items": items, "count": len(items)}
+	case (rel == "watch" || id == "batch" || id == "check") && r.Method != http.MethodPost:
+		writeError(w, 405, "method not allowed")
+		return
 	case rel == "watch":
-		switch r.Method {
-		case http.MethodGet:
-			items, err := h.store.funds.ListWatchedWallets(ctx)
-			if err != nil {
-				writeError(w, 500, "watchlist unavailable")
-				return
-			}
-			writeJSON(w, 200, map[string]any{"items": items, "count": len(items)})
-		case http.MethodPost:
-			if !h.v2Mutation(w, r, token, false) {
-				return
-			}
-			var req walletsvc.WatchedWalletInput
-			if !httpapi.DecodeStrictJSON(w, r, 16*1024, &req) {
-				return
-			}
-			created, err := h.store.funds.AddWatchedWallet(ctx, req)
-			if err != nil {
-				writeError(w, 400, err.Error())
-				return
-			}
-			writeJSON(w, 201, map[string]any{"item": created})
-		default:
-			writeError(w, 405, "method not allowed")
+		var req walletsvc.WatchedWalletInput
+		if !h.decodeMutation(w, r, token, false, 16<<10, &req) {
+			return
 		}
-
+		status = 201
+		result, err = funds.AddWatchedWallet(ctx, req)
+		result = map[string]any{"item": result}
 	case rel == "watch/batch":
-		if r.Method != http.MethodPost {
-			writeError(w, 405, "method not allowed")
-			return
-		}
-		if !h.v2Mutation(w, r, token, false) {
-			return
-		}
 		var req walletsvc.WatchedWalletBatchRequest
-		if !httpapi.DecodeStrictJSON(w, r, 256*1024, &req) {
+		if !h.decodeMutation(w, r, token, false, 256<<10, &req) {
 			return
 		}
-		res, err := h.store.funds.BatchImportWatchedWallets(ctx, req)
-		if err != nil {
-			writeError(w, 400, err.Error())
-			return
-		}
-		writeJSON(w, 200, res)
-
+		result, err = funds.BatchImportWatchedWallets(ctx, req)
 	case rel == "watch/check":
-		if r.Method != http.MethodPost {
-			writeError(w, 405, "method not allowed")
-			return
-		}
 		if !h.v2Mutation(w, r, token, false) {
 			return
 		}
-		var req struct {
-			IDs []string `json:"ids,omitempty"`
-		}
-		if r.ContentLength > 0 {
-			if !httpapi.DecodeStrictJSON(w, r, 16*1024, &req) {
-				return
-			}
-		}
-		res, err := h.store.funds.CheckWatchedWallets(ctx, req.IDs)
-		if err != nil {
-			writeError(w, 500, err.Error())
+		ids, ok := watchCheckIDs(w, r)
+		if !ok {
+			writeError(w, 400, "invalid JSON request")
 			return
 		}
-		writeJSON(w, 200, res)
-
-	case strings.HasPrefix(rel, "watch/"):
-		id := strings.TrimPrefix(rel, "watch/")
-		if id == "" || strings.Contains(id, "/") {
-			writeError(w, 404, "not found")
-			return
+		result, err = funds.CheckWatchedWallets(ctx, ids)
+		if err != nil && err != walletsvc.ErrWatchSelection {
+			failure = 500
 		}
-		switch r.Method {
-		case http.MethodPatch:
-			if !h.v2Mutation(w, r, token, false) {
-				return
-			}
-			var patch walletsvc.WatchedWalletPatch
-			if !httpapi.DecodeStrictJSON(w, r, 16*1024, &patch) {
-				return
-			}
-			updated, err := h.store.funds.UpdateWatchedWallet(ctx, id, patch)
-			if err != nil {
-				writeError(w, 400, err.Error())
-				return
-			}
-			writeJSON(w, 200, map[string]any{"item": updated})
-		case http.MethodDelete:
-			if !h.v2Mutation(w, r, token, false) {
-				return
-			}
-			removed, err := h.store.funds.DeleteWatchedWallet(ctx, id)
-			if err != nil {
-				writeError(w, 500, err.Error())
-				return
-			}
-			writeJSON(w, 200, map[string]any{"removed": removed})
-		default:
-			writeError(w, 405, "method not allowed")
-		}
-
-	default:
+	case !child || id == "" || strings.Contains(id, "/"):
 		writeError(w, 404, "not found")
+		return
+	case r.Method == http.MethodPatch:
+		var patch walletsvc.WatchedWalletPatch
+		if !h.decodeMutation(w, r, token, false, 16<<10, &patch) {
+			return
+		}
+		result, err = funds.UpdateWatchedWallet(ctx, id, patch)
+		result = map[string]any{"item": result}
+	case r.Method == http.MethodDelete:
+		if !h.v2Mutation(w, r, token, false) {
+			return
+		}
+		failure = 500
+		result, err = funds.DeleteWatchedWallet(ctx, id)
+		result = map[string]any{"removed": result}
+	default:
+		writeError(w, 405, "method not allowed")
+		return
 	}
+	if err != nil {
+		writeError(w, failure, err.Error())
+		return
+	}
+	writeJSON(w, status, result)
 }

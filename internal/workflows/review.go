@@ -134,3 +134,12 @@ func (s Runtime) ReviewHubTask(ctx context.Context, eng *tasks.Engine, t tasks.T
 	}
 	return eng.Store().RecordPaperReview(ctx, t, tasks.PaperReview{AsOf: asOf, Bars: len(frame.bars), Sources: sources, Summary: strings.TrimSpace(out.DecisionSummary), Evidence: evidence})
 }
+
+// Both the approval notice and execution use the same stored review window.
+// Execution additionally checks the current grant, account and pending run.
+func (s Runtime) currentOrder(ap Approval) (workflowOrderApprovalPayload, bool) {
+	var p workflowOrderApprovalPayload
+	ok := ap.ToolName == "workflow_trade_order" && tasks.OrderReviewCurrent(ap.CreatedAt, s.Now().Unix()) &&
+		json.Unmarshal([]byte(ap.PayloadJSON), &p) == nil && p.AccountPolicy != "" && p.TaskPolicy != ""
+	return p, ok
+}

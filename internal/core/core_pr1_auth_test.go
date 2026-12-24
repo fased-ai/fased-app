@@ -285,30 +285,34 @@ func TestCorePR1PasswordRotateSessionsLockAndPasskeyLogin(t *testing.T) {
 	var assertOpts custody.PasskeyAssertOptions
 	_ = json.Unmarshal(wPKBegin.Body.Bytes(), &assertOpts)
 
-	cdAssertRaw, _ := json.Marshal(map[string]any{
-		"type":      "webauthn.get",
-		"challenge": assertOpts.Challenge,
-		"origin":    origin,
-	})
-	cdHash := sha256.Sum256(cdAssertRaw)
-	rpHash := sha256.Sum256([]byte("localhost"))
-	var authData []byte
-	authData = append(authData, rpHash[:]...)
-	authData = append(authData, 0x01|0x04) // UP|UV
-	authData = append(authData, 0, 0, 0, 2)
-	signedPayload := append(append([]byte(nil), authData...), cdHash[:]...)
-	digest := sha256.Sum256(signedPayload)
-	sigASN1, err := ecdsa.SignASN1(rand.Reader, ecPriv, digest[:])
-	if err != nil {
-		t.Fatal(err)
+	assertion := func(challenge string, count byte) map[string]string {
+		t.Helper()
+		cdAssertRaw, _ := json.Marshal(map[string]any{
+			"type":      "webauthn.get",
+			"challenge": challenge,
+			"origin":    origin,
+		})
+		cdHash := sha256.Sum256(cdAssertRaw)
+		rpHash := sha256.Sum256([]byte("localhost"))
+		var authData []byte
+		authData = append(authData, rpHash[:]...)
+		authData = append(authData, 0x01|0x04) // UP|UV
+		authData = append(authData, 0, 0, 0, count)
+		signedPayload := append(append([]byte(nil), authData...), cdHash[:]...)
+		digest := sha256.Sum256(signedPayload)
+		sigASN1, err := ecdsa.SignASN1(rand.Reader, ecPriv, digest[:])
+		if err != nil {
+			t.Fatal(err)
+		}
+		return map[string]string{
+			"challenge":         challenge,
+			"credentialId":      credIDB64,
+			"clientDataJSON":    base64.RawURLEncoding.EncodeToString(cdAssertRaw),
+			"authenticatorData": base64.RawURLEncoding.EncodeToString(authData),
+			"signature":         base64.RawURLEncoding.EncodeToString(sigASN1),
+		}
 	}
-	wPKFinish := doReq(http.MethodPost, "/api/v1/auth/passkey/login/finish", "", "", map[string]string{
-		"challenge":         assertOpts.Challenge,
-		"credentialId":      credIDB64,
-		"clientDataJSON":    base64.RawURLEncoding.EncodeToString(cdAssertRaw),
-		"authenticatorData": base64.RawURLEncoding.EncodeToString(authData),
-		"signature":         base64.RawURLEncoding.EncodeToString(sigASN1),
-	}, nil)
+	wPKFinish := doReq(http.MethodPost, "/api/v1/auth/passkey/login/finish", "", "", assertion(assertOpts.Challenge, 2), nil)
 	if wPKFinish.Code != 200 {
 		t.Fatalf("passkey login/finish failed: %d %s", wPKFinish.Code, wPKFinish.Body.String())
 	}
@@ -357,6 +361,37 @@ func TestCorePR1PasswordRotateSessionsLockAndPasskeyLogin(t *testing.T) {
 		t.Fatal("expected current session to remain valid with keepCurrent=true")
 	}
 
+	// Passkey step-up is scoped to its initiating session, even with another
+	// signed-in tab. A rejected finish must leave the original request usable.
+	begin := doReq("POST", "/api/v1/auth/step-up/passkey/begin", pkLoginResp.SessionToken, pkLoginResp.CSRFToken, map[string]string{"action": "passkey-delete", "walletId": "*"}, nil)
+	var challenge custody.PasskeyAssertOptions
+	if begin.Code != 200 || json.Unmarshal(begin.Body.Bytes(), &challenge) != nil {
+		t.Fatal("passkey step-up begin", begin.Code)
+	}
+	payload := assertion(challenge.Challenge, 3)
+	payload["action"], payload["walletId"] = "passkey-delete", "*"
+	other, err := store.NewSession(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	finish := func(token string) *httptest.ResponseRecorder {
+		return doReq("POST", "/api/v1/auth/step-up/passkey/finish", token, store.CSRFToken(token), payload, nil)
+	}
+	if resp := finish(other); resp.Code != 403 {
+		t.Errorf("different session status %d", resp.Code)
+	}
+	step := finish(pkLoginResp.SessionToken)
+	if step.Code != 200 || json.Unmarshal(step.Body.Bytes(), &stepResp) != nil {
+		t.Fatal("original session step-up", step.Code)
+	}
+	if resp := finish(pkLoginResp.SessionToken); resp.Code != 403 {
+		t.Error("reused assertion", resp.Code)
+	}
+	del := doReq("DELETE", "/api/v1/auth/passkeys/"+credIDB64, pkLoginResp.SessionToken, pkLoginResp.CSRFToken, nil, map[string]string{stepUpHeaderName: stepResp.StepUpToken})
+	if keys, err := svc.ListOwnerPasskeys(ctx); del.Code != 200 || err != nil || len(keys) != 0 {
+		t.Fatal("delete", del.Code, err)
+	}
+
 	// 8. Rate-limit Retry-After header on /auth/login.
 	for i := 0; i < 9; i++ {
 		wRL := doReq(http.MethodPost, "/api/v1/auth/login", "", "", map[string]string{"password": "wrong-password"}, nil)
@@ -396,5 +431,33 @@ func TestCorePR1PasswordRotateSessionsLockAndPasskeyLogin(t *testing.T) {
 	defer func() { _ = svc2.Close() }()
 	if _, _, err := svc2.AuthorizeOwnerAction(ctx, recoveredPass, "passkey-register", "*"); err != nil {
 		t.Fatalf("expected reopened signer to accept recovered password, got %v", err)
+	}
+}
+
+func TestC8PasswordRetry(t *testing.T) {
+	s := fixtureStore(t)
+	claimFixture(t, s)
+	server, token, csrf := startV2HTTPTestServer(t, s)
+	signer, err := s.custodyBackend()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = signer.ConfigureOwnerAuth(t.Context(), testPassword); err != nil {
+		t.Fatal(err)
+	}
+	const next = "Fixture-Rotation-2026"
+	// Signer committed, but the app write was interrupted.
+	if err = signer.RotateOwnerPassword(t.Context(), testPassword, next); err != nil {
+		t.Fatal(err)
+	}
+	change := func(p string) int {
+		body, _ := json.Marshal(map[string]string{"currentPassword": testPassword, "newPassword": p})
+		return stage4Req(server.Config.Handler, "POST", server.URL, "/api/v1/auth/password/change", string(body), token, server.URL, csrf).Code
+	}
+	if code := change("Different-Target-2026"); code != 403 {
+		t.Fatal("unexpected change", code)
+	}
+	if code := change(next); code != 200 || s.VerifyOwnerPassword(t.Context(), next) != nil {
+		t.Fatal("same change did not recover", code)
 	}
 }

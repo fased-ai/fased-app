@@ -149,17 +149,9 @@ func (s *Service) ExportCustodyBackup(ctx context.Context, dstSQLite io.Writer, 
 	s.mu.Unlock()
 
 	if opts.ExcludeVaultKeys {
-		scrubDB, err := sql.Open("sqlite", tmpPath)
-		if err != nil {
+		if err := ExcludeVaultKeysFromSnapshot(ctx, tmpPath); err != nil {
 			clear(masterCopy)
 			return CustodyBackupBundle{}, err
-		}
-		_, err1 := scrubDB.ExecContext(ctx, `UPDATE wallet_keys SET key_nonce = X'', key_ciphertext = X'' WHERE wallet_id IN (SELECT id FROM wallets WHERE role = 'vault')`)
-		_, err2 := scrubDB.ExecContext(ctx, `UPDATE evm_wallets SET key_nonce = X'', key_ciphertext = X'' WHERE role = 'vault'`)
-		closeErr := scrubDB.Close()
-		if err := errors.Join(err1, err2, closeErr); err != nil {
-			clear(masterCopy)
-			return CustodyBackupBundle{}, fmt.Errorf("exclude vault keys from snapshot: %w", err)
 		}
 	}
 
@@ -520,4 +512,25 @@ func restoreResponse(client *http.Client, req *http.Request) (CustodyBackupMeta,
 		return CustodyBackupMeta{}, false, errors.New("incomplete signer restore response")
 	}
 	return *out.Meta, true, nil
+}
+
+// ExcludeVaultKeysFromSnapshot is only for a private, staged copy. Rebuild
+// the file before export so removed values cannot remain on free pages.
+func ExcludeVaultKeysFromSnapshot(ctx context.Context, path string) (err error) {
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, db.Close()) }()
+	db.SetMaxOpenConns(1)
+	for _, stmt := range []string{
+		`UPDATE wallet_keys SET key_nonce = X'', key_ciphertext = X'' WHERE wallet_id IN (SELECT id FROM wallets WHERE role = 'vault')`,
+		`UPDATE evm_wallets SET key_nonce = X'', key_ciphertext = X'' WHERE role = 'vault'`,
+		"VACUUM",
+	} {
+		if _, err := db.ExecContext(ctx, stmt); err != nil {
+			return fmt.Errorf("exclude vault keys from snapshot: %w", err)
+		}
+	}
+	return nil
 }

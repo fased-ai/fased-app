@@ -97,6 +97,42 @@ type BacktestConfig struct {
 	fundingBpsSet  bool
 }
 
+// ResearchInput is the flat subset shared by research tools. Keep HTTP-only
+// fields such as time range and capital out of their strict argument schemas.
+type ResearchInput struct {
+	ScriptID string             `json:"scriptId"`
+	Source   string             `json:"source"`
+	Venue    string             `json:"venue"`
+	Symbol   string             `json:"symbol"`
+	Interval string             `json:"interval"`
+	Limit    int                `json:"limit"`
+	Params   map[string]float64 `json:"params"`
+}
+
+func (a ResearchInput) Config() BacktestConfig {
+	return BacktestConfig{
+		Venue:    a.Venue,
+		Symbol:   a.Symbol,
+		Interval: a.Interval,
+		Limit:    a.Limit,
+		Params:   a.Params,
+	}
+}
+
+// SetCostOverrides preserves explicit zero costs from flat research inputs.
+// Omitted values leave the existing configuration and its defaults intact.
+func (c *BacktestConfig) SetCostOverrides(fee, slippage, funding *float64) {
+	if fee != nil {
+		c.FeeBps, c.feeBpsSet = *fee, true
+	}
+	if slippage != nil {
+		c.SlippageBps, c.slippageBpsSet = *slippage, true
+	}
+	if funding != nil {
+		c.FundingBps8h, c.fundingBpsSet = *funding, true
+	}
+}
+
 // UnmarshalJSON tracks whether feeBps, makerFeeBps, takerFeeBps, slippageBps, and fundingBps8h
 // were explicitly provided (including 0) while preserving strict unknown-field checking.
 func (c *BacktestConfig) UnmarshalJSON(data []byte) error {

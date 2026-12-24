@@ -128,15 +128,15 @@ func TestWaveS7SplitLimitersAuditChainAndRedaction(t *testing.T) {
 	// Hash-chained security_audit_log verification & tamper detection.
 	s.RecordSecurityAudit(t.Context(), "auth.login.failed", "ip:1.2.3.4", "/api/v1/auth/login", "denied", "bad pass")
 	s.RecordSecurityAudit(t.Context(), "wallet.policy.update", "owner", "w1", "ok", "tightened")
-	cnt, err := s.VerifySecurityAuditChain(t.Context())
-	if err != nil || cnt < 2 {
-		t.Fatalf("expected valid security audit chain >= 2, got count=%d err=%v", cnt, err)
+	cnt, _, chainErr, err := s.readSecurityAudit(t.Context(), 1)
+	if err != nil || chainErr != nil || cnt < 2 {
+		t.Fatalf("expected valid security audit chain >= 2, got count=%d err=%v chain=%v", cnt, err, chainErr)
 	}
 	// Tamper row 1 -> chain verification must fail!
 	if _, err := s.db.ExecContext(t.Context(), `UPDATE security_audit_log SET detail = 'tampered' WHERE id = 1`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.VerifySecurityAuditChain(t.Context()); err == nil {
+	if _, _, chainErr, err := s.readSecurityAudit(t.Context(), 1); err != nil || chainErr == nil {
 		t.Fatal("expected tampered security_audit_log to fail chain verification")
 	}
 

@@ -241,12 +241,12 @@ func (s PredictionExecution) PrepareDerivePolymarketL2Credentials(ctx context.Co
 }
 
 // CancelPolymarketOrder cancels a Paper order locally or cancels a Live CLOB order via DELETE /order (L2 HMAC).
-func (s PredictionExecution) CancelPolymarketOrder(ctx context.Context, orderID string) (predictions.OrderRecord, error) {
+func (s PredictionExecution) CancelPolymarketOrder(ctx context.Context, orderID string, authorize func(string) (context.Context, error)) (predictions.OrderRecord, error) {
 	rt, err := s.Runtime()
 	if err != nil {
 		return predictions.OrderRecord{}, err
 	}
-	return rt.Store.CancelOrder(ctx, orderID, rt.Client, s.Credentials)
+	return rt.Store.CancelOrder(ctx, orderID, rt.Client, authorize, s.Credentials)
 }
 
 // CheckPolymarketPolygonReadiness checks a Custody V2 EVM wallet's Polygon balances (POL, USDC.e, Native USDC)

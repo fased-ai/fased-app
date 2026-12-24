@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -339,5 +341,70 @@ func TestStep6CopyAuthority(t *testing.T) {
 	saved, err := svc.GetSolanaTrigger(ctx, alert.ID)
 	if err != nil || saved.TriggeredLeg != "whale_copy_alert_only" || saved.Status != trade.TriggerStatusPaused || saved.LastTxSignature != "" {
 		t.Fatalf("missing alert or fabricated fill: %+v %v", saved, err)
+	}
+}
+
+func TestE6ClusterMutations(t *testing.T) {
+	s := fixtureStore(t)
+	s.providerFixture = true
+	ctx := t.Context()
+	if _, _, err := s.funds.CreateWalletCluster(ctx, walletsvc.CreateWalletClusterRequest{RPCURL: "https://api.devnet.solana.com", Name: "Watch", Count: 2, Role: "watch"}); err == nil {
+		t.Error("watch role silently converted to trading")
+	}
+	c, _, err := s.funds.CreateWalletCluster(ctx, walletsvc.CreateWalletClusterRequest{RPCURL: "https://api.devnet.solana.com", Name: "E6", Count: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts, token, csrf := startV2HTTPTestServer(t, s)
+	resp := doV2JSONRequest(t, http.MethodPost, ts.URL+"/api/v1/wallets/clusters/"+c.ID+"/freeze", ts.URL, token, csrf, "{}", "application/json")
+	resp.Body.Close()
+	if resp.StatusCode != 400 {
+		t.Errorf("missing freeze flag returned %d", resp.StatusCode)
+	}
+	tmp := filepath.Join(s.funds.Dir, "wallet-clusters.json.tmp")
+	if err = os.Mkdir(tmp, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if _, n, e := s.funds.SetWalletClusterFreeze(ctx, c.ID, true, ""); e == nil || n != 2 {
+		t.Errorf("failed metadata write reported %d, %v", n, e)
+	}
+	if err = os.Remove(tmp); err != nil {
+		t.Fatal(err)
+	}
+	if got, n, e := s.funds.SetWalletClusterFreeze(ctx, c.ID, true, ""); e != nil || n != 2 || !got.Frozen {
+		t.Fatal(n, e)
+	}
+	if _, _, e := s.funds.DeriveNextWalletInCluster(ctx, c.ID, "", "https://api.devnet.solana.com"); e == nil {
+		t.Error("derived into frozen cluster")
+	}
+}
+
+func TestE6DeriveReconcileAfterRestart(t *testing.T) {
+	s := fixtureStore(t)
+	s.providerFixture = true
+	ctx := t.Context()
+	c, _, err := s.funds.CreateWalletCluster(ctx, walletsvc.CreateWalletClusterRequest{RPCURL: "https://api.devnet.solana.com", Name: "Retry", Count: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmp := filepath.Join(s.funds.Dir, "wallet-clusters.json.tmp")
+	if err = os.Mkdir(tmp, 0700); err != nil {
+		t.Fatal(err)
+	}
+	_, child, err := s.funds.DeriveNextWalletInCluster(ctx, c.ID, "Third", "https://api.devnet.solana.com")
+	if err == nil || child.ID == "" {
+		t.Fatal("expected signer commit and failed metadata write", err)
+	}
+	if err = os.Remove(tmp); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s = reopenFixtureStore(t, s.dir)
+	s.providerFixture = true
+	got, recovered, err := s.funds.DeriveNextWalletInCluster(ctx, c.ID, "Third", "https://api.devnet.solana.com")
+	if err != nil || recovered.ID != child.ID || len(got.WalletIDs) != 3 || got.WalletIDs[2] != child.ID {
+		t.Fatal("retry failed to reconcile existing child", err)
 	}
 }

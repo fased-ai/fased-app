@@ -3,6 +3,7 @@ package worldintel
 import (
 	"context"
 	"fmt"
+	"reflect"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -213,4 +214,52 @@ func TestPRS3AConcurrentDecisionFallbackAndParser(t *testing.T) {
 		}()
 	}
 	wg.Wait()
+}
+
+func TestD7EventClockAndReplay(t *testing.T) {
+	ctx := t.Context()
+	ev := IntelEvent{Title: "Federal Reserve announces emergency rate cut", Category: CategoryMacro}
+	for _, mode := range []string{"default", "failed", "custom"} {
+		t.Run(mode, func(t *testing.T) {
+			reads, calls := 0, 0
+			s := &Service{now: func() time.Time { reads++; return time.Unix(123, 0) }}
+			if mode != "default" {
+				s.scorer = func(got context.Context, req decision.EvaluateRequest) (decision.EvaluateResponse, error) {
+					calls++
+					if got != ctx {
+						t.Fatal("scorer lost context")
+					}
+					if mode == "failed" {
+						return decision.EvaluateResponse{}, fmt.Errorf("offline")
+					}
+					resp, err := decision.EvaluateFallback(req, time.Now())
+					resp.Provider = "custom"
+					return resp, err
+				}
+			}
+			first := s.scoreEventCached(ctx, ev, "same")
+			if mode == "custom" {
+				if first.ScoreProvider != "custom" || reads != 0 {
+					t.Error("custom scorer displaced")
+				}
+			} else if reads == 0 || first.ScoreProvider != "deterministic-fallback" {
+				t.Error("fallback bypassed service clock")
+			}
+			before := reads
+			warm := s.scoreEventCached(ctx, ev, "same")
+			if !reflect.DeepEqual(first, warm) || reads != before {
+				t.Error("cached replay differs or rescored")
+			}
+			cold := s.scoreEventCached(ctx, ev, "")
+			if !reflect.DeepEqual(first, cold) || mode != "default" && calls != 2 {
+				t.Error("cold replay or custom call count differs")
+			}
+			high := ev
+			high.Urgency = 1
+			s.scoreEventCached(ctx, high, "other")
+			if got := s.scoreEventCached(ctx, ev, "other"); !reflect.DeepEqual(got, cold) {
+				t.Error("cached domain urgency leaked to another source")
+			}
+		})
+	}
 }

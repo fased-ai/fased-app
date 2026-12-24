@@ -499,6 +499,14 @@ func TestReplayOnlyObservedPricesReachPaper(t *testing.T) {
 	if px, ts := e.ObservedTick(); px != 110 || ts != now {
 		t.Errorf("expected observation time, got %v at %v", px, ts)
 	}
+	stale := e
+	stale.Gap = true
+	tick := TradeTick{Time: now * 1000, Price: 42}
+	for _, bad := range []Event{stale, {Type: "trade", Timestamp: e.Timestamp, Interval: e.Interval, Payload: &bar}, {Type: "candle", Timestamp: e.Timestamp, Payload: &tick}} {
+		if px, _ := bad.ObservedTick(); px != 0 {
+			t.Errorf("unsafe %s gap=%v returned price %v", bad.Type, bad.Gap, px)
+		}
+	}
 	e.Style = "renko"
 	if px, _ := e.ObservedTick(); px != 0 {
 		t.Error("derived brick price reached Paper")
@@ -934,4 +942,153 @@ func TestReplayCorrectionClockAcrossCacheAndReopen(t *testing.T) {
 	if e != nil || len(rows) != 1 || rows[0] != corrected {
 		t.Errorf("retry backdated stored correction: %+v %v", rows, e)
 	}
+}
+
+func TestRecorderRetentionOwnership(t *testing.T) {
+	ctx := t.Context()
+	s, err := NewService(Config{FixtureMode: true, DataDir: t.TempDir(), Now: func() time.Time { return time.Unix(1800000000, 0) }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	st := s.store
+	h, err := st.borrowRecorderPartitionDB("2020_01_01", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	month, err := st.borrowPartitionDB("2020_01", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	if e := s.MaintainHistory(cancelled); e == nil {
+		t.Error("cancelled maintenance succeeded")
+	}
+	if n, e := s.PruneRecorderPartitions(cancelled); e == nil || n != 0 {
+		t.Error("cancelled cleanup", n, e)
+	}
+	if e := s.MaintainHistory(ctx); e != nil || month.closing {
+		t.Error("removed active candle partition", e)
+	}
+	if n, e := s.PruneRecorderPartitions(ctx); e != nil || n != 0 || h.closing {
+		t.Error("removed active recorder partition", n, e)
+	}
+	st.releasePartitionDB(h)
+	st.releasePartitionDB(month)
+	if _, e := st.SaveRecorderConfig(ctx, DefaultRecorderConfig()); e != nil {
+		t.Fatal(e)
+	}
+	for _, raw := range []string{"{", "null", `{"symbols":[{"venue":"invalid","symbol":"BTC"}]}`} {
+		if _, e := st.metaDB.ExecContext(ctx, "UPDATE recorder_config SET config_json=? WHERE id=1", raw); e != nil {
+			t.Fatal(e)
+		}
+		if n, e := s.PruneRecorderPartitions(ctx); e == nil || n != 0 {
+			t.Error("invalid retention assumed defaults", raw, n, e)
+		}
+	}
+	if _, e := st.SaveRecorderConfig(ctx, DefaultRecorderConfig()); e != nil {
+		t.Fatal(e)
+	}
+	if n, e := s.store.PruneOldPartitions(t.Context(), 365); e != nil || n != 1 {
+		t.Error("monthly retry", n, e)
+	}
+	if n, status, e := s.PruneRecorder(ctx); e != nil || n != 1 || status.LastPruneAt != 1800000000 {
+		t.Error("daily retry", n, e)
+	}
+}
+
+func TestRecorderDailyGapOwnership(t *testing.T) {
+	at := time.Date(2026, 1, 1, 23, 59, 58, 0, time.UTC)
+	cfg := Config{FixtureMode: true, DataDir: t.TempDir(), Now: func() time.Time { return at }}
+	s, err := NewService(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	note := func() { s.noteRecordingGap(VenueHyperliquid, "BTC", "depth", "missing") }
+	first := at.Unix()
+	note()
+	s.flushRecordingGaps()
+	at = at.Add(time.Second)
+	note()
+	check := func(count int) {
+		t.Helper()
+		st, e := s.RecorderStatus(t.Context())
+		if e != nil || len(st.Gaps) != count || st.Gaps[0].Last != at.Unix() || st.Gaps[count-1].First != first || st.Gaps[count-1].Last != first+1 {
+			t.Errorf("daily gaps %+v %v", st.Gaps, e)
+		}
+	}
+	check(1)
+	at = at.Add(time.Second)
+	note()
+	check(2)
+	s.flushRecordingGaps()
+	s.Close()
+	s, err = NewService(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	check(2)
+}
+
+func TestReplayRecordedTieOrder(t *testing.T) {
+	const at = 1800000000
+	s, e := NewService(Config{FixtureMode: true, DataDir: t.TempDir(), Now: func() time.Time { return time.Unix(at, 0) }})
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer s.Close()
+	ctx := t.Context()
+	for _, id := range []string{"b", "a", "c"} {
+		if e = s.store.InsertRecordedLiquidations(ctx, []LiquidationEvent{{ID: id, Venue: VenueHyperliquid, Symbol: "BTC", Time: at * 1000, Price: 1, Size: 1}}); e != nil {
+			t.Fatal(e)
+		}
+		if e = s.store.InsertRecordedDerivatives(ctx, []DerivativeSnapshot{{Venue: id, Symbol: "BTC", Time: at}}); e != nil {
+			t.Fatal(e)
+		}
+	}
+	l, e := s.store.queryRecordedLiquidations(ctx, nil, "", "", 0, at*1000, at*1000, 2)
+	if e != nil || len(l) != 2 || l[0].ID != "b" || l[1].ID != "c" {
+		t.Error("liquidation order", l, e)
+	}
+	d, e := s.store.queryRecordedDerivatives(ctx, nil, "", "", 0, at, at*1000, 2)
+	if e != nil || len(d) != 2 || d[0].Venue != "b" || d[1].Venue != "c" {
+		t.Error("derivative order", d, e)
+	}
+}
+
+func TestRecorderDiskBudgetReplayLease(t *testing.T) {
+	s, err := NewService(Config{FixtureMode: true, DataDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	st := s.store
+	days := []string{"2026_01_01", "2026_01_02", "2026_01_03"}
+	held, err := st.borrowRecorderPartitionDB(days[0], true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, day := range days[1:] {
+		h, e := st.borrowRecorderPartitionDB(day, true)
+		if e != nil {
+			t.Fatal(e)
+		}
+		st.releasePartitionDB(h)
+	}
+	check := func(want int) {
+		t.Helper()
+		n, e := st.pruneRecorderPartitions(t.Context(), 0, 1)
+		if e != nil || n != 1 {
+			t.Fatal("budget cleanup", n, e)
+		}
+		keys, e := st.listRecorderPartitionKeysDesc()
+		if e != nil || len(keys) != want || keys[0] != days[2] || (want == 2 && keys[1] != days[0]) {
+			t.Fatal("retained days", keys, e)
+		}
+	}
+	check(2)
+	st.releasePartitionDB(held)
+	check(1)
 }

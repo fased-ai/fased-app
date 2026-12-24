@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"mime"
 	"net"
 	"net/http"
 	"net/url"
@@ -210,31 +209,20 @@ func (h *HTTPHandler) api(w http.ResponseWriter, r *http.Request) {
 	switch r.URL.Path {
 	case "/api/v1/auth/devices":
 		h.remoteDevicesAPI(w, r)
-		return
 	case "/api/v1/auth/remote":
 		h.remoteOwnerAPI(w, r)
-		return
-	case "/api/v1/auth/pair/issue":
-		h.pairIssueAPI(w, r)
-		return
-	case "/api/v1/auth/pair/manage":
+	case "/api/v1/auth/pair/issue", "/api/v1/auth/pair/manage":
 		h.pairManageAPI(w, r)
-		return
 	case "/api/v1/auth/pair":
 		h.pairExchangeAPI(w, r)
-		return
 	case "/api/v1/webhooks/tradingview":
 		h.handleTradingViewWebhook(w, r)
-		return
 	case "/api/v1/auth/remote-setup":
 		h.remotePackageSetupAPI(w, r)
-		return
 	case "/api/v1/auth/local":
 		h.localOwnerAPI(w, r)
-		return
 	case "/api/v1/health":
-		if r.Method != http.MethodGet {
-			writeError(w, 405, "method not allowed")
+		if !httpapi.RequireMethod(w, r, http.MethodGet) {
 			return
 		}
 		health := h.store.Health()
@@ -245,13 +233,11 @@ func (h *HTTPHandler) api(w http.ResponseWriter, r *http.Request) {
 		if h.publicHost != "" && r.Host == h.publicHost {
 			location, transport = "remote", "private-https"
 		}
-		owner, _ := h.store.remoteOwner(r.Context())
+		owner, _ := readRemoteOwner(r.Context(), h.store.db)
 		health.Connection = &ConnectionInfo{RemoteReady: owner.UserID != 0, Location: location, Transport: transport, RemoteTransport: h.effectiveRemoteTransport(), OwnerUID: h.instanceOwnerUID, OwnerKind: h.instanceOwnerKind}
 		writeJSON(w, 200, health)
-		return
 	case "/api/v1/auth/state":
-		if r.Method != http.MethodGet {
-			writeError(w, 405, "method not allowed")
+		if !httpapi.RequireMethod(w, r, http.MethodGet) {
 			return
 		}
 		claimed, err := h.store.Claimed(r.Context())
@@ -264,7 +250,7 @@ func (h *HTTPHandler) api(w http.ResponseWriter, r *http.Request) {
 		result := map[string]any{"claimed": claimed, "authenticated": valid}
 		if id, ok := r.Context().Value(remoteIdentityKey{}).(tailnet.Identity); ok {
 			result["remoteAccess"] = true
-			owner, e := h.store.remoteOwner(r.Context())
+			owner, e := readRemoteOwner(r.Context(), h.store.db)
 			if e != nil {
 				writeError(w, 500, "Remote owner recovery required")
 				return
@@ -280,16 +266,14 @@ func (h *HTTPHandler) api(w http.ResponseWriter, r *http.Request) {
 		}
 		if h.localOwnerAllowed() || h.protectedLocalOwnerAllowed() {
 			result["localAccess"] = true
-			var salt []byte
-			if err := h.store.db.QueryRowContext(r.Context(), "SELECT password_salt FROM instance WHERE id=1").Scan(&salt); err != nil {
+			access, err := h.localCredential(r.Context())
+			if err != nil {
 				writeError(w, 500, "state unavailable")
 				return
 			}
-			passwordAvailable := claimed && !passwordDisabled(salt)
-			hasNativeWallet := h.store.hasNativeSigningWallet(r.Context())
-			result["passwordAvailable"] = passwordAvailable
-			result["localAutoEnter"] = !h.requirePassword && !passwordAvailable && !hasNativeWallet && (h.localPeerVerifiable() || r.Context().Value(privateIPCKey{}) == true)
-			if !passwordAvailable && hasNativeWallet {
+			result["passwordAvailable"] = access == auth.LocalPassword
+			result["localAutoEnter"] = !h.requirePassword && access == auth.LocalAutomatic && (h.localPeerVerifiable() || r.Context().Value(privateIPCKey{}) == true)
+			if access == auth.LocalWalletUnlock {
 				result["localPasswordRequired"] = true
 				hasSignerAuth := false
 				if cs, cErr := h.store.custodyBackend(); cErr == nil && cs != nil {
@@ -326,47 +310,39 @@ func (h *HTTPHandler) api(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		writeJSON(w, 200, result)
-		return
-	case "/api/v1/auth/native-local":
-		h.nativeLocalOwnerAPI(w, r)
-		return
-	case "/api/v1/auth/claim-code":
-		h.localClaimCodeAPI(w, r)
-		return
+	case "/api/v1/auth/native-local", "/api/v1/auth/claim-code":
+		if !httpapi.RequireMethod(w, r, http.MethodPost) {
+			return
+		}
+		native := r.URL.Path == "/api/v1/auth/native-local"
+		if r.Context().Value(privateIPCKey{}) != true || r.Context().Value(remoteIdentityKey{}) != nil || native && !h.protectedLocalOwnerAllowed() {
+			writeError(w, 403, "Local OS owner access required")
+			return
+		}
+		if h.mutation(w, r) {
+			h.localSetupAPI(w, r, native)
+		}
 	case "/api/v1/auth/password":
 		h.ownerPasswordAPI(w, r)
-		return
 	case "/api/v1/auth/password/change":
 		h.ownerPasswordChangeAPI(w, r)
-		return
 	case "/api/v1/auth/passkey/login/begin", "/api/v1/auth/passkey/login/finish":
 		h.passkeyLoginAPI(w, r)
-		return
-	case "/api/v1/auth/step-up":
+	case "/api/v1/auth/step-up", "/api/v1/auth/step-up/passkey/begin", "/api/v1/auth/step-up/passkey/finish":
 		h.stepUpAPI(w, r)
-		return
-	case "/api/v1/auth/step-up/passkey/begin", "/api/v1/auth/step-up/passkey/finish":
-		h.stepUpPasskeyAPI(w, r)
-		return
 	case "/api/v1/auth/passkeys":
 		h.passkeysAPI(w, r)
-		return
 	case "/api/v1/auth/session-lock":
 		h.sessionLockAPI(w, r)
-		return
 	case "/api/v1/security/mainnet-live":
 		h.securityMainnetLiveAPI(w, r)
-		return
 	case "/api/v1/system/restore/verify", "/api/v1/system/restore":
-		if r.Method != http.MethodPost {
-			writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		if !httpapi.RequireMethod(w, r, http.MethodPost) {
 			return
 		}
 		h.handleSystemRestore(w, r, h.resolveStreamSession(r))
-		return
 	case "/api/v1/auth/claim", "/api/v1/auth/login":
-		if r.Method != http.MethodPost {
-			writeError(w, 405, "method not allowed")
+		if !httpapi.RequireMethod(w, r, http.MethodPost) {
 			return
 		}
 		if h.instanceLocation == "local" && r.Context().Value(remoteIdentityKey{}) == nil && !h.checkLoopbackPeerUID(r, false) {
@@ -376,26 +352,11 @@ func (h *HTTPHandler) api(w http.ResponseWriter, r *http.Request) {
 		if !h.mutation(w, r) {
 			return
 		}
-		if okRate, wait := h.allowRateWait(r, "auth-login", 8); !okRate {
-			h.store.RecordSecurityAudit(r.Context(), "auth.login.rate_limited", h.ratePeerKey(r), r.URL.Path, "denied", "")
-			h.writeRateLimitError(w, wait)
-			return
-		}
 		backoffKey := "pw:" + h.ratePeerKey(r)
-		if r.Context().Value(privateIPCKey{}) != true {
-			if okBackoff, wait := h.loginBackoff.AllowKeyWait(h.store.now(), backoffKey); !okBackoff {
-				h.store.RecordSecurityAudit(r.Context(), "auth.login.backoff", h.ratePeerKey(r), r.URL.Path, "denied", "")
-				h.writeRateLimitError(w, wait)
-				return
-			}
-		}
-		select {
-		case h.authSlots <- struct{}{}:
-			defer func() { <-h.authSlots }()
-		default:
-			writeError(w, 429, "authentication is busy; retry shortly")
+		if !h.admitPassword(w, r, backoffKey) {
 			return
 		}
+		defer func() { <-h.authSlots }()
 		var request struct {
 			Code     string `json:"code"`
 			Password string `json:"password"`
@@ -428,36 +389,43 @@ func (h *HTTPHandler) api(w http.ResponseWriter, r *http.Request) {
 		h.loginBackoff.ResetKey(backoffKey)
 		h.store.RecordSecurityAudit(r.Context(), "auth.login.succeeded", h.ratePeerKey(r), r.URL.Path, "ok", "")
 		if id, ok := r.Context().Value(remoteIdentityKey{}).(tailnet.Identity); ok && id.NodeID != "" {
-			h.store.clearRemoteSignedOut(id.NodeID)
+			h.store.setRemoteSignedOut(id.NodeID, false)
 		}
 		h.writeSessionResponse(w, r, token)
 		return
+	default:
+		h.sessionAPI(w, r)
 	}
+}
+
+// sessionAPI admits scoped reads before requiring an owner session.
+func (h *HTTPHandler) sessionAPI(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path == "/api/v1/stream" && r.Header.Get("Origin") == "" && !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ") {
 		writeError(w, 403, "origin or bearer auth required")
 		return
 	}
-	if r.URL.Path == "/api/v1/mcp" || r.URL.Path == "/mcp" || isScopedMarketReadPath(r.Method, r.URL.Path) {
+	mcp := r.URL.Path == "/api/v1/mcp" || r.URL.Path == "/mcp"
+	if mcp || isScopedMarketReadPath(r.Method, r.URL.Path) {
 		if rawAuth := strings.TrimSpace(r.Header.Get("Authorization")); strings.HasPrefix(rawAuth, "Bearer "+agents.MCPTokenPrefix) {
 			mcpTok := strings.TrimSpace(strings.TrimPrefix(rawAuth, "Bearer "))
 			ok, scopes, qErr := h.store.Tokens.ValidateAndMeterMCPToken(r.Context(), mcpTok)
-			if errors.Is(qErr, agents.ErrMCPQuotaExceeded) {
+			switch {
+			case errors.Is(qErr, agents.ErrMCPQuotaExceeded):
 				writeError(w, 429, qErr.Error())
 				return
-			}
-			if ok {
-				if r.URL.Path == "/api/v1/mcp" || r.URL.Path == "/mcp" {
-					h.mcpAPIWithScopedToken(w, r.WithContext(h.store.Tokens.BindGrant(r.Context(), mcpTok, scopes)))
-					return
-				}
-				if scopes != nil && !scopes["read"] {
-					writeError(w, 403, "MCP token lacks required 'read' scope")
-					return
-				}
-				h.marketDataAPI(w, r.WithContext(h.store.Tokens.BindGrant(r.Context(), mcpTok, scopes)), mcpScopedSessionSentinel)
+			case !ok:
+				writeError(w, 401, "invalid or expired MCP token")
+				return
+			case !mcp && scopes != nil && !scopes["read"]:
+				writeError(w, 403, "MCP token lacks required 'read' scope")
 				return
 			}
-			writeError(w, 401, "invalid or expired MCP token")
+			scoped := r.WithContext(h.store.Tokens.BindGrant(r.Context(), mcpTok, scopes))
+			if mcp {
+				h.mcpAPIWithScopedToken(w, scoped)
+			} else {
+				h.marketDataAPI(w, scoped, mcpScopedSessionSentinel)
+			}
 			return
 		}
 	}
@@ -469,26 +437,17 @@ func (h *HTTPHandler) api(w http.ResponseWriter, r *http.Request) {
 	switch r.URL.Path {
 	case "/api/v1/ai/connection":
 		h.aiConnectionAPI(w, r, token)
-		return
 	case "/api/v1/updates/preferences":
 		h.updatePreferencesAPI(w, r, token)
-		return
 	case "/api/v1/updates/status":
-		if r.Method != http.MethodGet {
-			writeError(w, 405, "method not allowed")
+		if !httpapi.RequireMethod(w, r, http.MethodGet) {
 			return
 		}
 		writeJSON(w, 200, h.store.ReadUpdateStatus(r.Context()))
-		return
-	case "/api/v1/updates/desktop-release":
+	case "/api/v1/updates/desktop-release", "/api/v1/updates/summary":
 		h.desktopReleaseAPI(w, r)
-		return
-	case "/api/v1/updates/summary":
-		h.updateSummaryAPI(w, r)
-		return
 	case "/api/v1/updates/apply":
 		h.selfUpdateAPI(w, r, token)
-		return
 	case "/api/v1/setup":
 		if r.Method == http.MethodGet {
 			record, err := h.store.Setup(r.Context())
@@ -499,8 +458,7 @@ func (h *HTTPHandler) api(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, 200, record)
 			return
 		}
-		if r.Method != http.MethodPut {
-			writeError(w, 405, "method not allowed")
+		if !httpapi.RequireMethod(w, r, http.MethodPut) {
 			return
 		}
 		if !h.mutation(w, r) || !h.csrf(w, r, token) {
@@ -528,53 +486,38 @@ func (h *HTTPHandler) api(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		writeJSON(w, 200, record)
-		return
 	case "/api/v1/auth/pair/devices":
-		h.pairDevicesAPI(w, r, token)
-		return
-	case "/api/v1/auth/lock":
-		if r.Method != http.MethodPost {
-			writeError(w, 405, "method not allowed")
-			return
-		}
-		if !h.mutation(w, r) || !h.csrf(w, r, token) {
-			return
-		}
-		if err := h.store.LockSession(r.Context(), token); err != nil {
-			writeError(w, 500, "lock failed")
-			return
-		}
-		h.clearStepUpForSession(token)
-		h.closeStreamsForSessionHash(tokenHash(token))
-		h.setCookie(w, r, "", -1)
-		writeJSON(w, 200, map[string]bool{"authenticated": false, "locked": true})
-		return
+		h.pairDevicesAPI(w, r, token, false)
 	case "/api/v1/auth/sessions":
 		h.activeSessionsAPI(w, r, token)
-		return
-	case "/api/v1/auth/logout":
-		if r.Method != http.MethodPost {
-			writeError(w, 405, "method not allowed")
+	case "/api/v1/auth/lock", "/api/v1/auth/logout":
+		if !httpapi.RequireMethod(w, r, http.MethodPost) || !h.mutation(w, r) || !h.csrf(w, r, token) {
 			return
 		}
-		if !h.mutation(w, r) || !h.csrf(w, r, token) {
+		action := sessionEnd(strings.TrimPrefix(r.URL.Path, "/api/v1/auth/"))
+		if err := h.store.endSession(r.Context(), token, action); err != nil {
+			writeError(w, 500, string(action)+" failed")
 			return
 		}
-		if err := h.store.Logout(r.Context(), token); err != nil {
-			writeError(w, 500, "logout failed")
-			return
-		}
-		h.clearStepUpForSession(token)
-		h.closeStreamsForSessionHash(tokenHash(token))
-		if id, ok := r.Context().Value(remoteIdentityKey{}).(tailnet.Identity); ok && id.NodeID != "" {
-			h.store.markRemoteSignedOut(id.NodeID)
-		}
+		h.revokeSessionAccess(tokenHash(token))
 		h.setCookie(w, r, "", -1)
-		writeJSON(w, 200, map[string]bool{"authenticated": false})
-		return
+		result := map[string]bool{"authenticated": false}
+		if action == lockSession {
+			result["locked"] = true
+		} else if id, ok := r.Context().Value(remoteIdentityKey{}).(tailnet.Identity); ok {
+			h.store.setRemoteSignedOut(id.NodeID, true)
+		}
+		writeJSON(w, 200, result)
+	case "/api/v1/stream/ticket":
+		h.streamTicketAPI(w, r, token)
+	case "/api/v1/stream/sse":
+		h.streamSSEAPI(w, r, token)
+	case "/api/v1/stream":
+		h.streamWSAPI(w, r, token)
+	case "/api/v1/mcp", "/mcp":
+		h.mcpAPI(w, r, token)
 	case "/api/v1/signer/status":
 		h.signerStatusAPI(w, r)
-		return
 	default:
 		if strings.HasPrefix(r.URL.Path, "/api/v1/auth/sessions/") {
 			h.activeSessionsAPI(w, r, token)
@@ -582,22 +525,6 @@ func (h *HTTPHandler) api(w http.ResponseWriter, r *http.Request) {
 		}
 		if strings.HasPrefix(r.URL.Path, "/api/v1/auth/passkeys/") {
 			h.passkeysAPI(w, r)
-			return
-		}
-		if r.URL.Path == "/api/v1/stream/ticket" {
-			h.streamTicketAPI(w, r, token)
-			return
-		}
-		if r.URL.Path == "/api/v1/stream/sse" {
-			h.streamSSEAPI(w, r, token)
-			return
-		}
-		if r.URL.Path == "/api/v1/stream" {
-			h.streamWSAPI(w, r, token)
-			return
-		}
-		if r.URL.Path == "/api/v1/mcp" || r.URL.Path == "/mcp" {
-			h.mcpAPI(w, r, token)
 			return
 		}
 		if route := workspaceRoute(r.URL.Path); route != nil {
@@ -629,24 +556,6 @@ func (h *HTTPHandler) api(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func normalizeRateIP(raw string) string {
-	ip := net.ParseIP(strings.TrimSpace(raw))
-	if ip == nil {
-		return strings.TrimSpace(raw)
-	}
-	if v4 := ip.To4(); v4 != nil {
-		return v4.String()
-	}
-	// Bucket IPv6 addresses by /64 prefix to prevent trivial per-IP bucket exhaustion.
-	ip16 := ip.To16()
-	if ip16 != nil {
-		masked := make(net.IP, net.IPv6len)
-		copy(masked[:8], ip16[:8])
-		return masked.String() + "/64"
-	}
-	return ip.String()
-}
-
 func (h *HTTPHandler) ratePeerKey(r *http.Request) string {
 	if id, ok := r.Context().Value(remoteIdentityKey{}).(tailnet.Identity); ok && id.NodeID != "" {
 		return "node:" + id.NodeID
@@ -656,32 +565,41 @@ func (h *HTTPHandler) ratePeerKey(r *http.Request) string {
 	}
 	if h.remoteProxyTrust && r.Host == h.publicHost {
 		if _, hasLocal := r.Context().Value(http.LocalAddrContextKey).(*net.TCPAddr); !hasLocal || isLoopbackRemoteAddr(r.RemoteAddr) {
-			if h.remoteTransport == "cloudflare" {
-				if cfIP := strings.TrimSpace(r.Header.Get("CF-Connecting-IP")); cfIP != "" {
-					if parsed := net.ParseIP(cfIP); parsed != nil {
-						return "proxy:" + normalizeRateIP(parsed.String())
-					}
-				}
-				return "proxy:cloudflare-unknown"
-			}
-			if xff := r.Header.Values("X-Forwarded-For"); len(xff) > 0 {
-				for i := len(xff) - 1; i >= 0; i-- {
-					parts := strings.Split(xff[i], ",")
-					for j := len(parts) - 1; j >= 0; j-- {
-						if parsed := net.ParseIP(strings.TrimSpace(parts[j])); parsed != nil {
-							return "proxy:" + normalizeRateIP(parsed.String())
-						}
-					}
-				}
-			}
-			return "proxy:loopback"
+			return httpapi.ProxyRateKey(r.Header, h.remoteTransport == "cloudflare")
 		}
 	}
 	host := r.RemoteAddr
 	if parsed, _, err := net.SplitHostPort(r.RemoteAddr); err == nil && parsed != "" {
 		host = parsed
 	}
-	return "ip:" + normalizeRateIP(host)
+	return "ip:" + httpapi.RateIP(host)
+}
+
+// The caller holds one authentication slot until session publication.
+func (h *HTTPHandler) admitPassword(w http.ResponseWriter, r *http.Request, backoffKey string) bool {
+	if okRate, wait := h.allowRateWait(r, "auth-login", 8); !okRate {
+		h.store.RecordSecurityAudit(r.Context(), "auth.login.rate_limited", h.ratePeerKey(r), r.URL.Path, "denied", "")
+		h.writeRateLimitError(w, wait)
+		return false
+	}
+	if r.Context().Value(privateIPCKey{}) != true {
+		if okBackoff, wait := h.loginBackoff.AllowKeyWait(h.store.now(), backoffKey); !okBackoff {
+			h.store.RecordSecurityAudit(r.Context(), "auth.login.backoff", h.ratePeerKey(r), r.URL.Path, "denied", "")
+			h.writeRateLimitError(w, wait)
+			return false
+		}
+	}
+	return h.acquireAuthSlot(w)
+}
+
+func (h *HTTPHandler) acquireAuthSlot(w http.ResponseWriter) bool {
+	select {
+	case h.authSlots <- struct{}{}:
+		return true
+	default:
+		writeError(w, 429, "authentication is busy; retry shortly")
+		return false
+	}
 }
 
 func (h *HTTPHandler) allowRate(r *http.Request, bucket string, limit int) bool {
@@ -720,7 +638,7 @@ func (h *HTTPHandler) allowAuthRate(r *http.Request, bucket string, limit int) b
 
 func (h *HTTPHandler) writeSessionResponse(w http.ResponseWriter, r *http.Request, token string) {
 	mode := h.sessionMode(r)
-	h.setCookie(w, r, token, int(h.store.effectiveSessionLifetime(r.Context()).Seconds()))
+	h.setCookie(w, r, token, int(auth.Lifetime(h.store.SessionAutoLockMinutes(r.Context())).Seconds()))
 	resp := map[string]any{
 		"authenticated": true,
 		"csrfToken":     h.store.CSRFToken(token),
@@ -740,11 +658,6 @@ func (h *HTTPHandler) sessionLockAPI(w http.ResponseWriter, r *http.Request) {
 	}
 	switch r.Method {
 	case http.MethodGet:
-		idleMin, remSec := h.store.SessionLockInfo(r.Context(), token)
-		writeJSON(w, 200, map[string]any{
-			"idleMinutes":  idleMin,
-			"remainingSec": remSec,
-		})
 	case http.MethodPut:
 		if !h.v2Mutation(w, r, token, true) {
 			return
@@ -760,15 +673,13 @@ func (h *HTTPHandler) sessionLockAPI(w http.ResponseWriter, r *http.Request) {
 			writeError(w, 400, err.Error())
 			return
 		}
-		h.setCookie(w, r, token, int(h.store.effectiveSessionLifetime(r.Context()).Seconds()))
-		_, remSec := h.store.SessionLockInfo(r.Context(), token)
-		writeJSON(w, 200, map[string]any{
-			"idleMinutes":  saved,
-			"remainingSec": remSec,
-		})
+		h.setCookie(w, r, token, int(auth.Lifetime(saved).Seconds()))
 	default:
 		writeError(w, 405, "method not allowed")
+		return
 	}
+	idle, remaining := h.store.SessionLockInfo(r.Context(), token)
+	writeJSON(w, 200, map[string]any{"idleMinutes": idle, "remainingSec": remaining})
 }
 
 func (h *HTTPHandler) checkLoopbackPeerUID(r *http.Request, allowRoot bool) bool {
@@ -864,37 +775,12 @@ func linuxLoopbackPeerUID(clientAddr, serverAddr *net.TCPAddr) (int, bool, error
 	return scanProc("/proc/net/tcp6", format6(clientAddr.IP.To16(), clientAddr.Port), format6(serverAddr.IP.To16(), serverAddr.Port))
 }
 func (h *HTTPHandler) mutation(w http.ResponseWriter, r *http.Request) bool {
-	if r.Method != http.MethodPost && r.Method != http.MethodPut {
-		writeError(w, 405, "method not allowed")
-		return false
-	}
-	if !h.origins[r.Header.Get("Origin")] {
-		writeError(w, 403, "same-origin request required")
-		return false
-	}
-	mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
-	if err != nil || mediaType != "application/json" {
-		writeError(w, 415, "JSON content type required")
-		return false
-	}
-	return true
+	return httpapi.RequireMutation(w, r, h.origins, false)
 }
 func (h *HTTPHandler) binaryMutation(w http.ResponseWriter, r *http.Request) bool {
-	if r.Method != http.MethodPost {
-		writeError(w, 405, "method not allowed")
-		return false
-	}
-	if !h.origins[r.Header.Get("Origin")] {
-		writeError(w, 403, "same-origin request required")
-		return false
-	}
-	mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
-	if err != nil || mediaType != "application/octet-stream" {
-		writeError(w, 415, "application/octet-stream content type required")
-		return false
-	}
-	return true
+	return httpapi.RequireMutation(w, r, h.origins, true)
 }
+
 func (h *HTTPHandler) csrf(w http.ResponseWriter, r *http.Request, token string) bool {
 	if !h.store.VerifyCSRF(r.Header.Get("X-CSRF-Token"), token) {
 		writeError(w, 403, "CSRF token required")
@@ -949,6 +835,12 @@ func (h *HTTPHandler) sessionMode(r *http.Request) string {
 	}
 	return "bearer"
 }
+
+// Preserve the route's media policy and reject unauthorized writes before reading a body.
+func (h *HTTPHandler) decodeMutation(w http.ResponseWriter, r *http.Request, token string, requireJSON bool, limit int64, dst any) bool {
+	return h.v2Mutation(w, r, token, requireJSON) && httpapi.DecodeStrictJSON(w, r, limit, dst)
+}
+
 func decodeJSON(w http.ResponseWriter, r *http.Request, value any) bool {
 	return httpapi.DecodeStrictJSON(w, r, 16*1024, value)
 }

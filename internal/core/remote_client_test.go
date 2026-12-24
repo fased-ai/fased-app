@@ -124,7 +124,7 @@ func TestRemoteClientCookieModeAndConfirmReconnect(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Simulate explicit browser logout on this node before CLI reconnect.
-	s.markRemoteSignedOut(owner.NodeID)
+	s.setRemoteSignedOut(owner.NodeID, true)
 
 	const origin = "https://cli.owner.ts.net"
 	h, err := NewHTTPHandler(s, "http://127.0.0.1:7331", origin, nil)

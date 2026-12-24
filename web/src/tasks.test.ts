@@ -193,3 +193,24 @@ it("hands a composer draft across workspaces once and discards malformed input",
     vi.unstubAllGlobals();
   }
 });
+
+it("does not navigate to an older draft when storage refuses a handoff", () => {
+  vi.stubGlobal("window", { location: { hash: "#news" } });
+  try {
+    for (const setItem of [
+      () => {},
+      () => {
+        throw Error("full");
+      },
+    ]) {
+      vi.stubGlobal("sessionStorage", {
+        setItem,
+        getItem: () => JSON.stringify({ name: "old" }),
+      });
+      handoffTaskDraftToTasks({ name: "new" });
+      expect(window.location.hash).toBe("#news");
+    }
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});

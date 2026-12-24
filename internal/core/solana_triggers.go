@@ -8,8 +8,6 @@ import (
 	"time"
 
 	"github.com/fased-ai/fased-app/internal/custody"
-	"github.com/fased-ai/fased-app/internal/httpapi"
-	"github.com/fased-ai/fased-app/internal/onchain"
 	"github.com/fased-ai/fased-app/internal/providers"
 	"github.com/fased-ai/fased-app/internal/trade"
 	"github.com/fased-ai/fased-app/internal/tradeexec"
@@ -33,12 +31,7 @@ func (s *Store) solanaExecution() tradeexec.SolanaExecution {
 		},
 		RecordUsage:  func(ctx context.Context) { _, _ = s.RecordServiceUsage(ctx, "jupiter", 0, 1) },
 		CheckNetwork: s.funds.CheckMainnetCustodyAllowed,
-		SOLPrice: func(ctx context.Context) float64 {
-			if eng, tErr := s.solTokens(); tErr == nil && eng != nil {
-				return eng.FetchPrices(ctx, []string{onchain.SOL})[onchain.SOL].USDPrice
-			}
-			return 0
-		},
+		SOLPrice:     s.funds.SOLPriceUSD,
 		Price: func(ctx context.Context, cs custody.Backend, w custody.WalletPublic, mint string) float64 {
 			if eng, tErr := s.solTokens(); tErr == nil && eng != nil {
 				if pMap := eng.FetchPrices(ctx, []string{mint}); pMap[mint].USDPrice > 0 {
@@ -100,11 +93,8 @@ func (h *HTTPHandler) handleSolanaTriggersAPI(w http.ResponseWriter, r *http.Req
 			writeJSON(w, 200, map[string]any{"triggers": list, "count": len(list)})
 
 		case http.MethodPost:
-			if !h.v2Mutation(w, r, token, true) {
-				return
-			}
 			var req trade.CreateSolanaTriggerRequest
-			if !httpapi.DecodeStrictJSON(w, r, 32*1024, &req) {
+			if !h.decodeMutation(w, r, token, true, 32*1024, &req) {
 				return
 			}
 			if kind, _ := trade.NormalizeTriggerKind(req.Kind); kind == trade.TriggerKindWhaleCopy {
@@ -137,9 +127,7 @@ func (h *HTTPHandler) handleSolanaTriggersAPI(w http.ResponseWriter, r *http.Req
 				return
 			}
 			if engine := strings.ToLower(strings.TrimSpace(req.Engine)); engine == trade.TriggerEngineOnchainJupV1 || engine == trade.TriggerEngineOnchainJupRecurring {
-				h.confirmTrigger(w, r, token, wallet.ID, rel, req, func() (string, func(context.Context) (any, error), any, error) {
-					return h.store.solanaExecution().PrepareEscrow(ctx, svc, wallet, req, inPx, nil)
-				})
+				h.confirmTrigger(w, r, token, wallet.ID, rel, req, h.store.solanaExecution().CreateEscrow(ctx, svc, wallet, req, inPx))
 				return
 			}
 			created, err := svc.CreateSolanaTrigger(ctx, req)
@@ -196,7 +184,7 @@ func (h *HTTPHandler) handleSolanaTriggersAPI(w http.ResponseWriter, r *http.Req
 			return
 		}
 		id := strings.TrimSuffix(strings.TrimPrefix(rel, "solana/triggers/"), "/cancel")
-		cand, err := svc.GetSolanaTrigger(ctx, id)
+		cancel, err := h.store.solanaExecution().TriggerCancellation(ctx, svc, id)
 		if err != nil {
 			if errors.Is(err, trade.ErrTriggerNotFound) {
 				writeError(w, 404, "solana trigger not found")
@@ -205,9 +193,7 @@ func (h *HTTPHandler) handleSolanaTriggersAPI(w http.ResponseWriter, r *http.Req
 			writeError(w, 400, err.Error())
 			return
 		}
-		h.confirmTrigger(w, r, token, cand.WalletID, rel, cand.OnchainOrderPubkey, func() (string, func(context.Context) (any, error), any, error) {
-			return h.store.solanaExecution().PrepareEscrow(ctx, svc, custody.WalletPublic{}, trade.CreateSolanaTriggerRequest{}, 0, &cand)
-		})
+		h.confirmTrigger(w, r, token, cancel.WalletID, rel, cancel.Order, cancel.Prepare)
 
 	case strings.HasPrefix(rel, "solana/triggers/"):
 		id := strings.TrimPrefix(rel, "solana/triggers/")
@@ -217,11 +203,8 @@ func (h *HTTPHandler) handleSolanaTriggersAPI(w http.ResponseWriter, r *http.Req
 		}
 		switch r.Method {
 		case http.MethodPatch:
-			if !h.v2Mutation(w, r, token, false) {
-				return
-			}
 			var patch trade.UpdateSolanaTriggerRequest
-			if !httpapi.DecodeStrictJSON(w, r, 16*1024, &patch) {
+			if !h.decodeMutation(w, r, token, false, 16*1024, &patch) {
 				return
 			}
 			tr, err := svc.UpdateSolanaTrigger(ctx, id, patch)

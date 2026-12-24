@@ -33,6 +33,11 @@ func (s *Service) SubmitHardwareSignedReview(ctx context.Context, walletID, revi
 	return s.executePreparedReview(ctx, walletID, reviewID, signedTxBase64, firstStr(actor, "hardware-device"))
 }
 
+// BoundTo checks the review identity and the same source snapshot enforced at signing.
+func (rev WalletReview) BoundTo(w WalletPublic) bool {
+	return strings.TrimSpace(rev.ID) != "" && strings.TrimSpace(rev.TxDigest) != "" && rev.matchesWallet(w)
+}
+
 // Prepared reviews are short-lived. A legacy review without a verified
 // network or a connection binding must be prepared again after an update.
 func (rev WalletReview) matchesWallet(w WalletPublic) bool {

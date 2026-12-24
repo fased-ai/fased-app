@@ -1,6 +1,7 @@
 package core
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -201,7 +202,12 @@ func TestPR6B2PolymarketL2AuthSealedFailClosedCancelAndSync(t *testing.T) {
 	}
 
 	// 6. Cancel live order via DELETE /order -> updates SQLite status to cancelled.
-	cancelled, err := s.predictionExecution().CancelPolymarketOrder(ctx, rec.ID)
+	cancelled, err := s.predictionExecution().CancelPolymarketOrder(ctx, rec.ID, func(wallet string) (context.Context, error) {
+		if wallet != ew.ID {
+			t.Fatal("wrong cancellation wallet")
+		}
+		return ctx, nil
+	})
 	if err != nil || cancelled.Status != "cancelled" || !sawL2Cancel.Load() {
 		t.Fatalf("CancelPolymarketOrder failed: rec=%+v sawCancel=%v err=%v", cancelled, sawL2Cancel.Load(), err)
 	}
@@ -386,7 +392,7 @@ func TestOrderBoundaryPredictionCancellation(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err = s.predictionExecution().CancelPolymarketOrder(t.Context(), saved.ID); err == nil {
+		if _, err = s.predictionExecution().CancelPolymarketOrder(t.Context(), saved.ID, func(string) (context.Context, error) { return t.Context(), nil }); err == nil {
 			t.Errorf("cancelled %s %s without live evidence", rec.ExecutionMode, rec.Status)
 		}
 		got, found, err := rt.Store.GetOrder(t.Context(), saved.ID)

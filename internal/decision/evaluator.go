@@ -168,13 +168,15 @@ func matchAllowedChoice(raw string, allowed []string) string {
 
 // EvaluateFallback computes deterministic, <1ms, $0 pure-Go structured classification scores.
 func EvaluateFallback(req EvaluateRequest, start time.Time) (EvaluateResponse, error) {
+	return EvaluateFallbackWithClock(req, start, time.Now)
+}
+
+// EvaluateFallbackWithClock measures latency on the caller's timeline, including replay.
+func EvaluateFallbackWithClock(req EvaluateRequest, start time.Time, now func() time.Time) (EvaluateResponse, error) {
 	if err := ValidateRequest(&req); err != nil {
 		return EvaluateResponse{}, err
 	}
-	return evaluateFallbackAt(req, start, time.Now()), nil
-}
-
-func evaluateFallbackAt(req EvaluateRequest, start, end time.Time) EvaluateResponse {
+	end := now()
 	stateTokens := tokenize(req.State)
 	stateLower := strings.ToLower(req.State)
 
@@ -223,7 +225,7 @@ func evaluateFallbackAt(req EvaluateRequest, start, end time.Time) EvaluateRespo
 		},
 		LatencyMs: maxInt64(0, end.Sub(start).Milliseconds()),
 		Fallback:  true,
-	}
+	}, nil
 }
 
 var positiveSignals = map[string]float64{

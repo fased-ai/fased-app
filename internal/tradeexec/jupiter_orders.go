@@ -229,30 +229,46 @@ func (s SolanaExecution) ExecutePrepared(ctx context.Context, plan JupiterPlan) 
 	return ExecuteNative(ctx, cs.ExecuteNativeReview, plan.WalletID, plan.ReviewID, plan.Actor)
 }
 
-// PrepareEscrow binds the same cancellation to tool and HTTP callers. Only
-// explicit fixture and auto-allowed reviews may proceed without a challenge.
-func (s SolanaExecution) PrepareEscrow(ctx context.Context, ts *trade.Service, w custody.WalletPublic, req trade.CreateSolanaTriggerRequest, px float64, cancel *trade.SolanaTrigger) (string, func(context.Context) (any, error), any, error) {
-	var plan JupiterPlan
-	var err error
-	var id string
-	if cancel != nil {
-		id = cancel.ID
-		if cancel.Engine == trade.TriggerEngineLocal || cancel.Status != trade.TriggerStatusActive {
-			tr, e := ts.CancelSolanaTrigger(ctx, id)
-			return "", nil, tr, e
+// Bind the review and execution to the same stored trigger. The HTTP host
+// can defer preparation until it has checked its single-use review cache.
+type TriggerCancellation struct {
+	WalletID, Order string
+	Prepare         PrepareSigner
+}
+
+func (s SolanaExecution) TriggerCancellation(ctx context.Context, ts *trade.Service, id string) (TriggerCancellation, error) {
+	tr, err := ts.GetSolanaTrigger(ctx, id)
+	if err != nil {
+		return TriggerCancellation{}, err
+	}
+	return TriggerCancellation{WalletID: tr.WalletID, Order: tr.OnchainOrderPubkey, Prepare: func() (string, func(context.Context) (any, error), any, error) {
+		if tr.Engine == trade.TriggerEngineLocal || tr.Status != trade.TriggerStatusActive {
+			result, e := ts.CancelSolanaTrigger(ctx, tr.ID)
+			return "", nil, result, e
 		}
-		if cancel.PendingAction != "" {
+		if tr.PendingAction != "" {
 			return "", nil, nil, trade.ErrExecutionUncertain
 		}
-		req.WalletID = cancel.WalletID
-		plan, err = s.PrepareCancel(ctx, *cancel)
-	} else {
-		plan, err = s.PrepareTriggerOrder(ctx, w, req, px)
+		plan, err := s.PrepareCancel(ctx, tr)
+		if err != nil {
+			return "", nil, nil, err
+		}
+		return s.escrow(ctx, ts, trade.CreateSolanaTriggerRequest{WalletID: tr.WalletID, OnchainOrderPubkey: tr.OnchainOrderPubkey}, tr.ID, plan)
+	}}, nil
+}
+
+func (s SolanaExecution) CreateEscrow(ctx context.Context, ts *trade.Service, w custody.WalletPublic, req trade.CreateSolanaTriggerRequest, px float64) PrepareSigner {
+	return func() (string, func(context.Context) (any, error), any, error) {
+		plan, err := s.PrepareTriggerOrder(ctx, w, req, px)
+		if err != nil {
+			return "", nil, nil, err
+		}
+		return s.escrow(ctx, ts, req, "", plan)
 	}
-	if err != nil {
-		return "", nil, nil, err
-	}
-	if plan.Order == "" || plan.WalletID != req.WalletID || cancel != nil && plan.Order != cancel.OnchainOrderPubkey {
+}
+
+func (s SolanaExecution) escrow(ctx context.Context, ts *trade.Service, req trade.CreateSolanaTriggerRequest, id string, plan JupiterPlan) (string, func(context.Context) (any, error), any, error) {
+	if plan.Order == "" || plan.WalletID != req.WalletID || id != "" && plan.Order != req.OnchainOrderPubkey {
 		return "", nil, nil, custody.ErrPolicyDenied
 	}
 	req.OnchainOrderPubkey = plan.Order

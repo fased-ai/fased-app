@@ -111,3 +111,30 @@ it("keeps the selected workflow symbol consistent across task and graph", () => 
     ).toBe(expected);
   }
 });
+
+it("refuses retired execution targets even through a saved News alias", () => {
+  for (const venue of ["binance", "kraken", "alpaca", "kalshi", "unknown"]) {
+    expect(() =>
+      buildStrategyWorkflowGraph("wf-news-cex-listing-orderflow", {
+        venue,
+        symbol: "BTC",
+      }),
+    ).toThrow();
+  }
+  for (const venue of [
+    "hyperliquid",
+    "lighter",
+    "solana",
+    "paper",
+    "lighter_testnet",
+    "hyperliquid_testnet",
+  ]) {
+    const graph = buildStrategyWorkflowGraph("wf-news-listing-orderflow", {
+      venue,
+      symbol: "BTC",
+    });
+    expect(
+      graph.nodes.find((n) => n.subtype === "trade_order")?.config?.venue,
+    ).toBe(venue);
+  }
+});

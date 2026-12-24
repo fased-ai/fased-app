@@ -150,6 +150,7 @@ type PackageDiff struct {
 // InstallRequest marks a verified community package as installed, with optional version/hash pinning,
 // collision resolution flags, and non-custodial Bind & Review overrides.
 type InstallRequest struct {
+	review           *InstallReview   // Set only by InstallReviewed, never by HTTP input.
 	ID               string           `json:"id"`
 	Version          string           `json:"version,omitempty"`
 	PayloadSHA256    string           `json:"payloadSha256,omitempty"`

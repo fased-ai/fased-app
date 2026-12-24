@@ -2,6 +2,7 @@ package wallets
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"sync"
@@ -12,6 +13,7 @@ import (
 	"github.com/fased-ai/fased-app/internal/custody"
 	"github.com/fased-ai/fased-app/internal/onchain"
 	"github.com/fased-ai/fased-app/internal/soltokens"
+	"github.com/fased-ai/fased-app/internal/trade"
 	"github.com/fased-ai/fased-app/internal/tradeexec"
 )
 
@@ -262,7 +264,7 @@ func TestWalletTypedDataAuthority(t *testing.T) {
 }
 
 func TestWalletRemovalFreshProof(t *testing.T) {
-	w := custody.WalletPublic{ID: "id", PublicKey: "pk", Custody: custody.CustodyNativeSigner}
+	w := custody.WalletPublic{ID: "id", PublicKey: "pk", Role: custody.RoleTrading, Custody: custody.CustodyNativeSigner}
 	w.RPC.Configured = true
 	w.RPC.Cluster = "devnet"
 	b := balancesStub{wallet: w, balance: custody.BalanceResult{WalletID: w.ID, PublicKey: w.PublicKey, Cluster: w.RPC.Cluster, RemovalVerified: true, Tokens: []custody.TokenBalance{{AmountRaw: 0}, {AmountRaw: 1}}}}
@@ -312,7 +314,8 @@ func TestWatchHexIdentityPreserved(t *testing.T) {
 
 type transferProbe struct {
 	balancesStub
-	sent int
+	reviews int
+	sent    int
 }
 
 func (b *transferProbe) ExecuteNativeReview(context.Context, string, string, string) (custody.LedgerEntry, error) {
@@ -324,8 +327,25 @@ func (b *transferProbe) SubmitHardwareSignedReview(context.Context, string, stri
 	return custody.LedgerEntry{}, nil
 }
 func (b *transferProbe) GetReview(context.Context, string, string) (custody.WalletReview, error) {
+	b.reviews++
 	return custody.WalletReview{ID: "review", WalletID: "wrong"}, nil
 }
+func TestLockedSourcePrecedesReview(t *testing.T) {
+	for _, kind := range []string{custody.CustodyHardware, custody.CustodyNativeSigner} {
+		b := &transferProbe{}
+		b.wallet = custody.WalletPublic{ID: "a", PublicKey: "pk", Role: custody.RoleVault, Custody: kind}
+		b.wallet.RPC.Cluster = "mainnet-beta"
+		s := Service{}
+		if _, err := s.ManualProof(t.Context(), b, "a", "review", kind == custody.CustodyHardware); !errors.Is(err, custody.ErrPolicyDenied) || b.reviews != 0 {
+			t.Errorf("%s locked source: %v, reads %d", kind, err, b.reviews)
+		}
+		b.wallet.RPC.Cluster = "devnet"
+		if _, err := s.ManualProof(t.Context(), b, "a", "review", kind == custody.CustodyHardware); !errors.Is(err, custody.ErrPolicyConflict) || b.reviews != 1 {
+			t.Errorf("%s foreign review: %v, reads %d", kind, err, b.reviews)
+		}
+	}
+}
+
 func TestWalletDispatchScope(t *testing.T) {
 	ctx := t.Context()
 	w := custody.WalletPublic{ID: "a", PublicKey: "pk", Role: custody.RoleTrading, Custody: custody.CustodyNativeSigner}
@@ -343,7 +363,7 @@ func TestWalletDispatchScope(t *testing.T) {
 	if got, err := s.Balance(ctx, b, "a", false); err != nil || got.Lamports != 66 {
 		t.Error("cross-genesis cache", got.Lamports, err)
 	}
-	if _, _, err := s.ExecutionReview(ctx, b, "a", "review"); err == nil {
+	if _, err := s.ManualProof(ctx, b, "a", "review", false); err == nil {
 		t.Error("foreign review returned")
 	}
 	for _, hw := range []bool{false, true} {
@@ -635,6 +655,15 @@ type sweepDispatch struct {
 	boundaryProbe
 	plan     custody.SweepPlan
 	prepared int
+	alter    func(*custody.WalletReview)
+}
+
+func newSweepDispatch() *sweepDispatch {
+	b := &sweepDispatch{plan: custody.SweepPlan{WalletID: "a", Eligible: true, Enabled: true, Destination: "vault", SweepLamports: 10}}
+	b.wallet = custody.WalletPublic{ID: "a", PublicKey: "pk", Role: custody.RoleTrading, Custody: custody.CustodyNativeSigner}
+	b.wallet.RPC.Configured, b.wallet.RPC.Cluster, b.wallet.RPC.GenesisHash = true, "devnet", "genesis"
+	b.wallet.Policy.PolicyHash = "policy"
+	return b
 }
 
 func (b *sweepDispatch) PlanWalletSweep(context.Context, string) (custody.SweepPlan, error) {
@@ -642,22 +671,24 @@ func (b *sweepDispatch) PlanWalletSweep(context.Context, string) (custody.SweepP
 }
 func (b *sweepDispatch) PrepareReview(_ context.Context, in custody.PrepareReviewRequest) (custody.WalletReview, error) {
 	b.prepared++
-	return custody.WalletReview{ID: "r", WalletID: in.WalletID, SimulationOK: true, Operation: in.Operation, Destination: in.Destination, AmountRaw: in.AmountRaw}, nil
+	rev := custody.WalletReview{ID: "r", WalletID: in.WalletID, SimulationOK: true, Operation: in.Operation, Destination: in.Destination, AmountRaw: in.AmountRaw, Mint: in.Mint, IsBotOrAuto: in.IsBotOrAuto, Role: b.wallet.Role, Custody: b.wallet.Custody, GenesisHash: b.wallet.RPC.GenesisHash, PolicyHash: b.wallet.Policy.PolicyHash, ConnectionsHash: custody.ComputeConnectionsHash(b.wallet.Connections), TxDigest: "digest"}
+	if b.alter != nil {
+		b.alter(&rev)
+	}
+	return rev, nil
 }
 func (b *sweepDispatch) ExecuteNativeReview(context.Context, string, string, string) (custody.LedgerEntry, error) {
 	b.sent++
-	return custody.LedgerEntry{ID: "l", WalletID: "a", ReviewID: "r", TxSignature: "sig", Cluster: "devnet", State: custody.LedgerBroadcast}, nil
+	return custody.LedgerEntry{ID: "l", WalletID: "a", ReviewID: "r", TxSignature: "sig", Cluster: "devnet", PolicyHash: "policy", State: custody.LedgerBroadcast}, nil
 }
 func TestWalletBoundarySweepGrantAndFinality(t *testing.T) {
-	b := &sweepDispatch{plan: custody.SweepPlan{WalletID: "a", Eligible: true, Enabled: true, Destination: "vault", SweepLamports: 10}}
-	b.wallet = custody.WalletPublic{ID: "a", PublicKey: "pk", Role: custody.RoleTrading, Custody: custody.CustodyNativeSigner}
-	b.wallet.RPC.Cluster = "devnet"
+	b := newSweepDispatch()
 	s := Service{Stopped: func(context.Context) bool { return false }, Backend: func() (custody.Backend, error) { return b, nil }}
 	_, err := s.RunSweep(t.Context(), b.plan, "task", func(context.Context) error { return custody.ErrPolicyDenied })
 	if !errors.Is(err, custody.ErrPolicyDenied) || b.prepared != 1 || b.sent != 0 {
 		t.Fatal("revoked during prepare", err, b.sent)
 	}
-	b.receipt = custody.LedgerEntry{ID: "l", WalletID: "a", ReviewID: "r", TxSignature: "different", Cluster: "devnet", State: custody.LedgerConfirmed}
+	b.receipt = custody.LedgerEntry{ID: "l", WalletID: "a", ReviewID: "r", TxSignature: "different", Cluster: "devnet", PolicyHash: "policy", State: custody.LedgerConfirmed}
 	allow := func(context.Context) error { return nil }
 	if sent, err := s.RunSweep(t.Context(), b.plan, "task", allow); !errors.Is(err, custody.ErrAmbiguousState) || len(sent) != 0 || b.sent != 1 {
 		t.Fatal("unproven final leg", sent, err, b.sent)
@@ -677,7 +708,7 @@ func TestWalletBoundarySweepGrantAndFinality(t *testing.T) {
 func TestStep312WatchCommit(t *testing.T) {
 	ctx := t.Context()
 	var deliveries atomic.Int32
-	s := Service{Dir: t.TempDir(), Fixture: func() bool { return true }, PublishWatch: func(_ context.Context, _ []WatchedWallet, ev []WatchedWalletCheckEvent) {
+	s := Service{Dir: t.TempDir(), Fixture: func() bool { return true }, PublishWatch: func(_ context.Context, ev []WatchedWalletCheckEvent) {
 		deliveries.Add(int32(len(ev)))
 	}}
 	_, err := s.AddWatchedWallet(ctx, WatchedWalletInput{Chain: "evm", Address: "0x1111111111111111111111111111111111111111", WatchReceive: new(true)})
@@ -713,5 +744,359 @@ func TestStep312WatchCommit(t *testing.T) {
 	wg.Wait()
 	if got := deliveries.Load(); got != 1 {
 		t.Fatalf("two probes of one snapshot delivered %d events", got)
+	}
+}
+
+func TestSweepReviewOwnership(t *testing.T) {
+	b := newSweepDispatch()
+	s := Service{Stopped: func(context.Context) bool { return false }, Backend: func() (custody.Backend, error) { return b, nil }}
+	b.receipt = custody.LedgerEntry{ID: "l", WalletID: "a", ReviewID: "r", TxSignature: "sig", Cluster: "devnet", PolicyHash: "policy", State: custody.LedgerConfirmed}
+	for name, alter := range map[string]func(*custody.WalletReview){
+		"wallet":      func(r *custody.WalletReview) { r.WalletID = "other" },
+		"recipient":   func(r *custody.WalletReview) { r.Destination = "other" },
+		"amount":      func(r *custody.WalletReview) { r.AmountRaw++ },
+		"operation":   func(r *custody.WalletReview) { r.Operation = "jupiter.swap" },
+		"asset":       func(r *custody.WalletReview) { r.Mint = "other" },
+		"authority":   func(r *custody.WalletReview) { r.IsBotOrAuto = !r.IsBotOrAuto },
+		"policy":      func(r *custody.WalletReview) { r.PolicyHash = "changed" },
+		"network":     func(r *custody.WalletReview) { r.GenesisHash = "other" },
+		"review":      func(r *custody.WalletReview) { r.ID = "" },
+		"connections": func(r *custody.WalletReview) { r.ConnectionsHash = "stale" },
+		"digest":      func(r *custody.WalletReview) { r.TxDigest = "" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			b.alter = alter
+			b.sent = 0
+			if _, reviews, err := s.PrepareSweep(t.Context(), b, "a"); err == nil || len(reviews) != 0 {
+				t.Error("manual returned mismatched review")
+			}
+			if _, err := s.RunSweep(t.Context(), b.plan, "task", func(context.Context) error { return nil }); err == nil || b.sent != 0 {
+				t.Error("task submitted mismatched review")
+			}
+		})
+	}
+	b.alter = nil
+	b.plan.TokenSweeps = []custody.SweepTokenItem{{Mint: "mint", AmountRaw: 4}}
+	if _, reviews, err := s.PrepareSweep(t.Context(), b, "@wallet:a"); err != nil || len(reviews) != 2 || reviews[1].Mint != "mint" {
+		t.Error("canonical manual sweep", err)
+	}
+	b.plan.TokenSweeps = nil
+	b.sent = 0
+	if _, err := s.RunSweep(t.Context(), b.plan, "task", func(context.Context) error { b.wallet.Policy.Frozen = true; return nil }); err == nil || b.sent != 0 {
+		t.Error("late freeze reached dispatch")
+	}
+}
+
+func TestC5ManualSource(t *testing.T) {
+	b := newSweepDispatch()
+	s := Service{}
+	for _, kind := range []string{custody.CustodyHardware, custody.CustodyNativeSigner} {
+		b.wallet.Custody = kind
+		for _, alter := range []func(*custody.WalletReview){
+			func(r *custody.WalletReview) { r.WalletID = "foreign" },
+			func(r *custody.WalletReview) { r.ConnectionsHash = "stale" },
+			func(r *custody.WalletReview) { r.IsBotOrAuto = true },
+			func(r *custody.WalletReview) { r.TxDigest = "" },
+			nil,
+		} {
+			b.alter = alter
+			rev, err := s.ManualReview(t.Context(), b, "a", custody.PrepareReviewRequest{AmountRaw: 10})
+			if (alter == nil) != (err == nil) || (err != nil && rev.ID != "") {
+				t.Errorf("%s invalid manual review outcome: %v", kind, err)
+			}
+		}
+	}
+}
+
+func TestC5ReconciliationEvidence(t *testing.T) {
+	b := newSweepDispatch()
+	s := Service{}
+	valid := custody.LedgerEntry{ID: "l", WalletID: "a", ReviewID: "r", Cluster: "devnet", TxSignature: "sig", State: custody.LedgerConfirmed}
+	for _, field := range []string{"review", "network", "signature", "valid"} {
+		b.receipt = valid
+		switch field {
+		case "review":
+			b.receipt.ReviewID = ""
+		case "network":
+			b.receipt.Cluster = ""
+		case "signature":
+			b.receipt.TxSignature = ""
+		}
+		loaded := false
+		got, err := s.Reconcile(t.Context(), b, "a", "l", func() *trade.Service { loaded = true; return nil })
+		if field == "valid" {
+			if !loaded || err != nil || got.ID != "l" {
+				t.Error("missing projection", err)
+			}
+		} else if loaded || !errors.Is(err, custody.ErrAmbiguousState) || got.ID != "" {
+			t.Error("incomplete receipt reached projection", field)
+		}
+	}
+}
+
+type clusterFreezeProbe struct {
+	custody.Backend
+	rows  []custody.WalletPublic
+	fail  string
+	calls []string
+}
+
+func (b *clusterFreezeProbe) ListWallets(context.Context) ([]custody.WalletPublic, error) {
+	return b.rows, nil
+}
+func (b *clusterFreezeProbe) SetFreeze(_ context.Context, id string, frozen bool, reason, actor string) (custody.WalletPublic, error) {
+	b.calls = append(b.calls, id)
+	if id == b.fail {
+		return custody.WalletPublic{}, custody.ErrVaultLocked
+	}
+	for i := range b.rows {
+		if b.rows[i].ID == id {
+			b.rows[i].Policy.Frozen = frozen
+			b.rows[i].Policy.FreezeReason = reason
+			return b.rows[i], nil
+		}
+	}
+	return custody.WalletPublic{}, custody.ErrWalletNotFound
+}
+
+func TestE6PartialFreezeAndReplacement(t *testing.T) {
+	b := &clusterFreezeProbe{rows: []custody.WalletPublic{{ID: "a", HDRootID: "root"}, {ID: "b", HDRootID: "root"}}, fail: "b"}
+	s := Service{Dir: t.TempDir(), Backend: func() (custody.Backend, error) { return b, nil }}
+	c := WalletCluster{ID: "one", HDRootID: "root", WalletIDs: []string{"a", "b"}}
+	save := func(c WalletCluster) {
+		if err := s.saveWalletClustersLocked([]WalletCluster{c}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	save(c)
+	freeze := func() (WalletCluster, int, error) { return s.SetWalletClusterFreeze(t.Context(), c.ID, true, "hold") }
+	if got, n, err := freeze(); !errors.Is(err, custody.ErrVaultLocked) || n != 1 || got.Frozen {
+		t.Fatal(got, n, err)
+	}
+	b.fail = ""
+	if got, n, err := freeze(); err != nil || n != 2 || !got.Frozen || len(b.calls) != 3 || b.calls[2] != "b" {
+		t.Errorf("retry rewrote committed members: %v, %d, %v", b.calls, n, err)
+	}
+	c.HDRootID = "replacement"
+	save(c)
+	if _, _, err := freeze(); err == nil || len(b.calls) != 3 {
+		t.Error("mutated wallets after root replacement")
+	}
+}
+
+func TestE6BatchApprovalBinding(t *testing.T) {
+	for _, tc := range []struct {
+		route          string
+		first, changed any
+	}{
+		{"batch/disperse", BatchDisperseRequest{TargetWalletIDs: []string{"a"}}, BatchDisperseRequest{TargetWalletIDs: []string{"b"}}},
+		{"batch/swap", BatchSwapRequest{MaxPriorityFeeLamports: 1}, BatchSwapRequest{MaxPriorityFeeLamports: 2}},
+	} {
+		var p tradeexec.Preparations
+		builds, calls := 0, 0
+		run := func(req any, approved string) bool {
+			_, ok, err := p.RunSigner(time.Now, "session", "execute-batch", "*", tc.route, req, func() (string, func(context.Context) (any, error), any, error) {
+				builds++
+				digest := "original"
+				if builds > 1 {
+					digest = "changed"
+				}
+				return digest, func(context.Context) (any, error) { calls++; return nil, nil }, nil, nil
+			}, func(d string) (context.Context, bool) { return t.Context(), d == approved })
+			if err != nil {
+				t.Fatal(err)
+			}
+			return ok
+		}
+		if run(tc.first, "") || run(tc.changed, "original") || calls != 0 || !run(tc.first, "original") || calls != 1 || builds != 2 {
+			t.Fatal(tc.route, builds, calls)
+		}
+	}
+}
+
+func TestE6RegistrationAndCommitErrors(t *testing.T) {
+	s := Service{Dir: t.TempDir(), Backend: func() (custody.Backend, error) { return &clusterFreezeProbe{}, nil }}
+	calls := 0
+	create := func(custody.Backend) (string, []custody.WalletPublic, error) {
+		calls++
+		return "root", []custody.WalletPublic{{ID: "a", Role: "trading"}, {ID: "b", Role: "trading"}}, nil
+	}
+	path := s.walletClustersPath()
+	if err := os.WriteFile(path, []byte("{"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.registerCluster(t.Context(), WalletCluster{}, create); err == nil || calls != 0 {
+		t.Fatal("signer invoked on unreadable metadata")
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(path+".tmp", 0700); err != nil {
+		t.Fatal(err)
+	}
+	_, _, err := s.registerCluster(t.Context(), WalletCluster{}, create)
+	if !errors.Is(err, custody.ErrPolicyConflict) || calls != 0 {
+		t.Fatal("signer invoked with blocked staging file")
+	}
+	c := WalletCluster{ID: "one", HDRootID: "root", WalletIDs: []string{"a", "b"}}
+	if err = os.Remove(path + ".tmp"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.commitCluster(c, "third", false); !errors.Is(err, ErrClusterNotFound) {
+		t.Fatal("missing cluster", err)
+	}
+	replacement := c
+	replacement.HDRootID = "different"
+	if err = s.saveWalletClustersLocked([]WalletCluster{replacement}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.commitCluster(c, "third", false); !errors.Is(err, custody.ErrPolicyConflict) {
+		t.Fatal("replaced cluster", err)
+	}
+}
+
+func TestE7ClusterRestartDoesNotReplayRegistration(t *testing.T) {
+	dir := t.TempDir()
+	open := func() *Service {
+		return &Service{Dir: dir, Backend: func() (custody.Backend, error) { return &clusterFreezeProbe{}, nil }}
+	}
+	s := open()
+	path := s.walletClustersPath()
+	calls := 0
+	create := func(custody.Backend) (string, []custody.WalletPublic, error) {
+		calls++
+		if calls == 1 {
+			// Fail the final metadata replacement after the signer has committed.
+			if err := os.Mkdir(path, 0700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return "root", []custody.WalletPublic{{ID: "a", Role: "trading"}, {ID: "b", Role: "trading"}}, nil
+	}
+	if c, rows, err := s.registerCluster(t.Context(), WalletCluster{}, create); err == nil || calls != 1 || len(rows) != 2 || c.HDRootID != "root" {
+		t.Fatal("missing commit error", err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	s = open()
+	if _, _, err := s.registerCluster(t.Context(), WalletCluster{}, create); !errors.Is(err, custody.ErrPolicyConflict) || calls != 1 {
+		t.Fatal("retried signer before reconciling registration", calls, err)
+	}
+	if err := os.Rename(path+".tmp", path); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := s.ListWalletClusters(t.Context())
+	if err != nil || len(rows) != 1 || rows[0].HDRootID != "root" || len(rows[0].WalletIDs) != 2 {
+		t.Fatal("missing pending cluster", err)
+	}
+}
+
+func TestE7ClusterReplacedDuringRegistration(t *testing.T) {
+	s := Service{Dir: t.TempDir(), Backend: func() (custody.Backend, error) { return &clusterFreezeProbe{}, nil }}
+	_, _, err := s.registerCluster(t.Context(), WalletCluster{}, func(custody.Backend) (string, []custody.WalletPublic, error) {
+		if err := os.WriteFile(s.walletClustersPath(), []byte(`[{"id":"replacement"}]`), 0600); err != nil {
+			t.Fatal(err)
+		}
+		return "root", []custody.WalletPublic{{ID: "a", Role: "trading"}, {ID: "b", Role: "trading"}}, nil
+	})
+	rows, readErr := s.ListWalletClusters(t.Context())
+	if !errors.Is(err, custody.ErrPolicyConflict) || readErr != nil || len(rows) != 1 || rows[0].ID != "replacement" {
+		t.Fatal("overwrote replaced cluster data", err, readErr)
+	}
+}
+
+func TestStageEAuditRegistrationReply(t *testing.T) {
+	for _, tc := range []struct{ name, raw string }{{"truncated", "{"}, {"wrong type", "[1]"}} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			calls := 0
+			create := func(custody.Backend) (string, []custody.WalletPublic, error) {
+				calls++
+				var reply struct{ RootID string }
+				return "", nil, json.Unmarshal([]byte(tc.raw), &reply)
+			}
+			for i := 0; i < 2; i++ {
+				s := Service{Dir: dir, Backend: func() (custody.Backend, error) { return &clusterFreezeProbe{}, nil }}
+				_, _, err := s.registerCluster(t.Context(), WalletCluster{}, create)
+				if err == nil || calls != 1 || i == 1 && !errors.Is(err, custody.ErrPolicyConflict) {
+					t.Fatalf("attempt %d dispatched %d times: %v", i, calls, err)
+				}
+			}
+		})
+	}
+}
+
+func TestStageEAuditStagingReplacement(t *testing.T) {
+	for _, reject := range []bool{false, true} {
+		s := Service{Dir: t.TempDir(), Backend: func() (custody.Backend, error) { return &clusterFreezeProbe{}, nil }}
+		path := s.walletClustersPath()
+		staged := path + ".tmp"
+		_, _, err := s.registerCluster(t.Context(), WalletCluster{}, func(custody.Backend) (string, []custody.WalletPublic, error) {
+			if err := os.Rename(staged, staged+".prior"); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(staged, []byte("replacement"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if reject {
+				return "", nil, custody.ErrRoleDenied
+			}
+			return "root", []custody.WalletPublic{{ID: "a", Role: "trading"}, {ID: "b", Role: "trading"}}, nil
+		})
+		got, readErr := os.ReadFile(staged)
+		_, statErr := os.Stat(path)
+		if err == nil || string(got) != "replacement" || !errors.Is(statErr, os.ErrNotExist) {
+			t.Errorf("replacement lost (reject=%v): %v, %v", reject, err, readErr)
+		}
+	}
+}
+
+func TestH1WatchSelectionBeforeProbes(t *testing.T) {
+	ctx := t.Context()
+	reads, events := 0, 0
+	s := Service{Dir: t.TempDir(), Fixture: func() bool { return true }, Tokens: func() (*soltokens.Engine, error) { reads++; return nil, errors.New("unrelated token read") }}
+	s.PublishWatch = func(_ context.Context, ev []WatchedWalletCheckEvent) { events += len(ev) }
+	a, err := s.AddWatchedWallet(ctx, WatchedWalletInput{Chain: "evm", Address: "0x1111111111111111111111111111111111111111", WatchReceive: new(true)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = s.AddWatchedWallet(ctx, WatchedWalletInput{Chain: "solana", Kind: "token", Address: onchain.USDC})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reads = 0
+	for _, ids := range [][]string{{}, {" "}, {a.ID, " "}, {a.ID, "missing"}} {
+		if _, err := s.CheckWatchedWallets(ctx, ids); err == nil {
+			t.Errorf("accepted %q", ids)
+		}
+	}
+	if reads != 0 || events != 0 {
+		t.Errorf("invalid selection made %d reads and %d events", reads, events)
+	}
+	reads = 0
+	got, err := s.CheckWatchedWallets(ctx, []string{" " + a.ID, a.ID})
+	if err != nil || reads != 0 || events != 1 || got.Checked != 1 || len(got.Items) != 2 {
+		t.Fatalf("scoped probe: reads=%d events=%d checked=%d err=%v", reads, events, got.Checked, err)
+	}
+}
+
+func TestH1WatchEditWhileChecking(t *testing.T) {
+	ctx := t.Context()
+	s := Service{Dir: t.TempDir(), Fixture: func() bool { return true }}
+	w, err := s.AddWatchedWallet(ctx, WatchedWalletInput{Chain: "evm", Address: "0x1111111111111111111111111111111111111111", WatchReceive: new(true)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Now = func() time.Time {
+		if _, err := s.UpdateWatchedWallet(ctx, w.ID, WatchedWalletPatch{Label: new("replacement"), AlertsEnabled: new(false)}); err != nil {
+			t.Fatal(err)
+		}
+		return time.Unix(1720000000, 0)
+	}
+	s.PublishWatch = func(context.Context, []WatchedWalletCheckEvent) { t.Error("published a stale observation") }
+	got, err := s.CheckWatchedWallets(ctx, []string{w.ID})
+	if err != nil || got.Unavailable != 1 || len(got.Items) != 1 || got.Items[0].Label != "replacement" || got.Items[0].LastCheckedAt != 0 || len(got.Events) != 0 {
+		t.Fatalf("stale result %+v %v", got, err)
 	}
 }

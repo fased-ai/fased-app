@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { safeHttpsHref } from "../agents-v2";
 import { useCore } from "../core";
 import { useUI } from "../ui-preferences";
@@ -40,230 +40,193 @@ export function ApplicationUpdatesPanel() {
   const [applyError, setApplyError] = useState("");
   const [windowDirty, setWindowDirty] = useState(false);
   const [windowSaved, setWindowSaved] = useState(false);
-  const epoch = useRef(0);
-  const pollTimer = useRef<number | null>(null);
+  const session = useRef(new AbortController());
+  const progress = useRef(new AbortController());
+  const releaseRead = useRef(0);
+  const pollTimer = useRef<number | undefined>(undefined);
 
-  const stopPolling = useCallback(() => {
-    if (pollTimer.current !== null) {
-      window.clearTimeout(pollTimer.current);
-      pollTimer.current = null;
-    }
-  }, []);
-
-  const refresh = useCallback(async () => {
-    const n = ++epoch.current;
-    // Preferences are local. A stalled release feed must not hide the policy.
-    const status = Promise.allSettled([
-      request("updates/apply"),
-      request("updates/desktop-release"),
-    ]);
+  async function loadPreferences() {
+    const { signal } = session.current;
     try {
-      const value = await request("updates/preferences");
-      if (n !== epoch.current) return;
-      setPrefs(readUpdatePreferences(value));
-      setError("");
+      const value = readUpdatePreferences(
+        await request("updates/preferences", "GET", undefined, signal),
+      );
+      if (!signal.aborted) setPrefs(value);
     } catch {
-      if (n !== epoch.current) return;
-      setPrefs(null);
-      setError("Update status unavailable. Refresh and try again.");
+      if (!signal.aborted)
+        setError("Update status unavailable. Refresh and try again.");
     }
-    const [selfRes, releaseRes] = await status;
-    if (n !== epoch.current) return;
-    let nextSelf: SelfUpdateStatusView | null = null;
-    if (selfRes.status === "fulfilled") {
-      try {
-        nextSelf = readSelfUpdateStatus(selfRes.value);
-        setSelfUpdate(nextSelf);
-      } catch {
-        setSelfUpdate(null);
-      }
-    }
-    if (releaseRes.status === "fulfilled") {
-      try {
-        const checked = readDesktopReleaseCheck(releaseRes.value);
-        setDesktopRelease(checked);
-        setDesktopReleaseError("");
-        const unsignedDevBuild =
-          nextSelf?.canApply === false &&
-          isDevBuildVersion(checked.installedVersion);
-        setAppUpdate({
-          available: checked.updateAvailable && !unsignedDevBuild,
-          latestVersion:
-            checked.updateAvailable && !unsignedDevBuild
-              ? checked.latestVersion
-              : "",
-        });
-      } catch {
-        // Ignore unparseable background release payload; user can click Check for updates.
-      }
-    }
-  }, [request, setAppUpdate]);
+  }
 
-  useEffect(() => {
-    if (core.mode === "ready") void refresh();
-    else {
-      stopPolling();
-      setPrefs(null);
-      setDesktopRelease(null);
-      setDesktopReleaseError("");
-      setSelfUpdate(null);
-      setApplyBusy(false);
-      setApplyError("");
-    }
-    return () => {
-      epoch.current++;
-      stopPolling();
-    };
-  }, [core.mode, refresh, stopPolling]);
-
-  async function checkDesktopRelease() {
-    setDesktopReleaseBusy(true);
+  async function checkDesktopRelease(manual = false) {
+    const current = ++releaseRead.current;
+    const { signal } = session.current;
+    setDesktopReleaseBusy(manual);
     setDesktopReleaseError("");
     try {
       const checked = readDesktopReleaseCheck(
-        await request("updates/desktop-release"),
+        await request("updates/desktop-release", "GET", undefined, signal),
       );
-      setDesktopRelease(checked);
-      const unsignedDevBuild =
-        selfUpdate?.canApply === false &&
-        isDevBuildVersion(checked.installedVersion);
-      setAppUpdate({
-        available: checked.updateAvailable && !unsignedDevBuild,
-        latestVersion:
-          checked.updateAvailable && !unsignedDevBuild
-            ? checked.latestVersion
-            : "",
-      });
-    } catch (e) {
-      setDesktopRelease(null);
-      setDesktopReleaseError(
-        e instanceof Error
-          ? e.message
-          : "Could not check desktop release feed.",
-      );
+      if (current === releaseRead.current) setDesktopRelease(checked);
+    } catch {
+      if (current === releaseRead.current)
+        setDesktopReleaseError("Could not check desktop release feed.");
     } finally {
-      setDesktopReleaseBusy(false);
+      if (current === releaseRead.current) setDesktopReleaseBusy(false);
     }
   }
 
-  function scheduleHealthPoll(pollEpoch: number, attempt: number) {
-    stopPolling();
-    pollTimer.current = window.setTimeout(
-      () => {
-        void (async () => {
-          if (pollEpoch !== epoch.current) return;
-          try {
-            const res = await fetch("/api/v1/health", { cache: "no-store" });
-            if (res.ok) {
-              let nextVer = "";
-              try {
-                const json = (await res.json()) as { version?: string };
-                if (typeof json.version === "string") nextVer = json.version;
-              } catch {
-                // Ignore parse issues and check attempt threshold.
-              }
-              if (attempt >= 1 || (nextVer && nextVer !== core.version)) {
-                window.location.reload();
-                return;
-              }
-            }
-          } catch {
-            // Expected briefly while syscall.Exec restarts Fased Core.
-          }
-          if (pollEpoch !== epoch.current) return;
-          if (attempt >= 45) {
-            setApplyBusy(false);
-            setApplyError(t("Restart timed out. Refresh the page."));
-            return;
-          }
-          scheduleHealthPoll(pollEpoch, attempt + 1);
-        })();
-      },
-      attempt === 0 ? 500 : 1000,
-    );
-  }
-
-  function scheduleSelfUpdatePoll(pollEpoch: number, delayMs: number) {
-    stopPolling();
-    pollTimer.current = window.setTimeout(() => {
-      void (async () => {
-        if (pollEpoch !== epoch.current) return;
-        try {
-          const next = readSelfUpdateStatus(await request("updates/apply"));
-          if (pollEpoch !== epoch.current) return;
-          setSelfUpdate(next);
-          if (next.phase === "restarting" || next.restarting) {
-            scheduleHealthPoll(pollEpoch, 0);
-            return;
-          }
-          if (next.phase === "up_to_date") {
-            setApplyBusy(false);
-            void refresh();
-            void checkDesktopRelease();
-            return;
-          }
-          if (next.phase === "error") {
-            setApplyBusy(false);
-            setApplyError(next.lastError || t("Could not start update."));
-            return;
-          }
-          scheduleSelfUpdatePoll(pollEpoch, 1000);
-        } catch {
-          if (pollEpoch !== epoch.current) return;
-          scheduleHealthPoll(pollEpoch, 0);
-        }
-      })();
-    }, delayMs);
-  }
-
-  async function applySelfUpdate() {
-    if (applyBusy || busy || !selfUpdate?.canApply) return;
-    stopPolling();
-    const pollEpoch = epoch.current;
-    setApplyBusy(true);
+  function monitor(apply = false) {
+    progress.current.abort();
+    clearTimeout(pollTimer.current);
+    progress.current = new AbortController();
+    const { signal } = progress.current;
+    let active = apply,
+      target = "",
+      requestId = "";
+    const deadline = Date.now() + 300000;
     setApplyError("");
-    try {
-      const next = readSelfUpdateStatus(
-        await request("updates/apply", "POST", {}),
-      );
-      if (pollEpoch !== epoch.current) return;
-      setSelfUpdate(next);
-      if (next.phase === "restarting" || next.restarting) {
-        scheduleHealthPoll(pollEpoch, 0);
-        return;
-      }
-      scheduleSelfUpdatePoll(pollEpoch, 1000);
-    } catch (e) {
+    setApplyBusy(apply);
+    function finish(message = "") {
       setApplyBusy(false);
-      setApplyError(
-        e instanceof Error ? e.message : t("Could not start update."),
-      );
+      setApplyError(message);
     }
+    async function poll(post = false) {
+      if (signal.aborted) return;
+      if (Date.now() >= deadline)
+        return finish(t("Restart timed out. Refresh the page."));
+      try {
+        const readSignal = AbortSignal.any([
+          signal,
+          AbortSignal.timeout(10000),
+        ]);
+        if (target) {
+          const health = await request<{
+            status: string;
+            version: string;
+            instanceId: string;
+          }>("health", "GET", undefined, readSignal);
+          if (signal.aborted) return;
+          if (
+            health.status === "ok" &&
+            health.instanceId === core.instanceId &&
+            health.version === target &&
+            target !== core.version
+          ) {
+            window.location.reload();
+            return;
+          }
+        } else {
+          const next = readSelfUpdateStatus(
+            await request(
+              "updates/apply",
+              post ? "POST" : "GET",
+              post ? {} : undefined,
+              readSignal,
+            ),
+          );
+          if (signal.aborted) return;
+          if (requestId && next.requestId !== requestId)
+            return finish(
+              t("Update status unavailable. Refresh and try again."),
+            );
+          requestId = next.requestId;
+          setSelfUpdate(next);
+          if (next.phase === "error")
+            return finish(next.lastError || t("Could not start update."));
+          if (
+            next.restarting ||
+            next.phase === "restarting" ||
+            (next.phase === "up_to_date" &&
+              next.lastAppliedAt &&
+              next.targetVersion !== core.version)
+          ) {
+            if (!next.targetVersion)
+              return finish(t("Restart timed out. Refresh the page."));
+            target = next.targetVersion;
+          } else if (next.phase === "idle" || next.phase === "up_to_date") {
+            if (active && next.phase === "idle")
+              return finish(
+                t("Update status unavailable. Refresh and try again."),
+              );
+            if (active) void checkDesktopRelease();
+            return finish();
+          }
+          active = true;
+          setApplyBusy(true);
+        }
+      } catch {
+        if (signal.aborted) return;
+        if (post || !active)
+          return finish(t("Update status unavailable. Refresh and try again."));
+      }
+      pollTimer.current = window.setTimeout(poll, 1000);
+    }
+    void poll(apply);
   }
+
+  function refresh() {
+    session.current.abort();
+    session.current = new AbortController();
+    setError("");
+    void loadPreferences();
+    void checkDesktopRelease();
+    monitor();
+  }
+
+  useEffect(() => {
+    setPrefs(null);
+    setDesktopRelease(null);
+    setSelfUpdate(null);
+    setBusy(false);
+    setWindowDirty(false);
+    setWindowSaved(false);
+    if (core.mode === "ready") refresh();
+    return () => {
+      session.current.abort();
+      progress.current.abort();
+      releaseRead.current++;
+      clearTimeout(pollTimer.current);
+    };
+  }, [core.mode, core.connection, core.instanceId, core.version, request]);
+
+  useEffect(() => {
+    if (!desktopRelease || !selfUpdate || core.mode !== "ready") return;
+    const available =
+      desktopRelease.updateAvailable &&
+      !(
+        selfUpdate?.canApply === false &&
+        isDevBuildVersion(desktopRelease.installedVersion)
+      );
+    setAppUpdate({
+      available,
+      latestVersion: available ? desktopRelease.latestVersion : "",
+    });
+  }, [desktopRelease, selfUpdate?.canApply, core.mode, setAppUpdate]);
 
   async function savePolicy(next: UpdatePolicy) {
     if (!prefs) return;
-    const previous = prefs;
+    const { signal } = session.current;
+    const body = { revision: prefs.revision, action: "policy", policy: next };
     setPrefs({ ...prefs, policy: next });
     setBusy(true);
     setError("");
     try {
       const updated = readUpdatePreferences(
-        await request("updates/preferences", "PUT", {
-          revision: prefs.revision,
-          action: "policy",
-          policy: next,
-        }),
+        await request("updates/preferences", "PUT", body, signal),
       );
+      if (signal.aborted) return;
       setPrefs(updated);
+      return true;
     } catch (e) {
+      if (signal.aborted) return;
       const message =
         e instanceof Error ? e.message : "Could not save update settings.";
-      setPrefs(previous);
-      await refresh();
+      setPrefs(prefs);
+      void loadPreferences();
       setError(message);
     } finally {
-      setBusy(false);
+      if (!signal.aborted) setBusy(false);
     }
   }
 
@@ -273,7 +236,7 @@ export function ApplicationUpdatesPanel() {
         <h2 id="application-updates-title">{t("Updates")}</h2>
         <button
           className="ghost"
-          disabled={busy || core.mode !== "ready"}
+          disabled={busy || applyBusy || core.mode !== "ready"}
           onClick={() => void refresh()}
         >
           {t("Refresh")}
@@ -303,7 +266,7 @@ export function ApplicationUpdatesPanel() {
                     type="button"
                     className="secondary"
                     disabled={desktopReleaseBusy || busy || applyBusy}
-                    onClick={() => void checkDesktopRelease()}
+                    onClick={() => void checkDesktopRelease(true)}
                   >
                     {desktopReleaseBusy
                       ? t("Checking…")
@@ -327,7 +290,7 @@ export function ApplicationUpdatesPanel() {
                       title={
                         !selfUpdate?.canApply ? selfUpdate?.reason : undefined
                       }
-                      onClick={() => void applySelfUpdate()}
+                      onClick={() => monitor(true)}
                     >
                       {selfUpdate?.phase === "restarting"
                         ? t("Restarting Fased…")
@@ -604,7 +567,7 @@ export function ApplicationUpdatesPanel() {
                         className={windowDirty ? "primary" : "secondary"}
                         disabled={busy}
                         onClick={async () => {
-                          await savePolicy(prefs.policy);
+                          if (!(await savePolicy(prefs.policy))) return;
                           setWindowDirty(false);
                           setWindowSaved(true);
                         }}

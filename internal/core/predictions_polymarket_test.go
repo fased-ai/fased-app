@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/fased-ai/fased-app/internal/agents"
 	"github.com/fased-ai/fased-app/internal/custody"
@@ -192,5 +193,84 @@ func TestPR6A4PredictionsHTTPRoutes(t *testing.T) {
 	defer listResp.Body.Close()
 	if listResp.StatusCode != 200 {
 		t.Fatalf("expected 200 GET orders, got %d", listResp.StatusCode)
+	}
+}
+
+func TestE3PolymarketRequests(t *testing.T) {
+	s := fixtureStore(t)
+	s.providerFixture = true
+	ts, token, csrf := startV2HTTPTestServer(t, s)
+	base := ts.URL + "/api/v1/predictions/polymarket/"
+	const order = `{"marketId":"poly_fed_cut","slug":"fed-cut-25bps-q3","outcome":"YES","side":"buy","notionalUsd":50,"executionMode":"paper"}`
+	for _, raw := range []string{order + "{}", order + strings.Repeat(" ", 32*1024), strings.TrimSuffix(order, "}") + `,"unexpected":true}`} {
+		r := doV2JSONRequest(t, "POST", base+"order", ts.URL, token, csrf, raw, "application/json")
+		r.Body.Close()
+		if r.StatusCode != 400 {
+			t.Errorf("invalid order (%d bytes) returned %d", len(raw), r.StatusCode)
+		}
+	}
+	rt, err := s.predictionsService()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rows, err := rt.Store.ListOrders(t.Context(), "", 50); err != nil || len(rows) != 0 {
+		t.Errorf("rejected orders persisted: %d, %v", len(rows), err)
+	}
+	rec, err := rt.Store.SaveOrder(t.Context(), predictions.OrderRecord{ExecutionMode: "paper", Status: "filled_paper"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := `{"orderId":"` + rec.ID + `"}`
+	r := doV2JSONRequest(t, "POST", base+"orders/cancel", ts.URL, token, csrf, body+"{}", "application/json")
+	r.Body.Close()
+	if got, ok, err := rt.Store.GetOrder(t.Context(), rec.ID); r.StatusCode != 400 || err != nil || !ok || got.Status != "filled_paper" {
+		t.Errorf("malformed cancellation returned %d, status %s: %v", r.StatusCode, got.Status, err)
+	}
+	for range 2 {
+		r = doV2JSONRequest(t, "POST", base+"orders/cancel", ts.URL, token, csrf, body, "application/json")
+		r.Body.Close()
+		if r.StatusCode != 200 {
+			t.Fatalf("cancel retry %d", r.StatusCode)
+		}
+	}
+	if _, err := toolPolymarketRuleAudit(t.Context(), s, "", json.RawMessage(`{"marketId":"poly_fed_cut","unexpected":true}`)); err == nil {
+		t.Error("audit tool accepted unknown field")
+	}
+}
+
+func TestE3PolymarketExpiredReview(t *testing.T) {
+	s := fixtureStore(t)
+	s.providerFixture = true
+	ctx := t.Context()
+	cs, err := s.custodyBackend()
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, err := cs.CreateNativeEVMWallet(ctx, custody.EVMCreateWalletRequest{Name: "expiry", Role: custody.EVMRoleTrading})
+	if err != nil {
+		t.Fatal(err)
+	}
+	exec := s.predictionExecution()
+	now := s.now()
+	exec.Now = func() time.Time { return now }
+	req := predictions.OrderRequest{MarketID: "poly_btc_150k", Slug: "bitcoin-above-150k", Outcome: "YES", Side: "buy", NotionalUSD: 75, LimitPrice: 0.45, ExecutionMode: "live", WalletID: w.ID, Network: "polygon"}
+	_, _, submit, err := exec.PrepareLive(ctx, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(31 * time.Second)
+	if _, err := submit(ctx); !errors.Is(err, predictions.ErrRuleVeto) {
+		t.Errorf("stale snapshot: %v", err)
+	}
+	now = now.Add(31 * 24 * time.Hour)
+	if _, err := submit(ctx); !errors.Is(err, predictions.ErrRuleVeto) {
+		t.Errorf("expired review: %v", err)
+	}
+	rt, err := s.predictionsService()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rows, err := rt.Store.ListOrders(ctx, "", 50); err != nil || len(rows) != 0 {
+		t.Errorf("expired review persisted %d orders: %v", len(rows), err)
 	}
 }

@@ -3,6 +3,7 @@ package dataplugins
 import (
 	"cmp"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -83,6 +85,32 @@ type HeliusUsageReport struct {
 	Error                   string                     `json:"error,omitempty"`
 }
 
+// Provider payload. Missing credit counters must remain distinct from zero.
+type heliusUsageResponse struct {
+	Error                                       json.RawMessage
+	CreditsRemaining, CreditsUsed               *int64
+	PrepaidCreditsRemaining, PrepaidCreditsUsed int64
+	Credits                                     map[string]int64
+	CreditCycle                                 struct{ Start, End string }
+	SubscriptionDetails                         struct {
+		CreditsLimit int64
+		Plan         string
+		BillingCycle struct{ Start, End string }
+	}
+}
+
+func (d heliusUsageResponse) valid() bool {
+	if d.CreditsRemaining == nil || d.CreditsUsed == nil || d.Error != nil && string(d.Error) != "null" {
+		return false
+	}
+	for _, amount := range d.Credits {
+		if amount < 0 {
+			return false
+		}
+	}
+	return min(*d.CreditsRemaining, *d.CreditsUsed, d.PrepaidCreditsRemaining, d.PrepaidCreditsUsed, d.SubscriptionDetails.CreditsLimit) >= 0
+}
+
 func (s *Catalog) heliusAdminPath() string {
 	return filepath.Join(s.Dir, "helius-admin.json")
 }
@@ -98,28 +126,18 @@ func normalizeHeliusLowPct(pct int) int {
 	if pct <= 0 {
 		return 20
 	}
-	if pct > 90 {
-		return 90
-	}
-	return pct
+	return min(pct, 90)
 }
 
 func computeHeliusPctRemaining(remaining, used, limit int64) float64 {
-	denom := limit
-	if denom <= 0 && (remaining > 0 || used > 0) {
-		denom = remaining + used
+	total := float64(limit)
+	if total <= 0 {
+		total = float64(remaining) + float64(used)
 	}
-	if denom <= 0 {
+	if total <= 0 {
 		return 0
 	}
-	pct := (float64(remaining) / float64(denom)) * 100
-	if pct < 0 {
-		pct = 0
-	}
-	if pct > 100 {
-		pct = 100
-	}
-	return math.Round(pct*10) / 10
+	return math.Round(min(100, max(0, float64(remaining)/total*100))*10) / 10
 }
 
 func (s *Catalog) loadHeliusProjectsLocked() ([]heliusProjectStored, error) {
@@ -165,245 +183,247 @@ func (s *Catalog) saveHeliusProjectsLocked(projects []heliusProjectStored) error
 		if err := os.Remove(s.heliusAdminPath()); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
-		return nil
+	} else if err := s.WritePrivate(s.heliusAdminPath(), heliusStoreFile{Projects: projects}); err != nil {
+		return err
 	}
-	return s.WritePrivate(s.heliusAdminPath(), heliusStoreFile{Projects: projects})
+	s.usageEpoch.Add(1)
+	return nil
 }
 
-// ClearHeliusProjects removes all saved Helius project credentials.
-func (s *Catalog) ClearHeliusProjects() error {
-	s.projectMu.Lock()
-	defer s.projectMu.Unlock()
-	return s.saveHeliusProjectsLocked(nil)
+type Unsealer func(string, string, *sealedPluginSecret) (string, error)
+
+type HeliusProjectChange struct {
+	Action       string `json:"action"`
+	ID           string `json:"id"`
+	Label        string `json:"label"`
+	ProjectID    string `json:"projectId"`
+	APIKey       string `json:"apiKey"`
+	LowCreditPct int    `json:"lowCreditPct"`
 }
 
-// DeleteHeliusProject removes one saved Helius project by ID.
-func (s *Catalog) DeleteHeliusProject(id string) error {
-	target := strings.TrimSpace(id)
-	if target == "" {
-		return errors.New("project entry id required")
+// ChangeHeliusProject serializes identity checks and publication of the private list.
+func (s *Catalog) ChangeHeliusProject(in HeliusProjectChange) error {
+	action, id := strings.TrimSpace(in.Action), strings.TrimSpace(in.ID)
+	pid, key := strings.TrimSpace(in.ProjectID), strings.TrimSpace(in.APIKey)
+	switch action {
+	case "", "upsert":
+		if !heliusProjectIDRe.MatchString(pid) {
+			return ValidationError("Helius Project ID must be 4..80 alphanumeric/hyphen characters")
+		}
+		if len(key) < 8 || len(key) > 256 {
+			return ValidationError("Helius API key must be 8..256 characters")
+		}
+	case "clear", "delete":
+		if in.ProjectID != "" || in.APIKey != "" || in.Label != "" || in.LowCreditPct != 0 || (action == "clear" && in.ID != "") || (action == "delete" && id == "") {
+			return ValidationError("invalid Helius removal settings")
+		}
+	default:
+		return ValidationError("invalid Helius project action")
 	}
+
 	s.projectMu.Lock()
 	defer s.projectMu.Unlock()
+	if action == "clear" {
+		return s.saveHeliusProjectsLocked(nil)
+	}
 	projects, err := s.loadHeliusProjectsLocked()
 	if err != nil {
 		return err
 	}
-	filtered := make([]heliusProjectStored, 0, len(projects))
-	for _, p := range projects {
-		if p.ID != target {
-			filtered = append(filtered, p)
+	unseal := s.Unseal
+	if len(projects) > 1 && action != "delete" && s.OpenReader != nil {
+		var closeReader func()
+		if unseal, closeReader, err = s.OpenReader(); err != nil {
+			return errors.New("stored Helius project identity unavailable")
+		}
+		defer closeReader()
+	}
+	match := -1
+	ids := make(map[string]int, len(projects))
+	for i, p := range projects {
+		if _, duplicate := ids[p.ID]; strings.TrimSpace(p.ID) == "" || duplicate || p.SealedProjectID == nil || p.SealedAPIKey == nil {
+			return errors.New("invalid Helius project entry")
+		}
+		ids[p.ID] = i
+		if action == "delete" {
+			continue
+		}
+		existing, err := unseal("helius-admin", "projectId", p.SealedProjectID)
+		if err != nil || !heliusProjectIDRe.MatchString(existing) {
+			return errors.New("stored Helius project identity unavailable")
+		}
+		if existing == pid || p.ID == id {
+			if match >= 0 || existing != pid || (id != "" && p.ID != id) {
+				return ValidationError("conflicting Helius project identity")
+			}
+			match = i
 		}
 	}
-	return s.saveHeliusProjectsLocked(filtered)
-}
-
-// UpsertHeliusProject encrypts and stores a Helius Project ID + regular Helius API key for credit monitoring.
-func (s *Catalog) UpsertHeliusProject(id, label, projectID, apiKey string, lowCreditPct int) error {
-	pid := strings.TrimSpace(projectID)
-	key := strings.TrimSpace(apiKey)
-	if !heliusProjectIDRe.MatchString(pid) {
-		return errors.New("Helius Project ID must be 4..80 alphanumeric/hyphen characters")
+	if action == "delete" {
+		match, found := ids[id]
+		if !found {
+			return ValidationError("Helius project not found")
+		}
+		return s.saveHeliusProjectsLocked(slices.Delete(projects, match, match+1))
 	}
-	if len(key) < 8 || len(key) > 256 {
-		return errors.New("Helius API key must be 8..256 characters")
+	masked := maskProjectID(pid)
+	if match < 0 {
+		if id == "" {
+			id = "proj-" + rand.Text()
+			if _, exists := ids[id]; exists {
+				return errors.New("Helius entry ID unavailable")
+			}
+		}
+		match = len(projects)
+		sealed, err := s.Seal("helius-admin", "projectId", pid)
+		if err != nil {
+			return err
+		}
+		label := fmt.Sprintf("Project %d (%s)", match+1, masked)
+		projects = append(projects, heliusProjectStored{ID: id, SealedProjectID: sealed, Label: label})
 	}
-	sPID, err := s.Seal("helius-admin", "projectId", pid)
-	if err != nil {
+	p := &projects[match]
+	p.ProjectIDMasked = masked
+	p.Label = cmp.Or(strings.TrimSpace(in.Label), p.Label)
+	p.LowCreditPct = normalizeHeliusLowPct(cmp.Or(in.LowCreditPct, p.LowCreditPct))
+	p.UpdatedAt = s.Now().UTC().Unix()
+	if p.SealedAPIKey, err = s.Seal("helius-admin", "apiKey", key); err != nil {
 		return err
-	}
-	sKey, err := s.Seal("helius-admin", "apiKey", key)
-	if err != nil {
-		return err
-	}
-	s.projectMu.Lock()
-	defer s.projectMu.Unlock()
-	projects, err := s.loadHeliusProjectsLocked()
-	if err != nil {
-		return err
-	}
-	cleanID := strings.TrimSpace(id)
-	if cleanID == "" {
-		prefix := pid
-		if len(prefix) > 10 {
-			prefix = prefix[:10]
-		}
-		cleanID = "proj-" + prefix
-	}
-	cleanLabel := strings.TrimSpace(label)
-	if cleanLabel == "" {
-		cleanLabel = fmt.Sprintf("Project %d (%s)", len(projects)+1, maskProjectID(pid))
-	}
-	rec := heliusProjectStored{
-		ID:              cleanID,
-		Label:           cleanLabel,
-		ProjectIDMasked: maskProjectID(pid),
-		SealedProjectID: sPID,
-		SealedAPIKey:    sKey,
-		LowCreditPct:    normalizeHeliusLowPct(lowCreditPct),
-		UpdatedAt:       s.Now().UTC().Unix(),
-	}
-	replaced := false
-	for i := range projects {
-		samePID := false
-		if existingPID, uErr := s.Unseal("helius-admin", "projectId", projects[i].SealedProjectID); uErr == nil && existingPID == pid {
-			samePID = true
-		}
-		if projects[i].ID == cleanID || samePID {
-			rec.ID = projects[i].ID
-			projects[i] = rec
-			replaced = true
-			break
-		}
-	}
-	if !replaced {
-		projects = append(projects, rec)
 	}
 	return s.saveHeliusProjectsLocked(projects)
 }
 
-func (s *Catalog) fetchOneHeliusProjectUsage(ctx context.Context, client *http.Client, rec heliusProjectStored) HeliusProjectUsageReport {
-	now := s.Now().UTC().Unix()
-	lowPct := normalizeHeliusLowPct(rec.LowCreditPct)
-	rep := HeliusProjectUsageReport{
-		ID:              rec.ID,
-		Label:           rec.Label,
-		ProjectIDMasked: rec.ProjectIDMasked,
-		LowCreditPct:    lowPct,
-		FetchedAt:       now,
+func (s *Catalog) fetchOneHeliusProjectUsage(ctx context.Context, client *http.Client, rec heliusProjectStored, seen *sync.Map) HeliusProjectUsageReport {
+	r := HeliusProjectUsageReport{
+		ID: rec.ID, Label: rec.Label, ProjectIDMasked: rec.ProjectIDMasked,
+		LowCreditPct: rec.LowCreditPct, FetchedAt: s.Now().Unix(),
 	}
 	if s.Fixture() {
-		rep.Plan = "Developer"
-		rep.CreditsLimit = 1_000_000
+		r.Plan, r.CreditsLimit, r.CreditsUsed = "Developer", 1_000_000, 12_400
 		if strings.Contains(strings.ToLower(rec.Label), "low") {
-			rep.CreditsUsed = 920_000
-			rep.CreditsRemaining = 80_000
-		} else {
-			rep.CreditsUsed = 12_400
-			rep.CreditsRemaining = 987_600
+			r.CreditsUsed = 920_000
 		}
-		rep.PctRemaining = computeHeliusPctRemaining(rep.CreditsRemaining, rep.CreditsUsed, rep.CreditsLimit)
-		rep.LowAlert = rep.CreditsLimit > 0 && rep.PctRemaining <= float64(lowPct)
-		rep.Breakdown = map[string]int64{"rpc": rep.CreditsUsed}
-		return rep
-	}
-	pid, err := s.Unseal("helius-admin", "projectId", rec.SealedProjectID)
-	if err != nil || !heliusProjectIDRe.MatchString(pid) {
-		rep.Error = "Stored Helius Project ID could not be unsealed"
-		return rep
-	}
-	key, err := s.Unseal("helius-admin", "apiKey", rec.SealedAPIKey)
-	if err != nil || key == "" {
-		rep.Error = "Stored Helius API key could not be unsealed"
-		return rep
-	}
-	endpoint := "https://admin-api.helius.xyz/v0/admin/projects/" + url.PathEscape(pid) + "/usage"
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
-	if err != nil {
-		rep.Error = "Could not create Helius usage request"
-		return rep
-	}
-	req.Header.Set("X-Api-Key", key)
-	resp, err := client.Do(req)
-	if err != nil {
-		rep.Error = "Helius RPC usage API request failed"
-		return rep
-	}
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 256*1024))
-	_ = resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		if resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-			rep.Error = fmt.Sprintf("Helius usage API rejected HTTP %d — check that Project ID matches API key", resp.StatusCode)
-		} else {
-			rep.Error = fmt.Sprintf("Helius usage API returned HTTP %d", resp.StatusCode)
+		r.CreditsRemaining = r.CreditsLimit - r.CreditsUsed
+		r.Breakdown = map[string]int64{"rpc": r.CreditsUsed}
+	} else {
+		pid, err := s.Unseal("helius-admin", "projectId", rec.SealedProjectID)
+		if err != nil || !heliusProjectIDRe.MatchString(pid) {
+			r.Error = "Stored Helius Project ID could not be unsealed"
+			return r
 		}
-		return rep
+		if _, duplicate := seen.LoadOrStore(pid, true); duplicate {
+			r.Error = "Duplicate Helius project"
+			return r
+		}
+		key, err := s.Unseal("helius-admin", "apiKey", rec.SealedAPIKey)
+		if err != nil || key == "" {
+			r.Error = "Stored Helius API key could not be unsealed"
+			return r
+		}
+		endpoint := "https://admin-api.helius.xyz/v0/admin/projects/" + url.PathEscape(pid) + "/usage"
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+		if err != nil {
+			r.Error = "Could not create Helius usage request"
+			return r
+		}
+		req.Header.Set("X-Api-Key", key)
+		resp, err := client.Do(req)
+		if err != nil {
+			r.Error = "Helius RPC usage API request failed"
+			return r
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			r.Error = fmt.Sprintf("Helius usage API returned HTTP %d", resp.StatusCode)
+			return r
+		}
+		const limit = 256 << 10
+		body, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+		var data heliusUsageResponse
+		if err != nil || len(body) > limit || json.Unmarshal(body, &data) != nil || !data.valid() {
+			r.Error = "Invalid Helius usage response"
+			return r
+		}
+		sub := data.SubscriptionDetails
+		r.CreditsRemaining, r.CreditsUsed = *data.CreditsRemaining, *data.CreditsUsed
+		r.PrepaidCreditsRemaining, r.PrepaidCreditsUsed = data.PrepaidCreditsRemaining, data.PrepaidCreditsUsed
+		r.CreditsLimit, r.Plan, r.Breakdown = sub.CreditsLimit, sub.Plan, data.Credits
+		r.CycleStart = cmp.Or(strings.TrimSpace(data.CreditCycle.Start), sub.BillingCycle.Start)
+		r.CycleEnd = cmp.Or(strings.TrimSpace(data.CreditCycle.End), sub.BillingCycle.End)
 	}
-	var parsed struct {
-		CreditsRemaining        int64            `json:"creditsRemaining"`
-		CreditsUsed             int64            `json:"creditsUsed"`
-		PrepaidCreditsRemaining int64            `json:"prepaidCreditsRemaining"`
-		PrepaidCreditsUsed      int64            `json:"prepaidCreditsUsed"`
-		Credits                 map[string]int64 `json:"credits"`
-		CreditCycle             struct {
-			Start string `json:"start"`
-			End   string `json:"end"`
-		} `json:"creditCycle"`
-		SubscriptionDetails struct {
-			CreditsLimit int64  `json:"creditsLimit"`
-			Plan         string `json:"plan"`
-			BillingCycle struct {
-				Start string `json:"start"`
-				End   string `json:"end"`
-			} `json:"billingCycle"`
-		} `json:"subscriptionDetails"`
-	}
-	if json.Unmarshal(body, &parsed) != nil {
-		rep.Error = "Invalid Helius usage response"
-		return rep
-	}
-	rep.CreditsRemaining = parsed.CreditsRemaining
-	rep.CreditsUsed = parsed.CreditsUsed
-	rep.PrepaidCreditsRemaining = parsed.PrepaidCreditsRemaining
-	rep.PrepaidCreditsUsed = parsed.PrepaidCreditsUsed
-	rep.CreditsLimit = parsed.SubscriptionDetails.CreditsLimit
-	rep.Plan = parsed.SubscriptionDetails.Plan
-	rep.CycleStart = cmp.Or(strings.TrimSpace(parsed.CreditCycle.Start), parsed.SubscriptionDetails.BillingCycle.Start)
-	rep.CycleEnd = cmp.Or(strings.TrimSpace(parsed.CreditCycle.End), parsed.SubscriptionDetails.BillingCycle.End)
-	rep.Breakdown = parsed.Credits
-	rep.PctRemaining = computeHeliusPctRemaining(rep.CreditsRemaining, rep.CreditsUsed, rep.CreditsLimit)
-	rep.LowAlert = (rep.CreditsLimit > 0 || rep.CreditsUsed > 0) && rep.PctRemaining <= float64(lowPct)
-	return rep
+	r.PctRemaining = computeHeliusPctRemaining(r.CreditsRemaining, r.CreditsUsed, r.CreditsLimit)
+	r.LowAlert = (r.CreditsLimit > 0 || r.CreditsUsed > 0) && r.PctRemaining <= float64(r.LowCreditPct)
+	return r
 }
 
-// FetchHeliusAdminUsage queries Helius RPC usage across all connected Helius projects and emits low-credit notifications.
+// A refresh owns its snapshot until a newer read, committed edit or restore.
 func (s *Catalog) FetchHeliusAdminUsage(ctx context.Context) HeliusUsageReport {
+	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
 	s.projectMu.Lock()
+	epoch := s.usageEpoch.Add(1)
 	projects, err := s.loadHeliusProjectsLocked()
 	s.projectMu.Unlock()
 	if err != nil {
 		return HeliusUsageReport{Error: "Helius projects unavailable"}
 	}
 	if len(projects) == 0 {
-		return HeliusUsageReport{Configured: false}
+		return HeliusUsageReport{}
 	}
-	client := &http.Client{Transport: s.Transport(false), Timeout: 8 * time.Second, CheckRedirect: netguard.RefuseRedirects}
+	current := func() bool { return ctx.Err() == nil && epoch == s.usageEpoch.Load() }
+	client := &http.Client{Transport: s.Transport(false), CheckRedirect: netguard.RefuseRedirects}
 	reports := make([]HeliusProjectUsageReport, len(projects))
 	var wg sync.WaitGroup
-	for i, p := range projects {
-		wg.Add(1)
-		go func(idx int, rec heliusProjectStored) {
-			defer wg.Done()
-			reports[idx] = s.fetchOneHeliusProjectUsage(ctx, client, rec)
-		}(i, p)
+	var seen sync.Map
+	const workers = 4
+	for start := range min(workers, len(projects)) {
+		wg.Go(func() {
+			for i := start; i < len(projects) && current(); i += workers {
+				reports[i] = s.fetchOneHeliusProjectUsage(ctx, client, projects[i], &seen)
+			}
+		})
 	}
 	wg.Wait()
-
-	out := HeliusUsageReport{
-		Configured:      true,
-		ProjectIDMasked: reports[0].ProjectIDMasked,
-		Plan:            reports[0].Plan,
-		CycleStart:      reports[0].CycleStart,
-		CycleEnd:        reports[0].CycleEnd,
-		Breakdown:       reports[0].Breakdown,
-		LowCreditPct:    reports[0].LowCreditPct,
-		Projects:        reports,
-		FetchedAt:       s.Now().UTC().Unix(),
-		Error:           reports[0].Error,
-	}
-	dayUTC := s.Now().UTC().Format("2006-01-02")
+	now := s.Now().UTC()
+	out := HeliusUsageReport{Configured: true, Projects: reports, FetchedAt: now.Unix(), Breakdown: make(map[string]int64)}
+	valid := 0
 	for _, r := range reports {
+		if r.Error != "" {
+			continue
+		}
+		if valid == 0 {
+			out.Plan, out.CycleStart, out.CycleEnd = r.Plan, r.CycleStart, r.CycleEnd
+		}
+		if out.Plan != r.Plan {
+			out.Plan = ""
+		}
+		if out.CycleStart != r.CycleStart || out.CycleEnd != r.CycleEnd {
+			out.CycleStart, out.CycleEnd = "", ""
+		}
+		valid++
 		out.CreditsRemaining += r.CreditsRemaining
 		out.CreditsUsed += r.CreditsUsed
 		out.PrepaidCreditsRemaining += r.PrepaidCreditsRemaining
 		out.PrepaidCreditsUsed += r.PrepaidCreditsUsed
 		out.CreditsLimit += r.CreditsLimit
-		if r.LowAlert {
-			out.LowAlert = true
-			if !s.Fixture() && s.LowCredits != nil {
-				s.LowCredits(ctx, r, dayUTC)
-			}
+		for k, v := range r.Breakdown {
+			out.Breakdown[k] += v
 		}
+		out.LowAlert = out.LowAlert || r.LowAlert
+		if r.LowAlert && !s.Fixture() && s.LowCredits != nil && current() {
+			s.LowCredits(ctx, r, now.Format(time.DateOnly))
+		}
+	}
+	if !current() {
+		return HeliusUsageReport{Error: "Helius usage refresh cancelled or superseded"}
+	}
+	if len(reports) == 1 {
+		out.ProjectIDMasked, out.LowCreditPct = reports[0].ProjectIDMasked, reports[0].LowCreditPct
+		out.Error = reports[0].Error
+	} else if valid == 0 {
+		out.Error = "Helius usage unavailable"
+	} else if valid < len(reports) {
+		out.Error = "Partial Helius usage totals"
 	}
 	out.PctRemaining = computeHeliusPctRemaining(out.CreditsRemaining, out.CreditsUsed, out.CreditsLimit)
 	return out

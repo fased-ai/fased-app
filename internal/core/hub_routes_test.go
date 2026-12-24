@@ -3,6 +3,9 @@ package core
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -12,6 +15,7 @@ import (
 	"github.com/fased-ai/fased-app/internal/agents"
 	"github.com/fased-ai/fased-app/internal/hub"
 	"github.com/fased-ai/fased-app/internal/marketdata"
+	"github.com/fased-ai/fased-app/internal/tasks"
 )
 
 func TestHubCoreRoutesWSAndMCP(t *testing.T) {
@@ -76,8 +80,8 @@ func TestHubCoreRoutesWSAndMCP(t *testing.T) {
 	if !agents.MCPDraftTools["draft_hub_install"] {
 		t.Error("Hub draft unavailable")
 	}
-	if _, err := readMCPResource(t.Context(), srv.Store, "fased://hub/packages"); err != nil {
-		t.Fatalf("readMCPResource(fased://hub/packages) failed: %v", err)
+	if _, err := srv.Store.mcpHost().ReadToolResource(t.Context(), "fased://hub/packages"); err != nil {
+		t.Fatalf("ReadToolResource(fased://hub/packages) failed: %v", err)
 	}
 }
 
@@ -236,5 +240,166 @@ func TestHubCurvePreservesUnreadableStore(t *testing.T) {
 	}
 	if raw, err := os.ReadFile(path); err != nil || string(raw) != "{" {
 		t.Fatal("original curve store lost")
+	}
+}
+
+func TestE5HubInstallRetry(t *testing.T) {
+	ctx := t.Context()
+	s := fixtureStore(t)
+	req := hub.InstallRequest{ID: "hub-hl-breakout-flow"}
+	eng, err := s.deployment.Tasks()
+	if err != nil {
+		t.Fatal(err)
+	}
+	interrupted := s.deployment
+	interrupted.Tasks = func() (hub.TaskAccess, error) {
+		access := eng
+		access.CreateTask = func(ctx context.Context, in tasks.Task) (tasks.Task, error) {
+			if _, err := eng.CreateTask(ctx, in); err != nil {
+				t.Fatal(err)
+			}
+			return tasks.Task{}, errors.New("lost reply after task commit")
+		}
+		return access, nil
+	}
+	if _, err = interrupted.Install(ctx, req); err == nil {
+		t.Fatal("lost reply reported success")
+	}
+	if _, err = interrupted.ForkTask(ctx, req.ID, "Retry Fork", "Fixture", "1.0.0", nil); err == nil {
+		t.Fatal("lost fork reply reported success")
+	}
+	if err = s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s = reopenFixtureStore(t, s.dir)
+	s.providerFixture = true
+	for range 2 {
+		if _, err = s.deployment.Install(ctx, req); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err = s.deployment.ForkTask(ctx, req.ID, "Retry Fork", "Fixture", "1.0.0", nil); err != nil {
+		t.Fatal(err)
+	}
+	req.Bindings = &hub.InstallBindings{Symbol: "OTHER"}
+	if _, err = s.deployment.Install(ctx, req); !errors.Is(err, hub.ErrLocalCollision) {
+		t.Errorf("different binding reused draft: %v", err)
+	}
+	eng, err = s.deployment.Tasks()
+	if err != nil {
+		t.Fatal(err)
+	}
+	list, err := eng.ListTasks(ctx, tasks.TaskFilter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	counts := map[string]int{}
+	for _, v := range list {
+		if v.TemplateID != req.ID {
+			continue
+		}
+		counts[v.CreatedVia]++
+		if !v.Tainted || v.Status != tasks.StatusDraft || v.ApprovalPolicy != tasks.ApprovalManual || v.ExecutionBinding.AccountID != "" || v.ExecutionBinding.WalletHandle != "" {
+			t.Error("unbound task gained authority")
+		}
+	}
+	if counts["hub"] != 1 || counts["hub_fork"] != 1 {
+		t.Errorf("retry left %v tasks", counts)
+	}
+}
+
+func TestE5HubApproval(t *testing.T) {
+	ctx := t.Context()
+	s := fixtureStore(t)
+	args := json.RawMessage(`{"id":"hub-hl-breakout-flow"}`)
+	th, err := s.History.CreateThread(ctx, "operator", "Hub", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ap := createPendingApprovalFixture(t, s, th.ID, "draft_hub_install", args)
+	var review map[string]any
+	if err = json.Unmarshal([]byte(ap.PayloadJSON), &review); err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"version", "name", "kind", "payloadPreview", "authorPubKeyHex", "payloadSha256"} {
+		orig := review[key]
+		review[key] = ""
+		raw, _ := json.Marshal(review)
+		if _, err := executeDraftHubInstall(ctx, s, "", raw); err == nil {
+			t.Errorf("accepted missing %s", key)
+		}
+		review[key] = orig
+	}
+	mcp, err := s.History.SourceThread(ctx, "operator", "mcp", "mcp-approvals", "MCP Approvals")
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := previewDraftHubInstall(ctx, s, "", json.RawMessage(`{"id":"hub-macro-watchlist"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	changed, err := s.History.QueueReview(ctx, mcp, "draft_hub_install", string(args), other, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Turns.ResolveApproval(ctx, changed.ID, "approve", "", nil, false, nil); err == nil {
+		t.Error("substituted review accepted")
+	}
+	if pending, err := s.History.GetApproval(ctx, changed.ID); err != nil || pending.Status != "pending" {
+		t.Fatal("substituted review consumed", err)
+	}
+	result, err := s.Turns.ResolveApproval(ctx, ap.ID, "approve", "", nil, false, nil)
+	if err != nil || result.ToolCall.Status != "completed" {
+		t.Errorf("reviewed install failed: %v %s", err, result.ToolCall.ErrorText)
+	}
+	if _, err := s.Turns.ResolveApproval(ctx, ap.ID, "approve", "", nil, false, nil); !errors.Is(err, ErrConflict) {
+		t.Errorf("replay: %v", err)
+	}
+}
+
+func TestE5HubAdmission(t *testing.T) {
+	s := fixtureStore(t)
+	h, err := NewHTTPHandler(s, "http://127.0.0.1:8181", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, err := s.NewSession(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"/api/v1/hub/unknown", "/api/v1/hub/install/", "/api/v1/other"} {
+		w := httptest.NewRecorder()
+		if h.handleHubRoute(w, httptest.NewRequest("GET", path, nil), token) || w.Body.Len() != 0 {
+			t.Error("lost fallthrough", path)
+		}
+	}
+	r := httptest.NewRequest(http.MethodDelete, "/api/v1/hub/sources?id=custom", strings.NewReader(`{"id":"other"}`))
+	r.Header.Set("Origin", "http://127.0.0.1:8181")
+	r.Header.Set("Content-Type", "application/json")
+	r.Header.Set("X-CSRF-Token", csrfToken(token))
+	w := httptest.NewRecorder()
+	if !h.handleHubRoute(w, r, token) || w.Code != 400 {
+		t.Errorf("conflicting source IDs: %d", w.Code)
+	}
+	rt, err := s.hubService()
+	if err != nil {
+		t.Fatal(err)
+	}
+	src, err := rt.UpsertSource(t.Context(), "custom", "Fixture", "example/repo", false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const origin = "http://127.0.0.1:8181"
+	for _, v := range []struct {
+		origin, csrf string
+		want         int
+	}{{"https://invalid.example", csrfToken(token), 403}, {origin, "", 403}, {origin, csrfToken(token), 200}, {origin, csrfToken(token), 404}} {
+		r := httptest.NewRequest("DELETE", "/api/v1/hub/sources?id="+src.ID, nil)
+		r.Header.Set("Origin", v.origin)
+		r.Header.Set("X-CSRF-Token", v.csrf)
+		w := httptest.NewRecorder()
+		if !h.handleHubRoute(w, r, token) || w.Code != v.want {
+			t.Errorf("delete got %d want %d", w.Code, v.want)
+		}
 	}
 }

@@ -2,8 +2,11 @@ package trade
 
 import (
 	"context"
+	"math"
+	"reflect"
 	"strconv"
 	"testing"
+	"time"
 )
 
 func TestRiskEnvironmentIsolation(t *testing.T) {
@@ -100,11 +103,28 @@ func TestRiskPredictionPolicyAndRecovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.Close()
+	lookups := 0
+	cfg.LookupPrediction = func(ctx context.Context, id string) (PredictionRisk, string, bool, error) {
+		lookups++
+		if id != r.ID {
+			t.Fatal("unexpected prediction", id)
+		}
+		if lookups == 1 {
+			return PredictionRisk{}, "", false, context.DeadlineExceeded
+		}
+		return r, "provider-id", true, nil
+	}
+	if failed, e := NewService(cfg); e == nil || failed != nil {
+		t.Fatal("published service with failed recovery")
+	}
 	s, err = NewService(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer s.Close()
+	if p, err := s.store.getPolicy(ctx); err != nil || lookups != 2 || p.DailyNotionalUSD != 100 {
+		t.Fatal("startup did not recover the single pending prediction", lookups, p.DailyNotionalUSD, err)
+	}
 	for range 2 {
 		if err = s.ReconcilePrediction(ctx, r, "provider-id"); err != nil {
 			t.Fatal(err)
@@ -164,5 +184,166 @@ func TestStep312ExposureMarks(t *testing.T) {
 	cancel()
 	if _, _, err := s.TaskExposure(canceled, "A"); err == nil {
 		t.Error("canceled risk read succeeded")
+	}
+}
+
+func TestK1DrawdownResetProjection(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		include          bool
+		total, pnl, peak float64
+	}{
+		{"exclude gain", false, 110, 10, 100},
+		{"exclude loss", false, 90, -10, 100},
+		{"include gain", true, 110, 10, 110},
+		{"include loss", true, 90, -10, 90},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			cfg := reservationConfig(t)
+			cfg.Now = func() time.Time { return time.Unix(1700000000, 0) }
+			s, err := NewService(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = s.Close() }()
+			p := DefaultRiskPolicy()
+			p.DrawdownBreakerEnabled = true
+			p.DrawdownIncludeUnrealized = tc.include
+			if _, err = s.UpdatePolicy(ctx, p); err != nil {
+				t.Fatal(err)
+			}
+			rows := []DrawdownVenueBreakdown{{Identity: "one", EquityUSD: tc.total, UnrealizedUSD: tc.pnl}}
+			reset, err := s.ResetDrawdownBreaker(ctx, tc.total, tc.pnl, rows)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if reset.TotalEquityUSD != tc.total || reset.UnrealizedPnLUSD != tc.pnl || reset.DailyPeakEquityUSD != tc.peak || reset.DrawdownUSD != 0 || reset.Tripped || !reflect.DeepEqual(reset.Venues, rows) {
+				t.Errorf("reset peak=%v pnl=%v rows=%d", reset.DailyPeakEquityUSD, reset.UnrealizedPnLUSD, len(reset.Venues))
+			}
+			check := func(label string, got PortfolioDrawdownStatus, err error) {
+				t.Helper()
+				if err != nil || !reflect.DeepEqual(got, reset) {
+					t.Errorf("%s after reset: peak=%v drawdown=%v tripped=%v err=%v", label, got.DailyPeakEquityUSD, got.DrawdownUSD, got.Tripped, err)
+				}
+			}
+			read, err := s.ReadDrawdown(ctx, tc.total, tc.pnl, rows)
+			check("read", read, err)
+			eval, _, err := s.EvaluateDrawdown(ctx, tc.total, tc.pnl, rows)
+			check("evaluate", eval, err)
+			if err = s.Close(); err != nil {
+				t.Fatal(err)
+			}
+			s, err = NewService(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			read, err = s.ReadDrawdown(ctx, tc.total, tc.pnl, rows)
+			check("reopen", read, err)
+		})
+	}
+}
+
+func TestK1DrawdownResetBoundaries(t *testing.T) {
+	ctx := t.Context()
+	cfg := reservationConfig(t)
+	now := time.Unix(1700000000, 0).UTC()
+	cfg.Now = func() time.Time { return now }
+	pauses := 0
+	cfg.PauseTrading = func(context.Context, string) error { pauses++; return nil }
+	s, err := NewService(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	p := DefaultRiskPolicy()
+	p.DrawdownBreakerEnabled = true
+	p.DrawdownIncludeUnrealized = false
+	if _, err = s.UpdatePolicy(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	first := []DrawdownVenueBreakdown{{Identity: "one"}}
+	next := []DrawdownVenueBreakdown{{Identity: "two", UnrealizedUSD: 10}}
+	if _, _, err = s.EvaluateDrawdown(ctx, 100, 0, first); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err = s.EvaluateDrawdown(ctx, 110, 10, next); err == nil {
+		t.Fatal("unexpected membership change")
+	}
+	if err = s.RecordExternalDailyLoss(ctx, ExternalLoss{Venue: "hyperliquid", Network: "mainnet", Account: "one", Market: "BTC", OccurredMS: now.UnixMilli(), FillID: 1, LossE8: 600000000}); err != nil {
+		t.Fatal(err)
+	}
+	if _, trip, err := s.EvaluateDrawdown(ctx, 100, 0, first); err != nil || !trip || pauses != 1 {
+		t.Fatalf("initial trip: %v %v", trip, err)
+	}
+	if got, err := s.ReadDrawdown(ctx, 100, 0, first); err != nil || !got.Tripped || got.SizingScale != 0 {
+		t.Errorf("paused read: scale=%v err=%v", got.SizingScale, err)
+	}
+	if got, err := s.UpdatePolicy(ctx, p); err != nil || !got.DrawdownTripped || got.DrawdownSizingScale != 0 {
+		t.Errorf("paused policy refresh: scale=%v err=%v", got.DrawdownSizingScale, err)
+	}
+	before, err := s.store.getPolicy(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, v := range [][2]float64{{-1, -5}, {1, 2}, {math.NaN(), 0}, {1, math.Inf(1)}, {math.Inf(-1), 0}, {math.MaxFloat64, -math.MaxFloat64}} {
+		if _, err := s.ResetDrawdownBreaker(ctx, v[0], v[1], next); err == nil {
+			t.Errorf("accepted invalid valuation %v", v)
+		}
+	}
+	for _, reject := range []string{"ABORT,'injected'", "IGNORE"} {
+		if _, err = s.store.db.Exec("CREATE TRIGGER deny_reset BEFORE UPDATE ON trade_policy BEGIN SELECT RAISE(" + reject + "); END"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err = s.ResetDrawdownBreaker(ctx, 110, 10, next); err == nil {
+			t.Errorf("reported rejected reset as successful for %s", reject)
+		}
+		if _, err = s.store.db.Exec("DROP TRIGGER deny_reset"); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := s.store.getPolicy(ctx); err != nil || !reflect.DeepEqual(got, before) {
+			t.Fatal("rejected reset changed policy")
+		}
+	}
+	reset, err := s.ResetDrawdownBreaker(ctx, 110, 10, next)
+	if err != nil || reset.Tripped || reset.TrippedAt != 0 || reset.TrippedReason != "" || reset.SizingScale != 1 || reset.DailyRealizedLoss != 6 || reset.DrawdownUSD != 6 || pauses != 1 {
+		t.Errorf("reset failed or applied actions: %+v %v", reset, err)
+	}
+	if read, err := s.ReadDrawdown(ctx, 110, 10, next); err != nil || !reflect.DeepEqual(read, reset) || pauses != 1 {
+		t.Errorf("read changed reset status or enforced losses: %+v %v", read, err)
+	}
+	if _, err = s.ReadDrawdown(ctx, 100, 0, first); err == nil {
+		t.Fatal("old membership still accepted")
+	}
+	if _, trip, err := s.EvaluateDrawdown(ctx, 110, 10, next); err != nil || !trip || pauses != 2 {
+		t.Errorf("missed subsequent trip: %v %v", trip, err)
+	}
+	now = now.Add(24 * time.Hour)
+	if r, err := s.ResetDrawdownBreaker(ctx, 110, 10, next); err != nil || r.Day != now.Format(time.DateOnly) || r.DailyRealizedLoss != 0 || r.DailyPeakEquityUSD != 100 || r.Tripped || pauses != 2 {
+		t.Errorf("UTC reset: %+v %v", r, err)
+	}
+}
+
+func TestK4DrawdownActionFallback(t *testing.T) {
+	s, err := NewService(reservationConfig(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctx := t.Context()
+	for _, action := range []string{"", DrawdownActionHalveSizing} {
+		p := DefaultRiskPolicy()
+		p.DrawdownAction = action
+		if err := s.store.savePolicy(ctx, p); err != nil {
+			t.Fatal(err)
+		}
+		p.DrawdownAction = " "
+		got, err := s.UpdatePolicy(ctx, p)
+		if action == "" {
+			action = DrawdownActionPauseAll
+		}
+		if err != nil || got.DrawdownAction != action {
+			t.Fatalf("want %q, got %q, err=%v", action, got.DrawdownAction, err)
+		}
 	}
 }

@@ -1,6 +1,8 @@
 package core
 
 import (
+	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -181,5 +183,216 @@ func TestWalletSignerDiscovery(t *testing.T) {
 	}
 	if v := s.executionStatus(ctx); v.SolanaDevnetReady || v.FinancialExecution {
 		t.Error("revoked trading permission still advertised")
+	}
+}
+
+func TestC4SignerDiscovery(t *testing.T) {
+	s := fixtureStore(t)
+	ctx := t.Context()
+	if s.hasNativeSigningWallet(ctx) {
+		t.Fatal("empty profile reported a signer")
+	}
+	if _, err := os.Stat(filepath.Join(s.dir, "signer-vault", "custody.sqlite")); !os.IsNotExist(err) {
+		t.Fatal("discovery initialized custody", err)
+	}
+	s.ConfigureCustodyUnavailable("unavailable test signer")
+	if !s.hasNativeSigningWallet(ctx) {
+		t.Error("configured signer outage treated as empty profile")
+	}
+}
+
+func TestC4SignerRoleImmutable(t *testing.T) {
+	ctx := t.Context()
+	s := fixtureStore(t)
+	svc, err := s.custodyBackend()
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, err := svc.CreateNativeWallet(ctx, "vault", custody.RoleVault, custody.OfficialDevnetRPC)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := w.Policy
+	p.Role = custody.RoleTrading
+	if _, err = svc.UpdatePolicy(ctx, w.ID, p, true, w.Policy.PolicyHash, "owner"); !errors.Is(err, custody.ErrRoleDenied) {
+		t.Errorf("wrong role result: %v", err)
+	}
+	got, err := svc.GetWallet(ctx, w.ID)
+	if err != nil || got.Role != w.Role || got.Policy.PolicyHash != w.Policy.PolicyHash {
+		t.Error("rejected edit changed wallet", err)
+	}
+}
+
+func TestC4WatchLifecycleHTTP(t *testing.T) {
+	ctx, s := t.Context(), fixtureStore(t)
+	claimFixture(t, s)
+	server, token, csrf := startV2HTTPTestServer(t, s)
+	h := server.Config.Handler.(*HTTPHandler)
+	call := func(method, path, body, proof string, want int) custody.WalletPublic {
+		t.Helper()
+		res := stage4ReqWithStepUp(h, method, server.URL, "/api/v1/wallets/"+path, body, token, server.URL, csrf, proof)
+		var out struct {
+			Wallet custody.WalletPublic `json:"wallet"`
+		}
+		if res.Code != want || json.Unmarshal(res.Body.Bytes(), &out) != nil {
+			t.Fatalf("%s %s: status %d, want %d", method, path, res.Code, want)
+		}
+		return out.Wallet
+	}
+	w := call("POST", "attach", `{"custody":"watch_only","role":"watch","publicKey":"So11111111111111111111111111111111111111112","rpcUrl":"https://api.devnet.solana.com"}`, "", 200)
+	if w.ID == "" || w.Role != custody.RoleWatch || s.hasNativeSigningWallet(ctx) {
+		t.Fatal("watch mistaken for signer")
+	}
+	renamed := call("PATCH", w.ID, `{"name":"Observed"}`, "", 200)
+	if renamed.Name != "Observed" || renamed.ID != w.ID || renamed.Policy.PolicyHash != w.Policy.PolicyHash {
+		t.Fatal("rename changed wallet identity or policy")
+	}
+	call("PUT", w.ID+"/policy", `{"policy":{"role":"trading"}}`, "", 403)
+	call("PUT", w.ID+"/policy", `{"policy":{"role":"watch"},"connections":{"allowTradeBots":true}}`, "", 403)
+	call("GET", w.ID+"/removal-preflight", "", "", 200)
+	archived := call("POST", w.ID+"/archive", "{}", "", 200)
+	if !archived.Policy.Archived {
+		t.Fatal("archive failed")
+	}
+	call("POST", w.ID+"/unarchive", "{}", "", 403)
+	_, digest, needed := walletsvc.Reactivation(archived)
+	if !needed || digest == "" {
+		t.Fatal("missing reactivation proof")
+	}
+	proof, _, err := h.issueStepUpTokenBound(token, "policy", w.ID, digest, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	active := call("POST", w.ID+"/unarchive", "{}", proof, 200)
+	if active.ID != w.ID || active.Policy.Archived || active.Role != custody.RoleWatch {
+		t.Fatal("reactivation changed identity or role")
+	}
+	call("DELETE", w.ID, "{}", "", 403)
+	proof, _, err = h.issueStepUpTokenBound(token, "delete", w.ID, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	call("DELETE", w.ID, "{}", proof, 200)
+	call("GET", w.ID+"/policy", "", "", 404)
+}
+
+func TestC6SignerSelection(t *testing.T) {
+	s := fixtureStore(t)
+	if s.liveCustodyEnabled() || s.custodySvc != nil {
+		t.Fatal("cold probe initialized signer")
+	}
+	s.ConfigureCustodySocket("app-a")
+	s.ConfigureCustodyOwnerSocket("owner-a")
+	a, err := s.custodyBackend()
+	if err != nil {
+		t.Fatal(err)
+	}
+	o, err := s.signerBackend(true)
+	if err != nil || o == nil || a == o {
+		t.Fatal("owner and app not isolated", err)
+	}
+	s.ConfigureCustodySocket("app-b")
+	s.ConfigureCustodyOwnerSocket("owner-b")
+	if next, err := s.custodyBackend(); err != nil || next == a {
+		t.Error("stale app socket", err)
+	}
+	if next, err := s.signerBackend(true); err != nil || next == o {
+		t.Error("stale owner socket", err)
+	}
+	s.ConfigureCustodyUnavailable("offline")
+	if _, err := s.custodyBackend(); !errors.Is(err, custody.ErrProtectedKEKUnavailable) {
+		t.Error("offline app socket still selected", err)
+	}
+	if _, err := s.signerBackend(true); !errors.Is(err, custody.ErrProtectedKEKUnavailable) {
+		t.Error("offline owner socket still selected", err)
+	}
+	s.ConfigureCustodySocket("app-c")
+	if next, err := s.custodyBackend(); err != nil || next == a || next == nil {
+		t.Error("replacement unavailable", err)
+	}
+}
+
+func TestC6LiveInvalidation(t *testing.T) {
+	s := fixtureStore(t)
+	svc, err := s.custodyBackend()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = svc.SetMainnetLiveEnabled(t.Context(), true, "owner"); err != nil || !s.liveCustodyEnabled() {
+		t.Fatal("initial signer disabled", err)
+	}
+	s.ConfigureCustodyUnavailable("offline")
+	if s.liveCustodyEnabled() {
+		t.Error("stale live cache after signer loss")
+	}
+	s.ConfigureLiveCustody(true)
+	if s.liveCustodyEnabled() {
+		t.Error("CLI bypassed unavailable signer")
+	}
+	s.ConfigureCustodySocket(filepath.Join(t.TempDir(), "missing.sock"))
+	if s.liveCustodyEnabled() {
+		t.Error("missing replacement inherited live authority")
+	}
+}
+
+func TestC6ConcurrentToggle(t *testing.T) {
+	s := fixtureStore(t)
+	s.providerFixture = false
+	ts, token, csrf := startV2HTTPTestServer(t, s)
+	const pass = "C6-Local-Test-Pass!2026"
+	if code, _ := doPR5G1Req(t, "POST", ts.URL+"/api/v1/auth/password", ts.URL, token, csrf, "", map[string]any{"password": pass}); code != 200 {
+		t.Fatal(code)
+	}
+	start := make(chan struct{})
+	done := make(chan int, 2)
+	for _, body := range []string{`{"enabled":true}`, `{"enabled":false}`} {
+		proof := mintPR5G1StepUp(t, ts.URL, token, csrf, pass, "custody-mainnet-toggle", "*", "")
+		go func() {
+			<-start
+			done <- stage4ReqWithStepUp(ts.Config.Handler, "PUT", ts.URL, "/api/v1/security/mainnet-live", body, token, ts.URL, csrf, proof).Code
+		}()
+	}
+	close(start)
+	for range 2 {
+		if code := <-done; code != 200 {
+			t.Error("toggle", code)
+		}
+	}
+	svc, err := s.custodyBackend()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sec, err := svc.SecurityStatus(t.Context())
+	if err != nil || sec.MainnetLiveEnabled != s.liveCustodyEnabled() {
+		t.Fatal("signer and cache diverged", err)
+	}
+}
+
+func TestC6HostPolicyRefresh(t *testing.T) {
+	s := fixtureStore(t)
+	if _, err := s.custodyBackend(); err != nil {
+		t.Fatal(err)
+	}
+	if s.liveCustodyEnabled() {
+		t.Fatal("unexpected live default")
+	}
+	s.ConfigureLiveCustody(true)
+	if !s.liveCustodyEnabled() {
+		t.Error("cached denial hid host setting")
+	}
+	s.ConfigureForbidLiveCustody(true)
+	if s.liveCustodyEnabled() {
+		t.Error("forbidden host allowed live")
+	}
+	s.ConfigureForbidLiveCustody(false)
+	s.ConfigureLiveCustody(false)
+	if s.liveCustodyEnabled() {
+		t.Error("cached CLI override survived removal")
+	}
+	for _, cli := range []bool{true, false} {
+		access := walletsvc.Mainnet(custody.SecurityStatus{MainnetLiveForbidden: true}, cli, false)
+		if access.Enabled || !access.Forbidden || access.Source != "forbidden" {
+			t.Error("signer prohibition lost")
+		}
 	}
 }

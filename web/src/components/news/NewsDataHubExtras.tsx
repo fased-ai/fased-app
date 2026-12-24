@@ -1190,9 +1190,7 @@ export function NewsDataHubExtras({
                             data-state={
                               isFreePublic
                                 ? pl.enabled
-                                  ? pl.lastStatus === "error"
-                                    ? "error"
-                                    : "ready"
+                                  ? pl.lastStatus
                                   : "disabled"
                                 : pl.enabled && pl.hasApiKey
                                   ? "ready"
@@ -1271,14 +1269,13 @@ export function NewsDataHubExtras({
                             disabled={busy || probeBusy === pl.id}
                             onClick={() => {
                               setProbeBusy(pl.id);
+                              setStatusMsg("");
                               setError("");
                               void onTestPlugin(pl.id)
                                 .then((res) => {
                                   if (res) {
                                     setStatusMsg(
-                                      res.lastStatus === "ready"
-                                        ? `${pl.name}: ${t("OK")} (${res.lastLatencyMs ?? 0}ms)`
-                                        : `${pl.name}: ${res.lastError || t("Error")}`,
+                                      `${pl.name}: ${t("OK")} (${res.lastLatencyMs ?? 0}ms)${res.lastStatus === "disabled" ? " · " + t("Disabled") : ""}`,
                                     );
                                   }
                                 })

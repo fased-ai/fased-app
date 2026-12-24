@@ -342,26 +342,16 @@ func (s *Service) GetAllMids(ctx context.Context, rawVenue string) (AllMidsPaylo
 			return AllMidsPayload{Venue: v, Full: true, Mids: mids, Timestamp: updatedMs}, nil
 		}
 	}
-	if v == VenueBinance {
-		items, bErr := s.listBinanceInstruments(ctx)
-		if bErr != nil {
-			return AllMidsPayload{}, bErr
+	if v == VenueBinance || v == VenueLighter || v == VenueLighterTestnet {
+		var items []Instrument
+		var err error
+		if v == VenueBinance {
+			items, err = s.listBinanceInstruments(ctx)
+		} else {
+			items, err = s.listLighterInstrumentsForVenue(ctx, v)
 		}
-		mids := make(map[string]float64, len(items))
-		for _, inst := range items {
-			if inst.MarkPrice > 0 {
-				mids[inst.Symbol] = inst.MarkPrice
-			}
-		}
-		if s.cache != nil && len(mids) > 0 {
-			s.cache.UpdateAllMids(v, mids, nowMs)
-		}
-		return AllMidsPayload{Venue: v, Full: true, Mids: mids, Timestamp: nowMs}, nil
-	}
-	if v == VenueLighter || v == VenueLighterTestnet {
-		items, lErr := s.listLighterInstrumentsForVenue(ctx, v)
-		if lErr != nil {
-			return AllMidsPayload{}, lErr
+		if err != nil {
+			return AllMidsPayload{}, err
 		}
 		mids := make(map[string]float64, len(items))
 		for _, inst := range items {
@@ -585,22 +575,15 @@ func (s *Service) Publish(evt Event) {
 	s.bus.Publish(evt)
 }
 
-// PruneOldPartitions deletes monthly SQLite candle files older than maxAgeDays.
-func (s *Service) PruneOldPartitions(maxAgeDays int) (int, error) {
-	return s.store.PruneOldPartitions(maxAgeDays)
-}
-
-// PruneRecorderPartitions enforces daily recorder retention and disk-budget pruning
-// even while live recording is stopped.
-func (s *Service) PruneRecorderPartitions(ctx context.Context) (int, error) {
-	if s == nil || s.store == nil {
-		return 0, nil
+// MaintainHistory applies monthly candle and daily recorder retention even
+// when live recording is stopped. Core only schedules the maintenance window.
+func (s *Service) MaintainHistory(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
 	}
-	cfg, err := s.store.GetRecorderConfig(ctx)
-	if err != nil {
-		cfg = DefaultRecorderConfig()
-	}
-	return s.store.PruneRecorderPartitions(cfg.RetentionDays, int64(cfg.MaxDiskMB)*1024*1024)
+	_, monthly := s.store.PruneOldPartitions(ctx, 365)
+	_, daily := s.PruneRecorderPartitions(ctx)
+	return errors.Join(monthly, daily)
 }
 
 // ListInstruments lists live/cached symbols across venues or for a specific venue.
@@ -1240,7 +1223,14 @@ func (s *Service) ListCustomFeeds(ctx context.Context) ([]CustomFeedSummary, err
 
 // DeleteCustomFeed deletes an imported OHLCV feed summary and any cached candles.
 func (s *Service) DeleteCustomFeed(ctx context.Context, venue, symbol, interval string) error {
-	return s.store.DeleteCustomFeed(ctx, venue, symbol, interval)
+	if strings.TrimSpace(venue) == "" {
+		venue = VenueCustom
+	}
+	if strings.TrimSpace(symbol) == "" || strings.TrimSpace(interval) == "" {
+		return errors.New("venue, symbol, and interval are required")
+	}
+	_, err := s.deleteSeries(ctx, venue, symbol, interval, true)
+	return err
 }
 
 // IngestCustomCandles parses CSV, JSON, or NDJSON OHLCV candles, stores them under the requested
@@ -1309,6 +1299,8 @@ func (s *Service) IngestCustomCandles(ctx context.Context, req IngestCandlesRequ
 	if !s.historySpace(len(candles)) {
 		return CustomFeedSummary{}, errHistorySpace
 	}
+	s.store.customFeedMu.Lock()
+	defer s.store.customFeedMu.Unlock()
 	insertedCount := len(candles)
 	skippedCount := 0
 	if mergeMode == "fill_missing" || req.Verify {

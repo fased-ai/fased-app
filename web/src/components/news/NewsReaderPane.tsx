@@ -1,10 +1,8 @@
 import { useState } from "react";
 import { safeHttpsHref } from "../../agents-v2";
 import {
-  AlignJustify,
   CandlestickChart,
   ExternalLink,
-  GitFork,
   Globe2,
   MessageSquare,
   ShieldCheck,
@@ -32,6 +30,7 @@ import {
 } from "../../news";
 import { NewsReactionSparkline } from "./NewsReactionSparkline";
 import {
+  ReaderViewToggle,
   AssetBadge,
   NewsCategoryIcon,
   SourceMonogramBadge,
@@ -159,35 +158,11 @@ export function NewsReaderPane({
                 )}
               </span>
               <div className="nws-reader-meta-right">
-                <div
-                  className="nws-reader-view-seg is-icon-seg"
-                  role="group"
-                  data-testid="reader-view-toggle"
-                  aria-label={t("Impact Graph")}
-                >
-                  <button
-                    type="button"
-                    data-testid="reader-view-summary"
-                    title={t("Summary")}
-                    aria-label={t("Summary")}
-                    aria-pressed={readerView === "summary"}
-                    className={readerView === "summary" ? "is-active" : ""}
-                    onClick={() => setReaderView("summary")}
-                  >
-                    <AlignJustify size={11} aria-hidden="true" />
-                  </button>
-                  <button
-                    type="button"
-                    data-testid="reader-view-graph"
-                    title={t("Graph")}
-                    aria-label={t("Graph")}
-                    aria-pressed={readerView === "graph"}
-                    className={readerView === "graph" ? "is-active" : ""}
-                    onClick={() => setReaderView("graph")}
-                  >
-                    <GitFork size={11} aria-hidden="true" />
-                  </button>
-                </div>
+                <ReaderViewToggle
+                  t={t}
+                  readerView={readerView}
+                  setReaderView={setReaderView}
+                />
                 {selectedEvent.publishedAt > 0 && (
                   <span className="nws-age f-mono">
                     {formatRelativeTime(selectedEvent.publishedAt)}

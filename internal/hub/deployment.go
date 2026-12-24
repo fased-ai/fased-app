@@ -55,21 +55,70 @@ type Deployment struct {
 	Now          func() time.Time
 }
 
+// InstallReview pins the verified package presented to the owner. Chat cannot
+// authorize overwrite, copy or binding overrides through extra tool arguments.
+type InstallReview struct {
+	ID              string `json:"id"`
+	Version         string `json:"version"`
+	Kind            string `json:"kind"`
+	Name            string `json:"name"`
+	TrustTier       string `json:"trustTier"`
+	AuthorPubKeyHex string `json:"authorPubKeyHex"`
+	PayloadSHA256   string `json:"payloadSha256"`
+	PayloadPreview  string `json:"payloadPreview"`
+}
+
+func (pkg Package) installReview() InstallReview {
+	snippet := strings.TrimSpace(pkg.Payload)
+	if len(snippet) > 220 {
+		snippet = strings.ToValidUTF8(snippet[:220], "") + "…"
+	}
+	return InstallReview{ID: pkg.ID, Version: pkg.Version, Kind: pkg.Kind, Name: pkg.Name, TrustTier: pkg.TrustTier, AuthorPubKeyHex: pkg.AuthorPubKeyHex, PayloadSHA256: pkg.PayloadSHA256, PayloadPreview: snippet}
+}
+
+func (s *Service) PreviewInstall(ctx context.Context, req InstallRequest) (InstallReview, error) {
+	if req.OverwriteConfirm || req.InstallAsCopy || req.Bindings != nil {
+		return InstallReview{}, errors.New("use Hub for collision or binding choices")
+	}
+	pkg, err := s.installPackage(ctx, req)
+	if err != nil {
+		return InstallReview{}, err
+	}
+	return pkg.installReview(), nil
+}
+
+func (s *Service) installPackage(ctx context.Context, req InstallRequest) (Package, error) {
+	if strings.TrimSpace(req.ID) == "" {
+		return Package{}, errors.New("hub package id required")
+	}
+	pkg, err := s.GetVersion(ctx, req.ID, req.Version)
+	if err != nil {
+		return Package{}, err
+	}
+	if want := strings.TrimSpace(req.PayloadSHA256); want != "" && !strings.EqualFold(pkg.PayloadSHA256, want) {
+		return Package{}, ErrInstallHashMismatch
+	}
+	return pkg, nil
+}
+
+func (s *Deployment) InstallReviewed(ctx context.Context, review InstallReview) (Package, error) {
+	if review.ID == "" || review.Version == "" || review.PayloadSHA256 == "" || review.AuthorPubKeyHex == "" {
+		return Package{}, errors.New("hub install approval requires pinned id, version, authorPubKeyHex and payloadSha256 (TOCTOU blocked)")
+	}
+	return s.Install(ctx, InstallRequest{ID: review.ID, Version: review.Version, PayloadSHA256: review.PayloadSHA256, review: &review})
+}
+
 func (s *Deployment) Install(ctx context.Context, req InstallRequest) (Package, error) {
 	rt, err := s.Catalog()
 	if err != nil {
 		return Package{}, err
 	}
-	cleanID := strings.ToLower(strings.TrimSpace(req.ID))
-	cleanVer := strings.TrimSpace(req.Version)
-	verifiedPkg, err := rt.GetVersion(ctx, cleanID, cleanVer)
+	verifiedPkg, err := rt.installPackage(ctx, req)
 	if err != nil {
 		return Package{}, err
 	}
-	if wantHash := strings.ToLower(strings.TrimSpace(req.PayloadSHA256)); wantHash != "" {
-		if !strings.EqualFold(verifiedPkg.PayloadSHA256, wantHash) {
-			return Package{}, ErrInstallHashMismatch
-		}
+	if req.review != nil && verifiedPkg.installReview() != *req.review {
+		return Package{}, errors.New("hub package changed since approval preview")
 	}
 	target, summary, err := s.deploy(ctx, &verifiedPkg, req)
 	if err != nil {
@@ -396,7 +445,7 @@ func destinationError(id string, err error) error {
 func (s *Deployment) deploy(ctx context.Context, result *Package, req InstallRequest) (string, string, error) {
 	// Keep the signed catalog identity distinct from the destination selected locally.
 	pkg := *result
-	bindings := req.Bindings
+
 	switch pkg.Kind {
 	case KindFasedScript:
 		ql, err := s.Research()
@@ -583,93 +632,11 @@ func (s *Deployment) deploy(ctx context.Context, result *Package, req InstallReq
 		if err != nil {
 			return "", "", err
 		}
-		var flow TaskFlowPayload
-		if err := json.Unmarshal([]byte(pkg.Payload), &flow); err != nil {
-			return "", "", fmt.Errorf("invalid task_flow payload: %w", err)
+		draft, err := taskFlowDraft(pkg, req.Bindings)
+		if err != nil {
+			return "", "", err
 		}
-		if flow.WorkflowGraph != nil {
-			if err := tasks.ValidateWorkflowGraph(flow.WorkflowGraph); err != nil {
-				return "", "", err
-			}
-		}
-		domain := tasks.GoalDomain(strings.TrimSpace(flow.GoalDomain))
-		if domain == "" {
-			domain = tasks.GoalTrading
-		}
-		schedKind := tasks.ScheduleKind(strings.TrimSpace(flow.ScheduleKind))
-		if schedKind == "" {
-			schedKind = tasks.ScheduleInterval
-		}
-		execMode := tasks.ExecMode(strings.TrimSpace(flow.ExecMode))
-		if execMode == "" {
-			execMode = tasks.ExecHybrid
-		}
-		schedSpec := tasks.ScheduleSpec{
-			IntervalSec: flow.IntervalSec,
-			CronExpr:    flow.CronExpr,
-		}
-		if flow.ScheduleSpec != nil {
-			schedSpec = *flow.ScheduleSpec
-			if schedSpec.IntervalSec <= 0 {
-				schedSpec.IntervalSec = flow.IntervalSec
-			}
-			if strings.TrimSpace(schedSpec.CronExpr) == "" {
-				schedSpec.CronExpr = flow.CronExpr
-			}
-			schedSpec.RunAt = 0
-		}
-		var att tasks.TaskAttachments
-		if flow.Attachments != nil {
-			att = *flow.Attachments
-		}
-		var con tasks.TaskConstraints
-		if flow.Constraints != nil {
-			con = *flow.Constraints
-		}
-		var ref tasks.ReflectionPolicy
-		if flow.ReflectionPolicy != nil {
-			ref = *flow.ReflectionPolicy
-		}
-		// Apply optional user Bind & Review overrides while ALWAYS locking to Paper + Draft + Manual + Tainted.
-		boundVenue := flow.Venue
-		boundSymbol := flow.Symbol
-		if bindings != nil {
-			if v := strings.TrimSpace(bindings.Venue); v != "" {
-				boundVenue = v
-			}
-			if sym := strings.ToUpper(strings.TrimSpace(bindings.Symbol)); sym != "" {
-				boundSymbol = sym
-			}
-			if bindings.MaxSpendUSD > 0 {
-				con.MaxSpendUSD = bindings.MaxSpendUSD
-			}
-			if bindings.DailyLossCapUSD > 0 {
-				con.DailyLossCapUSD = bindings.DailyLossCapUSD
-			}
-		}
-		// Third-party Hub visual task flows always install as Paper + manual Draft + Tainted so the owner reviews before activating.
-		created, err := eng.CreateTask(ctx, tasks.Task{
-			Name:           cmp.Or(strings.TrimSpace(flow.Name), pkg.Name),
-			GoalDomain:     domain,
-			GoalObjective:  cmp.Or(strings.TrimSpace(flow.GoalObjective), pkg.Description),
-			ScheduleKind:   schedKind,
-			ScheduleSpec:   schedSpec,
-			ExecMode:       execMode,
-			ApprovalPolicy: tasks.ApprovalManual,
-			ExecutionBinding: tasks.ExecutionBinding{
-				Venue:   boundVenue,
-				Symbol:  boundSymbol,
-				Cluster: flow.Cluster,
-			},
-			Attachments:      att,
-			Constraints:      con,
-			ReflectionPolicy: ref,
-			WorkflowGraph:    SanitizeWorkflowGraphForExport(flow.WorkflowGraph),
-			TemplateID:       pkg.ID,
-			Status:           tasks.StatusDraft,
-			Tainted:          true,
-			CreatedVia:       "hub",
-		})
+		created, err := eng.importDraft(ctx, pkg, draft, req.InstallAsCopy)
 		if err != nil {
 			return "", "", err
 		}
@@ -688,4 +655,117 @@ func (s *Deployment) deploy(ctx context.Context, result *Package, req InstallReq
 	default:
 		return "", "", fmt.Errorf("unsupported hub package kind %q", pkg.Kind)
 	}
+}
+
+// The task commit precedes catalog marking or fork export. The Tasks primary
+// key admits one writer even across retries. Never replace an edited draft.
+func (eng TaskAccess) importDraft(ctx context.Context, pkg Package, draft tasks.Task, asCopy bool) (tasks.Task, error) {
+	key := fmt.Sprintf("%s|%s|%s|%s|%s|%t|%s", pkg.ID, pkg.Version, pkg.AuthorPubKeyHex, pkg.PayloadSHA256, draft.CreatedVia, asCopy, draft.Name)
+	draft.ID = "tsk_" + HashPayload(key)[:24]
+	existing, err := eng.GetTask(ctx, draft.ID)
+	if errors.Is(err, tasks.ErrTaskNotFound) {
+		return eng.CreateTask(ctx, draft)
+	}
+	if err != nil {
+		return tasks.Task{}, err
+	}
+	if err := tasks.NormalizeAndValidate(&draft); err != nil {
+		return tasks.Task{}, err
+	}
+	if existing.CreatedVia != draft.CreatedVia || existing.TemplateID != draft.TemplateID ||
+		existing.Status != tasks.StatusDraft || existing.Name != draft.Name ||
+		existing.PolicyHash != draft.PolicyHash || tasks.ComputeTaskPolicyHash(existing) != draft.PolicyHash {
+		return tasks.Task{}, ErrLocalCollision
+	}
+	return existing, nil
+}
+
+// Both catalog installation and forking start from the same restricted draft.
+func taskFlowDraft(pkg Package, bindings *InstallBindings) (tasks.Task, error) {
+	var flow TaskFlowPayload
+	if err := json.Unmarshal([]byte(pkg.Payload), &flow); err != nil {
+		return tasks.Task{}, fmt.Errorf("invalid task_flow payload: %w", err)
+	}
+	if flow.WorkflowGraph != nil {
+		if err := tasks.ValidateWorkflowGraph(flow.WorkflowGraph); err != nil {
+			return tasks.Task{}, err
+		}
+	}
+	domain := tasks.GoalDomain(strings.TrimSpace(flow.GoalDomain))
+	if domain == "" {
+		domain = tasks.GoalTrading
+	}
+	schedKind := tasks.ScheduleKind(strings.TrimSpace(flow.ScheduleKind))
+	if schedKind == "" {
+		schedKind = tasks.ScheduleInterval
+	}
+	execMode := tasks.ExecMode(strings.TrimSpace(flow.ExecMode))
+	if execMode == "" {
+		execMode = tasks.ExecHybrid
+	}
+	schedSpec := tasks.ScheduleSpec{
+		IntervalSec: flow.IntervalSec,
+		CronExpr:    flow.CronExpr,
+	}
+	if flow.ScheduleSpec != nil {
+		schedSpec = *flow.ScheduleSpec
+		if schedSpec.IntervalSec <= 0 {
+			schedSpec.IntervalSec = flow.IntervalSec
+		}
+		if strings.TrimSpace(schedSpec.CronExpr) == "" {
+			schedSpec.CronExpr = flow.CronExpr
+		}
+		schedSpec.RunAt = 0
+	}
+	var att tasks.TaskAttachments
+	if flow.Attachments != nil {
+		att = *flow.Attachments
+	}
+	var con tasks.TaskConstraints
+	if flow.Constraints != nil {
+		con = *flow.Constraints
+	}
+	var ref tasks.ReflectionPolicy
+	if flow.ReflectionPolicy != nil {
+		ref = *flow.ReflectionPolicy
+	}
+	// Apply optional user Bind & Review overrides while ALWAYS locking to Paper + Draft + Manual + Tainted.
+	boundVenue := flow.Venue
+	boundSymbol := flow.Symbol
+	if bindings != nil {
+		if v := strings.TrimSpace(bindings.Venue); v != "" {
+			boundVenue = v
+		}
+		if sym := strings.ToUpper(strings.TrimSpace(bindings.Symbol)); sym != "" {
+			boundSymbol = sym
+		}
+		if bindings.MaxSpendUSD > 0 {
+			con.MaxSpendUSD = bindings.MaxSpendUSD
+		}
+		if bindings.DailyLossCapUSD > 0 {
+			con.DailyLossCapUSD = bindings.DailyLossCapUSD
+		}
+	}
+	// Third-party Hub visual task flows always install as Paper + manual Draft + Tainted so the owner reviews before activating.
+	return tasks.Task{
+		Name:           cmp.Or(strings.TrimSpace(flow.Name), pkg.Name),
+		GoalDomain:     domain,
+		GoalObjective:  cmp.Or(strings.TrimSpace(flow.GoalObjective), pkg.Description),
+		ScheduleKind:   schedKind,
+		ScheduleSpec:   schedSpec,
+		ExecMode:       execMode,
+		ApprovalPolicy: tasks.ApprovalManual,
+		ExecutionBinding: tasks.ExecutionBinding{
+			Venue:   boundVenue,
+			Symbol:  boundSymbol,
+			Cluster: flow.Cluster,
+		},
+		Attachments:      att,
+		Constraints:      con,
+		ReflectionPolicy: ref,
+		WorkflowGraph:    SanitizeWorkflowGraphForExport(flow.WorkflowGraph),
+		TemplateID:       pkg.ID,
+		Status:           tasks.StatusDraft,
+		Tainted:          true,
+		CreatedVia:       "hub"}, nil
 }

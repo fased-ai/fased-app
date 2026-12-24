@@ -36,7 +36,7 @@ export function DashboardToolbar({
             <button
               type="button"
               className="dash-alert-pill"
-              disabled={session.controlBusy}
+              disabled={dashboardData.controlDisabled}
               onClick={() => void dashboardData.toggleAutomationState()}
             >
               <Shield size={12} aria-hidden="true" />
@@ -94,7 +94,7 @@ export function DashboardToolbar({
             >
               <span className="dash-kpi-label">{session.t("Trading")}</span>
               <strong className="dash-kpi-value mono">
-                {session.tradeSnap?.activeCount ?? 0}
+                {session.tradeSnap?.activeCount ?? "—"}
               </strong>
               {(dashboardData.runningBotsCount > 0 ||
                 dashboardData.totalUnrealizedPnl != null) && (

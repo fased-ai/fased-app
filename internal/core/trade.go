@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"time"
 
@@ -41,7 +40,7 @@ func (s *Store) tradeService() (*trade.Service, error) {
 	changes := s.orderChanges()
 	wf := s.workflows()
 	history := marketdata.HistoryReader(s.marketDataService)
-	live := marketdata.LoadedFeed(s.loadedMarketDataService)
+	live := marketdata.LoadedFeed(s.marketData.current.Load)
 	svc, err := trade.NewService(trade.Config{
 		DataDir:            s.dir,
 		FixtureMode:        s.providerFixture,
@@ -68,29 +67,15 @@ func (s *Store) tradeService() (*trade.Service, error) {
 		BindAccount:  s.tradeAccounts().OrderScope,
 		LiveExecutor: s.liveRouter().Execute,
 
-		OnVerifiedFill:  func(ctx context.Context, e trade.Effect) bool { return e.Deliver(ctx, s.loadedTasksEngine()) },
-		LiveModifier:    changes.Modify,
-		LiveCanceler:    changes.Cancel,
-		ScriptRevision:  wf.BotRevision,
-		ScriptEvaluator: wf.ScriptBot,
-		AgentEvaluator:  wf.AgentBot,
-		OnAlert: func(ctx context.Context, severity, title, body string) {
-			s.recordTradeNotification(ctx, trade.TradeNotification{
-				Severity: severity,
-				Category: "order",
-				EventKey: "fills",
-				Title:    title,
-				Body:     body,
-			})
-		},
+		OnVerifiedFill:      func(ctx context.Context, e trade.Effect) bool { return e.Deliver(ctx, s.loadedTasksEngine()) },
+		LiveModifier:        changes.Modify,
+		LiveCanceler:        changes.Cancel,
+		ScriptRevision:      wf.BotRevision,
+		ScriptEvaluator:     wf.ScriptBot,
+		AgentEvaluator:      wf.AgentBot,
+		LookupPrediction:    s.predictionExecution().Lookup,
 		OnTradeNotification: s.recordTradeNotification,
-		SymbolAliasResolver: func(venue, symbol string) []string {
-			md := s.loadedMarketDataService()
-			if md == nil {
-				return nil
-			}
-			return md.ResolveSymbolAliases(venue, symbol)
-		},
+		SymbolAliasResolver: live.Aliases,
 		OnPaperFill: func(ctx context.Context, fill trade.PaperFill) error {
 			// Either service can open first. Never recursively open Tasks
 			// while Trade is replaying receipts during construction.
@@ -114,15 +99,6 @@ func (s *Store) tradeService() (*trade.Service, error) {
 		s.tradeMu.Unlock()
 		return nil, err
 	}
-	// Only open Predictions for an outstanding digest. No signer or venue I/O.
-	recoverCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	err = svc.RecoverPredictions(recoverCtx, s.predictionExecution().Lookup)
-	if err != nil {
-		svc.Close()
-		s.tradeMu.Unlock()
-		return nil, err
-	}
 	s.tradeSvc = svc
 	s.tradeMu.Unlock()
 	if s.closing.Load() {
@@ -133,20 +109,10 @@ func (s *Store) tradeService() (*trade.Service, error) {
 }
 
 func (s *Store) loadedOrExistingTradeService() *trade.Service {
-	if s == nil {
-		return nil
-	}
-	s.tradeMu.Lock()
-	initialized := s.tradeSvc != nil
-	existing := s.tradeSvc
-	s.tradeMu.Unlock()
-	if initialized {
+	if existing := s.loadedTradeService(); existing != nil || s == nil {
 		return existing
 	}
-	if s.dir == "" {
-		return nil
-	}
-	if _, err := os.Stat(filepath.Join(s.dir, "trade", "trade.sqlite")); err != nil {
+	if s.dir == "" || !stateExists(filepath.Join(s.dir, "trade", "trade.sqlite")) {
 		return nil
 	}
 	svc, err := s.tradeService()
@@ -154,30 +120,6 @@ func (s *Store) loadedOrExistingTradeService() *trade.Service {
 		return nil
 	}
 	return svc
-}
-
-var (
-	orderToastNoiseRe      = regexp.MustCompile(`(?i)\b(?:hyperliquid(?:_testnet)?|lighter(?:_testnet)?|solana(?:_devnet)?|binance|bybit|okx|coinbase|mainnet|testnet|devnet)\b`)
-	orderToastModePrefixRe = regexp.MustCompile(`(?i)^\s*(?:paper|live)\s+`)
-	orderToastMultiSpaceRe = regexp.MustCompile(`\s{2,}`)
-)
-
-// sanitizeOrderToastText removes exchange/network/source prefixes so order toast
-// alerts stay focused strictly on symbol and order status/fill details.
-func sanitizeOrderToastText(raw string) string {
-	s := strings.TrimSpace(raw)
-	if s == "" {
-		return ""
-	}
-	s = orderToastNoiseRe.ReplaceAllString(s, " ")
-	s = orderToastModePrefixRe.ReplaceAllString(s, "")
-	s = strings.ReplaceAll(s, "( )", "")
-	s = strings.ReplaceAll(s, "()", "")
-	s = strings.ReplaceAll(s, " · · ", " · ")
-	s = orderToastMultiSpaceRe.ReplaceAllString(s, " ")
-	s = strings.TrimLeft(s, " ·:-–—")
-	s = strings.TrimRight(s, " ·-–—")
-	return strings.TrimSpace(s)
 }
 
 func (s *Store) recordTradeNotification(ctx context.Context, n trade.TradeNotification) {
@@ -188,53 +130,11 @@ func (s *Store) recordTradeNotification(ctx context.Context, n trade.TradeNotifi
 	if aErr != nil || autoSvc == nil {
 		return
 	}
-	sev := strings.ToLower(strings.TrimSpace(n.Severity))
-	if sev == "" {
-		sev = automation.SeverityInfo
-	}
-	urgency := 0.60
-	switch sev {
-	case automation.SeverityCritical:
-		urgency = 0.98
-	case automation.SeverityWarn:
-		urgency = 0.80
-	}
-	category := strings.TrimSpace(n.Category)
-	if category == "" {
-		category = "order"
-	}
-	eventKey := strings.TrimSpace(n.EventKey)
-	if eventKey == "" {
-		eventKey = "fills"
-	}
-	kind := "trade"
-	if category == "kill_switch" {
-		kind = "kill_switch"
-	}
-	title := strings.TrimSpace(n.Title)
-	body := strings.TrimSpace(n.Body)
-	if category != "kill_switch" && category != "drawdown" {
-		if cleanTitle := sanitizeOrderToastText(title); cleanTitle != "" {
-			title = cleanTitle
-		}
-		body = sanitizeOrderToastText(body)
-	}
-	_, _ = autoSvc.RecordNotification(ctx, automation.Notification{
-		Source:    automation.SourceTrade,
-		Category:  category,
-		EventKey:  eventKey,
-		Kind:      kind,
-		Severity:  sev,
-		Tone:      strings.TrimSpace(n.Tone),
-		Sound:     strings.TrimSpace(n.Sound),
-		Title:     title,
-		Body:      body,
-		Ticker:    strings.TrimSpace(n.Symbol),
-		Venue:     "",
-		DedupeKey: strings.TrimSpace(n.DedupeKey),
-		Urgency:   urgency,
-		Untrusted: false,
-	})
+	_, _ = autoSvc.RecordNotification(ctx, automation.TradeNotice(automation.Notification{
+		Category: n.Category, EventKey: n.EventKey, Severity: n.Severity,
+		Title: n.Title, Body: n.Body, Ticker: n.Symbol,
+		Tone: n.Tone, Sound: n.Sound, DedupeKey: n.DedupeKey,
+	}))
 }
 
 func (s *Store) loadedOrExistingAutomationService() *automation.Service {
@@ -245,10 +145,7 @@ func (s *Store) loadedOrExistingAutomationService() *automation.Service {
 	if existing := s.automationSvc.current.Load(); existing != nil {
 		return existing
 	}
-	if s.dir == "" {
-		return nil
-	}
-	if _, err := os.Stat(filepath.Join(s.dir, "automation", "automation.sqlite")); err != nil {
+	if s.dir == "" || !stateExists(filepath.Join(s.dir, "automation", "automation.sqlite")) {
 		return nil
 	}
 	svc, err := s.automationService()
@@ -259,9 +156,6 @@ func (s *Store) loadedOrExistingAutomationService() *automation.Service {
 }
 
 func (s *Store) isExternalKillActiveForTrade(ctx context.Context) bool {
-	if s == nil {
-		return false
-	}
 	if autoSvc := s.loadedOrExistingAutomationService(); autoSvc != nil {
 		if st, err := autoSvc.GetState(ctx); err == nil && st.KillSwitchActive {
 			return true
@@ -282,18 +176,11 @@ func (s *Store) isGlobalKillActive(ctx context.Context) bool {
 	if s == nil {
 		return false
 	}
-	if s.isExternalKillActiveForTrade(ctx) {
+	if s.isExternalKillActiveForTrade(ctx) || s.isCustodyGlobalFrozen(ctx) {
 		return true
 	}
-	if s.isCustodyGlobalFrozen(ctx) {
-		return true
-	}
-	if ts := s.loadedOrExistingTradeService(); ts != nil {
-		if ts.IsKillSwitchActive(ctx) {
-			return true
-		}
-	}
-	return false
+	ts := s.loadedOrExistingTradeService()
+	return ts != nil && ts.IsKillSwitchActive(ctx)
 }
 
 // A workspace with no signer has no freeze to change. An existing, cold or
@@ -381,16 +268,21 @@ type tradeHTTP struct {
 }
 
 func (h *HTTPHandler) tradeAPI(w http.ResponseWriter, r *http.Request, token string) {
-	if !h.allowRate(r, "trade", 180) {
+	rel := strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/v1/trade/"), "/")
+	// Background snapshots must not consume the allowance for trade controls.
+	bucket := "trade"
+	if r.Method == http.MethodGet && (rel == "accounts" || rel == "state") {
+		bucket = "trade-snapshots"
+	}
+	if !h.allowRate(r, bucket, 180) {
 		writeError(w, 429, ErrRateLimited.Error())
 		return
 	}
-	rel := strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/v1/trade/"), "/")
 	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 	defer cancel()
 	c := tradeHTTP{h: h, w: w, r: r.WithContext(ctx), token: token}
 	switch rel {
-	case "accounts", "state", "drawdown", "paper/funding":
+	case "accounts", "state", "paper/funding":
 		c.read(ctx, rel)
 	case "orders":
 		if c.allow(http.MethodPost, true) {
@@ -417,9 +309,17 @@ func (h *HTTPHandler) tradeAPI(w http.ResponseWriter, r *http.Request, token str
 		if svc := c.open(http.MethodPost, false); svc != nil {
 			c.report(svc.EvaluateActive(ctx))
 		}
-	case "drawdown/reset":
-		if c.allow(http.MethodPost, false) {
-			c.report(h.store.ResetPortfolioDrawdownBreaker(ctx))
+	case "drawdown", "drawdown/reset":
+		method, mode := http.MethodGet, trade.DrawdownRead
+		if rel == "drawdown/reset" {
+			method, mode = http.MethodPost, trade.DrawdownReset
+		}
+		if c.allow(method, false) {
+			status, err := h.store.portfolioDrawdown(ctx, mode, nil)
+			if err != nil && err != trade.ErrDrawdownMembership {
+				err = errors.New("portfolio drawdown unavailable")
+			}
+			c.report(status, err)
 		}
 	case "paper/account", "paper/reset", "paper/mark":
 		c.paper(ctx, rel)
@@ -453,8 +353,7 @@ func (h *HTTPHandler) tradeAPI(w http.ResponseWriter, r *http.Request, token str
 }
 
 func (c tradeHTTP) allow(method string, jsonBody bool) bool {
-	if c.r.Method != method {
-		writeError(c.w, 405, "method not allowed")
+	if !httpapi.RequireMethod(c.w, c.r, method) {
 		return false
 	}
 	return method == http.MethodGet || c.h.v2Mutation(c.w, c.r, c.token, jsonBody)
@@ -543,13 +442,6 @@ func (c tradeHTTP) read(ctx context.Context, rel string) {
 			return
 		}
 		writeJSON(w, 200, snap)
-	case "drawdown":
-		total, unrealized, venues, err := s.ComputePortfolioEquitySnapshot(ctx)
-		if err != nil {
-			writeError(w, 500, err.Error())
-			return
-		}
-		c.report(svc.ReadDrawdown(ctx, total, unrealized, venues))
 	case "paper/funding":
 		payments, err := svc.ListPaperFunding(ctx, 100)
 		c.report(map[string]any{"funding": payments, "count": len(payments)}, err)
@@ -568,16 +460,11 @@ func (c tradeHTTP) submit(ctx context.Context) {
 	if !c.decode(&raw) {
 		return
 	}
-	norm, err := trade.NormalizeOrderRequest(raw)
-	if err != nil {
-		writeError(c.w, 400, err.Error())
-		return
-	}
 	h, w, r, token := c.h, c.w, c.r, c.token
-	req, wallet, err := tradeexec.PrepareManualOrder(ctx, h.store.tradeAccounts(), norm)
+	req, wallet, err := tradeexec.PrepareManualOrder(ctx, h.store.tradeAccounts(), raw)
 	if err != nil {
 		status := http.StatusForbidden
-		if errors.Is(err, tradeexec.ErrManualSwapStrategy) {
+		if _, invalid := errors.AsType[tradeexec.InvalidManualOrder](err); invalid || errors.Is(err, tradeexec.ErrManualSwapStrategy) {
 			status = http.StatusBadRequest
 		}
 		writeError(w, status, err.Error())
@@ -796,8 +683,7 @@ func (c tradeHTTP) bot(ctx context.Context, parts []string) {
 }
 
 func toolGetTradeState(ctx context.Context, s *Store, _ string, rawArgs json.RawMessage) (any, error) {
-	var empty struct{}
-	if err := decodeToolArgs(rawArgs, &empty); err != nil {
+	if err := decodeToolArgs(rawArgs, &struct{}{}); err != nil {
 		return nil, err
 	}
 	svc, err := s.tradeService()
@@ -808,8 +694,7 @@ func toolGetTradeState(ctx context.Context, s *Store, _ string, rawArgs json.Raw
 }
 
 func toolListWatchlists(ctx context.Context, s *Store, _ string, rawArgs json.RawMessage) (any, error) {
-	var empty struct{}
-	if err := decodeToolArgs(rawArgs, &empty); err != nil {
+	if err := decodeToolArgs(rawArgs, &struct{}{}); err != nil {
 		return nil, err
 	}
 	md, err := s.marketDataService()
@@ -824,8 +709,7 @@ func toolListWatchlists(ctx context.Context, s *Store, _ string, rawArgs json.Ra
 }
 
 func toolGetKillSwitchStatus(ctx context.Context, s *Store, _ string, rawArgs json.RawMessage) (any, error) {
-	var empty struct{}
-	if err := decodeToolArgs(rawArgs, &empty); err != nil {
+	if err := decodeToolArgs(rawArgs, &struct{}{}); err != nil {
 		return nil, err
 	}
 	globalActive := s.isGlobalKillActive(ctx)
@@ -839,12 +723,7 @@ func toolGetKillSwitchStatus(ctx context.Context, s *Store, _ string, rawArgs js
 			}
 		}
 	}
-	var autoKill bool
-	if autoSvc := s.loadedOrExistingAutomationService(); autoSvc != nil {
-		if st, err := autoSvc.GetState(ctx); err == nil {
-			autoKill = st.KillSwitchActive
-		}
-	}
+	autoKill := s.isExternalKillActiveForTrade(ctx)
 	return map[string]any{
 		"globalKillActive":     globalActive,
 		"automationKillActive": autoKill,
@@ -853,11 +732,7 @@ func toolGetKillSwitchStatus(ctx context.Context, s *Store, _ string, rawArgs js
 }
 
 func previewDraftTradeOrder(ctx context.Context, s *Store, _ string, rawArgs json.RawMessage) (agents.Draft, error) {
-	req, err := tradeexec.ParsePaperOrderDraft(rawArgs, decodeToolArgs)
-	if err != nil {
-		return agents.Draft{}, err
-	}
-	norm, err := trade.NormalizeOrderRequest(req)
+	norm, err := tradeexec.ParsePaperOrderDraft(rawArgs, decodeToolArgs)
 	if err != nil {
 		return agents.Draft{}, err
 	}
@@ -888,11 +763,6 @@ func executeDraftTradeOrder(ctx context.Context, s *Store, _ string, rawArgs jso
 // and consumes the exact order that was presented to the account owner.
 func (h *HTTPHandler) reviewVenueOrder(w http.ResponseWriter, r *http.Request, token string, norm trade.OrderRequest) (context.Context, string, bool) {
 	market := norm.MarketVenue
-	key, err := tradeexec.ReviewKey(norm, norm.ExpectedPolicy)
-	if err != nil {
-		writeError(w, 400, "invalid order review terms")
-		return r.Context(), market, false
-	}
 	ctx := r.Context()
 	route, err := tradeexec.ResolveOrderRoute(ctx, &h.store.hl, &h.store.lt, norm)
 	if err != nil {
@@ -903,8 +773,8 @@ func (h *HTTPHandler) reviewVenueOrder(w http.ResponseWriter, r *http.Request, t
 	ctx = marketdata.WithTradeMarketVenue(ctx, market)
 	presented := h.presentedStepUpDigest(r, token, action, rec.ID)
 	owner := h.hasAnyOwnerAuth(ctx)
-	review, err := h.store.execution.ReviewStrategy(ctx, rec, norm, tradeexec.ManualOrder{Session: tokenHash(token), Account: rec.ID, Key: key, PrepareID: norm.PrepareID, Presented: presented, Owner: owner}, route.Prepare, func() (float64, float64, float64) {
-		return marketdata.LoadedFeed(h.store.loadedMarketDataService).ReviewQuote(ctx, marketdata.HistoryReader(h.store.marketDataService), norm.Venue, norm.Symbol, norm.Interval, norm.EntryPrice)
+	review, err := h.store.execution.ReviewStrategy(ctx, rec, norm, tradeexec.ManualOrder{Session: tokenHash(token), Account: rec.ID, Key: route.ReviewKey, PrepareID: norm.PrepareID, Presented: presented, Owner: owner}, route.Prepare, func() (float64, float64, float64) {
+		return marketdata.LoadedFeed(h.store.marketData.current.Load).ReviewQuote(ctx, marketdata.HistoryReader(h.store.marketDataService), norm.Venue, norm.Symbol, norm.Interval, norm.EntryPrice)
 	})
 	if err != nil {
 		writeVenueError(w, err)

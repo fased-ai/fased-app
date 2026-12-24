@@ -73,10 +73,18 @@ export function readDesktopReleaseCheck(
   return v;
 }
 
-export type SelfUpdatePhase =
-  "idle" | "checking" | "applying" | "restarting" | "up_to_date" | "error";
+const phases = [
+  "idle",
+  "checking",
+  "applying",
+  "restarting",
+  "up_to_date",
+  "error",
+] as const;
+export type SelfUpdatePhase = (typeof phases)[number];
 
 export type SelfUpdateStatusView = {
+  requestId: string;
   canApply: boolean;
   autoUpdateActive: boolean;
   reason?: string;
@@ -92,15 +100,6 @@ export type SelfUpdateStatusView = {
   restarting?: boolean;
 };
 
-const VALID_SELF_UPDATE_PHASES = new Set<SelfUpdatePhase>([
-  "idle",
-  "checking",
-  "applying",
-  "restarting",
-  "up_to_date",
-  "error",
-]);
-
 export function readSelfUpdateStatus(value: unknown): SelfUpdateStatusView {
   const v = value as Partial<SelfUpdateStatusView> | null;
   if (
@@ -108,12 +107,13 @@ export function readSelfUpdateStatus(value: unknown): SelfUpdateStatusView {
     typeof v.canApply !== "boolean" ||
     typeof v.autoUpdateActive !== "boolean" ||
     typeof v.phase !== "string" ||
-    !VALID_SELF_UPDATE_PHASES.has(v.phase as SelfUpdatePhase) ||
+    !phases.includes(v.phase as SelfUpdatePhase) ||
     typeof v.currentVersion !== "string"
   ) {
     throw new Error("Could not read self-update status.");
   }
   return {
+    requestId: typeof v.requestId === "string" ? v.requestId : "",
     canApply: v.canApply,
     autoUpdateActive: v.autoUpdateActive,
     reason: typeof v.reason === "string" ? v.reason : undefined,

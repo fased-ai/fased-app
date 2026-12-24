@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -28,7 +30,15 @@ func TestPRS4CLIFullEncryptedBackupVerifyRestoreAndLockGuard(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = st.Close()
-	cs, err := custody.NewService(custody.Config{DataDir: srcSigner, AllowInsecureDevKEK: true})
+	genesis := ownerSetupRoundTripper(func(r *http.Request) (*http.Response, error) {
+		var req struct{ Method string }
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Method != "getGenesisHash" {
+			return nil, http.ErrNotSupported
+		}
+		body := `{"jsonrpc":"2.0","id":1,"result":"` + custody.SolanaDevnetGenesis + `"}`
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
+	})
+	cs, err := custody.NewService(custody.Config{DataDir: srcSigner, AllowInsecureDevKEK: true, RPCTransport: genesis})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -175,14 +175,14 @@ func (s *store) getServerLocked(ctx context.Context, id string) (ServerConfig, s
 	var cfg ServerConfig
 	var allowLocal, enabledInt, readOnlyInt int
 	var tokenBlob []byte
-	var allowedJSON, toolsJSON, resJSON string
+	var allowedJSON string
 	err := s.db.QueryRowContext(ctx, `
 SELECT id, name, endpoint, allow_localhost, enabled, read_only, token_ciphertext,
        allowed_tools_json, tools_json, resources_json, last_sync_at, last_error
 FROM mcp_servers WHERE id = ?
 `, id).Scan(
 		&cfg.ID, &cfg.Name, &cfg.Endpoint, &allowLocal, &enabledInt, &readOnlyInt, &tokenBlob,
-		&allowedJSON, &toolsJSON, &resJSON, &cfg.LastSyncAt, &cfg.LastError,
+		&allowedJSON, &cfg.toolsJSON, &cfg.resourcesJSON, &cfg.LastSyncAt, &cfg.LastError,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ServerConfig{}, "", fmt.Errorf("external MCP server %q: %w", id, os.ErrNotExist)
@@ -195,8 +195,8 @@ FROM mcp_servers WHERE id = ?
 	cfg.ReadOnly = readOnlyInt != 0
 	cfg.HasAuthToken = len(tokenBlob) > 0
 	_ = json.Unmarshal([]byte(allowedJSON), &cfg.AllowedTools)
-	_ = json.Unmarshal([]byte(toolsJSON), &cfg.Tools)
-	_ = json.Unmarshal([]byte(resJSON), &cfg.Resources)
+	_ = json.Unmarshal([]byte(cfg.toolsJSON), &cfg.Tools)
+	_ = json.Unmarshal([]byte(cfg.resourcesJSON), &cfg.Resources)
 	cfg.ToolCount = len(cfg.Tools)
 	cfg.ResourceCount = len(cfg.Resources)
 	tok, err := s.open(tokenBlob)
@@ -220,8 +220,8 @@ func (s *store) saveServer(ctx context.Context, in ServerInput) (ServerConfig, e
 	if err != nil {
 		return ServerConfig{}, err
 	}
-	s.mu.RLock()
-	defer s.mu.RUnlock()
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	if s.closed || s.db == nil {
 		return ServerConfig{}, errors.New("mcpclient store closed")
 	}
@@ -234,25 +234,17 @@ func (s *store) saveServer(ctx context.Context, in ServerInput) (ServerConfig, e
 		return ServerConfig{}, fmt.Errorf("external MCP server limit (%d) reached", maxServerCount)
 	}
 
-	var prevToken []byte
+	var tokenBlob []byte
 	var prevEndpoint string
-	var prevTools, prevRes, prevErr string
-	var prevSync int64
-	rowErr := s.db.QueryRowContext(ctx, `SELECT endpoint, token_ciphertext, tools_json, resources_json, last_sync_at, last_error FROM mcp_servers WHERE id = ?`, norm.ID).
-		Scan(&prevEndpoint, &prevToken, &prevTools, &prevRes, &prevSync, &prevErr)
-	if errors.Is(rowErr, sql.ErrNoRows) {
-		prevTools = "[]"
-		prevRes = "[]"
-	} else if rowErr != nil {
-		return ServerConfig{}, rowErr
+	err = s.db.QueryRowContext(ctx, `SELECT endpoint, token_ciphertext FROM mcp_servers WHERE id = ?`, norm.ID).
+		Scan(&prevEndpoint, &tokenBlob)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return ServerConfig{}, err
 	}
-
 	if prevEndpoint != "" && prevEndpoint != norm.Endpoint {
-		prevToken = nil
+		tokenBlob = nil
 		norm.AllowedTools = nil
-		prevTools, prevRes, prevErr, prevSync = "[]", "[]", "", 0
 	}
-	tokenBlob := prevToken
 	if norm.ClearAuthToken {
 		tokenBlob = []byte{}
 	} else if norm.AuthToken != "" {
@@ -268,7 +260,7 @@ func (s *store) saveServer(ctx context.Context, in ServerInput) (ServerConfig, e
 
 	_, err = s.db.ExecContext(ctx, `
 INSERT INTO mcp_servers (id, name, endpoint, allow_localhost, enabled, read_only, token_ciphertext, allowed_tools_json, tools_json, resources_json, last_sync_at, last_error)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, '[]', '[]', 0, '')
 ON CONFLICT(id) DO UPDATE SET
 	name = excluded.name,
 	endpoint = excluded.endpoint,
@@ -281,7 +273,7 @@ ON CONFLICT(id) DO UPDATE SET
  resources_json=CASE WHEN endpoint=excluded.endpoint THEN resources_json ELSE '[]' END,
  last_sync_at=CASE WHEN endpoint=excluded.endpoint THEN last_sync_at ELSE 0 END,
  last_error=CASE WHEN endpoint=excluded.endpoint THEN last_error ELSE '' END
-`, norm.ID, norm.Name, norm.Endpoint, boolInt(norm.AllowLocalhost), boolInt(*norm.Enabled), boolInt(*norm.ReadOnly), tokenBlob, string(allowedBytes), prevTools, prevRes, prevSync, prevErr)
+`, norm.ID, norm.Name, norm.Endpoint, boolInt(norm.AllowLocalhost), boolInt(*norm.Enabled), boolInt(*norm.ReadOnly), tokenBlob, string(allowedBytes))
 	if err != nil {
 		return ServerConfig{}, err
 	}
@@ -289,23 +281,30 @@ ON CONFLICT(id) DO UPDATE SET
 	return cfg, err
 }
 
-func (s *store) updateCapabilities(ctx context.Context, id, endpoint string, tools []RemoteTool, resources []RemoteResource, syncAt int64, syncErr string) (ServerConfig, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
+func (s *store) updateCapabilities(ctx context.Context, before ServerConfig, tools []RemoteTool, resources []RemoteResource, syncAt int64, syncErr string) (ServerConfig, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	if s.closed || s.db == nil {
 		return ServerConfig{}, errors.New("mcpclient store closed")
 	}
 	toolsBytes, _ := json.Marshal(tools)
 	resBytes, _ := json.Marshal(resources)
-	_, err := s.db.ExecContext(ctx, `
+	res, err := s.db.ExecContext(ctx, `
 UPDATE mcp_servers
 SET tools_json = ?, resources_json = ?, last_sync_at = ?, last_error = ?
-WHERE id = ? AND endpoint=?
-`, string(toolsBytes), string(resBytes), syncAt, syncErr, id, endpoint)
+WHERE id = ? AND endpoint = ? AND tools_json = ? AND resources_json = ?
+  AND last_sync_at = ? AND last_error = ?
+`, string(toolsBytes), string(resBytes), syncAt, syncErr,
+		before.ID, before.Endpoint, before.toolsJSON, before.resourcesJSON, before.LastSyncAt, before.LastError)
 	if err != nil {
 		return ServerConfig{}, err
 	}
-	cfg, _, err := s.getServerLocked(ctx, id)
+	if n, err := res.RowsAffected(); err != nil {
+		return ServerConfig{}, err
+	} else if n == 0 {
+		return ServerConfig{}, errors.New("external MCP endpoint or capabilities changed during update")
+	}
+	cfg, _, err := s.getServerLocked(ctx, before.ID)
 	return cfg, err
 }
 

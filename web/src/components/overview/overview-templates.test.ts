@@ -293,10 +293,69 @@ it("coalesces simultaneous visible wire reads and releases the result per connec
       return { events: [] } as T;
     },
   };
-  const first = readWire(core);
-  expect(readWire(core)).toBe(first);
-  await readWire({ ...core });
+  const first = readWire(core, new AbortController().signal);
+  expect(readWire(core, new AbortController().signal)).toBe(first);
+  await readWire({ ...core }, new AbortController().signal);
   await first;
-  await readWire(core);
+  await readWire(core, new AbortController().signal);
   expect(requests).toBe(3);
+});
+
+it("cancels only the last wire reader and isolates replacement reads", async () => {
+  const { readWire } = await import("../terminal/pane-registry");
+  const signals: (AbortSignal | undefined)[] = [];
+  const finish: (() => void)[] = [];
+  const core = {
+    request: <T>(
+      _: string,
+      _method?: string,
+      _body?: unknown,
+      signal?: AbortSignal,
+    ) => {
+      signals.push(signal);
+      return new Promise<T>((resolve) =>
+        finish.push(() => resolve({ events: [] } as T)),
+      );
+    },
+  };
+  const overview = new AbortController(),
+    trade = new AbortController();
+  const first = readWire(core, overview.signal);
+  expect(readWire(core, trade.signal)).toBe(first);
+  overview.abort();
+  expect(signals[0]?.aborted).toBe(false);
+  trade.abort();
+  expect(signals[0]?.aborted).toBe(true);
+  const next = readWire(core, new AbortController().signal);
+  expect(next).not.toBe(first);
+  finish[0]();
+  await first;
+  expect(readWire(core, new AbortController().signal)).toBe(next);
+  finish[1]();
+  await next;
+  expect(signals).toHaveLength(2);
+});
+
+it("forwards display cancellation to map, pulse and prediction requests", async () => {
+  const { fetchIntelMap, fetchIntelPulse, fetchPredictions } =
+    await import("../../news");
+  const signals: (AbortSignal | undefined)[] = [];
+  const core = {
+    request: async <T>(
+      _: string,
+      _method?: string,
+      _body?: unknown,
+      signal?: AbortSignal,
+    ) => {
+      signals.push(signal);
+      return {} as T;
+    },
+  };
+  const { signal } = new AbortController();
+  await Promise.all([
+    fetchIntelMap(core, {}, signal),
+    fetchIntelPulse(core, {}, signal),
+    fetchPredictions(core, {}, signal),
+  ]);
+  expect(signals).toEqual([signal, signal, signal]);
 });

@@ -45,6 +45,28 @@ func ValidatePublicOrigin(publicOrigin string) (string, string, error) {
 	return strings.TrimSuffix(publicOrigin, "/"), parsed.Host, nil
 }
 
+func RequireMethod(w http.ResponseWriter, r *http.Request, method string) bool {
+	if r.Method != method {
+		WriteError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return false
+	}
+	return true
+}
+
+// WebAuthnOrigin uses the browser origin admitted by the host. A forwarded
+// scheme or another configured listener cannot select the relying party.
+func WebAuthnOrigin(r *http.Request, allowed map[string]bool) (string, string, error) {
+	origin := r.Header.Get("Origin")
+	u, err := url.Parse(origin)
+	if err != nil || !allowed[origin] || len(r.Header.Values("Origin")) != 1 ||
+		u.Hostname() == "" || !strings.EqualFold(u.Host, r.Host) || u.User != nil ||
+		u.Path != "" || u.RawQuery != "" || u.Fragment != "" ||
+		(u.Scheme != "https" && !(u.Scheme == "http" && u.Hostname() == "localhost")) {
+		return "", "", errors.New("origin not permitted for WebAuthn")
+	}
+	return strings.ToLower(u.Hostname()), origin, nil
+}
+
 var jsonBufPool = sync.Pool{
 	New: func() any {
 		return bytes.NewBuffer(make([]byte, 0, 1024))
@@ -542,4 +564,58 @@ func ServeStaticAsset(w http.ResponseWriter, r *http.Request, assets fs.FS) {
 // keeps index.html strictly no-store, and enables ETag/304 + immutable caching for hashed assets.
 func ServeDesktopStaticAsset(w http.ResponseWriter, r *http.Request, assets fs.FS) {
 	serveStaticAsset(w, r, assets, false, false)
+}
+
+// RateIP groups IPv6 peers by /64 and leaves non-IP transports distinct.
+func RateIP(raw string) string {
+	raw = strings.TrimSpace(raw)
+	ip := net.ParseIP(raw)
+	if ip == nil {
+		return raw
+	}
+	if ip.To4() != nil {
+		return ip.String()
+	}
+	return ip.Mask(net.CIDRMask(64, 128)).String() + "/64"
+}
+
+// ProxyRateKey is only for requests already admitted by the trusted proxy.
+func ProxyRateKey(h http.Header, cloudflare bool) string {
+	if cloudflare {
+		if ip := net.ParseIP(strings.TrimSpace(h.Get("CF-Connecting-IP"))); ip != nil {
+			return "proxy:" + RateIP(ip.String())
+		}
+		return "proxy:cloudflare-unknown"
+	}
+	values := h.Values("X-Forwarded-For")
+	for i := len(values) - 1; i >= 0; i-- {
+		parts := strings.Split(values[i], ",")
+		for j := len(parts) - 1; j >= 0; j-- {
+			if ip := net.ParseIP(strings.TrimSpace(parts[j])); ip != nil {
+				return "proxy:" + RateIP(ip.String())
+			}
+		}
+	}
+	return "proxy:loopback"
+}
+
+// RequireMutation validates the transport before Core checks the session proof.
+func RequireMutation(w http.ResponseWriter, r *http.Request, origins map[string]bool, binaryBody bool) bool {
+	if r.Method != http.MethodPost && (binaryBody || r.Method != http.MethodPut) {
+		WriteError(w, 405, "method not allowed")
+		return false
+	}
+	if !origins[r.Header.Get("Origin")] {
+		WriteError(w, 403, "same-origin request required")
+		return false
+	}
+	want, label := "application/json", "JSON"
+	if binaryBody {
+		want, label = "application/octet-stream", "application/octet-stream"
+	}
+	if media, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || media != want {
+		WriteError(w, 415, label+" content type required")
+		return false
+	}
+	return true
 }

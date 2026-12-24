@@ -1,4 +1,4 @@
-import { CoreError } from "./core";
+import { CoreError, type useCore } from "./core";
 
 export interface SystemSignerDoctor {
   connected: boolean;
@@ -119,43 +119,28 @@ export interface FullBackupRequest {
   includeMarketData?: boolean;
 }
 
-type SystemRequestClient = {
-  request: <T = unknown>(
-    path: string,
-    method?: string,
-    body?: unknown,
-  ) => Promise<T>;
-  rawFetch?: (route: string, init?: RequestInit) => Promise<Response>;
-};
+type SystemRequestClient = Pick<ReturnType<typeof useCore>, "rawFetch">;
 
-async function throwCoreResponseError(
-  response: Response,
-  fallbackMessage: string,
-): Promise<never> {
-  let msg = fallbackMessage;
-  let code: string | undefined;
-  let bindingDigest: string | undefined;
-  let action: string | undefined;
-  let walletId: string | undefined;
-  try {
-    const data = (await response.json()) as Record<string, unknown>;
-    if (typeof data.error === "string" && data.error) msg = data.error;
-    if (typeof data.code === "string") code = data.code;
-    if (typeof data.bindingDigest === "string")
-      bindingDigest = data.bindingDigest;
-    if (typeof data.action === "string") action = data.action;
-    if (typeof data.walletId === "string") walletId = data.walletId;
-  } catch {
-    /* non-JSON response */
+async function postArchive(
+  core: SystemRequestClient,
+  route: string,
+  body: Blob | string,
+  headers: Record<string, string>,
+  fallback: string,
+) {
+  const response = await core.rawFetch(route, {
+    method: "POST",
+    headers,
+    body,
+  });
+  if (!response.ok) {
+    throw CoreError.fromResponse(
+      response.status,
+      await response.json().catch(() => null),
+      fallback,
+    );
   }
-  throw new CoreError(
-    msg,
-    response.status,
-    code,
-    bindingDigest,
-    action,
-    walletId,
-  );
+  return response;
 }
 
 export function parseAttachmentFilename(
@@ -170,158 +155,108 @@ export function parseAttachmentFilename(
   return fallback;
 }
 
-export async function fetchSystemDoctor(
+export async function downloadSystemBackup(
   core: SystemRequestClient,
-): Promise<SystemDoctorView> {
-  return core.request<SystemDoctorView>("system/doctor", "GET");
-}
-
-export async function fetchSystemAuditLog(
-  core: SystemRequestClient,
-  limit = 50,
-): Promise<SystemAuditLogView> {
-  return core.request<SystemAuditLogView>(
-    `system/audit-log?limit=${encodeURIComponent(String(limit))}`,
-    "GET",
-  );
-}
-
-export async function fetchBackupStatus(
-  core: SystemRequestClient,
-): Promise<SystemBackupStatus> {
-  return core.request<SystemBackupStatus>("system/backup/status", "GET");
-}
-
-export async function generateRecoveryKey(
-  core: SystemRequestClient,
-): Promise<RecoveryKeyResponse> {
-  return core.request<RecoveryKeyResponse>(
-    "system/backup/recovery-key",
-    "POST",
-  );
-}
-
-export async function downloadEncryptedBackup(
-  core: SystemRequestClient,
-  opts: FullBackupRequest,
-  stepUpToken?: string,
-): Promise<{ filename: string; bytes: number; custodyIncluded: boolean }> {
-  const fetcher =
-    core.rawFetch ??
-    ((route: string, init?: RequestInit) => fetch(`/api/v1/${route}`, init));
+  options:
+    | ({ mode: "full"; stepUpToken?: string } & FullBackupRequest)
+    | { mode: "zero_secrets"; includeMarketData?: boolean },
+) {
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
   };
-  if (stepUpToken) headers["X-Fased-Step-Up"] = stepUpToken;
-  const response = await fetcher("system/backup", {
-    method: "POST",
+  const full = options.mode === "full";
+  if (full && options.stepUpToken)
+    headers["X-Fased-Step-Up"] = options.stepUpToken;
+  const body = {
+    mode: options.mode,
+    includeMarketData: Boolean(options.includeMarketData),
+    ...(full && {
+      passphrase: options.passphrase,
+      includeCustody: options.includeCustody,
+      excludeVaultKeys: Boolean(options.excludeVaultKeys),
+    }),
+  };
+  const response = await postArchive(
+    core,
+    "system/backup",
+    JSON.stringify(body),
     headers,
-    body: JSON.stringify({
-      mode: "full",
-      passphrase: opts.passphrase,
-      includeCustody: opts.includeCustody,
-      excludeVaultKeys: Boolean(opts.excludeVaultKeys),
-      includeMarketData: Boolean(opts.includeMarketData),
-    }),
-  });
-  if (!response.ok) {
-    await throwCoreResponseError(response, "Encrypted backup failed.");
-  }
-  const blob = await response.blob();
-  const filename = parseAttachmentFilename(
-    response.headers.get("Content-Disposition"),
-    "fased-backup.fasedbackup",
+    full ? "Encrypted backup failed." : "Zero-secrets export failed.",
   );
-  const custodyIncluded =
-    response.headers.get("X-Fased-Custody-Included") === "true";
-  triggerBrowserDownload(blob, filename);
-  return { filename, bytes: blob.size, custodyIncluded };
-}
-
-export async function downloadZeroSecretsBackup(
-  core: SystemRequestClient,
-  includeMarketData = false,
-): Promise<{ filename: string; bytes: number }> {
-  const fetcher =
-    core.rawFetch ??
-    ((route: string, init?: RequestInit) => fetch(`/api/v1/${route}`, init));
-  const response = await fetcher("system/backup", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      mode: "zero_secrets",
-      includeMarketData,
-    }),
-  });
-  if (!response.ok) {
-    await throwCoreResponseError(response, "Zero-secrets export failed.");
-  }
+  const format = full ? "fased-backup/2" : "fased-backup/1-zero-secrets";
+  const type = full ? "application/octet-stream" : "application/gzip";
+  if (
+    response.status !== 200 ||
+    response.headers.get("X-Fased-Backup-Format") !== format ||
+    response.headers.get("Content-Type")?.split(";")[0].trim().toLowerCase() !==
+      type
+  )
+    throw new Error("Invalid backup download");
   const blob = await response.blob();
+  const length = response.headers.get("Content-Length");
+  if (
+    !blob.size ||
+    (length !== null &&
+      !response.headers.has("Content-Encoding") &&
+      Number(length) !== blob.size)
+  )
+    throw new Error("Invalid backup download");
   const filename = parseAttachmentFilename(
     response.headers.get("Content-Disposition"),
-    "fased-state.tar.gz",
+    full ? "fased-backup.fasedbackup" : "fased-state.tar.gz",
   );
   triggerBrowserDownload(blob, filename);
   return { filename, bytes: blob.size };
 }
 
-export async function verifySystemBackupFile(
+type RestoreOptions = { stepUpToken?: string; claimCode?: string };
+
+async function uploadBackup(
+  core: SystemRequestClient,
+  file: Blob & { name?: string },
+  passphrase: string,
+  apply: boolean,
+  options?: RestoreOptions,
+) {
+  const headers: Record<string, string> = {
+    "Content-Type": "application/octet-stream",
+    "X-Fased-Backup-Passphrase": passphrase,
+  };
+  if (file.name) headers["X-Fased-Backup-Filename"] = file.name;
+  if (options?.claimCode) headers["X-Fased-Claim-Code"] = options.claimCode;
+  if (apply && options?.stepUpToken)
+    headers["X-Fased-Step-Up"] = options.stepUpToken;
+  const failure = apply
+    ? "Backup restore failed."
+    : "Backup verification failed.";
+  const response = await postArchive(
+    core,
+    apply ? "system/restore" : "system/restore/verify",
+    file,
+    headers,
+    failure,
+  );
+  const result = await response.json();
+  if (result?.[apply ? "restored" : "valid"] !== true) throw new Error(failure);
+  return result;
+}
+
+export function verifySystemBackupFile(
   core: SystemRequestClient,
   file: Blob & { name?: string },
   passphrase: string,
   claimCode?: string,
 ): Promise<SystemBackupVerifyResult> {
-  const fetcher =
-    core.rawFetch ??
-    ((route: string, init?: RequestInit) => fetch(`/api/v1/${route}`, init));
-  const headers: Record<string, string> = {
-    "Content-Type": "application/octet-stream",
-    "X-Fased-Backup-Passphrase": passphrase,
-  };
-  if (file.name) headers["X-Fased-Backup-Filename"] = file.name;
-  if (claimCode) headers["X-Fased-Claim-Code"] = claimCode;
-  const response = await fetcher("system/restore/verify", {
-    method: "POST",
-    headers,
-    body: file,
-  });
-  if (!response.ok) {
-    await throwCoreResponseError(response, "Backup verification failed.");
-  }
-  return (await response.json()) as SystemBackupVerifyResult;
+  return uploadBackup(core, file, passphrase, false, { claimCode });
 }
 
-export async function restoreSystemBackupFile(
+export function restoreSystemBackupFile(
   core: SystemRequestClient,
   file: Blob & { name?: string },
   passphrase: string,
-  options?: { stepUpToken?: string; claimCode?: string },
+  options?: RestoreOptions,
 ): Promise<SystemBackupRestoreResult> {
-  const fetcher =
-    core.rawFetch ??
-    ((route: string, init?: RequestInit) => fetch(`/api/v1/${route}`, init));
-  const headers: Record<string, string> = {
-    "Content-Type": "application/octet-stream",
-    "X-Fased-Backup-Passphrase": passphrase,
-  };
-  if (file.name) headers["X-Fased-Backup-Filename"] = file.name;
-  if (options?.stepUpToken) headers["X-Fased-Step-Up"] = options.stepUpToken;
-  if (options?.claimCode) headers["X-Fased-Claim-Code"] = options.claimCode;
-  const response = await fetcher("system/restore", {
-    method: "POST",
-    headers,
-    body: file,
-  });
-  if (!response.ok) {
-    await throwCoreResponseError(response, "Backup restore failed.");
-  }
-  return (await response.json()) as SystemBackupRestoreResult;
-}
-
-export async function fetchSupportBundle(
-  core: SystemRequestClient,
-): Promise<Record<string, unknown>> {
-  return core.request<Record<string, unknown>>("system/support-bundle", "GET");
+  return uploadBackup(core, file, passphrase, true, options);
 }
 
 export function triggerBrowserDownload(blob: Blob, filename: string): void {

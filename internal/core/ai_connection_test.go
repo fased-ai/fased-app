@@ -43,7 +43,7 @@ func TestAIConnectionEncryptedStorage(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	if e = s.Logout(t.Context(), token); e != nil {
+	if e = s.endSession(t.Context(), token, signOut); e != nil {
 		t.Fatal(e)
 	}
 	if s.AI.AiConnectionValid(v.Ref) {

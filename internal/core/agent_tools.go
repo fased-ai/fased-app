@@ -3,13 +3,16 @@ package core
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
+	"sync"
 
 	"github.com/fased-ai/fased-app/internal/agents"
 	"github.com/fased-ai/fased-app/internal/automation"
 	"github.com/fased-ai/fased-app/internal/desk"
 	"github.com/fased-ai/fased-app/internal/quantlab"
+	"github.com/fased-ai/fased-app/internal/tasks"
 	"github.com/fased-ai/fased-app/internal/worldintel"
 )
 
@@ -31,7 +34,15 @@ func draftPreview(build func(json.RawMessage) (agents.Draft, error)) func(contex
 	}
 }
 
-func agentV2ToolRegistry() []agentToolEntry {
+func actionTool(
+	preview func(context.Context, *Store, string, json.RawMessage) (agents.Draft, error),
+	execute func(context.Context, *Store, string, json.RawMessage) (any, error),
+) agentToolEntry {
+	return agentToolEntry{preview: preview, execute: execute}
+}
+
+// Only the static bindings are indexed. Each turn and lease checks its own grants.
+var agentV2ToolRegistry = sync.OnceValues(func() ([]AgentToolSpec, map[string]agentToolEntry) {
 	bindings := map[string]agentToolEntry{
 		"workspace_status":             {execute: toolWorkspaceStatus},
 		"list_wallets":                 {execute: toolListWallets},
@@ -41,7 +52,7 @@ func agentV2ToolRegistry() []agentToolEntry {
 		"fetch_web_page":               {execute: publicRead(agents.PublicTools.FetchWebPage)},
 		"get_token_price":              {execute: publicRead(agents.PublicTools.GetTokenPrice)},
 		"get_swap_quote":               {execute: publicRead(agents.PublicTools.GetSwapQuote)},
-		"list_tasks":                   {execute: toolListTasks},
+		"list_tasks":                   taskCatalog((*tasks.Engine).ReadOverview),
 		"search_memories":              {execute: memoryTool((*agents.Memory).SearchTool)},
 		"search_news":                  {execute: toolSearchNews},
 		"list_strategies":              {execute: toolListStrategies},
@@ -64,92 +75,90 @@ func agentV2ToolRegistry() []agentToolEntry {
 		"run_four_gate_validation":     {execute: toolRunFourGateValidation},
 		"run_walk_forward":             {execute: toolRunWalkForward},
 		"run_monte_carlo":              {execute: toolRunMonteCarlo},
-		"list_desk_journal":            {execute: toolListDeskJournal},
+		"list_desk_journal":            {execute: journalTool((*desk.Service).JournalPage)},
 		"list_desk_lessons":            {execute: toolListDeskLessons},
 		"get_execution_status":         {execute: toolGetExecutionStatus},
 		"list_agent_vaults":            {execute: toolListAgentVaults},
-		"save_memory": {preview: draftPreview(agents.PreviewSaveMemory),
-			execute: memoryTool((*agents.Memory).SaveMemory),
-		},
-		"draft_task": {preview: draftPreview(agents.PreviewDraftTask),
-			execute: memoryTool((*agents.Memory).DraftTask),
-		},
-		"draft_swap": {preview: draftPreview(agents.PreviewDraftSwap),
-			execute: memoryTool((*agents.Memory).DraftSwap),
-		},
-		"draft_strategy": {preview: draftPreview(agents.PreviewDraftStrategy),
-			execute: memoryTool((*agents.Memory).DraftStrategy),
-		},
-		"request_secret": {preview: previewRequestSecret,
-			execute: executeRequestSecretMissingInput,
-		},
-		"draft_lab_script": {preview: previewDraftLabScript,
-			execute: executeDraftLabScript,
-		},
-		"draft_event_trigger": {preview: previewDraftEventTrigger,
-			execute: executeDraftEventTrigger,
-		},
-		"save_desk_lesson": {preview: previewSaveDeskLesson,
-			execute: executeSaveDeskLesson,
-		},
-		"sync_world_intel": {preview: previewSyncWorldIntel,
-			execute: executeSyncWorldIntel,
-		},
-		"list_hub_packages": {execute: toolListHubPackages},
-		"draft_hub_install": {preview: previewDraftHubInstall,
-			execute: executeDraftHubInstall,
-		},
-		"get_trade_state":        {execute: toolGetTradeState},
-		"list_watchlists":        {execute: toolListWatchlists},
-		"get_kill_switch_status": {execute: toolGetKillSwitchStatus},
-		"tasks_list":             {execute: toolTasksList},
-		"tasks_libraries":        {execute: toolTasksLibraries},
-		"tasks_reflections":      {execute: toolTasksReflections},
-		"tasks_lessons":          {execute: toolTasksLessons},
-		"draft_task_v2": {preview: previewDraftTaskV2,
-			execute: executeDraftTaskV2,
-		},
-		"draft_trade_order": {preview: previewDraftTradeOrder,
-			execute: executeDraftTradeOrder,
-		},
-		"tasks_runs":            {execute: toolTasksRuns},
-		"tasks_rejection_trace": {execute: toolTasksRejectionTrace},
-		"polymarket_rule_audit": {execute: toolPolymarketRuleAudit},
-		"run_news_event_study":  {execute: toolRunNewsEventStudy},
-		"draft_task_control": {preview: previewDraftTaskControl,
-			execute: executeDraftTaskControl,
-		},
-		"draft_kill_switch": {preview: previewDraftKillSwitch,
-			execute: executeDraftKillSwitch,
-		},
+		"save_memory":                  actionTool(draftPreview(agents.PreviewSaveMemory), memoryTool((*agents.Memory).SaveMemory)),
+		"draft_task":                   actionTool(draftPreview(agents.PreviewDraftTask), memoryTool((*agents.Memory).DraftTask)),
+		"draft_swap":                   actionTool(draftPreview(agents.PreviewDraftSwap), memoryTool((*agents.Memory).DraftSwap)),
+		"draft_strategy":               actionTool(draftPreview(agents.PreviewDraftStrategy), memoryTool((*agents.Memory).DraftStrategy)),
+		"request_secret":               actionTool(previewRequestSecret, executeRequestSecretMissingInput),
+		"draft_lab_script":             serviceAction(parseScript, describeScript, (*Store).quantLabService, saveScript),
+		"draft_event_trigger":          actionTool(previewDraftEventTrigger, executeDraftEventTrigger),
+		"save_desk_lesson":             serviceAction(validatedInput((*desk.LessonInput).ValidateDraft), describeLesson, (*Store).deskService, saveLesson),
+		"sync_world_intel":             serviceAction(validatedInput((*worldintel.SyncRequest).Validate), describeSync, (*Store).worldIntelService, syncIntel),
+		"list_hub_packages":            {execute: toolListHubPackages},
+		"draft_hub_install":            actionTool(previewDraftHubInstall, executeDraftHubInstall),
+		"get_trade_state":              {execute: toolGetTradeState},
+		"list_watchlists":              {execute: toolListWatchlists},
+		"get_kill_switch_status":       {execute: toolGetKillSwitchStatus},
+		"tasks_list":                   {execute: toolTasksList},
+		"tasks_libraries":              taskCatalog((*tasks.Engine).ListLibraries),
+		"tasks_reflections":            scopedTaskReport((*tasks.Engine).ReadReflections),
+		"tasks_lessons":                scopedTaskReport((*tasks.Engine).ReadLessons),
+		"draft_task_v2":                actionTool(draftPreview(previewDraftTaskV2), executeDraftTaskV2),
+		"draft_trade_order":            actionTool(previewDraftTradeOrder, executeDraftTradeOrder),
+		"tasks_runs":                   scopedTaskReport((*tasks.Engine).ReadRuns),
+		"tasks_rejection_trace":        scopedTaskReport((*tasks.Engine).ReadRejections),
+		"polymarket_rule_audit":        {execute: toolPolymarketRuleAudit},
+		"run_news_event_study":         {execute: toolRunNewsEventStudy},
+		"draft_task_control":           actionTool(previewDraftTaskControl, executeDraftTaskControl),
+		"draft_kill_switch":            actionTool(draftPreview(agents.PreviewEmergencyStop), executeDraftKillSwitch),
+		"optimize_strategy":            {execute: toolOptimizeStrategy},
+		"analyze_journal":              {execute: journalTool((*desk.Service).AnalyzeJournal)},
+		"get_sol_token_safety":         {execute: toolGetSolTokenSafety},
+		"draft_live_trade_order":       actionTool(previewDraftLiveTradeOrder, executeDraftLiveTradeOrder),
+		"draft_trade_modify":           actionTool(previewDraftTradeModify, executeDraftTradeModify),
+		"draft_trade_cancel":           actionTool(previewDraftTradeCancel, executeDraftTradeCancel),
+		"draft_position_close":         actionTool(previewDraftPositionClose, executeDraftPositionClose),
+		"draft_hl_leverage":            actionTool(previewDraftHLLeverage, executeDraftHLLeverage),
+		"edit_workflow_graph":          actionTool(previewEditWorkflowGraph, executeEditWorkflowGraph),
 	}
-	specs := agents.Catalog()
-	entries := make([]agentToolEntry, 0, len(specs))
+	return bindToolCatalog(agents.Catalog(), bindings, wenMiningAgentToolEntries())
+})
+
+// Publish neither the list nor the index on a missing, stale or ambiguous binding.
+func bindToolCatalog(specs []AgentToolSpec, bindings map[string]agentToolEntry, extra []agentToolEntry) ([]AgentToolSpec, map[string]agentToolEntry) {
+	if len(specs) != len(bindings) {
+		return nil, nil
+	}
+	for _, e := range extra {
+		if _, exists := bindings[e.spec.Name]; exists {
+			return nil, nil
+		}
+		specs = append(specs, e.spec)
+		bindings[e.spec.Name] = agentToolEntry{preview: e.preview, execute: e.execute}
+	}
 	for _, spec := range specs {
-		entry := bindings[spec.Name]
-		entry.spec = spec
-		entries = append(entries, entry)
+		e := bindings[spec.Name]
+		if spec.Name == "" || e.spec.Name != "" || e.execute == nil ||
+			(spec.Tier != agents.ToolTierRead && spec.Tier != agents.ToolTierAction) ||
+			(spec.Tier == agents.ToolTierAction) != (e.preview != nil) {
+			return nil, nil
+		}
+		e.spec = spec
+		bindings[spec.Name] = e
 	}
-	entries = append(entries, pr5d4AgentToolEntries()...)
-	return append(entries, wenMiningAgentToolEntries()...)
+	return specs, bindings
 }
 
 func agentV2ToolSpecs() []AgentToolSpec {
-	entries := agentV2ToolRegistry()
-	out := make([]AgentToolSpec, 0, len(entries))
-	for _, e := range entries {
-		out = append(out, e.spec)
+	specs, _ := agentV2ToolRegistry()
+	out := make([]AgentToolSpec, len(specs))
+	for i, spec := range specs {
+		out[i] = spec.Clone()
 	}
 	return out
 }
 
 func lookupAgentV2Tool(name string) (agentToolEntry, bool) {
-	for _, e := range agentV2ToolRegistry() {
-		if e.spec.Name == name {
-			return e, true
-		}
+	_, index := agentV2ToolRegistry()
+	e, ok := index[name]
+	if ok {
+		e.spec = e.spec.Clone()
 	}
-	return agentToolEntry{}, false
+	return e, ok
 }
 
 func decodeToolArgs(raw json.RawMessage, dst any) error {
@@ -214,15 +223,129 @@ func toolListWallets(ctx context.Context, s *Store, _ string, rawArgs json.RawMe
 	return s.funds.AgentAccounts(ctx)
 }
 
-func toolListTasks(ctx context.Context, s *Store, _ string, rawArgs json.RawMessage) (any, error) {
-	if err := decodeToolArgs(rawArgs, &struct{}{}); err != nil {
+// Catalog reads accept no filters. Reject unsupported scopes before opening Tasks.
+func taskCatalog[T any](read func(*tasks.Engine, context.Context) (T, error)) agentToolEntry {
+	return agentToolEntry{execute: func(ctx context.Context, s *Store, _ string, raw json.RawMessage) (any, error) {
+		eng, _, err := decodeTaskTool[struct{}](s, raw)
+		if err != nil {
+			return nil, err
+		}
+		return read(eng, ctx)
+	}}
+}
+
+// Only rejection traces permit an omitted taskId. An explicit blank or
+// malformed scope must never widen to an instance-wide report.
+func scopedTaskReport[T any](read func(*tasks.Engine, context.Context, string, int) (T, error)) agentToolEntry {
+	return agentToolEntry{execute: func(ctx context.Context, s *Store, _ string, raw json.RawMessage) (any, error) {
+		var in struct {
+			TaskID json.RawMessage `json:"taskId"`
+			Limit  int             `json:"limit"`
+		}
+		if err := decodeToolArgs(raw, &in); err != nil {
+			return nil, err
+		}
+		var id string
+		if in.TaskID != nil && (json.Unmarshal(in.TaskID, &id) != nil || strings.TrimSpace(id) == "") {
+			return nil, errors.New("invalid taskId")
+		}
+		eng, err := s.tasksEngine()
+		if err != nil {
+			return nil, err
+		}
+		return read(eng, ctx, strings.TrimSpace(id), in.Limit)
+	}}
+}
+
+func toolTasksList(ctx context.Context, s *Store, _ string, raw json.RawMessage) (any, error) {
+	type filters struct {
+		Goal   tasks.GoalDomain
+		Status tasks.TaskStatus
+	}
+	eng, in, err := decodeTaskTool[filters](s, raw)
+	if err != nil {
+		return nil, err
+	}
+	return eng.ReadList(ctx, tasks.TaskFilter{GoalDomain: in.Goal, Status: in.Status, Limit: tasks.AgentPageSize})
+}
+
+func decodeTaskDraft(raw json.RawMessage) (tasks.DraftInput, error) {
+	var a tasks.DraftInput
+	if err := decodeToolArgs(raw, &a); err != nil {
+		return a, err
+	}
+	return a.Reviewed()
+}
+
+func previewDraftTaskV2(rawArgs json.RawMessage) (agents.Draft, error) {
+	a, err := decodeTaskDraft(rawArgs)
+	if err != nil {
+		return agents.Draft{}, err
+	}
+	summary := fmt.Sprintf("%s · %s (%s) — saved as draft for owner review", a.GoalDomain, nonEmpty(a.ExecMode, "standalone"), nonEmpty(a.ScheduleKind, "interval"))
+	return agents.NewDraft("Draft Task: "+a.Name, summary, a)
+}
+
+func executeDraftTaskV2(ctx context.Context, s *Store, profileOrThreadID string, rawArgs json.RawMessage) (any, error) {
+	a, err := decodeTaskDraft(rawArgs)
+	if err != nil {
 		return nil, err
 	}
 	eng, err := s.tasksEngine()
 	if err != nil {
 		return nil, err
 	}
-	return eng.ReadOverview(ctx)
+	tainted := taskDraftTainted(ctx, s, profileOrThreadID)
+	created, err := eng.SaveDraft(ctx, a, tainted)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"status": "draft_saved", "task": created}, nil
+}
+
+func decodeTaskTool[T any](s *Store, raw json.RawMessage) (*tasks.Engine, T, error) {
+	var a T
+	if err := decodeToolArgs(raw, &a); err != nil {
+		return nil, a, err
+	}
+	eng, err := s.tasksEngine()
+	return eng, a, err
+}
+
+func previewDraftTaskControl(ctx context.Context, s *Store, _ string, rawArgs json.RawMessage) (agents.Draft, error) {
+	eng, a, err := decodeTaskTool[tasks.Control](s, rawArgs)
+	if err != nil {
+		return agents.Draft{}, err
+	}
+	a, tk, err := eng.ReviewControl(ctx, a)
+	if err != nil {
+		return agents.Draft{}, err
+	}
+	summary := fmt.Sprintf("%s task %q (%s)", strings.ToUpper(a.Action), tk.Name, tk.ID)
+	if a.Reason != "" {
+		summary += " — " + a.Reason
+	}
+	return agents.NewDraft("Task Control: "+tk.Name, summary, a)
+}
+
+func executeDraftTaskControl(ctx context.Context, s *Store, thread string, rawArgs json.RawMessage) (any, error) {
+	eng, a, err := decodeTaskTool[tasks.Control](s, rawArgs)
+	if err != nil {
+		return nil, err
+	}
+	return eng.ApplyControl(ctx, a, taskDraftTainted(ctx, s, thread))
+}
+
+func executeDraftKillSwitch(ctx context.Context, s *Store, _ string, raw json.RawMessage) (any, error) {
+	reason, err := agents.ParseEmergencyStop(raw)
+	if err != nil {
+		return nil, err
+	}
+	ks, err := s.syncGlobalKill(ctx, true, nonEmpty(reason, "agent_approved"), "agent_approved")
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"status": "updated", "killSwitch": ks}, nil
 }
 
 func toolSearchNews(ctx context.Context, s *Store, _ string, rawArgs json.RawMessage) (any, error) {
@@ -267,183 +390,133 @@ func toolListStrategies(ctx context.Context, s *Store, _ string, rawArgs json.Ra
 	}, nil
 }
 
-func previewDraftLabScript(_ context.Context, _ *Store, _ string, rawArgs json.RawMessage) (agents.Draft, error) {
-	in, err := quantlab.ParseScriptDraft(rawArgs, decodeToolArgs)
+// Stateless previews never open a service. Execution parses again after approval.
+func serviceAction[T, S any](
+	parse func(json.RawMessage) (T, error),
+	describe func(T) (string, string),
+	open func(*Store) (*S, error),
+	apply func(context.Context, *S, T) (any, error),
+) agentToolEntry {
+	return actionTool(draftPreview(func(raw json.RawMessage) (agents.Draft, error) {
+		in, err := parse(raw)
+		if err != nil {
+			return agents.Draft{}, err
+		}
+		title, summary := describe(in)
+		return agents.NewDraft(title, summary, in)
+	}), func(ctx context.Context, s *Store, _ string, raw json.RawMessage) (any, error) {
+		in, err := parse(raw)
+		if err != nil {
+			return nil, err
+		}
+		svc, err := open(s)
+		if err != nil {
+			return nil, err
+		}
+		return apply(ctx, svc, in)
+	})
+}
+
+func validatedInput[T any](validate func(*T) error) func(json.RawMessage) (T, error) {
+	return func(raw json.RawMessage) (T, error) {
+		var in T
+		if err := decodeToolArgs(raw, &in); err != nil {
+			return in, err
+		}
+		err := validate(&in)
+		return in, err
+	}
+}
+
+func parseScript(raw json.RawMessage) (quantlab.ScriptInput, error) {
+	return quantlab.ParseScriptDraft(raw, decodeToolArgs)
+}
+
+func describeScript(in quantlab.ScriptInput) (string, string) {
+	title := fmt.Sprintf("Save FasedScript: %s (%s)", agents.SanitizeTitle(in.Name, in.ID), in.ID)
+	return title, agents.SanitizeTitle(in.Description, "Compiled Paper/Shadow FasedScript")
+}
+
+func savedAction(id string, err error, fields map[string]any) (any, error) {
 	if err != nil {
+		return nil, err
+	}
+	fields["status"] = "saved"
+	fields["id"] = id
+	fields["liveExecution"] = false
+	return fields, nil
+}
+
+func saveScript(ctx context.Context, ql *quantlab.Service, in quantlab.ScriptInput) (any, error) {
+	rec, err := ql.SaveScript(ctx, in)
+	return savedAction(rec.ID, err, map[string]any{
+		"name":       rec.Name,
+		"category":   rec.Category,
+		"inputCount": len(rec.Inputs),
+	})
+}
+
+func previewDraftEventTrigger(ctx context.Context, s *Store, _ string, rawArgs json.RawMessage) (agents.Draft, error) {
+	var in automation.TriggerInput
+	if err := decodeToolArgs(rawArgs, &in); err != nil {
 		return agents.Draft{}, err
 	}
-	payload, _ := json.Marshal(in)
-	return agents.Draft{
-		Title:       fmt.Sprintf("Save FasedScript: %s (%s)", agents.SanitizeTitle(in.Name, in.ID), in.ID),
-		Summary:     agents.SanitizeTitle(in.Description, "Compiled Paper/Shadow FasedScript"),
-		PayloadJSON: string(payload),
-	}, nil
-}
-
-func executeDraftLabScript(ctx context.Context, s *Store, _ string, rawArgs json.RawMessage) (any, error) {
-	in, err := quantlab.ParseScriptDraft(rawArgs, decodeToolArgs)
-	if err != nil {
-		return nil, err
-	}
-	ql, err := s.quantLabService()
-	if err != nil {
-		return nil, err
-	}
-	rec, err := ql.SaveScript(ctx, in)
-	if err != nil {
-		return nil, err
-	}
-	return map[string]any{
-		"status":        "saved",
-		"id":            rec.ID,
-		"name":          rec.Name,
-		"category":      rec.Category,
-		"inputCount":    len(rec.Inputs),
-		"liveExecution": false,
-	}, nil
-}
-
-func parseDraftEventTriggerArgs(raw json.RawMessage) (automation.TriggerInput, automation.Trigger, error) {
-	var in automation.TriggerInput
-	if err := decodeToolArgs(raw, &in); err != nil {
-		return automation.TriggerInput{}, automation.Trigger{}, err
-	}
-	tr, err := automation.NormalizeTriggerInput(in)
-	if err != nil {
-		return automation.TriggerInput{}, automation.Trigger{}, err
-	}
-	return in, tr, nil
-}
-
-func previewDraftEventTrigger(_ context.Context, _ *Store, _ string, rawArgs json.RawMessage) (agents.Draft, error) {
-	in, tr, err := parseDraftEventTriggerArgs(rawArgs)
+	tr, err := automation.PrepareTrigger(ctx, in, func(ctx context.Context, id string) (string, error) {
+		return s.workflows().ScriptSource(ctx, id)
+	})
 	if err != nil {
 		return agents.Draft{}, err
 	}
 	in.Action = tr.Action
-	payload, _ := json.Marshal(in)
+	in.Condition.ScriptDigest = tr.Condition.ScriptDigest
 	promptSnippet := strings.TrimSpace(tr.Action.PromptTemplate)
 	if len(promptSnippet) > 160 {
 		promptSnippet = promptSnippet[:160] + "…"
 	}
-	return agents.Draft{
-		Title:       fmt.Sprintf("Save trigger: %s (%s)", agents.SanitizeTitle(tr.Name, tr.ID), tr.Kind),
-		Summary:     fmt.Sprintf("kind=%s action=%s cooldown=%ds webhook=%t telegram=%t prompt=%q", tr.Kind, tr.Action.Type, tr.CooldownSeconds, tr.Action.SendWebhook, tr.Action.SendTelegram, promptSnippet),
-		PayloadJSON: string(payload),
-	}, nil
+	title := fmt.Sprintf("Save trigger: %s (%s)", agents.SanitizeTitle(tr.Name, tr.ID), tr.Kind)
+	summary := fmt.Sprintf("kind=%s action=%s cooldown=%ds webhook=%t telegram=%t prompt=%q", tr.Kind, tr.Action.Type, tr.CooldownSeconds, tr.Action.SendWebhook, tr.Action.SendTelegram, promptSnippet)
+	return agents.NewDraft(title, summary, in)
 }
 
 func executeDraftEventTrigger(ctx context.Context, s *Store, _ string, rawArgs json.RawMessage) (any, error) {
-	in, _, err := parseDraftEventTriggerArgs(rawArgs)
-	if err != nil {
+	var in automation.TriggerInput
+	if err := decodeToolArgs(rawArgs, &in); err != nil {
 		return nil, err
 	}
 	svc, err := s.automationService()
 	if err != nil {
 		return nil, err
 	}
-	saved, err := svc.SaveTrigger(ctx, in)
-	if err != nil {
-		return nil, err
-	}
-	return map[string]any{
-		"status":        "saved",
-		"id":            saved.ID,
-		"name":          saved.Name,
-		"kind":          saved.Kind,
-		"enabled":       saved.Enabled,
-		"action":        saved.Action.Type,
-		"liveExecution": false,
-	}, nil
+	saved, err := svc.SaveReviewedTrigger(ctx, in)
+	return savedAction(saved.ID, err, map[string]any{
+		"name":    saved.Name,
+		"kind":    saved.Kind,
+		"enabled": saved.Enabled,
+		"action":  saved.Action.Type,
+	})
 }
 
-func parseSaveDeskLessonArgs(raw json.RawMessage) (desk.LessonInput, error) {
-	var in desk.LessonInput
-	if err := decodeToolArgs(raw, &in); err != nil {
-		return desk.LessonInput{}, err
-	}
-	if err := in.ValidateDraft(); err != nil {
-		return desk.LessonInput{}, err
-	}
-	return in, nil
+func describeLesson(in desk.LessonInput) (string, string) {
+	title := fmt.Sprintf("Save Desk lesson (%s · %s)", in.Category, nonEmpty(in.Symbol, "ALL"))
+	return title, agents.SanitizeTitle(in.Rule, "Desk lesson")
 }
 
-func previewSaveDeskLesson(_ context.Context, _ *Store, _ string, rawArgs json.RawMessage) (agents.Draft, error) {
-	in, err := parseSaveDeskLessonArgs(rawArgs)
-	if err != nil {
-		return agents.Draft{}, err
-	}
-	sym := in.Symbol
-	if sym == "" {
-		sym = "ALL"
-	}
-	payload, _ := json.Marshal(in)
-	return agents.Draft{
-		Title:       fmt.Sprintf("Save Desk lesson (%s · %s)", in.Category, sym),
-		Summary:     agents.SanitizeTitle(in.Rule, "Desk lesson"),
-		PayloadJSON: string(payload),
-	}, nil
-}
-
-func executeSaveDeskLesson(ctx context.Context, s *Store, _ string, rawArgs json.RawMessage) (any, error) {
-	in, err := parseSaveDeskLessonArgs(rawArgs)
-	if err != nil {
-		return nil, err
-	}
-	ds, err := s.deskService()
-	if err != nil {
-		return nil, err
-	}
+func saveLesson(ctx context.Context, ds *desk.Service, in desk.LessonInput) (any, error) {
 	rec, err := ds.SaveLesson(ctx, in)
-	if err != nil {
-		return nil, err
-	}
-	return map[string]any{
-		"status":        "saved",
-		"id":            rec.ID,
-		"category":      rec.Category,
-		"symbol":        rec.Symbol,
-		"rule":          rec.Rule,
-		"active":        rec.Active,
-		"liveExecution": false,
-	}, nil
+	return savedAction(rec.ID, err, map[string]any{
+		"category": rec.Category,
+		"symbol":   rec.Symbol,
+		"rule":     rec.Rule,
+		"active":   rec.Active,
+	})
 }
 
-func parseSyncWorldIntelArgs(raw json.RawMessage) (worldintel.SyncRequest, error) {
-	var a worldintel.SyncRequest
-	if err := decodeToolArgs(raw, &a); err != nil {
-		return a, err
-	}
-	err := a.Validate()
-	return a, err
+func describeSync(a worldintel.SyncRequest) (string, string) {
+	title := fmt.Sprintf("Sync World Intel (%s)", nonEmpty(a.SourceID, "all enabled sources"))
+	return title, "Refresh public news, macro & prediction feeds (tagged untrusted=true)."
 }
 
-func previewSyncWorldIntel(_ context.Context, _ *Store, _ string, rawArgs json.RawMessage) (agents.Draft, error) {
-	a, err := parseSyncWorldIntelArgs(rawArgs)
-	if err != nil {
-		return agents.Draft{}, err
-	}
-	scope := "all enabled sources"
-	if a.SourceID != "" {
-		scope = a.SourceID
-	}
-	payload, _ := json.Marshal(a)
-	return agents.Draft{
-		Title:       fmt.Sprintf("Sync World Intel (%s)", scope),
-		Summary:     "Refresh public news, macro & prediction feeds (tagged untrusted=true).",
-		PayloadJSON: string(payload),
-	}, nil
-}
-
-func executeSyncWorldIntel(ctx context.Context, s *Store, _ string, rawArgs json.RawMessage) (any, error) {
-	a, err := parseSyncWorldIntelArgs(rawArgs)
-	if err != nil {
-		return nil, err
-	}
-	wi, err := s.worldIntelService()
-	if err != nil {
-		return nil, err
-	}
+func syncIntel(ctx context.Context, wi *worldintel.Service, a worldintel.SyncRequest) (any, error) {
 	res, err := wi.Sync(ctx, a.SourceID)
 	if err != nil {
 		return nil, err

@@ -198,7 +198,7 @@ func TestWave3WatchlistsDrawingsBusAndParamHelpers(t *testing.T) {
 	if _, ok := svc.CachedCandles("bad-venue", "BTC", "1h", 10); ok {
 		t.Fatal("expected false CachedCandles for invalid venue")
 	}
-	if pruned, err := svc.PruneOldPartitions(30); err != nil || pruned != 0 {
+	if pruned, err := svc.store.PruneOldPartitions(t.Context(), 30); err != nil || pruned != 0 {
 		t.Fatalf("PruneOldPartitions = (%d, %v), want (0, nil)", pruned, err)
 	}
 

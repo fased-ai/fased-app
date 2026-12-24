@@ -27,7 +27,8 @@ export interface TradeNewsBridgePaneProps {
   onCreateMacroBlackout?: (ev?: EconomicCalendarEvent) => void;
 }
 
-import { TradeWirePane, TradeIntelPane } from "./TradeIntelPanes";
+import { WorkspaceWirePane } from "../terminal/WorkspaceWirePane";
+import { TradeIntelPane } from "./TradeIntelPanes";
 import { TradeJournalPane, TradeTasksPane } from "./TradeActivityPanes";
 export function TradeNewsBridgePane({
   kind,
@@ -44,7 +45,7 @@ export function TradeNewsBridgePane({
   switch (kind) {
     case "news_wire":
       return (
-        <TradeWirePane
+        <WorkspaceWirePane
           intelEvents={intelEvents}
           activeSymbol={activeSymbol}
           onTicker={onTicker}

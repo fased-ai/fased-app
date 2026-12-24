@@ -14,6 +14,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -22,6 +23,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/fased-ai/fased-app/internal/custody"
@@ -825,5 +827,472 @@ func TestSelfUpdateStartupConfirmsOnlyMatchingBackup(t *testing.T) {
 				t.Errorf("version %s digest %.6s: %s removal should be %v", tc.version, tc.digest, path, tc.remove)
 			}
 		}
+	}
+}
+
+func TestN1UpdateAdmission(t *testing.T) {
+	const origin, path = "http://127.0.0.1:7331", "/api/v1/updates/apply"
+	s := fixtureStore(t)
+	token := claimFixture(t, s)
+	csrf := s.CSRFToken(token)
+	h, err := NewHTTPHandler(s, origin, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(t.TempDir(), "private-updater")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	trigger := filepath.Join(dir, "request.json")
+	var calls atomic.Int32
+	cfg := SelfUpdateConfig{ExternalTriggerPath: trigger, ManifestPubKey: make(ed25519.PublicKey, ed25519.PublicKeySize),
+		HTTPClient: &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+			calls.Add(1)
+			return nil, errors.New("unexpected transport")
+		})},
+		OnRestart: func(string) { calls.Add(1) }}
+	ctrl := newSelfUpdateController(s, nil, t.Context(), cfg)
+	h.selfUpdate.Store(ctrl)
+	request := func(body string) *http.Request {
+		r := httptest.NewRequest(http.MethodPost, origin+path, strings.NewReader(body))
+		r.Header.Set("Authorization", "Bearer "+token)
+		r.Header.Set("Origin", origin)
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("X-CSRF-Token", csrf)
+		return r
+	}
+	check := func(t *testing.T, r *http.Request, want int) string {
+		t.Helper()
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != want {
+			t.Errorf("expected %d, got %d", want, w.Code)
+		}
+		return w.Body.String()
+	}
+	for _, tc := range []struct {
+		name, body string
+		status     int
+		change     func(*http.Request)
+	}{
+		{"session", "{}", 401, func(r *http.Request) { r.Header.Del("Authorization") }},
+		{"origin", "{}", 403, func(r *http.Request) { r.Header.Set("Origin", "https://other.invalid") }},
+		{"csrf", "{}", 403, func(r *http.Request) { r.Header.Set("X-CSRF-Token", "wrong") }},
+		{"media", "{}", 415, func(r *http.Request) { r.Header.Set("Content-Type", "text/plain") }},
+		{"method", "{}", 405, func(r *http.Request) { r.Method = http.MethodPut }},
+		{"query", "{}", 400, func(r *http.Request) { r.URL.RawQuery = "x=1" }},
+		{"malformed GET query", "", 400, func(r *http.Request) { r.Method = http.MethodGet; r.URL.RawQuery = "x=%zz" }},
+		{"malformed query", "{}", 400, func(r *http.Request) { r.URL.RawQuery = "x=%zz" }},
+		{"read failure", "", 400, func(r *http.Request) { r.Body = io.NopCloser(iotest.ErrReader(errors.New("private read failure"))) }},
+		{"null", "null", 400, nil},
+		{"scalar", "true", 400, nil},
+		{"array", "[]", 400, nil},
+		{"unknown", `{"x":1}`, 400, nil},
+		{"trailing", "{} {}", 400, nil},
+		{"broken", "{", 400, nil},
+		{"oversize", "{}" + strings.Repeat(" ", (16<<10)-1), 400, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := request(tc.body)
+			if tc.change != nil {
+				tc.change(r)
+			}
+			check(t, r, tc.status)
+			if _, err := os.Stat(trigger); !os.IsNotExist(err) {
+				_ = os.Remove(trigger)
+				t.Fatal("rejected request published a trigger")
+			}
+		})
+	}
+	if calls.Load() != 0 || ctrl.Status(t.Context()).LastAttemptAt != 0 {
+		t.Error("invalid request reached update work")
+	}
+	auditCount := func() int {
+		_, entries, chainErr, readErr := s.readSecurityAudit(t.Context(), 50)
+		if chainErr != nil || readErr != nil {
+			t.Fatal(chainErr, readErr)
+		}
+		count := 0
+		for _, e := range entries {
+			if strings.HasPrefix(e.EventType, "updates.self_apply.") && e.Outcome == "ok" {
+				count++
+			}
+		}
+		return count
+	}
+	if auditCount() != 0 {
+		t.Error("rejected request recorded successful update work")
+	}
+	accepted := []string{"", " \r\n\t", "{}", " { \n } ", "{}" + strings.Repeat(" ", (16<<10)-2)}
+	for _, body := range accepted {
+		check(t, request(body), 202)
+		if err := os.Remove(trigger); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if auditCount() != len(accepted) {
+		t.Error("expected one request audit per accepted POST")
+	}
+	if err := os.Remove(dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dir, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	msg := check(t, request("{}"), 500)
+	if strings.Contains(msg, dir) || strings.Contains(msg, "mkdir") {
+		t.Error("exposed private trigger failure")
+	}
+	if auditCount() != len(accepted) || calls.Load() != 0 {
+		t.Error("failed publication or external request started extra work")
+	}
+}
+
+func TestN2LocalAttempts(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	if v, err := newSelfUpdateController(nil, nil, ctx, SelfUpdateConfig{}).StartApply(ctx); !errors.Is(err, errSelfUpdateUnavailable) || v.CanApply || v.LastAttemptAt != 0 {
+		t.Fatalf("unsigned startup: %+v %v", v, err)
+	}
+	srv, pub := startSignedReleaseMirror(t, "0.9.0", []byte("verified"))
+	defer srv.Close()
+	dir := t.TempDir()
+	exe := filepath.Join(dir, "fased-app")
+	if runtime.GOOS == "windows" {
+		exe += ".exe"
+	}
+	if err := os.WriteFile(exe, []byte("original"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	var manifests, restarts atomic.Int32
+	held, release := make(chan struct{}), make(chan struct{})
+	client := srv.Client()
+	transport := client.Transport
+	client.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path == "/desktop-release-manifest.json" {
+			switch manifests.Add(1) {
+			case 2:
+				return nil, errors.New("offline")
+			case 4:
+				close(held)
+				select {
+				case <-release:
+				case <-r.Context().Done():
+					return nil, r.Context().Err()
+				}
+			}
+		}
+		return transport.RoundTrip(r)
+	})
+	restarted := make(chan struct{}, 2)
+	cfg := SelfUpdateConfig{
+		ExecutablePath: exe, TargetDir: dir, CurrentVersion: "0.9.0",
+		ManifestURL: srv.URL + "/desktop-release-manifest.json", ManifestPubKey: pub,
+		HTTPClient: client, AllowCustomHosts: true, RestartDelay: 10 * time.Millisecond,
+		VerifyNew: func(context.Context, string) error {
+			if manifests.Load() == 3 {
+				return errors.New("verify failed")
+			}
+			return nil
+		},
+		OnRestart: func(string) { restarts.Add(1); restarted <- struct{}{} },
+	}
+	c := newSelfUpdateController(nil, nil, ctx, cfg)
+	c.status.LastAppliedAt = 123
+	if v, err := c.ApplySync(ctx); err != nil || v.Phase != "up_to_date" || !v.SignatureVerified || v.TargetVersion != "0.9.0" || v.LastAppliedAt != 123 {
+		t.Fatalf("current: %+v %v", v, err)
+	}
+	if v, err := c.ApplySync(ctx); err == nil || v.Phase != "error" || v.TargetVersion != "" || v.SignatureVerified || v.LastAppliedAt != 123 || v.LastError == "" {
+		t.Errorf("failed check retained prior result: %+v %v", v, err)
+	}
+	cfg.CurrentVersion = "0.8.0"
+	c = newSelfUpdateController(nil, nil, ctx, cfg)
+	if v, err := c.ApplySync(ctx); err == nil || !v.RolledBack || !v.SignatureVerified || v.Restarting {
+		t.Fatalf("rollback: %+v %v", v, err)
+	}
+	done := make(chan SelfUpdateStatusView, 1)
+	go func() { v, _ := c.ApplySync(ctx); done <- v }()
+	select {
+	case <-held:
+	case <-time.After(5 * time.Second):
+		t.Fatal("retry did not reach manifest")
+	}
+	v, err := c.StartApply(ctx)
+	if err != nil || v != c.Status(ctx) || v.Phase != "applying" || v.SignatureVerified || v.TargetVersion != "" || v.LastError != "" || v.RolledBack || v.Restarting {
+		t.Errorf("overlap: %+v %v", v, err)
+	}
+	close(release)
+	final := <-done
+	if again, err := c.StartApply(ctx); err != nil || again != final || !final.Restarting || !final.SignatureVerified || final.LastAppliedAt == 0 || manifests.Load() != 4 {
+		t.Fatalf("completion: %+v %+v %v", final, again, err)
+	}
+	select {
+	case <-restarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("missing restart")
+	}
+	cfg.AfterSwap = func(context.Context, string, map[string]string) error { cancel(); return nil }
+	if v, err := newSelfUpdateController(nil, nil, ctx, cfg).ApplySync(t.Context()); err != nil || !v.Restarting {
+		t.Fatalf("shutdown: %+v %v", v, err)
+	}
+	select {
+	case <-restarted:
+		t.Fatal("duplicate or post-shutdown restart")
+	case <-time.After(5 * cfg.RestartDelay):
+	}
+	if restarts.Load() != 1 {
+		t.Fatal("unexpected restart count")
+	}
+}
+
+func TestN3ExternalReconciliation(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "state")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	req, status := filepath.Join(dir, "update-request.json"), filepath.Join(dir, "update-status.json")
+	now := time.Now()
+	ctx := t.Context()
+	cfg := SelfUpdateConfig{CurrentVersion: "0.7.3", ExternalTriggerPath: req, ExternalStatusPath: status,
+		ManifestPubKey: make(ed25519.PublicKey, ed25519.PublicKeySize), Now: func() time.Time { return now }}
+	fresh := func() *SelfUpdateController { return newSelfUpdateController(nil, nil, ctx, cfg) }
+	c := fresh()
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	start := func() SelfUpdateStatusView { t.Helper(); v, err := c.StartApply(ctx); check(err); return v }
+	readID := func() string {
+		raw, err := ReadPrivateFile(req)
+		check(err)
+		var doc struct{ RequestID string }
+		check(json.Unmarshal(raw, &doc))
+		if doc.RequestID == "" {
+			t.Error("missing request identity")
+		}
+		return doc.RequestID
+	}
+	old := map[string]any{"requestId": "older", "phase": "up_to_date", "signatureVerified": true, "targetVersion": "old", "lastAttemptAt": now.UnixMilli(), "lastCheckedAt": now.Add(time.Second).UnixMilli()}
+	check(WritePrivateJSON(status, old))
+	first := start()
+	id := readID()
+	now = now.Add(time.Millisecond)
+	if v := start(); v != first || readID() != id {
+		t.Error("duplicate replaced pending request")
+	}
+	check(os.Rename(req, req+".ack"))
+	c = fresh()
+	pending := func() {
+		t.Helper()
+		if v := c.Status(ctx); v != first || v.Phase != "applying" || v.TargetVersion != "" || v.SignatureVerified {
+			t.Errorf("mixed status %+v", v)
+		}
+	}
+	pending()
+	if v := start(); v != first {
+		t.Error("retry after consumption")
+	}
+	if _, err := os.Stat(req); !os.IsNotExist(err) {
+		t.Error("extra trigger")
+		check(os.Remove(req))
+	}
+	for _, partial := range []map[string]any{
+		{"requestId": id, "phase": "up_to_date"},
+		{"requestId": id, "phase": "idle", "lastCheckedAt": now.UnixMilli()},
+		{"requestId": id, "phase": "up_to_date", "rolledBack": true, "lastCheckedAt": now.UnixMilli()},
+	} {
+		check(WritePrivateJSON(status, partial))
+		pending()
+	}
+	check(os.Remove(status))
+	pending()
+	check(os.WriteFile(status, []byte("{"), 0600))
+	pending()
+	check(os.Remove(status))
+	check(os.Mkdir(status, 0700))
+	pending()
+	check(os.Remove(status))
+	check(WritePrivateJSON(status, map[string]any{"requestId": id, "phase": "error", "lastAttemptAt": now.UnixMilli(), "lastCheckedAt": now.UnixMilli(), "lastError": "failed\ncheck", "currentVersion": "wrong", "autoUpdateActive": true, "restarting": true}))
+	if v := c.Status(ctx); v.Phase != "error" || v.LastError != "failed check" || v.TargetVersion != "" || v.CurrentVersion != "0.7.3" || v.AutoUpdateActive || !v.CanApply || v.Restarting {
+		t.Errorf("terminal %+v", v)
+	}
+	check(os.Remove(req + ".ack"))
+	start()
+	next := readID()
+	if next == id {
+		t.Error("retry reused completed identity")
+	}
+	check(os.Rename(req, req+".ack"))
+	now = now.Add(time.Hour)
+	if v := c.Status(ctx); v.Phase != "error" || v.LastError == "" {
+		t.Errorf("unbounded wait %+v", v)
+	}
+	start()
+	if readID() == next {
+		t.Error("expired attempt replayed")
+	}
+}
+
+func TestN3LegacyAndConcurrentAdmission(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "private")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	req, status := filepath.Join(dir, "request.json"), filepath.Join(dir, "status.json")
+	now := time.Now()
+	ctx := t.Context()
+	c := newSelfUpdateController(nil, nil, ctx, SelfUpdateConfig{ManifestPubKey: make(ed25519.PublicKey, ed25519.PublicKeySize),
+		ExternalTriggerPath: req, ExternalStatusPath: status, Now: func() time.Time { return now }})
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	check(WritePrivateJSON(req, map[string]int64{"requestedAt": now.UnixMilli()}))
+	if v := c.Status(ctx); v.Phase != "applying" || v.LastAttemptAt != now.UnixMilli() {
+		t.Errorf("legacy request %+v", v)
+	}
+	check(os.Remove(req))
+	results := make(chan SelfUpdateStatusView, 8)
+	for range cap(results) {
+		go func() {
+			v, err := c.StartApply(ctx)
+			if err != nil {
+				t.Error(err)
+			}
+			results <- v
+		}()
+	}
+	first := <-results
+	for range cap(results) - 1 {
+		if v := <-results; v != first {
+			t.Errorf("different concurrent admissions %+v %+v", first, v)
+		}
+	}
+	check(os.Rename(req, req+".ack"))
+	data, err := ReadPrivateFile(req + ".ack")
+	check(err)
+	var doc map[string]any
+	check(json.Unmarshal(data, &doc))
+	doc["phase"] = "up_to_date"
+	doc["lastCheckedAt"] = now.UnixMilli()
+	doc["signatureVerified"] = true
+	check(WritePrivateJSON(status, doc))
+	if v := c.Status(ctx); v.Phase != "up_to_date" || !v.SignatureVerified {
+		t.Errorf("matching same-clock completion %+v", v)
+	}
+	check(os.Remove(status))
+	now = now.Add(-time.Hour)
+	if v := c.Status(ctx); v.Phase != "error" {
+		t.Errorf("backward clock left request pending %+v", v)
+	}
+}
+
+func TestN5ExternalReadAndAdmission(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "private")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	path := filepath.Join(dir, "update-request.json")
+	c := newSelfUpdateController(nil, nil, ctx, SelfUpdateConfig{
+		ManifestPubKey: make(ed25519.PublicKey, 32), ExternalTriggerPath: path,
+		ExternalStatusPath: filepath.Join(dir, "update-status.json"),
+	})
+	if err := os.Remove(dir); err != nil {
+		t.Fatal(err)
+	}
+	if v := c.Status(ctx); v.Phase != "idle" {
+		t.Fatal(v)
+	}
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Error("status read recreated absent updater state")
+	}
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{"{", "{}"} {
+		if err := os.WriteFile(path+".ack", []byte(bad), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := c.StartApply(ctx); err == nil {
+			t.Error("accepted another request with unreadable acknowledgement")
+		}
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Fatal("published second trigger")
+		}
+	}
+}
+
+func TestN5DuplicateUpdatePosts(t *testing.T) {
+	const origin = "http://127.0.0.1:7331"
+	s := fixtureStore(t)
+	token := claimFixture(t, s)
+	h, err := NewHTTPHandler(s, origin, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(t.TempDir(), "private")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "update-request.json")
+	c := newSelfUpdateController(s, nil, t.Context(), SelfUpdateConfig{ManifestPubKey: make(ed25519.PublicKey, 32), ExternalTriggerPath: path, ExternalStatusPath: filepath.Join(dir, "update-status.json")})
+	h.selfUpdate.Store(c)
+	csrf := s.CSRFToken(token)
+	send := func(method, route string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(method, origin+"/api/v1/updates/"+route, strings.NewReader("{}"))
+		r.Header.Set("Authorization", "Bearer "+token)
+		r.Header.Set("Origin", origin)
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("X-CSRF-Token", csrf)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w
+	}
+	posts := make(chan *httptest.ResponseRecorder, 8)
+	c.externalMu.Lock()
+	for range cap(posts) {
+		go func() { posts <- send("POST", "apply") }()
+	}
+	reads := make(chan int, 2)
+	for _, route := range []string{"apply", "preferences"} {
+		go func() { reads <- send("GET", route).Code }()
+	}
+	start := time.Now()
+	for range cap(reads) {
+		select {
+		case code := <-reads:
+			if code != 200 {
+				t.Errorf("GET returned %d", code)
+			}
+		case <-time.After(3 * time.Second):
+			c.externalMu.Unlock()
+			t.Fatal("reads blocked by admission")
+		}
+	}
+	t.Log("Both reads completed during held admission in", time.Since(start))
+	c.externalMu.Unlock()
+	var id string
+	for range cap(posts) {
+		w := <-posts
+		var v SelfUpdateStatusView
+		if w.Code != 202 || json.Unmarshal(w.Body.Bytes(), &v) != nil || v.RequestID == "" || id != "" && id != v.RequestID {
+			t.Fatal("inconsistent POST result", w.Code)
+		}
+		id = v.RequestID
+	}
+	_, entries, chainErr, readErr := s.readSecurityAudit(t.Context(), 50)
+	count := 0
+	for _, e := range entries {
+		if e.EventType == "updates.self_apply.requested" {
+			count++
+		}
+	}
+	if count != 1 || chainErr != nil || readErr != nil || c.Status(t.Context()).RequestID != id {
+		t.Fatal("expected one audited trigger", count, chainErr, readErr)
 	}
 }

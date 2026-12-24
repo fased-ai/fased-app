@@ -22,7 +22,7 @@ func TestPR5C1RecorderAutoResumeStartup(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Start #1: %v", err)
 	}
-	if srv1.Store.loadedMarketDataService() != nil {
+	if srv1.Store.marketData.current.Load() != nil {
 		_ = srv1.Close(ctx)
 		t.Fatalf("expected marketDataSvc nil when recorder disabled by default")
 	}
@@ -71,7 +71,7 @@ func TestPR5C1RecorderAutoResumeStartup(t *testing.T) {
 		cancel2()
 	}()
 
-	svc2 := srv2.Store.loadedMarketDataService()
+	svc2 := srv2.Store.marketData.current.Load()
 	if svc2 == nil {
 		t.Fatalf("expected persisted opt-in to initialize marketDataSvc on restart")
 	}
@@ -98,7 +98,7 @@ func TestMarketRecorderDisabledRestartStaysLazy(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer srv.Close(context.Background())
-	if srv.Store.loadedMarketDataService() != nil {
+	if srv.Store.marketData.current.Load() != nil {
 		t.Fatal("disabled recorder woke market service")
 	}
 }

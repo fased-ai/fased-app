@@ -56,7 +56,7 @@ func TestPublicScopeSavedSourcesAndMarkets(t *testing.T) {
 	if err := svc.store.upsertPredictions(ctx, []PredictionMarket{{ID: "saved-other", Venue: VenueKalshi, Question: "unapproved observation", YesProb: .5, UpdatedAt: svc.now().Unix()}}); err != nil {
 		t.Fatal(err)
 	}
-	markets, err := svc.store.listPredictions(ctx, PredictionFilter{})
+	markets, err := svc.store.listPredictions(ctx, PredictionFilter{}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -133,6 +133,29 @@ func TestPublicScopeOfflineSourceRecovery(t *testing.T) {
 	for _, row := range rows {
 		if row.ID == "worldmonitor-local" {
 			t.Fatal("retired sidecar visible")
+		}
+	}
+}
+
+func TestPredictionCoverageBeforeLimit(t *testing.T) {
+	svc, err := NewService(Config{DataDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+	now := svc.now().Unix()
+	var rows []PredictionMarket
+	for i, stamp := range []int64{now + 3600, 0, now - 90000, now - 91000, now - 92000, now - 10} {
+		id := string(rune('a' + i))
+		rows = append(rows, PredictionMarket{ID: id, Venue: VenuePolymarket, Slug: id, Question: "Will inflation rise in Europe?", YesProb: .5, Volume24h: float64(100 - i), UpdatedAt: stamp})
+	}
+	if err := svc.store.upsertPredictions(t.Context(), rows); err != nil {
+		t.Fatal(err)
+	}
+	for _, sports := range []bool{false, true} {
+		got, err := svc.ListPredictions(t.Context(), PredictionFilter{Limit: 1, IncludeSports: sports})
+		if err != nil || len(got.Markets) != 1 || got.Markets[0].ID != "f" {
+			t.Errorf("current prediction displaced: %+v %v", got, err)
 		}
 	}
 }

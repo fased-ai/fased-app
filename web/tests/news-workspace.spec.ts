@@ -613,3 +613,47 @@ test("News desk adopts clean edits, protects pending edits and suspends hidden m
   await visibility(false);
   await expect.poll(() => reads).toBe(1);
 });
+
+test("News quick trade opens only the newly saved task suggestion", async ({
+  page,
+  isMobile,
+}) => {
+  test.skip(
+    isMobile,
+    "The watchlist quick trade button belongs to the desktop grid",
+  );
+  await start(true, "127.0.0.1:0", "local", false);
+  await page.goto(url + "/#news");
+  const create = async () => {
+    await page.getByTestId("wl-quick-trade-BTC").click();
+    await page
+      .getByTestId("news-quick-trade-drawer")
+      .getByRole("button", { name: "Create Task", exact: true })
+      .click();
+  };
+  const key = "fased.task.draft.v1";
+  await page.evaluate((k) => {
+    sessionStorage.setItem(k, JSON.stringify({ name: "Previous suggestion" }));
+    const save = Storage.prototype.setItem;
+    Storage.prototype.setItem = function (name, value) {
+      if (this === sessionStorage && name === k) {
+        Storage.prototype.setItem = save;
+        throw new DOMException("Storage full", "QuotaExceededError");
+      }
+      save.call(this, name, value);
+    };
+  }, key);
+  await create();
+  await expect(page.getByTestId("news-quick-trade-drawer")).toHaveCount(0);
+  await expect(page).toHaveURL(/#news$/);
+  expect(await page.evaluate((k) => sessionStorage.getItem(k), key)).toContain(
+    "Previous suggestion",
+  );
+  await create();
+  const dlg = page.getByRole("dialog", { name: "New Task", exact: true });
+  await expect(dlg.getByLabel("Task name", { exact: true })).toHaveValue(
+    /BTC.*News Catalyst/,
+  );
+  await expect(dlg.getByTestId("composer-attached-dag")).toHaveCount(0);
+  expect(await page.evaluate((k) => sessionStorage.getItem(k), key)).toBeNull();
+});

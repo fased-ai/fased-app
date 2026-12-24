@@ -410,6 +410,16 @@ test("System encrypted portable backup, 24-word recovery key, verify, and onboar
     "Never backed up",
   );
 
+  const zeroDownload = page.waitForEvent("download");
+  await page.getByTestId("system-download-zero-secrets-btn").click();
+  const zero = await zeroDownload;
+  expect(zero.suggestedFilename()).toMatch(/\.tar\.gz$/);
+  const zeroPath = join(dir, "zero-secrets.tar.gz");
+  await zero.saveAs(zeroPath);
+  expect((await readFile(zeroPath)).subarray(0, 2)).toEqual(
+    Buffer.from([0x1f, 0x8b]),
+  );
+
   // 2. Open Encrypted Backup modal, generate 24-word recovery key, and download .fasedbackup.
   await page.getByTestId("system-download-backup-btn").click();
   await expect(page.getByTestId("system-backup-modal-form")).toBeVisible();
@@ -457,3 +467,174 @@ test("System encrypted portable backup, 24-word recovery key, verify, and onboar
   await expect(verifySummary).toBeVisible({ timeout: 15000 });
   await expect(verifySummary).toContainText("fased-backup/2");
 });
+
+for (const scenario of [
+  "held feed",
+  "completion",
+  "disconnect",
+  "restart",
+  "close",
+  "session change",
+  "lost POST",
+  "different request",
+  "timeout",
+] as const) {
+  test("N4 Settings " + scenario, async ({ page }) => {
+    await page.goto(url);
+    const claim = JSON.parse(
+      await readFile(join(dir, "claim-code.json"), "utf8"),
+    );
+    await openOwnerSetup(page, claim.code);
+    await revealControl(page, page.getByLabel("Create owner password"), "");
+    await page.getByLabel("Create owner password").fill(fixturePassword);
+    await page.getByRole("button", { name: "Claim workspace" }).click();
+    await expect(
+      page.getByRole("button", { name: "Sign out", exact: true }),
+    ).toBeVisible();
+    const health = await (
+      await page.request.get(url + "/api/v1/health")
+    ).json();
+    const latestVersion = "9.8.7";
+    const base = {
+      currentVersion: health.version,
+      canApply: true,
+      autoUpdateActive: false,
+    };
+    let posts = 0,
+      feeds = 0,
+      reads = 0,
+      probes = 0,
+      loads = 0;
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await page.route("**/api/v1/updates/desktop-release", async (route) => {
+      feeds++;
+      if (scenario === "held feed") await held;
+      await route.fulfill({
+        json: {
+          installedVersion: health.version,
+          latestVersion,
+          releaseTag: "v9.8.7",
+          releaseUrl:
+            "https://github.com/fased-ai/fased-app/releases/tag/v9.8.7",
+          updateAvailable: true,
+          signed: true,
+          platform: "linux",
+          arch: "amd64",
+          assets: [],
+          checkedAt: 1,
+        },
+      });
+    });
+    await page.route("**/api/v1/updates/apply", async (route) => {
+      const post = route.request().method() === "POST";
+      if (post) posts++;
+      else reads++;
+      if (scenario === "disconnect" && posts && !post && reads === 2)
+        return route.abort();
+      if (scenario === "lost POST" && post) return route.abort();
+      let phase = "idle";
+      if (scenario === "held feed") phase = reads === 1 ? "applying" : "error";
+      else if (posts) {
+        if (scenario === "completion") phase = post ? "applying" : "up_to_date";
+        else if (scenario === "disconnect" || scenario === "different request")
+          phase = post ? "applying" : "error";
+        else phase = "restarting";
+      }
+      await route.fulfill({
+        json: {
+          ...base,
+          requestId:
+            scenario === "different request" && posts && !post
+              ? "unrelated"
+              : "original",
+          phase,
+          targetVersion:
+            phase === "up_to_date" ? health.version : latestVersion,
+          lastError: phase === "error" ? "Fixture rollback" : "",
+          rolledBack: phase === "error",
+        },
+      });
+    });
+    const panel = page.getByRole("region", { name: "Updates", exact: true });
+    try {
+      await page.goto(url + "/#settings/updates");
+      await expect(panel.getByLabel("Update mode")).toBeEnabled();
+      page.on("load", () => loads++);
+      if (scenario === "held feed") {
+        await expect(panel).toContainText("Fixture rollback");
+        expect(posts).toBe(0);
+        return;
+      }
+      const late = scenario === "close" || scenario === "session change";
+      await page.route("**/api/v1/health", async (route) => {
+        probes++;
+        if (late) await held;
+        if (probes === 1 && scenario === "restart")
+          return route.fulfill({ body: "{", contentType: "application/json" });
+        const version =
+          late || (scenario === "restart" && probes >= 4)
+            ? latestVersion
+            : probes === 3
+              ? "8.7.6"
+              : health.version;
+        await route.fulfill({
+          json: {
+            ...health,
+            version,
+            instanceId:
+              scenario === "restart" && probes === 4
+                ? "otherInstance123456"
+                : health.instanceId,
+          },
+        });
+      });
+      if (scenario === "timeout") await page.clock.install();
+      await panel
+        .getByRole("button", { name: "Update now", exact: true })
+        .click();
+      if (scenario === "completion") {
+        await expect.poll(() => feeds).toBeGreaterThan(1);
+        await expect(
+          panel.getByRole("button", { name: "Update now", exact: true }),
+        ).toBeEnabled();
+        expect(feeds).toBe(2);
+      } else if (scenario === "disconnect") {
+        await expect(panel).toContainText("Fixture rollback");
+        await expect(panel).toContainText("Rolled back");
+      } else if (scenario === "lost POST" || scenario === "different request") {
+        await expect(panel.getByRole("alert")).toContainText("Refresh");
+        await expect(panel).not.toContainText("Fixture rollback");
+        expect(probes).toBe(0);
+      } else if (late) {
+        await expect.poll(() => probes).toBe(1);
+        if (scenario === "close") await page.keyboard.press("Escape");
+        else {
+          await page.route("**/api/v1/updates/preferences", (route) =>
+            route.fulfill({ status: 401, json: { error: "session ended" } }),
+          );
+          await panel.getByLabel("Update mode").selectOption("manual");
+        }
+        await expect(panel).toHaveCount(0);
+        release();
+        await page.waitForTimeout(650);
+      } else if (scenario === "timeout") {
+        await expect.poll(() => probes).toBeGreaterThan(0);
+        await page.clock.fastForward(330000);
+        await expect(panel.getByRole("alert")).toContainText("Refresh");
+        await expect(
+          panel.getByRole("button", { name: "Refresh", exact: true }),
+        ).toBeEnabled();
+      } else {
+        await expect.poll(() => loads, { timeout: 9000 }).toBe(1);
+        expect(probes).toBeGreaterThanOrEqual(5);
+      }
+      expect(posts).toBe(1);
+      expect(loads).toBe(scenario === "restart" ? 1 : 0);
+    } finally {
+      release();
+    }
+  });
+}

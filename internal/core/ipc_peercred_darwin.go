@@ -5,36 +5,9 @@ package core
 import (
 	"fmt"
 	"net"
-	"os"
 
 	"golang.org/x/sys/unix"
 )
-
-type ipcPeerCredListener struct {
-	net.Listener
-	allowedUID uint32
-}
-
-func wrapIPCPeerCredListener(ln net.Listener) net.Listener {
-	return &ipcPeerCredListener{
-		Listener:   ln,
-		allowedUID: uint32(os.Geteuid()),
-	}
-}
-
-func (l *ipcPeerCredListener) Accept() (net.Conn, error) {
-	for {
-		conn, err := l.Listener.Accept()
-		if err != nil {
-			return nil, err
-		}
-		if err := verifyIPCPeerUID(conn, l.allowedUID); err != nil {
-			_ = conn.Close()
-			continue
-		}
-		return conn, nil
-	}
-}
 
 func verifyIPCPeerUID(conn net.Conn, allowedUID uint32) error {
 	uc, ok := conn.(*net.UnixConn)

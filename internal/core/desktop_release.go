@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
-	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -12,35 +11,28 @@ import (
 	"os"
 	"runtime"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
 
-	"github.com/fased-ai/fased-app/internal/news"
 	"github.com/fased-ai/fased-app/internal/update"
 )
 
 const (
-	defaultDesktopReleasesLatestURL   = "https://github.com/fased-ai/fased-app/releases/latest"
-	defaultDesktopReleaseDownloadBase = "https://github.com/fased-ai/fased-app/releases/download/"
-	defaultDesktopReleaseTagURLBase   = "https://github.com/fased-ai/fased-app/releases/tag/"
-	desktopReleaseLatestPathPrefix    = "/fased-ai/fased-app/releases/tag/"
-	desktopReleaseCacheTTL            = 60 * time.Second
-	desktopReleaseRequestTimeout      = 12 * time.Second
-	desktopReleaseMaxURLBytes         = 4096
+	defaultDesktopReleaseTagURLBase = "https://github.com/fased-ai/fased-app/releases/tag/"
+	desktopReleaseCacheTTL          = 60 * time.Second
+	desktopReleaseRequestTimeout    = 12 * time.Second
 )
 
-var errDesktopManifestNotPublished = errors.New("desktop release manifest not published")
+type desktopRefresh struct {
+	cancel context.CancelFunc
+	done   chan struct{}
+	err    error
+}
 
 type DesktopReleaseAssetView struct {
-	Name   string `json:"name"`
-	Kind   string `json:"kind"`
-	OS     string `json:"os"`
-	Arch   string `json:"arch"`
-	URL    string `json:"url"`
-	SHA256 string `json:"sha256"`
-	Bytes  int64  `json:"bytes"`
+	Name string `json:"name"`
+	update.DesktopAsset
 }
 
 type DesktopReleaseCheckView struct {
@@ -59,6 +51,7 @@ type DesktopReleaseCheckView struct {
 
 type desktopReleaseCache struct {
 	mu           sync.Mutex
+	refresh      *desktopRefresh
 	cached       *DesktopReleaseCheckView
 	cachedAt     time.Time
 	lastErrAt    time.Time
@@ -82,25 +75,10 @@ type UpdateSummaryView struct {
 const desktopReleaseSummaryErrorCooldown = 5 * time.Minute
 
 func (h *HTTPHandler) updateSummaryAPI(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		writeError(w, 405, "method not allowed")
-		return
-	}
-	if len(r.URL.Query()) != 0 {
-		writeError(w, 400, "unexpected query parameters")
-		return
-	}
 	out := UpdateSummaryView{
 		CanApply:         h.selfUpdate.Load().CanApply(),
 		InstalledVersion: Version,
 		Source:           "none",
-	}
-	controllerManaged := false
-	_ = controllerManaged
-	if controllerManaged {
-		out.Source = "controller"
-		writeJSON(w, 200, out)
-		return
 	}
 	if (h.store != nil && h.store.providerFixture && h.desktopRelease.fetcher == nil) || os.Getenv("FASED_DISABLE_UPDATE_CHECK") == "1" {
 		writeJSON(w, 200, out)
@@ -118,9 +96,6 @@ func (h *HTTPHandler) updateSummaryAPI(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	view, err := h.checkDesktopRelease(checkCtx)
 	if err != nil {
-		h.desktopRelease.mu.Lock()
-		h.desktopRelease.lastErrAt = h.desktopRelease.clockNow()
-		h.desktopRelease.mu.Unlock()
 		writeJSON(w, 200, out)
 		return
 	}
@@ -144,6 +119,12 @@ func (c *desktopReleaseCache) invalidate() {
 		return
 	}
 	c.mu.Lock()
+	if c.refresh != nil {
+		c.refresh.cancel()
+		c.refresh.err = context.Canceled
+		close(c.refresh.done)
+		c.refresh = nil
+	}
 	c.cached = nil
 	c.cachedAt = time.Time{}
 	c.lastErrAt = time.Time{}
@@ -155,12 +136,16 @@ func (h *HTTPHandler) desktopReleaseAPI(w http.ResponseWriter, r *http.Request) 
 		writeError(w, 405, "method not allowed")
 		return
 	}
-	if len(r.URL.Query()) != 0 {
+	if r.URL.RawQuery != "" {
 		writeError(w, 400, "unexpected query parameters")
 		return
 	}
+	if r.URL.Path == "/api/v1/updates/summary" {
+		h.updateSummaryAPI(w, r)
+		return
+	}
 	view, err := h.checkDesktopRelease(r.Context())
-	if errors.Is(err, errDesktopManifestNotPublished) {
+	if errors.Is(err, update.ErrDesktopManifestNotPublished) {
 		writeError(w, 404, "Desktop release manifest is not published yet.")
 		return
 	}
@@ -172,38 +157,73 @@ func (h *HTTPHandler) desktopReleaseAPI(w http.ResponseWriter, r *http.Request) 
 }
 
 func (h *HTTPHandler) checkDesktopRelease(ctx context.Context) (DesktopReleaseCheckView, error) {
-	now := h.desktopRelease.clockNow()
-	h.desktopRelease.mu.Lock()
-	if h.desktopRelease.cached != nil && now.Sub(h.desktopRelease.cachedAt) < desktopReleaseCacheTTL {
-		out := *h.desktopRelease.cached
-		out.Assets = append([]DesktopReleaseAssetView(nil), h.desktopRelease.cached.Assets...)
-		h.desktopRelease.mu.Unlock()
-		return out, nil
+	c := &h.desktopRelease
+	c.mu.Lock()
+	for {
+		if err := ctx.Err(); err != nil {
+			c.mu.Unlock()
+			return DesktopReleaseCheckView{}, err
+		}
+		if c.cached != nil && c.clockNow().Sub(c.cachedAt) < desktopReleaseCacheTTL {
+			out := *c.cached
+			out.Assets = slices.Clone(out.Assets)
+			c.mu.Unlock()
+			return out, nil
+		}
+		flight := c.refresh
+		if flight == nil {
+			break
+		}
+		c.mu.Unlock()
+		select {
+		case <-ctx.Done():
+			return DesktopReleaseCheckView{}, ctx.Err()
+		case <-flight.done:
+			if flight.err != nil {
+				return DesktopReleaseCheckView{}, flight.err
+			}
+		}
+		c.mu.Lock()
 	}
-	fetcher := h.desktopRelease.fetcher
-	rt := h.desktopRelease.transport
-	latestURL := h.desktopRelease.latestURL
-	downloadBase := h.desktopRelease.downloadBase
-	h.desktopRelease.mu.Unlock()
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	flight := &desktopRefresh{done: make(chan struct{}), cancel: cancel}
+	c.refresh = flight
+	fetcher, rt, latest, base := c.fetcher, c.transport, c.latestURL, c.downloadBase
+	c.mu.Unlock()
 
-	var (
-		view DesktopReleaseCheckView
-		err  error
-	)
+	var view DesktopReleaseCheckView
+	var err error
 	if fetcher != nil {
 		view, err = fetcher(ctx)
 	} else {
-		view, err = fetchPublicDesktopRelease(ctx, rt, latestURL, downloadBase, Version, runtime.GOOS, runtime.GOARCH, now)
+		view, err = fetchPublicDesktopRelease(ctx, rt, latest, base, Version, runtime.GOOS, runtime.GOARCH, c.clockNow())
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.refresh != flight {
+		return DesktopReleaseCheckView{}, context.Canceled
+	}
+	c.refresh = nil
+	defer close(flight.done)
+	if ctx.Err() != nil {
+		err = ctx.Err()
 	}
 	if err != nil {
+		// A waiting reader can retry under its own deadline if the leader left.
+		if ctx.Err() == nil {
+			flight.err = err
+		}
+		if !errors.Is(err, context.Canceled) {
+			c.lastErrAt = c.clockNow()
+		}
 		return DesktopReleaseCheckView{}, err
 	}
-	h.desktopRelease.mu.Lock()
-	copyView := view
-	copyView.Assets = append([]DesktopReleaseAssetView(nil), view.Assets...)
-	h.desktopRelease.cached = &copyView
-	h.desktopRelease.cachedAt = h.desktopRelease.clockNow()
-	h.desktopRelease.mu.Unlock()
+	c.lastErrAt = time.Time{}
+	c.cachedAt = c.clockNow()
+	snapshot := view
+	snapshot.Assets = slices.Clone(view.Assets)
+	c.cached = &snapshot
 	return view, nil
 }
 
@@ -219,10 +239,7 @@ func fetchPublicDesktopRelease(
 		rt = drt
 	}
 	if latestURL == "" {
-		latestURL = defaultDesktopReleasesLatestURL
-	}
-	if downloadBase == "" {
-		downloadBase = defaultDesktopReleaseDownloadBase
+		latestURL = update.DefaultLatestReleaseURL
 	}
 	baseParsed, err := url.Parse(latestURL)
 	if err != nil || baseParsed.Scheme == "" || baseParsed.Host == "" {
@@ -253,109 +270,24 @@ func fetchPublicDesktopRelease(
 	if resp.StatusCode < 300 || resp.StatusCode >= 400 {
 		return DesktopReleaseCheckView{}, errors.New("unexpected latest release redirect status")
 	}
-	_, latestVersion, err := latestTagFromRedirectURL(baseParsed, resp.Header.Get("Location"))
+	latestVersion, err := update.DesktopReleaseVersion(baseParsed, resp.Header.Get("Location"))
 	if err != nil {
 		return DesktopReleaseCheckView{}, err
 	}
-	releaseTag := "v" + latestVersion
-	manifestURL := strings.TrimRight(downloadBase, "/") + "/" + releaseTag + "/desktop-release-manifest.json"
-
-	downloadClient := &http.Client{
-		Transport: rt,
-		CheckRedirect: func(next *http.Request, via []*http.Request) error {
-			if len(via) >= 3 {
-				return errors.New("too many redirects")
-			}
-			if !allowedDesktopDownloadURL(next.URL, baseParsed) {
-				return errors.New("untrusted desktop manifest redirect target")
-			}
-			return nil
-		},
-	}
-	doManifestGet := func(targetURL string) (*http.Response, error) {
-		mReq, rErr := http.NewRequestWithContext(reqCtx, http.MethodGet, targetURL, nil)
-		if rErr != nil {
-			return nil, rErr
-		}
-		mReq.Header.Set("User-Agent", "fased-app")
-		mReq.Header.Set("Accept", "application/json")
-		return downloadClient.Do(mReq)
-	}
-	mResp, err := doManifestGet(manifestURL)
+	manifest, manifestVerified, err := update.ReadDesktopManifest(reqCtx, rt, downloadBase, latestVersion)
 	if err != nil {
 		return DesktopReleaseCheckView{}, err
 	}
-	if mResp.StatusCode == http.StatusNotFound {
-		_, _ = io.Copy(io.Discard, io.LimitReader(mResp.Body, 4096))
-		_ = mResp.Body.Close()
-		releaseTag = "v" + latestVersion + "-desktop"
-		manifestURL = strings.TrimRight(downloadBase, "/") + "/" + releaseTag + "/desktop-release-manifest.json"
-		mResp, err = doManifestGet(manifestURL)
-		if err != nil {
-			return DesktopReleaseCheckView{}, err
-		}
-	}
-	defer mResp.Body.Close()
-
-	if mResp.StatusCode == http.StatusNotFound {
-		return DesktopReleaseCheckView{}, errDesktopManifestNotPublished
-	}
-	if mResp.StatusCode != http.StatusOK {
-		return DesktopReleaseCheckView{}, errors.New("unexpected desktop manifest HTTP status")
-	}
-	raw, err := io.ReadAll(io.LimitReader(mResp.Body, update.MaxDesktopDocument+1))
+	current, _, _ := strings.Cut(strings.TrimSpace(installedVersion), "-")
+	updateAvailable, err := update.DesktopUpdateAvailable(current, manifest)
 	if err != nil {
 		return DesktopReleaseCheckView{}, err
 	}
-	if len(raw) > update.MaxDesktopDocument {
-		return DesktopReleaseCheckView{}, errors.New("desktop manifest exceeds size limit")
+	names := manifest.AssetsFor(targetOS, targetArch)
+	assets := make([]DesktopReleaseAssetView, 0, len(names))
+	for _, name := range names {
+		assets = append(assets, DesktopReleaseAssetView{Name: name, DesktopAsset: manifest.Assets[name]})
 	}
-	manifest, err := update.ParseDesktopManifest(raw)
-	if err != nil {
-		return DesktopReleaseCheckView{}, err
-	}
-	pubKey, kErr := update.DefaultManifestPubKey()
-	if kErr != nil {
-		return DesktopReleaseCheckView{}, kErr
-	}
-	if update.RequireManifestSignature() && len(pubKey) == 0 {
-		return DesktopReleaseCheckView{}, errors.New("desktop manifest Ed25519 public key not configured for release build")
-	}
-	manifestVerified := false
-	if len(pubKey) > 0 {
-		sigReq, sReqErr := http.NewRequestWithContext(reqCtx, http.MethodGet, manifestURL+".sig", nil)
-		if sReqErr != nil {
-			return DesktopReleaseCheckView{}, sReqErr
-		}
-		sigReq.Header.Set("User-Agent", "fased-app")
-		sigResp, sDoErr := downloadClient.Do(sigReq)
-		if sDoErr != nil {
-			return DesktopReleaseCheckView{}, sDoErr
-		}
-		sigRaw, sReadErr := io.ReadAll(io.LimitReader(sigResp.Body, update.MaxDesktopDocument+1))
-		_ = sigResp.Body.Close()
-		if sigResp.StatusCode != http.StatusOK {
-			return DesktopReleaseCheckView{}, fmt.Errorf("unexpected desktop manifest signature status %d", sigResp.StatusCode)
-		}
-		if sReadErr != nil {
-			return DesktopReleaseCheckView{}, sReadErr
-		}
-		if len(sigRaw) > update.MaxDesktopDocument {
-			return DesktopReleaseCheckView{}, errors.New("desktop manifest signature exceeds size limit")
-		}
-		if vErr := update.VerifyDesktopManifestSignature(raw, sigRaw, pubKey); vErr != nil {
-			return DesktopReleaseCheckView{}, vErr
-		}
-		manifestVerified = true
-	}
-	if manifest.Version != latestVersion || manifest.ReleaseTag != releaseTag {
-		return DesktopReleaseCheckView{}, errors.New("desktop manifest version mismatch")
-	}
-	updateAvailable, err := compareInstalledDesktopVersion(installedVersion, manifest)
-	if err != nil {
-		return DesktopReleaseCheckView{}, err
-	}
-	assets := selectDesktopReleaseAssets(manifest, targetOS, targetArch)
 	// The aggregate flag only covers macOS and Windows in legacy manifests.
 	signedForPlatform := manifest.Signed && (targetOS == "darwin" || targetOS == "windows")
 	if ps, ok := manifest.SigningByPlatform[targetOS]; ok {
@@ -376,98 +308,10 @@ func fetchPublicDesktopRelease(
 	}, nil
 }
 
-func latestTagFromRedirectURL(base *url.URL, location string) (string, string, error) {
-	trimmed := strings.TrimSpace(location)
-	if trimmed == "" || len(trimmed) > 1024 {
-		return "", "", errors.New("missing redirect location")
-	}
-	loc, err := url.Parse(trimmed)
-	if err != nil {
-		return "", "", err
-	}
-	resolved := base.ResolveReference(loc)
-	if resolved.Scheme != base.Scheme || !strings.EqualFold(resolved.Host, base.Host) || resolved.User != nil {
-		return "", "", errors.New("untrusted latest release redirect origin")
-	}
-	if !strings.HasPrefix(resolved.Path, desktopReleaseLatestPathPrefix) {
-		return "", "", errors.New("unexpected latest release tag path")
-	}
-	tag := strings.TrimPrefix(resolved.Path, desktopReleaseLatestPathPrefix)
-	if !strings.HasPrefix(tag, "v") {
-		return "", "", errors.New("canonical vX.Y.Z release tag required")
-	}
-	ver := strings.TrimPrefix(tag, "v")
-	if !canonicalSemverTriplet(ver) {
-		return "", "", errors.New("canonical vX.Y.Z release tag required")
-	}
-	return tag, ver, nil
-}
-
-func canonicalSemverTriplet(raw string) bool {
-	parts := strings.Split(raw, ".")
-	if len(parts) != 3 {
-		return false
-	}
-	for _, part := range parts {
-		v, err := strconv.ParseUint(part, 10, 20)
-		if err != nil || v >= 1000000 || strconv.FormatUint(v, 10) != part {
-			return false
-		}
-	}
-	return true
-}
-
-func allowedDesktopReleaseHost(rawHost string) bool {
-	if rawHost == "" || strings.HasSuffix(rawHost, ".") || len(rawHost) > 253 {
-		return false
-	}
-	host := strings.ToLower(rawHost)
-	if net.ParseIP(host) != nil {
-		return false
-	}
-	for _, label := range strings.Split(host, ".") {
-		if len(label) == 0 || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
-			return false
-		}
-		for _, c := range label {
-			if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-') {
-				return false
-			}
-		}
-	}
-	return host == "github.com" || host == "githubusercontent.com" || strings.HasSuffix(host, ".githubusercontent.com")
-}
-
-func validateDesktopReleaseRequestURL(u *url.URL) error {
-	if u == nil || u.Scheme != "https" || u.Opaque != "" || u.User != nil || u.Fragment != "" || u.RawFragment != "" {
-		return errors.New("desktop release HTTPS URL required")
-	}
-	if p := u.Port(); p != "" && p != "443" {
-		return errors.New("desktop release port refused")
-	}
-	raw := u.String()
-	if raw == "" || len(raw) > desktopReleaseMaxURLBytes || strings.ContainsAny(raw, " \t\r\n") {
-		return errors.New("desktop release URL refused")
-	}
-	if !allowedDesktopReleaseHost(u.Hostname()) {
-		return errors.New("desktop release host refused")
-	}
-	return nil
-}
-
 func dialPublicDesktopRelease(ctx context.Context, network, address string, lookup rpcLookup, dial rpcDial) (net.Conn, error) {
-	host, port, err := net.SplitHostPort(address)
-	if err != nil || port != "443" || network != "tcp" || !allowedDesktopReleaseHost(host) {
-		return nil, errors.New("desktop release destination refused")
-	}
-	ips, err := lookup(ctx, "ip", host)
-	if err != nil || len(ips) == 0 || len(ips) > 32 {
-		return nil, errors.New("desktop release DNS unavailable")
-	}
-	for _, ip := range ips {
-		if !news.PublicIP(ip) {
-			return nil, errors.New("desktop release destination refused")
-		}
+	ips, err := update.ResolveDesktopRelease(ctx, network, address, lookup)
+	if err != nil {
+		return nil, err
 	}
 	targets := orderPublicRPCTargets(ips)
 	for _, ip := range targets {
@@ -479,15 +323,12 @@ func dialPublicDesktopRelease(ctx context.Context, network, address string, look
 		if len(targets) > 1 {
 			attemptCtx, cancel = context.WithTimeout(ctx, 2*time.Second)
 		}
-		conn, dialErr := dial(attemptCtx, network, net.JoinHostPort(ip.String(), port))
+		conn, dialErr := dial(attemptCtx, network, net.JoinHostPort(ip.String(), "443"))
 		if cancel != nil {
 			cancel()
 		}
 		if dialErr == nil {
 			return conn, nil
-		}
-		if ctx.Err() != nil {
-			break
 		}
 	}
 	return nil, errors.New("desktop release connection failed")
@@ -519,76 +360,8 @@ func newDesktopReleaseTransport() *desktopReleaseTransport {
 }
 
 func (t *desktopReleaseTransport) RoundTrip(r *http.Request) (*http.Response, error) {
-	if r == nil || r.Method != http.MethodGet || validateDesktopReleaseRequestURL(r.URL) != nil || (r.Host != "" && !strings.EqualFold(r.Host, r.URL.Host)) || len(r.Header.Values("Authorization")) != 0 || len(r.Header.Values("Cookie")) != 0 {
+	if r == nil || r.Method != http.MethodGet || update.ValidateDesktopReleaseURL(r.URL) != nil || (r.Host != "" && !strings.EqualFold(r.Host, r.URL.Host)) || len(r.Header.Values("Authorization")) != 0 || len(r.Header.Values("Cookie")) != 0 {
 		return nil, errors.New("desktop release request refused")
 	}
 	return t.transport.RoundTrip(r)
-}
-
-func allowedDesktopDownloadURL(u, base *url.URL) bool {
-	if u == nil || u.User != nil {
-		return false
-	}
-	if u.Scheme == base.Scheme && strings.EqualFold(u.Host, base.Host) {
-		return true
-	}
-	if u.Scheme != "https" {
-		return false
-	}
-	if p := u.Port(); p != "" && p != "443" {
-		return false
-	}
-	return allowedDesktopReleaseHost(u.Hostname())
-}
-
-func compareInstalledDesktopVersion(installedVersion string, manifest update.DesktopManifest) (bool, error) {
-	avail, err := update.DesktopUpdateAvailable(installedVersion, manifest)
-	if err == nil {
-		return avail, nil
-	}
-	trimmed := strings.TrimPrefix(strings.TrimSpace(installedVersion), "v")
-	if base, _, ok := strings.Cut(trimmed, "-"); ok && canonicalSemverTriplet(base) {
-		return update.DesktopUpdateAvailable(base, manifest)
-	}
-	return false, err
-}
-
-func desktopAssetKindPriority(kind string) int {
-	switch kind {
-	case "desktop":
-		return 0
-	case "cli":
-		return 1
-	case "installer":
-		return 2
-	case "checksums":
-		return 3
-	default:
-		return 4
-	}
-}
-
-func selectDesktopReleaseAssets(manifest update.DesktopManifest, targetOS, targetArch string) []DesktopReleaseAssetView {
-	out := make([]DesktopReleaseAssetView, 0, len(manifest.Assets))
-	for name, asset := range manifest.Assets {
-		if (asset.OS == targetOS || asset.OS == "all") && (asset.Arch == targetArch || asset.Arch == "all") {
-			out = append(out, DesktopReleaseAssetView{
-				Name:   name,
-				Kind:   asset.Kind,
-				OS:     asset.OS,
-				Arch:   asset.Arch,
-				URL:    asset.URL,
-				SHA256: asset.SHA256,
-				Bytes:  asset.Bytes,
-			})
-		}
-	}
-	slices.SortFunc(out, func(a, b DesktopReleaseAssetView) int {
-		pa, pb := desktopAssetKindPriority(a.Kind), desktopAssetKindPriority(b.Kind)
-		if pa != pb {
-			return pa - pb
-		}
-		return strings.Compare(a.Name, b.Name)
-	})
-	return out
 }

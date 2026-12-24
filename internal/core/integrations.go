@@ -16,16 +16,14 @@ func (s *Store) mcpClientService() (*mcpclient.Service, error) {
 	if s == nil {
 		return nil, errors.New("workspace store unavailable")
 	}
-	return s.mcpClientSvc.get(s, s.openMcpClientService)
-}
-
-func (s *Store) openMcpClientService(in serviceInputs) (*mcpclient.Service, error) {
-	return mcpclient.NewService(mcpclient.Config{
-		DataDir:       in.dir,
-		FixtureMode:   in.fixture,
-		Now:           in.now,
-		SecretSource:  s.taskSecrets,
-		HTTPTransport: s.mcpClientTransport,
+	return s.mcpClientSvc.get(s, func(in serviceInputs) (*mcpclient.Service, error) {
+		return mcpclient.NewService(mcpclient.Config{
+			DataDir:       in.dir,
+			FixtureMode:   in.fixture,
+			Now:           in.now,
+			SecretSource:  s.taskSecrets,
+			HTTPTransport: s.mcpClientTransport,
+		})
 	})
 }
 
@@ -40,112 +38,35 @@ func (h *HTTPHandler) mcpClientsAPI(w http.ResponseWriter, r *http.Request, toke
 		return
 	}
 
-	rel := strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/v1/mcp/clients"), "/")
+	path := strings.TrimPrefix(r.URL.Path, "/api/v1/mcp/clients")
+	if strings.Contains(path, "//") || strings.Contains(strings.ToLower(r.URL.RawPath), "%2f") {
+		writeError(w, 404, "unknown external MCP client route")
+		return
+	}
+	id, action, sub := strings.Cut(strings.Trim(path, "/"), "/")
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
-
+	var result any
 	switch {
-	case rel == "":
+	case id == "":
 		switch r.Method {
 		case http.MethodGet:
-			items, err := svc.ListServers(ctx)
+			result, err = svc.ClientListing(ctx)
 			if err != nil {
 				writeError(w, 500, "external MCP servers unavailable")
 				return
 			}
-			writeJSON(w, 200, map[string]any{"clients": items, "count": len(items)})
 		case http.MethodPut:
-			if !h.v2Mutation(w, r, token, true) {
-				return
-			}
 			var in mcpclient.ServerInput
-			if !decodeJSON(w, r, &in) {
+			if !h.decodeMutation(w, r, token, true, 16*1024, &in) {
 				return
 			}
-			saved, err := svc.SaveServer(ctx, in)
-			if err != nil {
-				writeError(w, 400, err.Error())
-				return
-			}
-			writeJSON(w, 200, saved)
+			result, err = svc.SaveServer(ctx, in)
 		default:
 			writeError(w, 405, "method not allowed")
-		}
-
-	case strings.HasSuffix(rel, "/sync") && !strings.Contains(strings.TrimSuffix(rel, "/sync"), "/"):
-		if r.Method != http.MethodPost {
-			writeError(w, 405, "method not allowed")
 			return
 		}
-		if !h.v2Mutation(w, r, token, false) {
-			return
-		}
-		id := strings.TrimSuffix(rel, "/sync")
-		updated, err := svc.SyncServer(ctx, id)
-		if err != nil {
-			if errors.Is(err, os.ErrNotExist) {
-				writeError(w, 404, "external MCP server not found")
-				return
-			}
-			writeError(w, 400, err.Error())
-			return
-		}
-		writeJSON(w, 200, updated)
-
-	case strings.HasSuffix(rel, "/approve-schema") && !strings.Contains(strings.TrimSuffix(rel, "/approve-schema"), "/"):
-		if r.Method != http.MethodPost {
-			writeError(w, 405, "method not allowed")
-			return
-		}
-		if !h.v2Mutation(w, r, token, true) {
-			return
-		}
-		id := strings.TrimSuffix(rel, "/approve-schema")
-		var body struct {
-			Tool string `json:"tool"`
-		}
-		if !decodeJSON(w, r, &body) {
-			return
-		}
-		updated, err := svc.ApproveToolSchema(ctx, id, body.Tool)
-		if err != nil {
-			if errors.Is(err, os.ErrNotExist) {
-				writeError(w, 404, "external MCP server not found")
-				return
-			}
-			writeError(w, 400, err.Error())
-			return
-		}
-		writeJSON(w, 200, updated)
-
-	case strings.HasSuffix(rel, "/call") && !strings.Contains(strings.TrimSuffix(rel, "/call"), "/"):
-		if r.Method != http.MethodPost {
-			writeError(w, 405, "method not allowed")
-			return
-		}
-		if !h.v2Mutation(w, r, token, true) {
-			return
-		}
-		id := strings.TrimSuffix(rel, "/call")
-		var body struct {
-			Tool      string          `json:"tool"`
-			Arguments json.RawMessage `json:"arguments"`
-		}
-		if !decodeJSON(w, r, &body) {
-			return
-		}
-		res, err := svc.CallTool(ctx, id, body.Tool, body.Arguments)
-		if err != nil {
-			if errors.Is(err, os.ErrNotExist) {
-				writeError(w, 404, "external MCP server not found")
-				return
-			}
-			writeError(w, 400, err.Error())
-			return
-		}
-		writeJSON(w, 200, res)
-
-	case !strings.Contains(rel, "/"):
+	case !sub:
 		if r.Method != http.MethodDelete {
 			writeError(w, 405, "method not allowed")
 			return
@@ -153,19 +74,51 @@ func (h *HTTPHandler) mcpClientsAPI(w http.ResponseWriter, r *http.Request, toke
 		if !h.v2Mutation(w, r, token, false) {
 			return
 		}
-		deleted, err := svc.DeleteServer(ctx, rel)
-		if err != nil {
-			writeError(w, 400, err.Error())
+		var deleted bool
+		deleted, err = svc.DeleteServer(ctx, id)
+		if err == nil && !deleted {
+			err = os.ErrNotExist
+		}
+		result = map[string]any{"deleted": deleted, "id": id}
+	case action == "sync", action == "approve-schema", action == "call":
+		if r.Method != http.MethodPost {
+			writeError(w, 405, "method not allowed")
 			return
 		}
-		if !deleted {
-			writeError(w, 404, "external MCP server not found")
+		if !h.v2Mutation(w, r, token, action != "sync") {
 			return
 		}
-		writeJSON(w, 200, map[string]any{"deleted": true, "id": rel})
-
+		switch action {
+		case "sync":
+			result, err = svc.SyncServer(ctx, id)
+		case "approve-schema":
+			var body struct {
+				Tool string `json:"tool"`
+			}
+			if !decodeJSON(w, r, &body) {
+				return
+			}
+			result, err = svc.ApproveToolSchema(ctx, id, body.Tool)
+		case "call":
+			var body struct {
+				Tool      string          `json:"tool"`
+				Arguments json.RawMessage `json:"arguments"`
+			}
+			if !decodeJSON(w, r, &body) {
+				return
+			}
+			result, err = svc.CallTool(ctx, id, body.Tool, body.Arguments)
+		}
 	default:
 		writeError(w, 404, "unknown external MCP client route")
+		return
+	}
+	if errors.Is(err, os.ErrNotExist) {
+		writeError(w, 404, "external MCP server not found")
+	} else if err != nil {
+		writeError(w, 400, err.Error())
+	} else {
+		writeJSON(w, 200, result)
 	}
 }
 

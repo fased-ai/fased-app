@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -14,6 +15,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/fased-ai/fased-app/internal/backup"
 	"github.com/fased-ai/fased-app/internal/core"
 	"github.com/fased-ai/fased-app/internal/trade"
 )
@@ -60,6 +62,8 @@ func TestLegacyRestoreDecisionStore(t *testing.T) {
 		{"noncanonical", "integrations/./decision.sqlite", "unexpected archive entry"},
 		{"backslash", `integrations\decision.sqlite`, "unexpected archive entry"},
 		{"unlisted", retired, "missing from backup manifest"},
+		{"unlisted app state", "", "missing from backup manifest"},
+		{"partial gzip", "", "corrupt"},
 		{"missing", retired, "checksum mismatch"},
 		{"corrupt digest", retired, "checksum mismatch"},
 		{"invalid SQLite", retired, "failed integrity check"},
@@ -72,7 +76,7 @@ func TestLegacyRestoreDecisionStore(t *testing.T) {
 			check(err)
 			gz := gzip.NewWriter(f)
 			tw := tar.NewWriter(gz)
-			m := stateBackupManifest{Schema: 1, Version: "0.7.6", Files: map[string]string{}}
+			m := backup.ManifestV1{Schema: 1, Version: "0.7.6", Files: map[string]string{}}
 			for _, name := range []string{"core.sqlite", "agents.sqlite", tradeDB, tc.entry} {
 				if name == "" {
 					continue
@@ -85,7 +89,7 @@ func TestLegacyRestoreDecisionStore(t *testing.T) {
 						check(os.WriteFile(srcPath, []byte("invalid SQLite"), 0o600))
 					}
 				}
-				sum, _, err := fileSHA256(srcPath)
+				sum, _, err := backup.FileSHA256(srcPath)
 				check(err)
 				m.Files[name] = sum
 				if name == retired {
@@ -100,13 +104,21 @@ func TestLegacyRestoreDecisionStore(t *testing.T) {
 				}
 				check(writeTarFile(tw, name, srcPath))
 			}
+			if tc.name == "unlisted app state" {
+				delete(m.Files, "agents.sqlite")
+			}
 			raw, err := json.Marshal(m)
 			check(err)
 			manifest := filepath.Join(dir, "backup-manifest.json")
 			check(os.WriteFile(manifest, raw, 0o600))
 			check(writeTarFile(tw, "backup-manifest.json", manifest))
 			check(errors.Join(tw.Close(), gz.Close(), f.Close()))
-			before, _, err := fileSHA256(archive)
+			if tc.name == "partial gzip" {
+				info, err := os.Stat(archive)
+				check(err)
+				check(os.Truncate(archive, info.Size()-4))
+			}
+			before, _, err := backup.FileSHA256(archive)
 			check(err)
 
 			dst := filepath.Join(dir, "target")
@@ -134,7 +146,7 @@ func TestLegacyRestoreDecisionStore(t *testing.T) {
 			}
 			var out bytes.Buffer
 			restoreErr := run(append(args, "--json"), nil, &out, io.Discard)
-			after, _, err := fileSHA256(archive)
+			after, _, err := backup.FileSHA256(archive)
 			check(err)
 			if before != after {
 				t.Fatal("original archive changed")
@@ -420,5 +432,49 @@ func TestDoctorInspectsOptionalEngineSQLiteAndDetectsCorruption(t *testing.T) {
 	}
 	if got := byName["desk/desk.sqlite"]; !got.Exists || got.Healthy {
 		t.Fatalf("expected unhealthy desk/desk.sqlite in doctor report, got %+v", got)
+	}
+}
+
+// Build historical fixtures independently of the current archive writer.
+func writeTarFile(tw *tar.Writer, name, src string) error {
+	raw, err := os.ReadFile(src)
+	if err != nil {
+		return err
+	}
+	if err := tw.WriteHeader(&tar.Header{Name: name, Mode: 0600, Size: int64(len(raw))}); err != nil {
+		return err
+	}
+	_, err = tw.Write(raw)
+	return err
+}
+
+func TestD2PublishBackupFailure(t *testing.T) {
+	dir := t.TempDir()
+	dst := filepath.Join(dir, "archive")
+	if err := os.WriteFile(dst, []byte("prior"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, cancelled := range []bool{false, true} {
+		ctx, cancel := context.WithCancel(t.Context())
+		err := publishBackup(ctx, dst, func(w io.Writer) error {
+			if _, err := io.WriteString(w, "partial"); err != nil {
+				return err
+			}
+			if cancelled {
+				cancel()
+				return nil
+			}
+			return io.ErrShortWrite
+		})
+		cancel()
+		if err == nil {
+			t.Fatal("published incomplete output")
+		}
+		if data, err := os.ReadFile(dst); err != nil || string(data) != "prior" {
+			t.Fatal("prior archive changed", err)
+		}
+		if files, err := os.ReadDir(dir); err != nil || len(files) != 1 {
+			t.Fatal("temporary file leaked", err)
+		}
 	}
 }

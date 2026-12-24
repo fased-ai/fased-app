@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/fased-ai/fased-app/internal/httpapi"
 	"github.com/fased-ai/fased-app/internal/tradeexec"
 )
 
@@ -31,11 +30,7 @@ func (s *Store) jupiterHTTPClient() *http.Client {
 }
 
 func (h *HTTPHandler) handleJupiterQuoteAPI(w http.ResponseWriter, r *http.Request, token, pathWalletID string) {
-	if r.Method != http.MethodPost {
-		writeError(w, 405, "method not allowed")
-		return
-	}
-	if !h.v2Mutation(w, r, token, false) {
+	if !h.walletMethod(w, r, token, http.MethodPost, false) {
 		return
 	}
 	if !h.allowRate(r, "jupiter-quote", 40) {
@@ -43,7 +38,7 @@ func (h *HTTPHandler) handleJupiterQuoteAPI(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	var req JupiterSwapQuoteRequest
-	if !httpapi.DecodeStrictJSON(w, r, 16*1024, &req) {
+	if !decodeJSON(w, r, &req) {
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 18*time.Second)

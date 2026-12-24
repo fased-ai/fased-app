@@ -85,6 +85,7 @@ export function NewsPanels({
             }}
             onTranslateEvent={(ev) => void newsActions.handleTranslateEvent(ev)}
             onCreateAlertFromEvent={newsActions.createAlertFromEvent}
+            onCreateMacroBlackout={newsActions.createMacroBlackoutTask}
             onNavigateTasks={() => session.navigate("tasks")}
             onOpenFullWire={() => {
               session.setWireTab("wire");

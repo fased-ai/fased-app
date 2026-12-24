@@ -78,7 +78,7 @@ func TestVenuePositionsCloseReverseCancelAndPolygonWatch(t *testing.T) {
 	if created.Account.CheckLiveEnabled() == nil {
 		t.Fatal("new wallet unexpectedly active")
 	}
-	if _, err := st.accounts.SetLive(created.Account, true); err != nil {
+	if _, err := st.accounts.SetLive(created.Account, true, func() error { return nil }); err != nil {
 		t.Fatal(err)
 	}
 	posResp := doV2JSONRequest(t, http.MethodGet, ts.URL+"/api/v1/wallets/venues/"+created.Account.ID+"/positions", "", token, "", "", "application/json")

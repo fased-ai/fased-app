@@ -279,3 +279,20 @@ func TestPortfolioWorkspaceCoverage(t *testing.T) {
 		t.Fatal("unavailable approvals reported as zero", v, err)
 	}
 }
+
+func TestPortfolioReorderedReceipt(t *testing.T) {
+	a := custody.OnchainTokenDelta{Mint: "a", DeltaHuman: "2", Opening: "0", Closing: "2"}
+	b := custody.OnchainTokenDelta{Mint: "b", DeltaHuman: "3", Opening: "0", Closing: "3"}
+	tx := custody.OnchainTxRecord{Signature: "receipt", Status: "confirmed", Cluster: "devnet", Direction: "in", BlockTime: 1700000000, TokenDeltas: []custody.OnchainTokenDelta{a, b}}
+	retry := tx
+	retry.TokenDeltas = []custody.OnchainTokenDelta{b, a}
+	src := Source{Now: time.Now, Custody: func() (custody.Backend, error) { return walletHistory{rows: []custody.OnchainTxRecord{tx, retry}}, nil }}
+	got, err := src.BuildWalletSolanaPnL(t.Context(), "w")
+	if err != nil || len(got.Accounting) != 2 || got.ByMint["a"].NetPosition != 2 || got.ByMint["b"].NetPosition != 3 {
+		t.Errorf("reordered receipt: %+v %v", got, err)
+	}
+	retry.TokenDeltas[0].Closing = "4"
+	if _, err = src.BuildWalletSolanaPnL(t.Context(), "w"); err == nil {
+		t.Error("conflicting balance proof accepted")
+	}
+}

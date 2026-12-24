@@ -241,31 +241,38 @@ func (s *Store) ListRevisions(ctx context.Context, taskID string, limit int) ([]
 	return listRevisions(ctx, s.db, taskID, limit)
 }
 
+const revisionSelect = `SELECT id, task_id, version, status, proposed_by, summary, diff_json, snapshot_json,
+  validation_kind, validation_passed, validation_summary, validation_report_json,
+  created_at, promoted_at, rolled_back_at
+FROM task_revisions`
+
+func scanRevision(row interface{ Scan(...any) error }) (TaskRevision, error) {
+	var r TaskRevision
+	var vp int
+	err := row.Scan(&r.ID, &r.TaskID, &r.Version, &r.Status, &r.ProposedBy, &r.Summary, &r.DiffJSON, &r.SnapshotJSON,
+		&r.ValidationKind, &vp, &r.ValidationSummary, &r.ValidationReportJSON, &r.CreatedAt, &r.PromotedAt, &r.RolledBackAt)
+	if err != nil {
+		return TaskRevision{}, err
+	}
+	r.ValidationPassed = vp != 0
+	return r, nil
+}
+
 func listRevisions(ctx context.Context, q taskQuery, taskID string, limit int) ([]TaskRevision, error) {
 	if limit <= 0 || limit > 100 {
 		limit = 30
 	}
-	rows, err := q.QueryContext(ctx, `
-SELECT id, task_id, version, status, proposed_by, summary, diff_json, snapshot_json,
-  validation_kind, validation_passed, validation_summary, validation_report_json,
-  created_at, promoted_at, rolled_back_at
-FROM task_revisions WHERE task_id=? ORDER BY version DESC, created_at DESC LIMIT ?`, taskID, limit)
+	rows, err := q.QueryContext(ctx, revisionSelect+` WHERE task_id=? ORDER BY version DESC, created_at DESC LIMIT ?`, taskID, limit)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	out := make([]TaskRevision, 0)
 	for rows.Next() {
-		var r TaskRevision
-		var vp int
-		if err := rows.Scan(
-			&r.ID, &r.TaskID, &r.Version, &r.Status, &r.ProposedBy, &r.Summary, &r.DiffJSON, &r.SnapshotJSON,
-			&r.ValidationKind, &vp, &r.ValidationSummary, &r.ValidationReportJSON,
-			&r.CreatedAt, &r.PromotedAt, &r.RolledBackAt,
-		); err != nil {
+		r, err := scanRevision(rows)
+		if err != nil {
 			return nil, err
 		}
-		r.ValidationPassed = vp != 0
 		out = append(out, r)
 	}
 	return out, rows.Err()
@@ -275,22 +282,10 @@ FROM task_revisions WHERE task_id=? ORDER BY version DESC, created_at DESC LIMIT
 func (s *Store) GetRevision(ctx context.Context, taskID, revID string) (TaskRevision, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	var r TaskRevision
-	var vp int
-	err := s.db.QueryRowContext(ctx, `
-SELECT id, task_id, version, status, proposed_by, summary, diff_json, snapshot_json,
-  validation_kind, validation_passed, validation_summary, validation_report_json,
-  created_at, promoted_at, rolled_back_at
-FROM task_revisions WHERE task_id=? AND id=?`, taskID, revID).Scan(
-		&r.ID, &r.TaskID, &r.Version, &r.Status, &r.ProposedBy, &r.Summary, &r.DiffJSON, &r.SnapshotJSON,
-		&r.ValidationKind, &vp, &r.ValidationSummary, &r.ValidationReportJSON,
-		&r.CreatedAt, &r.PromotedAt, &r.RolledBackAt,
-	)
-	if err != nil {
-		return TaskRevision{}, err
-	}
-	r.ValidationPassed = vp != 0
-	return r, nil
+	return s.revisionLocked(ctx, taskID, revID)
+}
+func (s *Store) revisionLocked(ctx context.Context, taskID, revID string) (TaskRevision, error) {
+	return scanRevision(s.db.QueryRowContext(ctx, revisionSelect+" WHERE task_id=? AND id=?", taskID, revID))
 }
 
 // PromoteRevision marks a revision active, records a baseline snapshot if none exists, and applies its safe parameters to the Task.
@@ -304,21 +299,10 @@ func (s *Store) PromoteRevision(ctx context.Context, taskID, revID string) (Task
 	if t.Attachments.MiningPolicyHash != "" {
 		return Task{}, TaskRevision{}, errors.New("grouped mining plans require a new owner review")
 	}
-	var rev TaskRevision
-	var vp int
-	err = s.db.QueryRowContext(ctx, `
-SELECT id, task_id, version, status, proposed_by, summary, diff_json, snapshot_json,
-  validation_kind, validation_passed, validation_summary, validation_report_json,
-  created_at, promoted_at, rolled_back_at
-FROM task_revisions WHERE task_id=? AND id=?`, taskID, revID).Scan(
-		&rev.ID, &rev.TaskID, &rev.Version, &rev.Status, &rev.ProposedBy, &rev.Summary, &rev.DiffJSON, &rev.SnapshotJSON,
-		&rev.ValidationKind, &vp, &rev.ValidationSummary, &rev.ValidationReportJSON,
-		&rev.CreatedAt, &rev.PromotedAt, &rev.RolledBackAt,
-	)
+	rev, err := s.revisionLocked(ctx, taskID, revID)
 	if err != nil {
 		return Task{}, TaskRevision{}, err
 	}
-	rev.ValidationPassed = vp != 0
 	if rev.Status == "rejected" {
 		return Task{}, TaskRevision{}, errors.New("cannot promote a rejected revision")
 	}
@@ -384,19 +368,7 @@ func (s *Store) RejectRevision(ctx context.Context, taskID, revID string) (TaskR
 	if n, _ := res.RowsAffected(); n == 0 {
 		return TaskRevision{}, errors.New("revision not found or not proposed")
 	}
-	var r TaskRevision
-	var vp int
-	err = s.db.QueryRowContext(ctx, `
-SELECT id, task_id, version, status, proposed_by, summary, diff_json, snapshot_json,
-  validation_kind, validation_passed, validation_summary, validation_report_json,
-  created_at, promoted_at, rolled_back_at
-FROM task_revisions WHERE task_id=? AND id=?`, taskID, revID).Scan(
-		&r.ID, &r.TaskID, &r.Version, &r.Status, &r.ProposedBy, &r.Summary, &r.DiffJSON, &r.SnapshotJSON,
-		&r.ValidationKind, &vp, &r.ValidationSummary, &r.ValidationReportJSON,
-		&r.CreatedAt, &r.PromotedAt, &r.RolledBackAt,
-	)
-	r.ValidationPassed = vp != 0
-	return r, err
+	return s.revisionLocked(ctx, taskID, revID)
 }
 
 // RollbackRevision restores the task to a prior known-good revision (or the previous version before revID).
@@ -411,36 +383,21 @@ func (s *Store) RollbackRevision(ctx context.Context, taskID, targetRevID string
 		return Task{}, TaskRevision{}, errors.New("grouped mining plans require a new owner review")
 	}
 	var target TaskRevision
-	var vp int
-	var qErr error
 	if targetRevID != "" {
-		qErr = s.db.QueryRowContext(ctx, `
-SELECT id, task_id, version, status, proposed_by, summary, diff_json, snapshot_json,
-  validation_kind, validation_passed, validation_summary, validation_report_json,
-  created_at, promoted_at, rolled_back_at
-FROM task_revisions WHERE task_id=? AND id=?`, taskID, targetRevID).Scan(
-			&target.ID, &target.TaskID, &target.Version, &target.Status, &target.ProposedBy, &target.Summary, &target.DiffJSON, &target.SnapshotJSON,
-			&target.ValidationKind, &vp, &target.ValidationSummary, &target.ValidationReportJSON,
-			&target.CreatedAt, &target.PromotedAt, &target.RolledBackAt,
-		)
+		target, err = s.revisionLocked(ctx, taskID, targetRevID)
+		if err != nil {
+			return Task{}, TaskRevision{}, err
+		}
 	}
-	if targetRevID == "" || qErr != nil || target.Status == "active" {
-		// Roll back to the highest superseded/baseline revision below ActiveRevision.
-		qErr = s.db.QueryRowContext(ctx, `
-SELECT id, task_id, version, status, proposed_by, summary, diff_json, snapshot_json,
-  validation_kind, validation_passed, validation_summary, validation_report_json,
-  created_at, promoted_at, rolled_back_at
-FROM task_revisions WHERE task_id=? AND version < ? AND status IN ('superseded', 'active')
-ORDER BY version DESC LIMIT 1`, taskID, t.ActiveRevision).Scan(
-			&target.ID, &target.TaskID, &target.Version, &target.Status, &target.ProposedBy, &target.Summary, &target.DiffJSON, &target.SnapshotJSON,
-			&target.ValidationKind, &vp, &target.ValidationSummary, &target.ValidationReportJSON,
-			&target.CreatedAt, &target.PromotedAt, &target.RolledBackAt,
-		)
+	if targetRevID == "" || target.Status == "active" {
+		target, err = scanRevision(s.db.QueryRowContext(ctx, revisionSelect+` WHERE task_id=? AND version < ? AND status IN ('superseded', 'active') ORDER BY version DESC LIMIT 1`, taskID, t.ActiveRevision))
+		if errors.Is(err, sql.ErrNoRows) {
+			return Task{}, TaskRevision{}, errors.New("no prior revision available for rollback")
+		}
+		if err != nil {
+			return Task{}, TaskRevision{}, err
+		}
 	}
-	if qErr != nil {
-		return Task{}, TaskRevision{}, errors.New("no prior revision available for rollback")
-	}
-	target.ValidationPassed = vp != 0
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return Task{}, TaskRevision{}, err
@@ -627,26 +584,4 @@ WHERE id=?`,
 		return err
 	}
 	return nil
-}
-
-// SelectRevision changes the reviewed draft and invalidates running work.
-func (e *Engine) SelectRevision(ctx context.Context, taskID, revID string, rollback bool) (Task, TaskRevision, error) {
-	selectRev := e.store.PromoteRevision
-	if rollback {
-		selectRev = e.store.RollbackRevision
-	}
-	updated, rev, err := selectRev(ctx, taskID, revID)
-	if err != nil {
-		return Task{}, TaskRevision{}, err
-	}
-	if updated.GoalDomain != GoalMining {
-		e.cancelTaskRuns(taskID)
-	}
-	if rollback {
-		_, _ = e.store.AddLesson(ctx, TaskLesson{TaskID: taskID, Category: "rollback", Severity: "warn", Lesson: fmt.Sprintf("Owner rolled back task to v%d", rev.Version), RevisionVersion: rev.Version})
-	} else {
-		_, _ = e.store.AppendLog(ctx, TaskLog{TaskID: taskID, Level: "info", Stage: "reflection", Message: fmt.Sprintf("Owner promoted revision v%d (%s)", rev.Version, rev.Summary)})
-	}
-	e.publish(TaskEvent{Event: "task.updated", TaskID: taskID, Task: &updated})
-	return updated, rev, nil
 }

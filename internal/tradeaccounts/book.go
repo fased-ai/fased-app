@@ -204,6 +204,9 @@ func (b *Book) List() ([]VenueAccountPublic, error) {
 			pub.Policy.Frozen = true
 			pub.HasCredentials = false
 			pub.RecoveryPending = true
+			if b.pending[r.ID].Activation != nil {
+				pub.Policy.LiveTradingEnabled = new(false)
+			}
 		}
 		EnrichFees(&pub)
 		out = append(out, pub)
@@ -355,7 +358,30 @@ func (b *Book) Rename(id, name string) (VenueAccountPublic, error) {
 // SetLive activates or pauses live Mainnet trading for a single API wallet.
 // When enabling a Mainnet wallet, any other Mainnet API wallets without an explicit setting are
 // pinned to false so enabling one wallet never silently activates sibling Mainnet wallets.
-func (b *Book) SetLive(target VenueAccountPublic, enabled bool) (VenueAccountPublic, error) {
+func (b *Book) SetLive(target VenueAccountPublic, enabled bool, confirm func() error) (VenueAccountPublic, error) {
+	release, err := b.begin(target.ID)
+	if err != nil {
+		return VenueAccountPublic{}, err
+	}
+	defer release()
+	var undo intent
+	pub, err := b.stageLive(target, enabled, confirm != nil, &undo)
+	if err != nil || undo.Activation == nil {
+		return pub, err
+	}
+	// Never hold fileMu across a signer call. Pending records cannot trade.
+	confirmErr := confirm()
+	_, finishErr := b.finish(target.ID, undo, confirmErr != nil)
+	if finishErr != nil {
+		return VenueAccountPublic{}, errors.Join(ErrPending, confirmErr, finishErr)
+	}
+	if confirmErr != nil {
+		return VenueAccountPublic{}, confirmErr
+	}
+	return pub, nil
+}
+
+func (b *Book) stageLive(target VenueAccountPublic, enabled, canConfirm bool, undo *intent) (VenueAccountPublic, error) {
 	fileMu.Lock()
 	defer fileMu.Unlock()
 	if err := b.refresh(); err != nil {
@@ -367,7 +393,7 @@ func (b *Book) SetLive(target VenueAccountPublic, enabled bool) (VenueAccountPub
 	idx, ok := b.index[target.ID]
 	if !ok || !b.records[idx].Supported() ||
 		!sameAccount(b.records[idx], Record{VenueAccountPublic: target}) ||
-		!reflect.DeepEqual(b.records[idx].Policy.LiveTradingEnabled, target.Policy.LiveTradingEnabled) {
+		!reflect.DeepEqual(b.records[idx].Policy, target.Policy) {
 		return VenueAccountPublic{}, errors.New("venue account changed during live activation")
 	}
 	list := b.snapshot()
@@ -380,6 +406,9 @@ func (b *Book) SetLive(target VenueAccountPublic, enabled bool) (VenueAccountPub
 		return pub, nil
 	}
 	if enabled {
+		if !canConfirm {
+			return VenueAccountPublic{}, errors.New("missing signer confirmation")
+		}
 		for j := range list {
 			if _, pending := b.pending[list[j].ID]; pending || j == idx || list[j].Network != "mainnet" || !list[j].Supported() {
 				continue
@@ -391,6 +420,15 @@ func (b *Book) SetLive(target VenueAccountPublic, enabled bool) (VenueAccountPub
 	}
 	list[idx].Policy.LiveTradingEnabled = new(enabled)
 	list[idx].UpdatedAt = time.Now().UTC().Unix()
+	if enabled {
+		// The pending operation is the rollback. Before is the staged record,
+		// After is the original. Only a confirmed signer response discards it.
+		old := b.records[idx]
+		*undo = intent{Activation: &liveRollback{Previous: old.Policy.LiveTradingEnabled}, Before: fingerprint(list[idx]), After: fingerprint(old), At: old.UpdatedAt}
+		if err := b.recordIntent(target.ID, *undo); err != nil {
+			return VenueAccountPublic{}, err
+		}
+	}
 	if err := b.commit(list); err != nil {
 		return VenueAccountPublic{}, err
 	}

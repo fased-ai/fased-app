@@ -342,17 +342,7 @@ func (h *BridgeHost) serve(w http.ResponseWriter, r *http.Request, lease *Lease)
 
 	switch req.Method {
 	case "tools/list":
-		allTools := ToolDefinitions(r.Context(), h.Specs())
-		filtered := make([]map[string]any, 0, len(allTools))
-		for _, def := range allTools {
-			name, _ := def["name"].(string)
-			if lease == nil || lease.allowedTools[name] {
-				filtered = append(filtered, def)
-			}
-		}
-		WriteRPCResult(w, req.ID, map[string]any{
-			"tools": filtered,
-		})
+		WriteRPCResult(w, req.ID, map[string]any{"tools": ToolDefinitions(r.Context(), h.liveSpecs(r.Context(), lease))})
 		return
 
 	case "tools/call":
@@ -378,7 +368,7 @@ func (h *BridgeHost) serve(w http.ResponseWriter, r *http.Request, lease *Lease)
 
 	case "resources/list":
 		WriteRPCResult(w, req.ID, map[string]any{
-			"resources": h.resources(lease),
+			"resources": h.resources(h.liveSpecs(r.Context(), lease), lease),
 		})
 		return
 
@@ -391,24 +381,9 @@ func (h *BridgeHost) serve(w http.ResponseWriter, r *http.Request, lease *Lease)
 			return
 		}
 		uri := strings.TrimSpace(params.URI)
-		allowed := func() bool {
-			if !HasScope(r.Context(), "read") {
-				return false
-			}
-			for _, resource := range h.resources(lease) {
-				if resource.URI == uri {
-					return true
-				}
-			}
-			return false
-		}
-		if !allowed() {
-			WriteRPCError(w, req.ID, -32001, "resource not granted")
-			return
-		}
-		payload, err := h.ReadResource(r.Context(), uri)
-		if !allowed() {
-			WriteRPCError(w, req.ID, -32001, "resource grant withdrawn")
+		payload, err := h.readResource(r.Context(), lease, uri)
+		if errors.Is(err, errResourceDenied) {
+			WriteRPCError(w, req.ID, -32001, err.Error())
 			return
 		}
 		if err != nil {
@@ -523,17 +498,32 @@ func (h *BridgeHost) available(ctx context.Context, name string) (ToolBinding, b
 	return e, ok && exposed(name, e.Spec.Tier) && e.valid(name, h.Specs())
 }
 
-func (h *BridgeHost) resources(lease *Lease) []mcpResourceDescriptor {
-	if lease != nil && lease.turnCtx.Err() != nil {
-		return nil
-	}
+func (h *BridgeHost) liveSpecs(ctx context.Context, lease *Lease) []AgentToolSpec {
 	specs := h.Specs()
+	out := make([]AgentToolSpec, 0, len(specs))
+	for _, spec := range specs {
+		if ctx.Err() != nil || (lease != nil && lease.turnCtx.Err() != nil) {
+			return nil
+		}
+		if !exposed(spec.Name, spec.Tier) || (lease != nil && !lease.allowedTools[spec.Name]) {
+			continue
+		}
+		if e, ok := h.Lookup(spec.Name); ok && e.valid(spec.Name, []AgentToolSpec{spec}) {
+			out = append(out, spec)
+		}
+	}
+	return out
+}
+
+// Client metadata has no turn tool and is never part of a CLI lease.
+func (h *BridgeHost) metadata(r mcpResourceDescriptor, lease *Lease) bool {
+	return lease == nil && r.URI == "fased://mcp/clients" && h.Projections[r.URI] != nil
+}
+
+func (h *BridgeHost) resources(specs []AgentToolSpec, lease *Lease) []mcpResourceDescriptor {
 	out := []mcpResourceDescriptor{}
 	for _, r := range Resources {
-		// Client metadata is a read-scoped resource with no corresponding turn tool.
-		if r.URI == "fased://mcp/clients" && lease == nil {
-			out = append(out, r)
-		} else if (lease == nil || lease.allowedTools[r.tool]) && Granted(specs, AgentToolSpec{Name: r.tool, Tier: ToolTierRead}) {
+		if h.metadata(r, lease) || Granted(specs, AgentToolSpec{Name: r.tool, Tier: ToolTierRead}) {
 			out = append(out, r)
 		}
 	}
@@ -541,12 +531,13 @@ func (h *BridgeHost) resources(lease *Lease) []mcpResourceDescriptor {
 }
 
 func (h *BridgeHost) Discovery(ctx context.Context) map[string]any {
-	tools := ToolDefinitions(ctx, h.Specs())
+	specs := h.liveSpecs(ctx, nil)
+	tools := ToolDefinitions(ctx, specs)
 	var scopes []string
 	count := 0
 	if HasScope(ctx, "read") {
 		scopes = append(scopes, "read")
-		count = len(h.resources(nil))
+		count = len(h.resources(specs, nil))
 	}
 	if HasScope(ctx, "draft") {
 		scopes = append(scopes, "draft")
@@ -574,22 +565,46 @@ func (s *History) QueueMCPReview(ctx context.Context, profileID, toolName string
 	return ap, th, nil
 }
 
-// ReadToolResource uses the same resource catalog and live read grants as discovery.
-// The host supplies data sources with a distinct projection separately.
+var errResourceDenied = errors.New("resource not granted")
+
 func (h *BridgeHost) ReadToolResource(ctx context.Context, uri string) (any, error) {
-	for _, r := range h.resources(nil) {
-		if r.URI != uri || r.tool == "" {
+	return h.readResource(ctx, nil, uri)
+}
+
+func (h *BridgeHost) readResource(ctx context.Context, lease *Lease, uri string) (any, error) {
+	for _, r := range Resources {
+		if r.URI != uri {
 			continue
 		}
-		e, ok := h.available(ctx, r.tool)
-		if !ok || e.Spec.Tier != ToolTierRead || !HasScope(ctx, "read") {
+		grant := func() (ToolBinding, bool) {
+			if !HasScope(ctx, "read") || (lease != nil && (lease.turnCtx.Err() != nil || !lease.allowedTools[r.tool])) {
+				return ToolBinding{}, false
+			}
+			if r.tool == "" {
+				return ToolBinding{}, h.metadata(r, lease)
+			}
+			e, ok := h.available(ctx, r.tool)
+			return e, ok && e.Spec.Tier == ToolTierRead
+		}
+		e, ok := grant()
+		if !ok {
 			break
 		}
-		args := json.RawMessage(`{}`)
-		if uri == "fased://market/composite" {
-			args = json.RawMessage(`{"base":"BTC","windowSec":3600}`)
+		var data any
+		var err error
+		if project := h.Projections[uri]; project != nil {
+			data, err = project(ctx)
+		} else {
+			args := json.RawMessage(`{}`)
+			if uri == "fased://market/composite" {
+				args = json.RawMessage(`{"base":"BTC","windowSec":3600}`)
+			}
+			data, err = e.Execute(ctx, "", args)
 		}
-		return e.Execute(ctx, "", args)
+		if _, ok := grant(); !ok {
+			break
+		}
+		return data, err
 	}
-	return nil, errors.New("unknown or unavailable MCP resource uri")
+	return nil, errResourceDenied
 }

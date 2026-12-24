@@ -447,3 +447,38 @@ func TestTriggerApprovalDispatch(t *testing.T) {
 		}
 	}
 }
+
+func TestD6TriggerTestRequiresOneID(t *testing.T) {
+	ts, token, csrf := startV2HTTPTestServer(t, fixtureStore(t))
+	for _, path := range []string{"triggers/extra/id/test", "triggers/id/test"} {
+		resp := doV2JSONRequest(t, http.MethodGet, ts.URL+"/api/v1/automation/"+path, ts.URL, token, csrf, "", "application/json")
+		resp.Body.Close()
+		want := http.StatusNotFound
+		if path == "triggers/id/test" {
+			want = http.StatusMethodNotAllowed
+		}
+		if resp.StatusCode != want {
+			t.Errorf("%s got %d want %d", path, resp.StatusCode, want)
+		}
+	}
+}
+
+func TestD6NotificationInputBoundaries(t *testing.T) {
+	ts, token, csrf := startV2HTTPTestServer(t, fixtureStore(t))
+	for _, tc := range []struct {
+		suffix, body string
+		want         int
+	}{
+		{"", `{"title":"notice","deliveryStatus":"sent"}`, 400},
+		{"", `{"title":" "}`, 400},
+		{"/test", `{"title":"test","dedupeKey":"hidden"}`, 400},
+		{"", `{"title":"notice","dedupeKey":"allowed","eventKey":"test"}`, 200},
+		{"/test", `{"title":"test"}`, 200},
+	} {
+		resp := doV2JSONRequest(t, http.MethodPost, ts.URL+"/api/v1/automation/notifications"+tc.suffix, ts.URL, token, csrf, tc.body, "application/json")
+		resp.Body.Close()
+		if resp.StatusCode != tc.want {
+			t.Errorf("%s got %d want %d", tc.body, resp.StatusCode, tc.want)
+		}
+	}
+}

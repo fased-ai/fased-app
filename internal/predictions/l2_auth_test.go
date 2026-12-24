@@ -1,8 +1,10 @@
 package predictions
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -217,7 +219,7 @@ func TestOrderBoundaryConcurrentFill(t *testing.T) {
 		_, err := st.TransitionOrder(ctx, rec, "filled_live")
 		return nil, err
 	}
-	if _, err := st.CancelOrder(ctx, rec.ID, cli, load); err == nil {
+	if _, err := st.CancelOrder(ctx, rec.ID, cli, func(string) (context.Context, error) { return ctx, nil }, load); err == nil {
 		t.Fatal("overwrote fill")
 	}
 	got, ok, err := st.GetOrder(ctx, rec.ID)
@@ -238,14 +240,26 @@ func TestOrderBoundaryCredentialMatch(t *testing.T) {
 		t.Fatal(err)
 	}
 	cli := NewPolymarketClient(ClientConfig{FixtureMode: true})
+	denied := errors.New("denied")
+	if _, err := st.CancelOrder(ctx, rec.ID, cli, func(wallet string) (context.Context, error) {
+		if wallet != rec.WalletID {
+			t.Fatal("incorrect authorization scope")
+		}
+		return nil, denied
+	}, func(string, uint64) (*L2Credentials, error) {
+		t.Fatal("loaded credentials before approval")
+		return nil, nil
+	}); !errors.Is(err, denied) {
+		t.Fatalf("denied cancellation: %v", err)
+	}
 	for _, cred := range []L2Credentials{{ChainID: 137, Address: "other"}, {ChainID: 80002, Address: rec.SignerAddress}} {
-		if _, err := st.CancelOrder(ctx, rec.ID, cli, func(string, uint64) (*L2Credentials, error) { return &cred, nil }); err == nil {
+		if _, err := st.CancelOrder(ctx, rec.ID, cli, func(string) (context.Context, error) { return ctx, nil }, func(string, uint64) (*L2Credentials, error) { return &cred, nil }); err == nil {
 			t.Fatal("mismatched credentials")
 		}
 	}
 	calls := 0
 	for range 2 {
-		got, err := st.CancelOrder(ctx, rec.ID, cli, func(string, uint64) (*L2Credentials, error) {
+		got, err := st.CancelOrder(ctx, rec.ID, cli, func(string) (context.Context, error) { return ctx, nil }, func(string, uint64) (*L2Credentials, error) {
 			calls++
 			return &L2Credentials{ChainID: 137, Address: rec.SignerAddress}, nil
 		})
@@ -255,5 +269,24 @@ func TestOrderBoundaryCredentialMatch(t *testing.T) {
 	}
 	if calls != 1 {
 		t.Fatal("duplicated cancellation")
+	}
+}
+
+func TestE3PredictionReviewReplacement(t *testing.T) {
+	now := time.Now().UTC()
+	client := NewPolymarketClient(ClientConfig{FixtureMode: true, Now: func() time.Time { return now }})
+	req := OrderRequest{MarketID: "poly_btc_150k", Slug: "bitcoin-above-150k", ExecutionMode: "live", Outcome: "YES", Side: "buy", NotionalUSD: 75, LimitPrice: 0.45}
+	_, book, err := client.PrepareOrder(t.Context(), req, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.RecheckLive(req, book, now); err != nil {
+		t.Fatal(err)
+	}
+	changed := book
+	changed.ConditionID = "replacement"
+	client.putCache(req.MarketID+"|"+req.Slug, changed, now)
+	if audit, err := client.RecheckLive(req, book, now); !errors.Is(err, ErrRuleVeto) || audit.Code != "stale_review" {
+		t.Fatalf("replaced snapshot: %+v %v", audit, err)
 	}
 }

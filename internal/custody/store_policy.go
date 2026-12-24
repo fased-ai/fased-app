@@ -14,6 +14,15 @@ import (
 	"github.com/fased-ai/fased-app/internal/onchain"
 )
 
+// CheckPolicyRole accepts an omitted role for partial settings. A role is
+// assigned at enrollment and cannot be replaced by a policy update.
+func (w WalletPublic) CheckPolicyRole(role string) error {
+	if role != "" && role != w.Role {
+		return ErrRoleDenied
+	}
+	return nil
+}
+
 // UpdatePolicy validates and applies a signer policy update.
 // Lifecycle changes bind the reviewed revision even when tightening. Other
 // tightening (including emergency freeze) does not require confirmation.
@@ -30,6 +39,9 @@ func (s *Service) UpdatePolicy(ctx context.Context, walletID string, rawNext Wal
 	}
 	cur, err := s.getWalletLocked(ctx, walletID)
 	if err != nil {
+		return WalletPublic{}, err
+	}
+	if err := cur.CheckPolicyRole(rawNext.Role); err != nil {
 		return WalletPublic{}, err
 	}
 	next := NormalizePolicy(rawNext)

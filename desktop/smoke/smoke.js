@@ -10,19 +10,24 @@
     throw new Error("Native UI did not reach the expected state");
   };
   try {
-    const skip = await wait(() => {
+    const dashboard = () =>
+      document.querySelector("main#main-content") &&
+      document.querySelector('button[aria-label="Sign out"]');
+    const entry = await wait(() => {
       const form = document.getElementById("first-run-owner-password")?.form;
-      return [...(form?.querySelectorAll("button:enabled") ?? [])].find(
+      const skip = [...(form?.querySelectorAll("button:enabled") ?? [])].find(
         (button) => button.textContent.trim() === "Skip for now",
       );
+      return skip || dashboard();
     });
-    skip.click();
-    phase = "Local entry after optional password setup";
-    await wait(
-      () =>
-        document.querySelector("main#main-content") &&
-        document.querySelector('button[aria-label="Sign out"]'),
-    );
+    // Protected IPC can open the workspace while the signer is unavailable.
+    // Only automatic browser entry offers optional password onboarding.
+    const skipped = !!entry.form;
+    if (skipped) {
+      entry.click();
+      phase = "Local entry after optional password setup";
+      await wait(dashboard);
+    }
     if (
       document.getElementById("owner-code") ||
       document.getElementById("owner-password")
@@ -61,6 +66,14 @@
     if (!token) throw new Error("Native bearer session missing");
     const headers = { Authorization: `Bearer ${token}` };
     const auth = await (await fetch("/api/v1/auth/state", { headers })).json();
+    if (
+      !auth.authenticated ||
+      !auth.localAccess ||
+      auth.passwordAvailable ||
+      !auth.csrfToken ||
+      (skipped ? !auth.localAutoEnter : !auth.localPasswordRequired)
+    )
+      throw new Error("Native entry disagrees with Local credential state");
     const record = await (await fetch("/api/v1/setup", { headers })).json();
     const updated = await fetch("/api/v1/setup", {
       method: "PUT",

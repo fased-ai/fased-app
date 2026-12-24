@@ -1,6 +1,7 @@
 package core
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -8,7 +9,6 @@ import (
 	"strings"
 
 	"github.com/fased-ai/fased-app/internal/custody"
-	"github.com/fased-ai/fased-app/internal/httpapi"
 	"github.com/fased-ai/fased-app/internal/hyperliquid"
 	"github.com/fased-ai/fased-app/internal/tradeaccounts"
 	"github.com/fased-ai/fased-app/internal/tradeexec"
@@ -21,22 +21,22 @@ type VenueAccountPublic = tradeaccounts.VenueAccountPublic
 
 type venueAccountRecord = tradeaccounts.Record
 
-func (s *Store) checkVenueSigner(ctx context.Context, target venueAccountRecord) error {
-	if !target.CustodyV2Managed {
-		return nil
+func (s *Store) venueMutationKeys(ctx context.Context, target venueAccountRecord) (tradeexec.AccountKeys, error) {
+	if target.CustodyV2Managed {
+		cs, err := s.execution.CustodyBackend()
+		if err != nil {
+			return nil, err
+		}
+		if err := target.CheckSigner(ctx, cs); err != nil {
+			return nil, err
+		}
 	}
-	cs, err := s.execution.CustodyBackend()
-	if err != nil {
-		return err
-	}
-	return target.CheckSigner(ctx, cs)
+	keys, _, err := tradeexec.KeysFor(&s.hl, &s.lt, target)
+	return keys, err
 }
 
 func (s *Store) UpdateVenueAccountPolicy(ctx context.Context, target venueAccountRecord, pol VenueAccountPolicy, builderApproved *bool, name *string) (VenueAccountPublic, error) {
-	if err := s.checkVenueSigner(ctx, target); err != nil {
-		return VenueAccountPublic{}, err
-	}
-	keys, _, err := tradeexec.KeysFor(&s.hl, &s.lt, target)
+	keys, err := s.venueMutationKeys(ctx, target)
 	if err != nil {
 		return VenueAccountPublic{}, err
 	}
@@ -49,7 +49,7 @@ func (s *Store) recoverVenueAccounts(ctx context.Context, id string) error {
 
 // A retry may settle an interrupted operation. Never consume the same
 // request as authorization for another write against the recovered record.
-func (h *HTTPHandler) venueMutationTarget(w http.ResponseWriter, r *http.Request, token, id string) (venueAccountRecord, context.Context, bool) {
+func (h *HTTPHandler) lookupVenueMutation(w http.ResponseWriter, r *http.Request, id string) (venueAccountRecord, bool) {
 	ctx := r.Context()
 	rec, err := h.store.accounts.Lookup(id)
 	if errors.Is(err, tradeaccounts.ErrPending) {
@@ -59,10 +59,19 @@ func (h *HTTPHandler) venueMutationTarget(w http.ResponseWriter, r *http.Request
 			h.store.hl.InvalidateHyperliquidPinnedVault(id)
 			writeError(w, http.StatusConflict, "account reconciled, reload before making another change")
 		}
-		return venueAccountRecord{}, ctx, false
+		return venueAccountRecord{}, false
 	}
 	if err != nil {
 		writeError(w, http.StatusNotFound, err.Error())
+		return venueAccountRecord{}, false
+	}
+	return rec, true
+}
+
+func (h *HTTPHandler) venueMutationTarget(w http.ResponseWriter, r *http.Request, token, id string) (venueAccountRecord, context.Context, bool) {
+	ctx := r.Context()
+	rec, ok := h.lookupVenueMutation(w, r, id)
+	if !ok {
 		return venueAccountRecord{}, ctx, false
 	}
 	if rec.CustodyV2Managed && h.hasAnyOwnerAuth(ctx) {
@@ -78,10 +87,7 @@ func (h *HTTPHandler) venueMutationTarget(w http.ResponseWriter, r *http.Request
 }
 
 func (s *Store) deleteVenueAccount(ctx context.Context, target venueAccountRecord) error {
-	if err := s.checkVenueSigner(ctx, target); err != nil {
-		return err
-	}
-	keys, _, err := tradeexec.KeysFor(&s.hl, &s.lt, target)
+	keys, err := s.venueMutationKeys(ctx, target)
 	if err != nil {
 		return err
 	}
@@ -114,7 +120,9 @@ func (h *HTTPHandler) handleVenueAccountsAPI(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	ctx := r.Context()
-	vaultAddr := strings.TrimSpace(r.URL.Query().Get("vaultAddress"))
+	accountPath, venue := strings.CutPrefix(rel, "venues/")
+	id, op, _ := strings.Cut(accountPath, "/")
+	hasAccount := venue && strings.TrimSpace(id) != ""
 	switch {
 	case rel == "venues":
 		switch r.Method {
@@ -147,174 +155,154 @@ func (h *HTTPHandler) handleVenueAccountsAPI(w http.ResponseWriter, r *http.Requ
 		default:
 			writeError(w, 405, "method not allowed")
 		}
-	case rel == "bridge/hyperliquid/quote":
+	case rel == "bridge/hyperliquid/quote", rel == "bridge/hyperliquid/prepare":
 		if r.Method != http.MethodPost {
 			writeError(w, 405, "method not allowed")
 			return
 		}
-		if !h.v2Mutation(w, r, token, false) {
-			return
+		var response any
+		var err error
+		if rel == "bridge/hyperliquid/quote" {
+			var req walletsvc.HyperliquidBridgeQuoteRequest
+			if !h.decodeMutation(w, r, token, false, 16*1024, &req) {
+				return
+			}
+			response, err = h.store.funds.QuoteHyperliquidBridge(ctx, req)
+		} else {
+			var req walletsvc.HyperliquidBridgePrepareRequest
+			if !h.decodeMutation(w, r, token, true, 16*1024, &req) {
+				return
+			}
+			var review custody.WalletReview
+			review, err = h.store.funds.PrepareHyperliquidBridgeDeposit(ctx, req)
+			response = map[string]any{"review": review}
 		}
-		var req walletsvc.HyperliquidBridgeQuoteRequest
-		if !httpapi.DecodeStrictJSON(w, r, 16*1024, &req) {
-			return
-		}
-		quote, err := h.store.funds.QuoteHyperliquidBridge(ctx, req)
 		if err != nil {
 			writeError(w, 400, err.Error())
 			return
 		}
-		writeJSON(w, 200, quote)
-	case rel == "bridge/hyperliquid/prepare":
-		if r.Method != http.MethodPost {
-			writeError(w, 405, "method not allowed")
-			return
-		}
-		if !h.v2Mutation(w, r, token, true) {
-			return
-		}
-		var req walletsvc.HyperliquidBridgePrepareRequest
-		if !httpapi.DecodeStrictJSON(w, r, 16*1024, &req) {
-			return
-		}
-		rev, err := h.store.funds.PrepareHyperliquidBridgeDeposit(ctx, req)
-		if err != nil {
-			writeError(w, 400, err.Error())
-			return
-		}
-		writeJSON(w, 200, map[string]any{"review": rev})
-	case strings.HasPrefix(rel, "venues/") && strings.HasSuffix(rel, "/balance"):
+		writeJSON(w, 200, response)
+	case hasAccount && op == "balance":
 		if r.Method != http.MethodGet && r.Method != http.MethodPost {
 			writeError(w, 405, "method not allowed")
 			return
 		}
-		id := strings.TrimSuffix(strings.TrimPrefix(rel, "venues/"), "/balance")
+		vaultAddr := strings.TrimSpace(r.URL.Query().Get("vaultAddress"))
 		acct, err := tradeexec.ReadBalance(ctx, &h.store.hl, &h.store.lt, id, vaultAddr)
 		if err != nil {
 			writeError(w, 400, err.Error())
 			return
 		}
 		writeJSON(w, 200, map[string]any{"account": acct})
-	case strings.HasPrefix(rel, "venues/") && strings.HasSuffix(rel, "/test"):
-		if r.Method != http.MethodPost {
-			writeError(w, 405, "method not allowed")
+	case hasAccount && op == "test":
+		if !h.walletMethod(w, r, token, http.MethodPost, false) {
 			return
 		}
-		if !h.v2Mutation(w, r, token, false) {
-			return
-		}
-		id := strings.TrimSuffix(strings.TrimPrefix(rel, "venues/"), "/test")
 		acct, probe, err := h.store.TestVenueAccountConnection(ctx, id)
+		response := map[string]any{"account": acct, "probe": probe}
 		if err != nil {
-			writeJSON(w, 200, map[string]any{"account": acct, "probe": probe, "error": err.Error()})
-			return
+			response["error"] = err.Error()
 		}
-		writeJSON(w, 200, map[string]any{"account": acct, "probe": probe})
-	case strings.HasPrefix(rel, "venues/") && strings.HasSuffix(rel, "/live-trading"):
+		writeJSON(w, 200, response)
+	case hasAccount && op == "live-trading":
 		if r.Method != http.MethodPut {
 			writeError(w, 405, "method not allowed")
 			return
 		}
-		if !h.v2Mutation(w, r, token, true) {
-			return
-		}
-		id := strings.TrimSuffix(strings.TrimPrefix(rel, "venues/"), "/live-trading")
 		var in struct {
 			Enabled bool `json:"enabled"`
 		}
-		if !httpapi.DecodeStrictJSON(w, r, 4*1024, &in) {
+		if !h.decodeMutation(w, r, token, true, 4*1024, &in) {
 			return
 		}
-		rec, rErr := h.store.accounts.Lookup(id)
-		if rErr != nil {
-			writeError(w, 404, "venue account not found")
+		rec, ok := h.lookupVenueMutation(w, r, id)
+		if !ok {
 			return
 		}
-		isTestnet := strings.EqualFold(strings.TrimSpace(rec.Network), "testnet")
-		h.store.custodyMu.Lock()
-		forbidCore := h.store.forbidLiveCustody
-		h.store.custodyMu.Unlock()
-		if in.Enabled && !isTestnet {
-			if forbidCore {
-				writeError(w, 403, "mainnet custody execution is locked by --forbid-live-custody")
+		h.store.mainnetMu.Lock()
+		defer h.store.mainnetMu.Unlock()
+		var access walletsvc.MainnetAccess
+		var confirm func() error
+		if in.Enabled && rec.Network == "mainnet" {
+			authCtx, ok := h.mainnetProof(w, r, token, true)
+			if !ok {
 				return
 			}
-			authCtx, stepOK := h.requireStepUpCtx(w, r, token, "custody-mainnet-toggle", "*")
-			if !stepOK {
+			svc, err := h.store.custodyBackend()
+			if err != nil || svc == nil {
+				writeError(w, 503, "custody signer unavailable")
 				return
 			}
-			if svc, cErr := h.store.custodyBackend(); cErr == nil && svc != nil {
-				sec, sErr := svc.SecurityStatus(authCtx)
-				if sErr != nil {
-					writeCustodyError(w, sErr)
-					return
+			sec, current, err := h.store.mainnetStatus(authCtx, svc, nil)
+			access = current
+			if err != nil {
+				writeCustodyError(w, err)
+				return
+			}
+			if sec.MainnetLiveForbidden {
+				writeError(w, 403, "mainnet custody signing is locked by --forbid-mainnet-custody")
+				return
+			}
+			if !rec.CustodyV2Managed {
+				writeCustodyError(w, custody.ErrPolicyDenied)
+				return
+			}
+			if err := rec.CheckSigner(authCtx, svc); err != nil {
+				writeCustodyError(w, err)
+				return
+			}
+			confirm = func() error {
+				if err := authCtx.Err(); err != nil || sec.MainnetLiveEnabled {
+					return err
 				}
-				if sec.MainnetLiveForbidden {
-					writeError(w, 403, "mainnet custody signing is locked by --forbid-mainnet-custody")
-					return
+				sec, access, err = h.store.mainnetStatus(authCtx, svc, &in.Enabled)
+				if err == nil && (!sec.MainnetLiveEnabled || sec.MainnetLiveForbidden) {
+					return custody.ErrPolicyDenied
 				}
-				if !sec.MainnetLiveEnabled {
-					sec, sErr = svc.SetMainnetLiveEnabled(authCtx, true, "owner")
-					if sErr != nil {
-						writeCustodyError(w, sErr)
-						return
-					}
-				}
-				h.store.setCachedSignerMainnetLive(sec.MainnetLiveEnabled && !sec.MainnetLiveForbidden)
+				return err
 			}
 		}
-		updated, uErr := h.store.accounts.SetLive(rec.VenueAccountPublic, in.Enabled)
+		updated, uErr := h.store.accounts.SetLive(rec.VenueAccountPublic, in.Enabled, confirm)
 		if uErr != nil {
-			writeError(w, 400, uErr.Error())
+			if errors.Is(uErr, tradeaccounts.ErrPending) {
+				writeError(w, http.StatusConflict, tradeaccounts.ErrPending.Error())
+				return
+			}
+			writeCustodyError(w, uErr)
 			return
 		}
-		var (
-			mainnetEnabled   = !forbidCore && h.store.liveCustodyEnabled()
-			mainnetForbidden = forbidCore
-			mainnetSource    = "disabled"
-		)
-		if svc, cErr := h.store.custodyBackend(); cErr == nil && svc != nil {
-			if sec, sErr := svc.SecurityStatus(ctx); sErr == nil {
-				mainnetForbidden = forbidCore || sec.MainnetLiveForbidden
-				mainnetSource = sec.MainnetLiveSource
-				mainnetEnabled = !mainnetForbidden && h.store.liveCustodyEnabled()
+		if confirm == nil {
+			access = walletsvc.Mainnet(custody.SecurityStatus{}, false, h.store.forbidLiveCustody)
+			if svc, err := h.store.custodyBackend(); err == nil {
+				if _, current, e := h.store.mainnetStatus(ctx, svc, nil); e == nil {
+					access = current
+				}
 			}
-		}
-		if mainnetForbidden {
-			mainnetSource = "forbidden"
 		}
 		h.store.RecordSecurityAudit(ctx, "security.venue_live_trading.updated", h.ratePeerKey(r), r.URL.Path, "ok", fmt.Sprintf("account=%s enabled=%t", id, in.Enabled))
-		writeJSON(w, 200, map[string]any{
-			"account":              updated,
-			"mainnetLiveEnabled":   mainnetEnabled,
-			"mainnetLiveSource":    mainnetSource,
-			"mainnetLiveForbidden": mainnetForbidden,
-		})
-	case strings.HasPrefix(rel, "venues/"):
-		id := strings.TrimPrefix(rel, "venues/")
-		switch r.Method {
-		case http.MethodPatch:
-			if !h.v2Mutation(w, r, token, true) {
+		writeJSON(w, 200, struct {
+			walletsvc.MainnetAccess
+			Account VenueAccountPublic `json:"account"`
+		}{access, updated})
+	case hasAccount && op == "":
+		var in struct {
+			Name               *string             `json:"name,omitempty"`
+			Label              *string             `json:"label,omitempty"`
+			Policy             *VenueAccountPolicy `json:"policy,omitempty"`
+			BuilderFeeApproved *bool               `json:"builderFeeApproved,omitempty"`
+		}
+		if r.Method == http.MethodPatch {
+			if !h.decodeMutation(w, r, token, true, 16*1024, &in) {
 				return
 			}
-			var in struct {
-				Name               *string             `json:"name,omitempty"`
-				Label              *string             `json:"label,omitempty"`
-				Policy             *VenueAccountPolicy `json:"policy,omitempty"`
-				BuilderFeeApproved *bool               `json:"builderFeeApproved,omitempty"`
-			}
-			if !httpapi.DecodeStrictJSON(w, r, 16*1024, &in) {
-				return
-			}
-			var nextName *string
-			if in.Name != nil {
-				nextName = in.Name
-			} else if in.Label != nil {
-				nextName = in.Label
-			}
+			in.Name = cmp.Or(in.Name, in.Label)
 			// Label-only rename: no custody step-up required (exact parity with Solana & EVM wallet rename).
-			if nextName != nil && in.Policy == nil && in.BuilderFeeApproved == nil {
-				updated, err := h.store.accounts.Rename(id, *nextName)
+			if in.Policy == nil && in.BuilderFeeApproved == nil {
+				if in.Name == nil {
+					writeError(w, 400, "policy or name update required")
+					return
+				}
+				updated, err := h.store.accounts.Rename(id, *in.Name)
 				if err != nil {
 					status := 400
 					if strings.Contains(strings.ToLower(err.Error()), "not found") {
@@ -326,44 +314,31 @@ func (h *HTTPHandler) handleVenueAccountsAPI(w http.ResponseWriter, r *http.Requ
 				writeJSON(w, 200, map[string]any{"account": updated})
 				return
 			}
-			if in.Policy == nil && in.BuilderFeeApproved == nil {
-				writeError(w, 400, "policy or name update required")
-				return
-			}
-			rec, callCtx, ok := h.venueMutationTarget(w, r, token, id)
-			if !ok {
-				return
-			}
-			pol := rec.Policy
-			if in.Policy != nil {
-				pol = *in.Policy
-			}
-			updated, err := h.store.UpdateVenueAccountPolicy(callCtx, rec, pol, in.BuilderFeeApproved, nextName)
-			if err != nil {
-				if errors.Is(err, custody.ErrOwnerAuthRequired) || errors.Is(err, custody.ErrVaultLocked) || errors.Is(err, custody.ErrProtectedKEKUnavailable) {
-					writeCustodyError(w, err)
-					return
-				}
-				writeError(w, 400, err.Error())
-				return
-			}
-			writeJSON(w, 200, map[string]any{"account": updated})
-		case http.MethodDelete:
-			if !h.v2Mutation(w, r, token, false) {
-				return
-			}
-			rec, callCtx, ok := h.venueMutationTarget(w, r, token, id)
-			if !ok {
-				return
-			}
+		} else if !h.walletMethod(w, r, token, http.MethodDelete, false) {
+			return
+		}
+		rec, callCtx, ok := h.venueMutationTarget(w, r, token, id)
+		if !ok {
+			return
+		}
+		if r.Method == http.MethodDelete {
 			if err := h.store.deleteVenueAccount(callCtx, rec); err != nil {
 				writeError(w, 404, err.Error())
 				return
 			}
 			writeJSON(w, 200, map[string]any{"deleted": true, "id": id})
-		default:
-			writeError(w, 405, "method not allowed")
+			return
 		}
+		updated, err := h.store.UpdateVenueAccountPolicy(callCtx, rec, *cmp.Or(in.Policy, &rec.Policy), in.BuilderFeeApproved, in.Name)
+		if err != nil {
+			if errors.Is(err, custody.ErrOwnerAuthRequired) || errors.Is(err, custody.ErrVaultLocked) || errors.Is(err, custody.ErrProtectedKEKUnavailable) {
+				writeCustodyError(w, err)
+				return
+			}
+			writeError(w, 400, err.Error())
+			return
+		}
+		writeJSON(w, 200, map[string]any{"account": updated})
 	default:
 		writeError(w, 404, "not found")
 	}

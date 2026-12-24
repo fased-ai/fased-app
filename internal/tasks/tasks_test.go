@@ -301,7 +301,9 @@ func TestEmitEventSubSecondPushCooldownAndKillSwitch(t *testing.T) {
 	if n := eng.Observe(ctx, Observation{Topic: "market.tick", Source: "market:fixture", Timestamp: 100, Payload: []byte("{}")}); n != 0 {
 		t.Fatalf("expected 0 dispatches while killed, got %d", n)
 	}
-	eng.ClearKill()
+	if err := eng.ClearKill(ctx); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestTasksSQLiteFileURIAndSpecialCharDataDir(t *testing.T) {
@@ -839,5 +841,69 @@ func TestRecoverySourceAliases(t *testing.T) {
 func flatPaperExposure(now func() time.Time) ExposureReader {
 	return func(_ context.Context, id string) (PaperExposure, error) {
 		return PaperExposure{TaskID: id, AsOf: now(), InitialCapitalUSD: 100000}, nil
+	}
+}
+
+func TestStopNoticeRecovery(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+	open := func() *Engine {
+		e, err := NewEngine(Config{DataDir: dir})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return e
+	}
+	e := open()
+	for _, reason := range []string{"first", "second"} {
+		if _, err := e.KillAll(ctx, reason, "owner"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := e.Close(); err != nil {
+		t.Fatal(err)
+	}
+	e = open()
+	defer e.Close()
+	if err := e.DeliverNotices(ctx, nil, func(context.Context, TaskEvent, bool) error { return context.DeadlineExceeded }); err != context.DeadlineExceeded {
+		t.Fatalf("failed inbox write lost: %v", err)
+	}
+	count := 0
+	for range 2 {
+		if err := e.DeliverNotices(ctx, nil, func(_ context.Context, ev TaskEvent, recovery bool) error {
+			if !recovery || ev.Event != TasksKilled || count >= 2 || ev.Reason != []string{"first", "second"}[count] {
+				t.Fatalf("wrong stop notice %+v", ev)
+			}
+			count++
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if count != 2 {
+		t.Fatalf("recovered %d stop incidents", count)
+	}
+}
+
+func TestStopSurvivesNoticeFailure(t *testing.T) {
+	ctx := t.Context()
+	e, err := NewEngine(Config{DataDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	task, err := e.CreateTask(ctx, Task{Name: "halt", GoalDomain: GoalTrading, GoalObjective: "observe", ScheduleKind: ScheduleEvent, ScheduleSpec: ScheduleSpec{EventFilter: "market.tick"}, ExecMode: ExecStandalone, ApprovalPolicy: ApprovalSemiAuto, Status: StatusActive})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = e.store.db.Exec("CREATE TRIGGER deny_stop_alert BEFORE INSERT ON pending_stop_notices BEGIN SELECT RAISE(ABORT,'denied'); END"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = e.KillAll(ctx, "halt", "owner"); err == nil {
+		t.Fatal("hidden alert failure")
+	}
+	stored, err := e.store.GetTask(ctx, task.ID)
+	if err != nil || stored.Status != StatusKilled {
+		t.Fatal("emergency stop was undone", err)
 	}
 }

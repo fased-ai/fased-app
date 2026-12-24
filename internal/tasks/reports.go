@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"strings"
 )
 
 // Reports are bounded reads. Complete means every requested query succeeded,
@@ -205,12 +206,7 @@ func (e *Engine) ReadLessons(ctx context.Context, id string, limit int) (*Lesson
 	if id == "" {
 		return nil, errors.New("taskId is required")
 	}
-	ctx, done, err := e.workContext(ctx)
-	if err != nil {
-		return nil, err
-	}
-	defer done()
-	lessons, err := e.store.ListLessons(ctx, id, limit)
+	lessons, err := e.ListLessons(ctx, id, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -339,6 +335,35 @@ func (e *Engine) RunNoticeChannels(ctx context.Context, id string) []string {
 func (e *Engine) ListLibraries(ctx context.Context) (TaskLibraries, error) {
 	return taskWork(e, ctx, e.store.ListLibraries)
 }
+
+// Agent reports are bounded independently of the owner's paged workspace.
+const AgentPageSize = 50
+
+func (e *Engine) ReadList(ctx context.Context, f TaskFilter) (map[string]any, error) {
+	f.GoalDomain = GoalDomain(strings.TrimSpace(string(f.GoalDomain)))
+	f.Status = TaskStatus(strings.TrimSpace(string(f.Status)))
+
+	list, err := e.ListTasks(ctx, f)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"tasks": list}, nil
+}
+
+func (e *Engine) ReadRuns(ctx context.Context, id string, limit int) (map[string]any, error) {
+	if id == "" {
+		return nil, errors.New("taskId is required")
+	}
+	if limit <= 0 {
+		limit = 20
+	}
+	runs, err := e.ListRuns(ctx, id, min(limit, AgentPageSize))
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"taskId": id, "runs": runs, "count": len(runs)}, nil
+}
+
 func (e *Engine) ListTasks(ctx context.Context, f TaskFilter) ([]Task, error) {
 	return taskWork(e, ctx, func(ctx context.Context) ([]Task, error) {
 		list, err := e.store.ListTasks(ctx, f)

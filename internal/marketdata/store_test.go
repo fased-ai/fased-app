@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/fased-ai/fased-app/internal/sqliteutil"
 )
 
 func TestStorePartitioningPruneAndWatchlists(t *testing.T) {
@@ -55,7 +57,7 @@ func TestStorePartitioningPruneAndWatchlists(t *testing.T) {
 		t.Fatalf("unexpected queried candles: %+v", got)
 	}
 
-	pruned, err := store.PruneOldPartitions(45)
+	pruned, err := store.PruneOldPartitions(t.Context(), 45)
 	if err != nil {
 		t.Fatalf("PruneOldPartitions failed: %v", err)
 	}
@@ -412,5 +414,67 @@ func TestParseCSVOHLCVAndCustomFeeds(t *testing.T) {
 	insts, err := svc.ListInstruments(t.Context(), VenueCustom)
 	if err != nil || len(insts) != 1 || insts[0].Symbol != "MYFEED" {
 		t.Fatalf("ListInstruments(custom) failed: %+v err=%v", insts, err)
+	}
+}
+
+func TestE7PartitionMaintenanceOwnership(t *testing.T) {
+	s, err := NewStore(t.TempDir(), time.Now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	s.SetMaxOpenPartitions(1)
+	m, err := s.borrowPartitionDB("202611", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.releasePartitionDB(m)
+	day := "20261201"
+	rec, err := s.borrowRecorderPartitionDB(day, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.releasePartitionDB(rec)
+	prev := filepath.Join(s.dir, partitionFileName("202611"))
+	current := filepath.Join(s.dir, recorderFileName(day))
+	if sqliteutil.LookupRegisteredDB(prev) != nil || sqliteutil.LookupRegisteredDB(current) != rec.db {
+		t.Error("evicted candle retained by maintenance or recorder missing")
+	}
+	if err = s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if sqliteutil.LookupRegisteredDB(current) != nil {
+		t.Error("recorder registration survived close")
+	}
+}
+
+func TestStageEAuditPartitionLeaseShutdown(t *testing.T) {
+	s, err := NewStore(t.TempDir(), time.Now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	month, err := s.borrowPartitionDB("202612", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	day, err := s.borrowRecorderPartitionDB("20261201", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for path, h := range map[string]*partitionHandle{partitionFileName("202612"): month, recorderFileName("20261201"): day} {
+		path = filepath.Join(s.dir, path)
+		if h.db == nil || sqliteutil.LookupRegisteredDB(path) != h.db {
+			t.Fatal("active lease closed prematurely")
+		}
+		if err := sqliteutil.Checkpoint(t.Context(), nil, path, true); err != nil || h.db.Ping() != nil {
+			t.Fatal("maintenance disrupted leased partition", err)
+		}
+		s.releasePartitionDB(h)
+		if h.db != nil || h.readDB != nil || sqliteutil.LookupRegisteredDB(path) != nil {
+			t.Fatal("released lease still registered")
+		}
 	}
 }

@@ -1,8 +1,10 @@
 package tradeexec
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math"
 	"strconv"
 	"strings"
@@ -35,7 +37,7 @@ func ParsePaperOrderDraft(raw json.RawMessage, decode func(json.RawMessage, any)
 	if err := decode(raw, &a); err != nil {
 		return trade.OrderRequest{}, err
 	}
-	return trade.OrderRequest{
+	return trade.NormalizeOrderRequest(trade.OrderRequest{
 		Venue:           a.Venue,
 		Symbol:          a.Symbol,
 		Interval:        a.Interval,
@@ -56,7 +58,7 @@ func ParsePaperOrderDraft(raw json.RawMessage, decode func(json.RawMessage, any)
 		Slices:          a.Slices,
 		IntervalSeconds: a.IntervalSeconds,
 		AgentNote:       a.AgentNote,
-	}, nil
+	})
 }
 
 // Preview and dispatch parse the same draft. A valid draft grants no execution authority.
@@ -175,6 +177,16 @@ type TradeCancelDraft struct {
 	OrderID   string `json:"orderId,omitempty"`
 }
 
+// A reviewed payload is decoded again at dispatch. Normalizing twice must
+// never change the selected account or turn a venue into a paper target.
+func draftVenueID(account string) (string, error) {
+	id := strings.TrimPrefix(account, "venue:")
+	if id == "" || id != strings.TrimSpace(id) || strings.HasPrefix(id, "venue:") || strings.EqualFold(id, trade.ExecutionModePaper) {
+		return "", errors.New("invalid venue account")
+	}
+	return id, nil
+}
+
 func ParseTradeCancelDraft(rawArgs json.RawMessage, decode func(json.RawMessage, any) error) (TradeCancelDraft, error) {
 	var a TradeCancelDraft
 	if err := decode(rawArgs, &a); err != nil {
@@ -182,19 +194,55 @@ func ParseTradeCancelDraft(rawArgs json.RawMessage, decode func(json.RawMessage,
 	}
 	a.PlanID = strings.TrimSpace(a.PlanID)
 	a.TriggerID = strings.TrimSpace(a.TriggerID)
-	a.AccountID = strings.TrimPrefix(strings.TrimSpace(a.AccountID), "venue:")
+	a.AccountID = strings.TrimSpace(a.AccountID)
 	a.Symbol = strings.TrimSpace(a.Symbol)
 	a.OrderID = strings.TrimSpace(a.OrderID)
-	switch {
-	case a.TriggerID != "":
-		return a, nil
-	case a.PlanID != "":
-		return a, nil
-	case a.AccountID != "" && a.Symbol != "" && a.OrderID != "":
-		return a, nil
-	default:
-		return a, errors.New("specify planId, triggerId, or (accountId, symbol, orderId)")
+	// Preview and dispatch must identify exactly one operation.
+	if a.AccountID == "" && a.Symbol == "" && a.OrderID == "" {
+		if (a.TriggerID == "") != (a.PlanID == "") {
+			return a, nil
+		}
+	} else if a.TriggerID == "" && a.PlanID == "" && a.Symbol != "" && a.OrderID != "" {
+		var err error
+		a.AccountID, err = draftVenueID(a.AccountID)
+		return a, err
 	}
+	return a, errors.New("specify exactly one of planId, triggerId, or (accountId, symbol, orderId)")
+}
+
+func (a TradeCancelDraft) Target() string {
+	if a.TriggerID != "" {
+		return "trigger:" + a.TriggerID
+	}
+	if a.PlanID != "" {
+		return a.PlanID
+	}
+	return fmt.Sprintf("%s:%s #%s", a.AccountID, a.Symbol, a.OrderID)
+}
+
+func (c Changes) CancelDraft(ctx context.Context, a TradeCancelDraft, hl *HyperliquidAdapter, lt *LighterAdapter, sol SolanaExecution) (any, error) {
+	if a.OrderID != "" {
+		if err := c.CancelAccount(ctx, hl, lt, a.AccountID, a.Symbol, a.OrderID, ""); err != nil {
+			return nil, err
+		}
+		return map[string]any{"status": "canceled", "accountId": a.AccountID, "symbol": a.Symbol, "orderId": a.OrderID}, nil
+	}
+	ts, err := sol.TradeService()
+	if err != nil {
+		return nil, err
+	}
+	if a.PlanID != "" {
+		return ts.CancelPlan(ctx, a.PlanID)
+	}
+	cancel, err := sol.TriggerCancellation(ctx, ts, a.TriggerID)
+	if err != nil {
+		return nil, err
+	}
+	_, exec, result, err := cancel.Prepare()
+	if err != nil || exec == nil {
+		return result, err
+	}
+	return exec(ctx)
 }
 
 type PositionCloseDraft struct {
@@ -212,27 +260,55 @@ func ParsePositionCloseDraft(rawArgs json.RawMessage, decode func(json.RawMessag
 		return a, err
 	}
 	a.Mode = strings.ToLower(strings.TrimSpace(a.Mode))
-	a.AccountID = strings.TrimPrefix(strings.TrimSpace(a.AccountID), "venue:")
+	a.AccountID = strings.TrimSpace(a.AccountID)
+	paper := a.AccountID == "" || strings.EqualFold(a.AccountID, trade.ExecutionModePaper)
+	if !paper {
+		var err error
+		a.AccountID, err = draftVenueID(a.AccountID)
+		if err != nil {
+			return a, err
+		}
+	}
 	a.PositionID = strings.TrimSpace(a.PositionID)
 	a.Symbol = strings.TrimSpace(a.Symbol)
 	if a.Quantity < 0 || math.IsNaN(a.Quantity) || math.IsInf(a.Quantity, 0) {
 		return a, errors.New("quantity cannot be negative")
 	}
 	if a.Mode == "" {
-		if a.AccountID != "" && !strings.EqualFold(a.AccountID, trade.ExecutionModePaper) {
-			a.Mode = "live"
-		} else {
-			a.Mode = "paper"
+		a.Mode = trade.ExecutionModePaper
+		if !paper {
+			a.Mode = trade.ExecutionModeLive
 		}
 	}
-	if a.Mode == "live" {
-		if a.AccountID == "" || a.Symbol == "" {
-			return a, errors.New("accountId and symbol required to close live Hyperliquid position")
+	switch a.Mode {
+	case trade.ExecutionModeLive:
+		if paper || a.Symbol == "" || a.PositionID != "" {
+			return a, errors.New("live close requires a venue account and symbol only")
 		}
-	} else if a.PositionID == "" && a.Symbol == "" {
-		return a, errors.New("positionId or symbol required to close paper position")
+	case trade.ExecutionModePaper:
+		if !paper || (a.PositionID == "") == (a.Symbol == "") {
+			return a, errors.New("paper close requires either positionId or symbol")
+		}
+	default:
+		return a, errors.New("unknown position close mode")
 	}
 	return a, nil
+}
+
+func (a PositionCloseDraft) Target() string { return nonEmpty(a.PositionID, a.Symbol) }
+
+func (s *VenueServices) ClosePositionDraft(ctx context.Context, a PositionCloseDraft, hl *HyperliquidAdapter) (any, error) {
+	if a.Mode == trade.ExecutionModeLive {
+		return hl.CloseDraft(ctx, a)
+	}
+	if a.Mode != trade.ExecutionModePaper {
+		return nil, errors.New("unknown position close mode")
+	}
+	ts, err := s.TradeService()
+	if err != nil {
+		return nil, err
+	}
+	return ts.ClosePaperPosition(ctx, a.Target(), a.Quantity)
 }
 
 type HLLeverageDraft struct {

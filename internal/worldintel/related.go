@@ -263,6 +263,12 @@ type StoryPage struct {
 }
 
 func (s *Service) StoryPage(ctx context.Context, filter StoryFilter) (StoryPage, error) {
+	if filter.Hours < 0 || filter.Hours > MaxLookbackHours {
+		return StoryPage{}, errors.New("invalid story lookback")
+	}
+	if filter.Hours > 0 {
+		filter.SinceMs = s.now().UTC().Add(-time.Duration(filter.Hours) * time.Hour).UnixMilli()
+	}
 	stories, err := s.ListStories(ctx, filter)
 	if err != nil {
 		return StoryPage{}, err
@@ -307,8 +313,8 @@ type BriefingQuery struct {
 }
 
 func (svc *Service) Briefing(ctx context.Context, args BriefingQuery) (map[string]any, error) {
-	if args.Limit <= 0 {
-		args.Limit = 25
+	if err := ValidateListLimit(args.Limit); err != nil {
+		return nil, err
 	}
 	var since int64
 	if args.Hours > 0 {

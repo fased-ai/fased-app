@@ -11,7 +11,6 @@ import (
 	"database/sql"
 	"encoding/base64"
 	"encoding/binary"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -456,26 +455,16 @@ func (s *Service) BeginPasskeyAssertion(ctx context.Context, rpID, origin, actio
 	if err != nil {
 		return PasskeyAssertOptions{}, err
 	}
-	act, wid := NormalizeOwnerScope(action, walletID)
-	if act == "" {
-		return PasskeyAssertOptions{}, errors.New("owner authorization action required")
+	act, wid, cleanBinding, err := ownerAuthorizationScope(action, walletID, bindingDigest)
+	if err != nil {
+		return PasskeyAssertOptions{}, err
 	}
-	if wid == "*" && !isWildcardAllowedOwnerAction(act) {
-		return PasskeyAssertOptions{}, fmt.Errorf("%w: explicit walletId required for %s authorization", ErrOwnerAuthRequired, act)
-	}
-	cleanBinding := strings.ToLower(strings.TrimSpace(bindingDigest))
 	switch act {
 	case "execute", "execute-batch", "evm-send", "evm-sign", "trigger-order", "polymarket-approve", "polymarket-redeem", "hyperliquid-sign", "lighter-sign":
 		if len(cleanBinding) != 64 {
 			return PasskeyAssertOptions{}, fmt.Errorf("%w: %s passkey assertion must bind to exact 64-hex digest", ErrOwnerAuthRequired, act)
 		}
 	}
-	if cleanBinding != "" {
-		if _, decErr := hex.DecodeString(cleanBinding); decErr != nil || len(cleanBinding) != 64 {
-			return PasskeyAssertOptions{}, errors.New("bindingDigest must be a 64-character hex SHA-256 digest")
-		}
-	}
-
 	s.mu.Lock()
 	if s.closed || s.db == nil {
 		s.mu.Unlock()

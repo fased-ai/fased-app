@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/fased-ai/fased-app/internal/marketdata"
@@ -36,15 +37,18 @@ type IntelSources interface {
 // from a private copy, and only durable changes become visible to readers.
 type Catalog struct {
 	projectMu    sync.Mutex
+	usageEpoch   atomic.Uint64
 	LowCredits   func(context.Context, HeliusProjectUsageReport, string)
 	mu           sync.Mutex
 	cached       *Document
+	probes       map[string]*Record
 	Dir          string
 	Now          func() time.Time
 	ReadPrivate  func(string) ([]byte, error)
 	WritePrivate func(string, any) error
 	Seal         func(string, string, string) (*providersecrets.SealedValue, error)
-	Unseal       func(string, string, *providersecrets.SealedValue) (string, error)
+	Unseal       Unsealer
+	OpenReader   func() (Unsealer, func(), error)
 	LoadedMarket func() MarketFeeds
 	LoadedIntel  func() IntelSources
 	OpenIntel    func() (IntelSources, error)
@@ -240,6 +244,23 @@ func MaskPluginSecret(v string) string {
 	return "****" + trimmed[len(trimmed)-4:]
 }
 
+func ValidPluginID(part string) bool {
+	return part != "" && part != "." && part != ".." && strings.TrimSpace(part) == part && !strings.ContainsAny(part, "/\\")
+}
+
+func retiredPluginID(id string) bool {
+	return id == "worldmonitor-local" || id == "kalshi-open"
+}
+
+func (d *Document) activeIndex(id string) int {
+	for i := range d.Plugins {
+		if d.Plugins[i].ID == id {
+			return i
+		}
+	}
+	return -1
+}
+
 func mergePluginDefaults(doc *Document) {
 	if doc.Version <= 0 {
 		doc.Version = 1
@@ -279,7 +300,7 @@ func mergePluginDefaults(doc *Document) {
 	}
 	for _, p := range doc.Plugins {
 		if !seen[p.ID] {
-			if p.BuiltIn || p.ID == "worldmonitor-local" || p.ID == "kalshi-open" {
+			if p.BuiltIn || retiredPluginID(p.ID) {
 				doc.inactive = append(doc.inactive, p)
 				continue
 			}
@@ -350,19 +371,18 @@ func (s *Catalog) saveDataPluginsLocked(doc *Document) error {
 	if err := s.writeDataPluginsLocked(doc); err != nil {
 		return err
 	}
+	// Invalidate even if a later edit restores the same values or reuses the ID.
+	for id, tested := range s.probes {
+		if i := doc.activeIndex(id); i < 0 || !tested.sameProbeTarget(doc.Plugins[i]) {
+			delete(s.probes, id)
+		}
+	}
 	s.cached = doc
 	return nil
 }
 
 func toDataPluginView(rec Record) DataPluginView {
 	status := rec.LastStatus
-	if status == "" {
-		if rec.Enabled {
-			status = "ready"
-		} else {
-			status = "disabled"
-		}
-	}
 	if !rec.Enabled {
 		status = "disabled"
 	}
@@ -569,6 +589,11 @@ func buildPluginsResponse(doc *Document) DataPluginsResponse {
 	return DataPluginsResponse{Plugins: views, Summary: summary}
 }
 
+// ValidationError carries a fixed, client-facing description of invalid input.
+type ValidationError string
+
+func (e ValidationError) Error() string { return string(e) }
+
 func validatePluginEndpointURL(raw string, allowLocalhost bool) (string, error) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
@@ -576,28 +601,28 @@ func validatePluginEndpointURL(raw string, allowLocalhost bool) (string, error) 
 	}
 	u, err := url.Parse(trimmed)
 	if err != nil || u.Host == "" {
-		return "", errors.New("valid endpoint URL required")
+		return "", ValidationError("valid endpoint URL required")
 	}
 	if u.User != nil {
-		return "", errors.New("embedded URL credentials are not allowed; use the API key field")
+		return "", ValidationError("embedded URL credentials are not allowed; use the API key field")
 	}
 	scheme := strings.ToLower(u.Scheme)
 	host := strings.ToLower(u.Hostname())
 	isLocal := host == "127.0.0.1" || host == "localhost" || host == "::1"
 	if isLocal {
 		if !allowLocalhost {
-			return "", errors.New("localhost endpoints require AllowLocalhost opt-in")
+			return "", ValidationError("localhost endpoints require AllowLocalhost opt-in")
 		}
 		if scheme != "http" && scheme != "https" {
-			return "", errors.New("endpoint must use http or https")
+			return "", ValidationError("endpoint must use http or https")
 		}
 		return u.String(), nil
 	}
 	if scheme != "https" {
-		return "", errors.New("remote endpoints must use https")
+		return "", ValidationError("remote endpoints must use https")
 	}
 	if ip, err := netip.ParseAddr(host); err == nil && !netguard.IsPublicUnicastIP(ip) {
-		return "", errors.New("private or non-public IP endpoints are blocked")
+		return "", ValidationError("private or non-public IP endpoints are blocked")
 	}
 	return u.String(), nil
 }
@@ -631,20 +656,13 @@ func (s *Catalog) UpdateDataPlugin(ctx context.Context, id string, patch DataPlu
 	if s == nil {
 		return DataPluginView{}, errors.New("workspace store unavailable")
 	}
-	cleanID := strings.TrimSpace(id)
 	s.mu.Lock()
 	doc, err := s.editLocked()
 	if err != nil {
 		s.mu.Unlock()
 		return DataPluginView{}, err
 	}
-	idx := -1
-	for i := range doc.Plugins {
-		if doc.Plugins[i].ID == cleanID {
-			idx = i
-			break
-		}
-	}
+	idx := doc.activeIndex(strings.TrimSpace(id))
 	if idx < 0 {
 		s.mu.Unlock()
 		return DataPluginView{}, os.ErrNotExist
@@ -652,7 +670,7 @@ func (s *Catalog) UpdateDataPlugin(ctx context.Context, id string, patch DataPlu
 	rec := doc.Plugins[idx]
 	if rec.Category == PluginCatExchanges && patch.APISecret != nil && strings.TrimSpace(*patch.APISecret) != "" {
 		s.mu.Unlock()
-		return DataPluginView{}, errors.New("data connections cannot store exchange signing secrets")
+		return DataPluginView{}, ValidationError("data connections cannot store exchange signing secrets")
 	}
 	if patch.AllowLocalhost != nil {
 		rec.AllowLocalhost = *patch.AllowLocalhost
@@ -663,7 +681,6 @@ func (s *Catalog) UpdateDataPlugin(ctx context.Context, id string, patch DataPlu
 			}
 		}
 	}
-	var extractedEndpointKey string
 	if patch.Endpoint != nil {
 		rawEP := strings.TrimSpace(*patch.Endpoint)
 		if rawEP != "" && rec.Endpoint != "" && rawEP == RedactedPluginEndpoint(rec.Endpoint) {
@@ -675,12 +692,9 @@ func (s *Catalog) UpdateDataPlugin(ctx context.Context, id string, patch DataPlu
 				return DataPluginView{}, err
 			}
 			cleanEP, extKey, hasRedacted := extractAndStripEndpointSecret(validated)
-			if hasRedacted && patch.APIKey == nil {
-				// Strip literal REDACTED placeholder without corrupting the sealed API key.
-				rec.Endpoint = cleanEP
-			} else {
-				rec.Endpoint = cleanEP
-				extractedEndpointKey = extKey
+			rec.Endpoint = cleanEP
+			if patch.APIKey == nil && !hasRedacted && extKey != "" {
+				patch.APIKey = &extKey
 			}
 		}
 	}
@@ -698,7 +712,7 @@ func (s *Catalog) UpdateDataPlugin(ctx context.Context, id string, patch DataPlu
 	if patch.DataFeedEnabled != nil {
 		if *patch.DataFeedEnabled && !rec.SupportsFeed {
 			s.mu.Unlock()
-			return DataPluginView{}, errors.New("plugin does not support market data feed")
+			return DataPluginView{}, ValidationError("plugin does not support market data feed")
 		}
 		rec.DataFeedEnabled = *patch.DataFeedEnabled
 		if *patch.DataFeedEnabled {
@@ -711,7 +725,7 @@ func (s *Catalog) UpdateDataPlugin(ctx context.Context, id string, patch DataPlu
 	if patch.TradingEnabled != nil {
 		if *patch.TradingEnabled && !rec.SupportsTrading {
 			s.mu.Unlock()
-			return DataPluginView{}, errors.New("plugin does not support trading execution")
+			return DataPluginView{}, ValidationError("plugin does not support trading execution")
 		}
 		rec.TradingEnabled = *patch.TradingEnabled
 		if *patch.TradingEnabled {
@@ -739,13 +753,6 @@ func (s *Catalog) UpdateDataPlugin(ctx context.Context, id string, patch DataPlu
 			}
 			rec.SealedAPIKey = sealed
 		}
-	} else if extractedEndpointKey != "" {
-		sealed, sErr := s.Seal(rec.ID, "apiKey", extractedEndpointKey)
-		if sErr != nil {
-			s.mu.Unlock()
-			return DataPluginView{}, sErr
-		}
-		rec.SealedAPIKey = sealed
 	}
 	if patch.APISecret != nil {
 		if strings.TrimSpace(*patch.APISecret) == "" {
@@ -759,6 +766,9 @@ func (s *Catalog) UpdateDataPlugin(ctx context.Context, id string, patch DataPlu
 			rec.SealedAPISecret = sealed
 		}
 	}
+	if !rec.sameProbeTarget(doc.Plugins[idx]) {
+		rec.clearProbeHealth()
+	}
 	doc.Plugins[idx] = rec
 	if err := s.saveDataPluginsLocked(doc); err != nil {
 		s.mu.Unlock()
@@ -771,10 +781,7 @@ func (s *Catalog) UpdateDataPlugin(ctx context.Context, id string, patch DataPlu
 			md.RecheckRecorderSources()
 		}
 	}
-	if (rec.Category == PluginCatNews || rec.Category == PluginCatPredictions) &&
-		rec.Kind != "macro_institutional" && rec.Kind != "macro_news" && rec.Kind != "macro_calendar" {
-		s.syncPluginToWorldIntel(ctx, rec)
-	}
+	s.syncPluginToWorldIntel(ctx, rec)
 	return toDataPluginView(rec), nil
 }
 
@@ -784,27 +791,29 @@ func (s *Catalog) AddCustomDataPlugin(ctx context.Context, in CustomDataPluginIn
 	}
 	cat := strings.ToLower(strings.TrimSpace(in.Category))
 	if cat == PluginCatExchanges && strings.TrimSpace(in.APISecret) != "" {
-		return DataPluginView{}, errors.New("data connections cannot store exchange signing secrets")
+		return DataPluginView{}, ValidationError("data connections cannot store exchange signing secrets")
 	}
 	if cat != PluginCatExchanges && cat != PluginCatNews && cat != PluginCatPredictions && cat != PluginCatRPCs {
-		return DataPluginView{}, errors.New("invalid category (exchanges, news, predictions, or rpcs)")
+		return DataPluginView{}, ValidationError("invalid category (exchanges, news, predictions, or rpcs)")
 	}
 	name := strings.TrimSpace(in.Name)
 	if !s.ValidName(name) {
-		return DataPluginView{}, errors.New("valid plugin name required")
+		return DataPluginView{}, ValidationError("valid plugin name required")
 	}
 	validatedURL, err := validatePluginEndpointURL(in.Endpoint, in.AllowLocalhost)
 	if err != nil {
 		return DataPluginView{}, err
 	}
 	if validatedURL == "" {
-		return DataPluginView{}, errors.New("endpoint URL is required")
+		return DataPluginView{}, ValidationError("endpoint URL is required")
 	}
 	cleanURL, extractedKey, _ := extractAndStripEndpointSecret(validatedURL)
 	id := strings.TrimSpace(in.ID)
 	if id == "" {
 		sum := sha256.Sum256([]byte(cat + ":" + name + ":" + cleanURL + ":" + s.Now().String()))
 		id = "custom-" + hex.EncodeToString(sum[:6])
+	} else if !ValidPluginID(id) {
+		return DataPluginView{}, ValidationError("invalid plugin id")
 	}
 	enabled := true
 	if in.Enabled != nil {
@@ -863,11 +872,9 @@ func (s *Catalog) AddCustomDataPlugin(ctx context.Context, in CustomDataPluginIn
 		s.mu.Unlock()
 		return DataPluginView{}, err
 	}
-	for _, existing := range doc.Plugins {
-		if existing.ID == rec.ID {
-			s.mu.Unlock()
-			return DataPluginView{}, errors.New("plugin id already exists")
-		}
+	if retiredPluginID(id) || doc.activeIndex(id) >= 0 || slices.ContainsFunc(doc.inactive, func(p Record) bool { return p.ID == id }) {
+		s.mu.Unlock()
+		return DataPluginView{}, ValidationError("plugin id already exists")
 	}
 	doc.Plugins = append(doc.Plugins, rec)
 	if err := s.saveDataPluginsLocked(doc); err != nil {
@@ -876,10 +883,7 @@ func (s *Catalog) AddCustomDataPlugin(ctx context.Context, in CustomDataPluginIn
 	}
 	s.mu.Unlock()
 
-	if (rec.Category == PluginCatNews || rec.Category == PluginCatPredictions) &&
-		rec.Kind != "macro_institutional" && rec.Kind != "macro_news" && rec.Kind != "macro_calendar" {
-		s.syncPluginToWorldIntel(ctx, rec)
-	}
+	s.syncPluginToWorldIntel(ctx, rec)
 	return toDataPluginView(rec), nil
 }
 
@@ -887,30 +891,23 @@ func (s *Catalog) DeleteCustomDataPlugin(ctx context.Context, id string) (bool, 
 	if s == nil {
 		return false, errors.New("workspace store unavailable")
 	}
-	cleanID := strings.TrimSpace(id)
 	s.mu.Lock()
 	doc, err := s.editLocked()
 	if err != nil {
 		s.mu.Unlock()
 		return false, err
 	}
-	idx := -1
-	for i := range doc.Plugins {
-		if doc.Plugins[i].ID == cleanID {
-			idx = i
-			break
-		}
-	}
+	idx := doc.activeIndex(strings.TrimSpace(id))
 	if idx < 0 {
 		s.mu.Unlock()
 		return false, nil
 	}
 	if doc.Plugins[idx].BuiltIn {
 		s.mu.Unlock()
-		return false, errors.New("built-in plugins cannot be deleted; disable them instead")
+		return false, ValidationError("built-in plugins cannot be deleted; disable them instead")
 	}
 	removed := doc.Plugins[idx]
-	doc.Plugins = append(doc.Plugins[:idx], doc.Plugins[idx+1:]...)
+	doc.Plugins = slices.Delete(doc.Plugins, idx, idx+1)
 	if err := s.saveDataPluginsLocked(doc); err != nil {
 		s.mu.Unlock()
 		return false, err
@@ -931,7 +928,8 @@ func (s *Catalog) DeleteCustomDataPlugin(ctx context.Context, id string) (bool, 
 }
 
 func (s *Catalog) syncPluginToWorldIntel(ctx context.Context, rec Record) {
-	if s == nil || s.Dir == "" {
+	if s.Dir == "" || (rec.Category != PluginCatNews && rec.Category != PluginCatPredictions) ||
+		rec.Kind == "macro_institutional" || rec.Kind == "macro_news" || rec.Kind == "macro_calendar" {
 		return
 	}
 	wi := s.LoadedIntel()
@@ -1001,6 +999,7 @@ func (s *Catalog) ProjectSources(rows []worldintel.SourceConfig) error {
 		}
 		if !p.BuiltIn && src.Endpoint != "" && src.Endpoint != p.Endpoint {
 			p.Endpoint = src.Endpoint
+			p.clearProbeHealth()
 			dirty = true
 		}
 	}
@@ -1016,10 +1015,8 @@ func (s *Catalog) lookup(id string) Record {
 	defer s.mu.Unlock()
 	doc, err := s.loadDataPluginsLocked()
 	if err == nil && doc != nil {
-		for _, p := range doc.Plugins {
-			if p.ID == id {
-				return p
-			}
+		if i := doc.activeIndex(id); i >= 0 {
+			return doc.Plugins[i]
 		}
 	}
 	return Record{}
@@ -1064,9 +1061,6 @@ func (s *Catalog) BootstrapMarketFeeds(scope string, forceReset bool) (marketdat
 		p := &doc.Plugins[i]
 		if !slices.Contains(result.Enabled, p.ID) || (feeds[i].Active && !p.UserDisabled) {
 			continue
-		}
-		if !feeds[i].Active && (p.LastStatus == "" || p.LastStatus == "disabled") {
-			p.LastStatus = "ready"
 		}
 		p.Enabled, p.DataFeedEnabled, p.UserDisabled = true, true, false
 		changed = true
@@ -1201,8 +1195,6 @@ func IsTrustedHeliusHost(u *url.URL) bool {
 	return h == "helius-rpc.com" || strings.HasSuffix(h, ".helius-rpc.com")
 }
 
-// syncSolanaRPCPluginFromCustody mirrors a custom Custody wallet/default RPC into the cluster's
-// Data Plugin (sealing embedded Helius/Alchemy secrets) and activates WS watching if mining is enabled.
 func IsTrustedAlchemyHost(u *url.URL) bool {
 	if u == nil || !strings.EqualFold(u.Scheme, "https") {
 		return false
@@ -1390,6 +1382,7 @@ func (s *Catalog) TradingGrants() map[string]bool {
 
 func (s *Catalog) Invalidate() {
 	s.mu.Lock()
-	s.cached = nil
+	s.usageEpoch.Add(1)
+	s.cached, s.probes = nil, nil
 	s.mu.Unlock()
 }

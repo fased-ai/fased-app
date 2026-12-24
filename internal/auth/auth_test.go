@@ -115,8 +115,43 @@ func TestHost7Confirmations(t *testing.T) {
 	if _, ok := c.Consume(now.Add(90*time.Second), issue(), "session", "policy", "wallet", "digest", false); ok {
 		t.Fatal("accepted expired confirmation")
 	}
-	c.Register(now, "challenge", "session")
-	if c.FinishRegistration(now.Add(125*time.Second), "challenge", "session") {
+	c.BeginPasskey(now, Registration, "challenge", "session")
+	if c.FinishPasskey(now.Add(125*time.Second), Registration, "challenge", "session") {
 		t.Fatal("accepted expired registration")
+	}
+}
+
+func TestC7ConfirmationScope(t *testing.T) {
+	var c Confirmations
+	now := time.Unix(1, 0)
+	for _, fields := range [][3]string{{"", "policy", "a"}, {"s", "", "a"}, {"s", "policy", ""}} {
+		if _, _, err := c.Issue(now, fields[0], fields[1], fields[2], "", ""); err == nil {
+			t.Error("accepted incomplete confirmation", fields)
+		}
+	}
+	issue := func(s string) string {
+		token, _, err := c.Issue(now, s, "execute", "a", "DEAD", "proof")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return token
+	}
+	a, b := issue("a"), issue("b")
+	c.Revoke("a")
+	if c.Digest(now, a, "a", "execute", "a") != "" || c.Digest(now, b, "b", "execute", "a") != "dead" {
+		t.Error("session revocation")
+	}
+	c.Revoke("")
+	if _, ok := c.Consume(now, b, "b", "execute", "a", "dead", false); ok {
+		t.Error("global revocation")
+	}
+}
+
+func TestC8RegistrationSession(t *testing.T) {
+	var c Confirmations
+	now := time.Unix(100, 0)
+	c.BeginPasskey(now, Registration, "registration", "first")
+	if c.FinishPasskey(now, Registration, "registration", "other") || !c.FinishPasskey(now, Registration, "registration", "first") || c.FinishPasskey(now, Registration, "registration", "first") {
+		t.Fatal("registration must be single-use in the originating session")
 	}
 }

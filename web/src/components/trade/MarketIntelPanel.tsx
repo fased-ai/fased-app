@@ -1,4 +1,4 @@
-import { saveTaskDraft } from "../../tasks";
+import { handoffTaskDraftToTasks } from "../../tasks";
 import { useEffect, useMemo, useState } from "react";
 import { useCore } from "../../core";
 import { useUI } from "../../ui-preferences";
@@ -313,21 +313,16 @@ export function MarketIntelPanel({
       onCreateMacroTaskGate(ev);
       return;
     }
-    try {
-      saveTaskDraft({
-        name: `${symbol} ${ev.shortLabel} Risk Gate`,
-        goalDomain: "trading",
-        goalObjective: `Pause live trading around ${ev.title}`,
-        scheduleKind: "interval",
-        intervalSec: 60,
-        venue,
-        symbol,
-        macroBlackoutMin: 30,
-      });
-      window.location.hash = "#tasks";
-    } catch {
-      /* ignore storage errors */
-    }
+    handoffTaskDraftToTasks({
+      name: `${symbol} ${ev.shortLabel} Risk Gate`,
+      goalDomain: "trading",
+      goalObjective: `Pause live trading around ${ev.title}`,
+      scheduleKind: "interval",
+      intervalSec: 60,
+      venue,
+      symbol,
+      macroBlackoutMin: 30,
+    });
   };
 
   return (

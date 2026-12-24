@@ -44,12 +44,12 @@ func (o PredictionOrder) Request() custody.EVMSignTypedDataRequest {
 	return custody.EVMSignTypedDataRequest{Domain: o.Domain, PrimaryType: "Order", StructHashHex: "0x" + hex.EncodeToString(o.Hash[:])}
 }
 
-func (o PredictionOrder) Execute(ctx context.Context, risk *trade.Service, recheck func(context.Context) error,
+func (o PredictionOrder) Execute(ctx context.Context, risk *trade.Service, recheck func(context.Context, bool) error,
 	sign func(context.Context, string, custody.EVMSignTypedDataRequest, string) (custody.EVMSignedTypedData, error),
 	submit func(context.Context, venuecrypto.PolymarketOrderIntent, string, string, *predictions.L2Credentials) (string, error),
 	creds *predictions.L2Credentials, orders *predictions.Store) (predictions.OrderRecord, error) {
 	var zero predictions.OrderRecord
-	if err := recheck(ctx); err != nil {
+	if err := recheck(ctx, false); err != nil {
 		return zero, err
 	}
 	sep, err := venuecrypto.EIP712DomainSeparator(o.Domain)
@@ -97,14 +97,14 @@ func (o PredictionOrder) Execute(ctx context.Context, risk *trade.Service, reche
 		}
 		// Trade has atomically checked and reserved this exact exposure. An
 		// unsubmitted signature or a changed grant must release that reservation.
-		if err := recheck(ctx); err != nil {
+		if err := recheck(ctx, true); err != nil {
 			return "", err
 		}
 		signed, err := sign(ctx, o.WalletID, o.Request(), "owner")
 		if err != nil {
 			return "", err
 		}
-		if err := recheck(ctx); err != nil {
+		if err := recheck(ctx, true); err != nil {
 			return "", err
 		}
 		rec.SignatureHex = FormatEIP712SigHex(signed.R, signed.S, signed.V)
@@ -202,6 +202,9 @@ func (s PredictionExecution) Execute(ctx context.Context, req predictions.OrderR
 	}
 
 	rec, _, err := client.PrepareOrder(ctx, req, s.Now().UTC())
+	if errors.Is(err, predictions.ErrRuleVeto) {
+		return rec, PredictionVeto{Record: rec, err: err}
+	}
 	if err != nil {
 		return rec, err
 	}
@@ -306,7 +309,7 @@ func (s PredictionExecution) PrepareLive(ctx context.Context, req predictions.Or
 	order := PredictionOrder{Intent: intent, Domain: domain, Hash: structHash, WalletID: ew.ID, Address: ew.Address, Record: rec}
 	signReq := order.Request()
 	// Re-read after owner approval and again before handing a signature to the venue.
-	recheck := func(ctx context.Context) error {
+	recheck := func(ctx context.Context, submitting bool) error {
 		if err := s.GuardLiveOrder(ctx); err != nil {
 			return err
 		}
@@ -324,6 +327,15 @@ func (s PredictionExecution) PrepareLive(ctx context.Context, req predictions.Or
 		}
 		if (creds == nil) != (l2Creds == nil) || (creds != nil && (*creds != *l2Creds || creds.ChainID != intent.ChainID || !strings.EqualFold(creds.Address, ew.Address))) {
 			return errors.New("prediction credentials changed; review again")
+		}
+		// Expired terms must not prevent lookup of a previously persisted receipt.
+		if submitting {
+			audit, err := client.RecheckLive(original, book, s.Now().UTC())
+			if err != nil {
+				rejected := rec
+				rejected.Status, rejected.RuleAudit = "rejected", audit
+				return PredictionVeto{Record: rejected, err: err}
+			}
 		}
 		return nil
 	}
@@ -463,6 +475,12 @@ func predictionTerminal(rec predictions.OrderRecord, o predictions.LiveOpenOrder
 		}
 		return "filled_live"
 	case "CANCELED", "CANCELLED":
+		// Cancellation can cover just the remainder of a partially filled order.
+		if o.SizeMatched != "" {
+			if matched, ok := trade.Decimal(o.SizeMatched); !ok || matched.Sign() != 0 {
+				return ""
+			}
+		}
 		return "cancelled"
 	}
 	return ""

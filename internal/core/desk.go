@@ -39,6 +39,8 @@ func (h *HTTPHandler) deskAPI(w http.ResponseWriter, r *http.Request, token stri
 	}
 
 	rel := strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/v1/desk/"), "/")
+	kind, id, hasID := strings.Cut(rel, "/")
+	singleID := hasID && !strings.Contains(id, "/")
 	q := r.URL.Query()
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
@@ -116,8 +118,7 @@ func (h *HTTPHandler) deskAPI(w http.ResponseWriter, r *http.Request, token stri
 		}
 		writeJSON(w, 200, syncRes)
 
-	case strings.HasPrefix(rel, "journal/") && !strings.Contains(strings.TrimPrefix(rel, "journal/"), "/"):
-		id := strings.TrimPrefix(rel, "journal/")
+	case kind == "journal" && singleID:
 		switch r.Method {
 		case http.MethodPatch:
 			if !h.v2Mutation(w, r, token, true) {
@@ -155,90 +156,12 @@ func (h *HTTPHandler) deskAPI(w http.ResponseWriter, r *http.Request, token stri
 		}
 
 	case rel == "lessons":
-		switch r.Method {
-		case http.MethodGet:
-			limit, err := queryPositiveInt(q.Get("limit"), 50, 100)
-			if err != nil {
-				writeError(w, 400, err.Error())
-				return
-			}
-			items, err := svc.ListLessons(ctx, limit)
-			if err != nil {
-				writeError(w, 500, "trading lessons unavailable")
-				return
-			}
-			writeJSON(w, 200, map[string]any{"lessons": items, "count": len(items)})
-		case http.MethodPut:
-			if !h.v2Mutation(w, r, token, true) {
-				return
-			}
-			var in desk.LessonInput
-			if !httpapi.DecodeStrictJSON(w, r, 64*1024, &in) {
-				return
-			}
-			saved, err := svc.SaveLesson(ctx, in)
-			if err != nil {
-				writeError(w, 400, err.Error())
-				return
-			}
-			writeJSON(w, 200, saved)
-		default:
-			writeError(w, 405, "method not allowed")
-		}
-
-	case strings.HasPrefix(rel, "lessons/") && !strings.Contains(strings.TrimPrefix(rel, "lessons/"), "/"):
-		if r.Method != http.MethodDelete {
-			writeError(w, 405, "method not allowed")
-			return
-		}
-		if !h.v2Mutation(w, r, token, false) {
-			return
-		}
-		id := strings.TrimPrefix(rel, "lessons/")
-		deleted, err := svc.DeleteLesson(ctx, id)
-		if err != nil {
-			writeError(w, 400, err.Error())
-			return
-		}
-		if !deleted {
-			writeError(w, 404, "lesson not found")
-			return
-		}
-		writeJSON(w, 200, map[string]any{"deleted": true, "id": id})
-
+		deskCollection(ctx, h, w, r, token, rel, svc.ListLessons, svc.SaveLesson)
 	case rel == "ideas":
-		switch r.Method {
-		case http.MethodGet:
-			limit, err := queryPositiveInt(q.Get("limit"), 100, 500)
-			if err != nil {
-				writeError(w, 400, err.Error())
-				return
-			}
-			items, err := svc.ListIdeas(ctx, q.Get("status"), q.Get("symbol"), limit)
-			if err != nil {
-				writeError(w, 500, "trade ideas unavailable")
-				return
-			}
-			writeJSON(w, 200, map[string]any{"ideas": items, "count": len(items)})
-		case http.MethodPut:
-			if !h.v2Mutation(w, r, token, true) {
-				return
-			}
-			var in desk.IdeaInput
-			if !httpapi.DecodeStrictJSON(w, r, 1024*1024, &in) {
-				return
-			}
-			saved, err := svc.SaveIdea(ctx, in)
-			if err != nil {
-				writeError(w, 400, err.Error())
-				return
-			}
-			writeJSON(w, 200, saved)
-		default:
-			writeError(w, 405, "method not allowed")
-		}
-
-	case strings.HasPrefix(rel, "ideas/") && !strings.Contains(strings.TrimPrefix(rel, "ideas/"), "/"):
+		deskCollection(ctx, h, w, r, token, rel, func(ctx context.Context, limit int) ([]desk.IdeaRecord, error) {
+			return svc.ListIdeas(ctx, q.Get("status"), q.Get("symbol"), limit)
+		}, svc.SaveIdea)
+	case singleID && (kind == "lessons" || kind == "ideas"):
 		if r.Method != http.MethodDelete {
 			writeError(w, 405, "method not allowed")
 			return
@@ -246,33 +169,76 @@ func (h *HTTPHandler) deskAPI(w http.ResponseWriter, r *http.Request, token stri
 		if !h.v2Mutation(w, r, token, false) {
 			return
 		}
-		id := strings.TrimPrefix(rel, "ideas/")
-		deleted, err := svc.DeleteIdea(ctx, id)
-		if err != nil {
+		remove, missing := svc.DeleteLesson, "lesson not found"
+		if kind == "ideas" {
+			remove, missing = svc.DeleteIdea, "idea not found"
+		}
+		deleted, err := remove(ctx, id)
+		switch {
+		case err != nil:
 			writeError(w, 400, err.Error())
-			return
+		case !deleted:
+			writeError(w, 404, missing)
+		default:
+			writeJSON(w, 200, map[string]any{"deleted": true, "id": id})
 		}
-		if !deleted {
-			writeError(w, 404, "idea not found")
-			return
-		}
-		writeJSON(w, 200, map[string]any{"deleted": true, "id": id})
-
 	default:
 		writeError(w, 404, "unknown journal operation")
 	}
 }
 
-func toolListDeskJournal(ctx context.Context, s *Store, _ string, rawArgs json.RawMessage) (any, error) {
-	var args desk.JournalFilter
-	if err := decodeToolArgs(rawArgs, &args); err != nil {
-		return nil, err
+func deskCollection[Input, Record any](
+	ctx context.Context, h *HTTPHandler, w http.ResponseWriter, r *http.Request, token, kind string,
+	list func(context.Context, int) ([]Record, error),
+	save func(context.Context, Input) (Record, error),
+) {
+	defaultLimit, maxLimit, maxBytes := 50, 100, int64(64<<10)
+	unavailable := "trading lessons unavailable"
+	if kind == "ideas" {
+		defaultLimit, maxLimit, maxBytes = 100, 500, 1<<20
+		unavailable = "trade ideas unavailable"
 	}
-	svc, err := s.deskService()
-	if err != nil {
-		return nil, err
+	switch r.Method {
+	case http.MethodGet:
+		limit, err := queryPositiveInt(r.URL.Query().Get("limit"), defaultLimit, maxLimit)
+		if err != nil {
+			writeError(w, 400, err.Error())
+			return
+		}
+		items, err := list(ctx, limit)
+		if err != nil {
+			writeError(w, 500, unavailable)
+			return
+		}
+		writeJSON(w, 200, map[string]any{kind: items, "count": len(items)})
+	case http.MethodPut:
+		var in Input
+		if !h.v2Mutation(w, r, token, true) || !httpapi.DecodeStrictJSON(w, r, maxBytes, &in) {
+			return
+		}
+		saved, err := save(ctx, in)
+		if err != nil {
+			writeError(w, 400, err.Error())
+			return
+		}
+		writeJSON(w, 200, saved)
+	default:
+		writeError(w, 405, "method not allowed")
 	}
-	return svc.JournalPage(ctx, args)
+}
+
+func journalTool[T any](read func(*desk.Service, context.Context, desk.JournalFilter) (T, error)) func(context.Context, *Store, string, json.RawMessage) (any, error) {
+	return func(ctx context.Context, s *Store, _ string, rawArgs json.RawMessage) (any, error) {
+		var args desk.JournalFilter
+		if err := decodeToolArgs(rawArgs, &args); err != nil {
+			return nil, err
+		}
+		svc, err := s.deskService()
+		if err != nil {
+			return nil, err
+		}
+		return read(svc, ctx, args)
+	}
 }
 
 func toolListDeskLessons(ctx context.Context, s *Store, _ string, rawArgs json.RawMessage) (any, error) {

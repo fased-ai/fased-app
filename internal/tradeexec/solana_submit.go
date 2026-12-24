@@ -98,7 +98,7 @@ type SolanaExecution struct {
 	Fixture       func() bool
 	CheckNetwork  func(context.Context, custody.Backend, string) error
 	Tokens        func() (*soltokens.Engine, error)
-	AccountReader func(custody.Backend, string) soltokens.AccountReader
+	AccountReader func(custody.Backend, string) *soltokens.AccountReader
 	CheckQuota    func(context.Context) error
 	RecordUsage   func(context.Context)
 	SOLPrice      func(context.Context) float64

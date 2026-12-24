@@ -39,6 +39,7 @@ type Runtime struct {
 	Check         func(context.Context, trade.OrderRequest) error
 	Review        func(context.Context, trade.OrderRequest) (string, error)
 	Queue         func(context.Context, tasks.Task, string, string, json.RawMessage) (string, error)
+	AlertApproval func(context.Context, Approval)
 	Lookup        func(context.Context, string) (Approval, error)
 	Book          func(context.Context, string, string) (predictions.MarketBook, error)
 	Predict       func(context.Context, predictions.OrderRequest) (predictions.OrderRecord, error)
@@ -47,7 +48,8 @@ type Runtime struct {
 }
 
 type Approval struct {
-	ID                            string
+	ID, Title, Summary            string
+	Tainted                       bool
 	ToolName, PayloadJSON, Status string
 	CreatedAt                     int64
 }

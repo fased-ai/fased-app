@@ -482,3 +482,45 @@ func TestStopUnboundManagedOrder(t *testing.T) {
 		t.Errorf("missing venue ID silently cleared: %+v %v", k, err)
 	}
 }
+
+func TestCancelExcludesReplacedPrimary(t *testing.T) {
+	p := OrderPlan{VenueOrderID: "old", VenueOrderIDs: []string{"old", "next", "next"}, ReplacedOrderIDs: map[string]string{"old": "next"}}
+	if got := uniquePlanVenueOrderIDs(p); len(got) != 1 || got[0] != "next" {
+		t.Fatalf("cancel targets %v", got)
+	}
+}
+
+func TestGridReceiptBoundToArmedLevel(t *testing.T) {
+	for _, side := range []string{SideBuy, SideSell} {
+		next := SideBuy
+		if side == SideBuy {
+			next = SideSell
+		}
+		for _, mode := range []string{"normal", "wrong-side", "already-filled", "missing"} {
+			p := OrderPlan{Strategy: StrategyGrid, Status: StatusActive, Quantity: 3, Side: side, PendingQty: 1, PendingGrid: 2, PendingSide: side, GridLevels: 3, GridLevelSides: []string{"", side, ""}, GridLevelFilled: []bool{true, false, true}}
+			switch mode {
+			case "wrong-side":
+				p.GridLevelSides[1] = next
+			case "already-filled":
+				p.GridLevelFilled[1] = true
+			case "missing":
+				p.PendingGrid = 0
+			}
+			r := VenueReceipt{Ref: VenueOrderRef{OrderID: "12"}, Side: side, Quantity: 1, Filled: 1, Status: StatusFilled}
+			_, ok := p.applyObservation(r, 10)
+			if mode != "normal" {
+				if ok || p.GridFills != 0 || p.FilledQty != 0 {
+					t.Errorf("%s %s changed invalid grid", side, mode)
+				}
+				continue
+			}
+			idx := 2
+			if side == SideSell {
+				idx = 0
+			}
+			if !ok || p.GridFills != 1 || p.GridLevelFilled[idx] || p.GridLevelSides[idx] != next || !p.GridLevelFilled[1] {
+				t.Fatal("grid transition", side, p)
+			}
+		}
+	}
+}

@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/fased-ai/fased-app/internal/custody"
+	"github.com/fased-ai/fased-app/internal/dataplugins"
 	"github.com/fased-ai/fased-app/internal/tradeexec"
 	walletsvc "github.com/fased-ai/fased-app/internal/wallets"
 )
@@ -128,11 +129,11 @@ func TestHyperliquidMultiAccountsAndFillsFundingPortfolio(t *testing.T) {
 	}
 
 	// 4. Verify multi-project Helius RPC credentials, creditsRemaining/pctRemaining/lowAlert computation & delete.
-	if err := st.feeds.UpsertHeliusProject("proj-main", "Mainnet Node", "proj-1111-aaaa", "helius-key-11111111", 20); err != nil {
-		t.Fatalf("UpsertHeliusProject 1: %v", err)
+	if err := st.feeds.ChangeHeliusProject(dataplugins.HeliusProjectChange{ID: "proj-main", Label: "Mainnet Node", ProjectID: "proj-1111-aaaa", APIKey: "helius-key-11111111", LowCreditPct: 20}); err != nil {
+		t.Fatalf("ChangeHeliusProject 1: %v", err)
 	}
-	if err := st.feeds.UpsertHeliusProject("proj-low", "Low Reserve Node", "proj-2222-bbbb", "helius-key-22222222", 20); err != nil {
-		t.Fatalf("UpsertHeliusProject 2: %v", err)
+	if err := st.feeds.ChangeHeliusProject(dataplugins.HeliusProjectChange{ID: "proj-low", Label: "Low Reserve Node", ProjectID: "proj-2222-bbbb", APIKey: "helius-key-22222222", LowCreditPct: 20}); err != nil {
+		t.Fatalf("ChangeHeliusProject 2: %v", err)
 	}
 	rep := st.feeds.FetchHeliusAdminUsage(ctx)
 	if !rep.Configured || len(rep.Projects) != 2 {
@@ -141,8 +142,8 @@ func TestHyperliquidMultiAccountsAndFillsFundingPortfolio(t *testing.T) {
 	if !rep.LowAlert || rep.CreditsLimit != 2_000_000 || rep.CreditsRemaining != 1_067_600 {
 		t.Fatalf("unexpected aggregate Helius report: %+v", rep)
 	}
-	if err := st.feeds.DeleteHeliusProject("proj-low"); err != nil {
-		t.Fatalf("DeleteHeliusProject: %v", err)
+	if err := st.feeds.ChangeHeliusProject(dataplugins.HeliusProjectChange{Action: "delete", ID: "proj-low"}); err != nil {
+		t.Fatalf("ChangeHeliusProject delete: %v", err)
 	}
 	repAfter := st.feeds.FetchHeliusAdminUsage(ctx)
 	if len(repAfter.Projects) != 1 || repAfter.LowAlert {
@@ -351,6 +352,26 @@ func TestP4HyperliquidBridgeRejectsLiFiAndBindsAmountProvider(t *testing.T) {
 	}); !errors.Is(repErr, custody.ErrPolicyDenied) {
 		t.Fatalf("expected bridge quote replay rejected with ErrPolicyDenied, got %v", repErr)
 	}
+	// Exercise the public envelopes with the same fixed relay and signer.
+	ts, token, csrf := startV2HTTPTestServer(t, st)
+	base := ts.URL + "/api/v1/wallets/bridge/hyperliquid/"
+	code, body := doPR5G1Req(t, "POST", base+"quote", ts.URL, token, csrf, "", probe)
+	var quote walletsvc.HyperliquidBridgeQuoteResponse
+	if code != 200 || json.Unmarshal(body, &quote) != nil || !quote.DepositReady || quote.DepositAddress != quotedAddr {
+		t.Fatalf("quote: %d %s", code, body)
+	}
+	deposit := walletsvc.HyperliquidBridgePrepareRequest{SourceWalletID: devTrader.ID, SourceAsset: probe.SourceAsset, AmountHuman: probe.AmountHuman, Destination: quote.Destination, DestinationAddress: destEVM, DepositAddress: quote.DepositAddress, Provider: quote.Provider}
+	code, body = doPR5G1Req(t, "POST", base+"prepare", ts.URL, token, csrf, "", deposit)
+	var out struct {
+		Review custody.WalletReview `json:"review"`
+	}
+	if code != 200 || json.Unmarshal(body, &out) != nil || out.Review.WalletID != devTrader.ID {
+		t.Fatalf("prepare: %d %s", code, body)
+	}
+	if code, _ = doPR5G1Req(t, "POST", base+"prepare", ts.URL, token, csrf, "", deposit); code != 400 {
+		t.Fatalf("replayed prepare: %d", code)
+	}
+
 }
 
 func TestP4DeleteVenueAccountFailsClosedOnSignerError(t *testing.T) {

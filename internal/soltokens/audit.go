@@ -49,7 +49,7 @@ type TokenSecurityAudit struct {
 	Name                    string              `json:"name,omitempty"`
 	CheckedAt               int64               `json:"checkedAt"`
 	CacheTTLSec             int                 `json:"cacheTtlSec"`
-	RiskLevel               string              `json:"riskLevel"` // safe | caution | danger
+	RiskLevel               string              `json:"riskLevel"` // safe | caution | danger | unknown
 	RiskScore               float64             `json:"riskScore"`
 	Verified                *bool               `json:"verified,omitempty"`
 	IsSus                   bool                `json:"isSus,omitempty"`
@@ -84,20 +84,24 @@ type cachedAudit struct {
 	expiresAt time.Time
 }
 
-func cloneTokenSecurityAudit(in TokenSecurityAudit) TokenSecurityAudit {
-	out := in
-	out.Extensions = append([]string(nil), in.Extensions...)
-	out.Sources = append([]string(nil), in.Sources...)
-	out.Risks = append([]TokenSecurityRisk(nil), in.Risks...)
-	if out.Extensions == nil {
-		out.Extensions = []string{}
+func cloneAuditValue[T bool | float64](v *T) *T {
+	if v == nil {
+		return nil
 	}
-	if out.Sources == nil {
-		out.Sources = []string{}
-	}
-	if out.Risks == nil {
-		out.Risks = []TokenSecurityRisk{}
-	}
+	return new(*v)
+}
+
+func cloneTokenSecurityAudit(out TokenSecurityAudit) TokenSecurityAudit {
+	out.Verified = cloneAuditValue(out.Verified)
+	out.OrganicScore = cloneAuditValue(out.OrganicScore)
+	out.MintAuthorityDisabled = cloneAuditValue(out.MintAuthorityDisabled)
+	out.FreezeAuthorityDisabled = cloneAuditValue(out.FreezeAuthorityDisabled)
+	out.LPLockedPct = cloneAuditValue(out.LPLockedPct)
+	out.Top10HoldersPct = cloneAuditValue(out.Top10HoldersPct)
+	out.DevHoldingsPct = cloneAuditValue(out.DevHoldingsPct)
+	out.Extensions = append([]string{}, out.Extensions...)
+	out.Sources = append([]string{}, out.Sources...)
+	out.Risks = append([]TokenSecurityRisk{}, out.Risks...)
 	return out
 }
 
@@ -128,33 +132,21 @@ func appendUniqueRisk(risks []TokenSecurityRisk, next TokenSecurityRisk) []Token
 
 // AuditToken merges SPL/Token-2022 on-chain decoding, Jupiter metadata, free RugCheck summary,
 // and optional GoPlus BYOK into a 45s cached (or Fresh=true bypassed) security report.
-func (e *Engine) AuditToken(ctx context.Context, mint string, reader AccountReader, opts AuditOptions) TokenSecurityAudit {
+func (e *Engine) AuditToken(ctx context.Context, mint string, reader *AccountReader, opts AuditOptions) TokenSecurityAudit {
 	cleanMint := strings.TrimSpace(mint)
 	now := e.nowTime().UTC()
 	ttl := opts.TTL
 	if ttl <= 0 {
 		ttl = defaultAuditTTL
 	}
-	cacheKey := cleanMint + "|nochain"
-	if reader != nil {
-		cacheKey = cleanMint + "|onchain"
-	}
-	if !opts.Fresh && cleanMint != "" {
+	cacheKey := reader.key(cleanMint)
+	if !opts.Fresh && cleanMint != "" && ctx.Err() == nil {
 		e.auditMu.Lock()
-		if e.auditCache != nil {
-			if hit, ok := e.auditCache[cacheKey]; ok && now.Before(hit.expiresAt) {
-				e.auditMu.Unlock()
-				return cloneTokenSecurityAudit(hit.audit)
-			}
-			// A full on-chain audit satisfies a wallet-less query too.
-			if reader == nil {
-				if hit, ok := e.auditCache[cleanMint+"|onchain"]; ok && now.Before(hit.expiresAt) {
-					e.auditMu.Unlock()
-					return cloneTokenSecurityAudit(hit.audit)
-				}
-			}
-		}
+		hit, ok := e.auditCache[cacheKey]
 		e.auditMu.Unlock()
+		if ok && now.Before(hit.expiresAt) {
+			return cloneTokenSecurityAudit(hit.audit)
+		}
 	}
 
 	audit := TokenSecurityAudit{
@@ -164,6 +156,11 @@ func (e *Engine) AuditToken(ctx context.Context, mint string, reader AccountRead
 		RiskLevel:   "safe",
 		Sources:     []string{},
 		Risks:       []TokenSecurityRisk{},
+	}
+
+	if ctx.Err() != nil {
+		audit.RiskLevel = "unknown"
+		return audit
 	}
 
 	// Canonical native SOL has fixed zero-risk posture.
@@ -179,7 +176,7 @@ func (e *Engine) AuditToken(ctx context.Context, mint string, reader AccountRead
 		audit.FreezeAuthorityDisabled = &tTrue
 		audit.LPLockedPct = &lp100
 		audit.Sources = []string{"native"}
-		e.storeCachedAudit(cacheKey, audit, now.Add(ttl))
+		e.storeCachedAudit(ctx, cacheKey, audit, now.Add(ttl))
 		return audit
 	}
 
@@ -205,7 +202,7 @@ func (e *Engine) AuditToken(ctx context.Context, mint string, reader AccountRead
 				audit.IsToken2022 = strings.EqualFold(m.TokenProgram, "token-2022")
 			}
 		}
-		e.storeCachedAudit(cacheKey, audit, now.Add(ttl))
+		e.storeCachedAudit(ctx, cacheKey, audit, now.Add(ttl))
 		return cloneTokenSecurityAudit(audit)
 	}
 
@@ -238,7 +235,7 @@ func (e *Engine) AuditToken(ctx context.Context, mint string, reader AccountRead
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if res, err := reader(ctx, []string{cleanMint}); err == nil && len(res.Accounts) > 0 && len(res.Accounts[0]) > 0 {
+			if res, err := reader.Read(ctx, reader.WalletID, []string{cleanMint}); err == nil && len(res.Accounts) > 0 && len(res.Accounts[0]) > 0 {
 				ownerProg := ""
 				if len(res.Owners) > 0 {
 					ownerProg = res.Owners[0]
@@ -280,7 +277,7 @@ func (e *Engine) AuditToken(ctx context.Context, mint string, reader AccountRead
 	// Derive standardized risk flags & aggregate RiskLevel / RiskScore.
 	finalizeAuditRisks(&audit)
 
-	e.storeCachedAudit(cacheKey, audit, now.Add(ttl))
+	e.storeCachedAudit(ctx, cacheKey, audit, now.Add(ttl))
 	return cloneTokenSecurityAudit(audit)
 }
 
@@ -326,14 +323,14 @@ func mergeExternalAuditOverlay(dst *TokenSecurityAudit, ext TokenSecurityAudit, 
 	}
 }
 
-func (e *Engine) storeCachedAudit(mint string, audit TokenSecurityAudit, expiresAt time.Time) {
-	if mint == "" {
+func (e *Engine) storeCachedAudit(ctx context.Context, key tokenKey, audit TokenSecurityAudit, expiresAt time.Time) {
+	if key.mint == "" || ctx.Err() != nil || len(audit.Sources) == 0 {
 		return
 	}
 	e.auditMu.Lock()
 	defer e.auditMu.Unlock()
 	if e.auditCache == nil {
-		e.auditCache = make(map[string]cachedAudit)
+		e.auditCache = make(map[tokenKey]cachedAudit)
 	}
 	if len(e.auditCache) >= 256 {
 		now := e.nowTime().UTC()
@@ -343,7 +340,10 @@ func (e *Engine) storeCachedAudit(mint string, audit TokenSecurityAudit, expires
 			}
 		}
 	}
-	e.auditCache[mint] = cachedAudit{
+	if _, exists := e.auditCache[key]; !exists && len(e.auditCache) >= 256 {
+		return
+	}
+	e.auditCache[key] = cachedAudit{
 		audit:     cloneTokenSecurityAudit(audit),
 		expiresAt: expiresAt,
 	}
@@ -760,6 +760,6 @@ func finalizeAuditRisks(audit *TokenSecurityAudit) {
 	}
 	audit.RiskScore = score
 	if len(audit.Sources) == 0 {
-		audit.Sources = []string{"onchain"}
+		audit.RiskLevel = "unknown"
 	}
 }

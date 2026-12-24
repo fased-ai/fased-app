@@ -479,3 +479,57 @@ func TestManagedUpdateRejectsUnknownService(t *testing.T) {
 		})
 	}
 }
+
+func TestN3DurableConsumption(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "private")
+	req, status := filepath.Join(dir, "request.json"), filepath.Join(dir, "status.json")
+	pub, _, _ := ed25519.GenerateKey(rand.Reader)
+	prev := update.ManifestPubKeyHex
+	update.ManifestPubKeyHex = ""
+	defer func() { update.ManifestPubKeyHex = prev }()
+	run := func() error {
+		var out bytes.Buffer
+		return selfUpdateCLICommand([]string{"--pubkey-hex", hex.EncodeToString(pub), "--target-dir", dir, "--data-dir", dir, "--trigger-file", req, "--status-file", status, "--respect-policy", "--from-archive", filepath.Join(dir, "absent")}, &out, &out)
+	}
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	check(core.WritePrivateJSON(req, map[string]any{"requestId": "attempt-one", "lastAttemptAt": time.Now().UnixMilli()}))
+	check(os.Mkdir(req+".ack", 0700))
+	if err := run(); err == nil {
+		t.Error("ack failure ignored")
+	}
+	if _, err := os.Stat(req); err != nil {
+		t.Fatal("lost request before acknowledgement")
+	}
+	check(os.Remove(req + ".ack"))
+	check(os.Mkdir(status, 0700))
+	if err := run(); err == nil {
+		t.Fatal("publication failure ignored")
+	}
+	if _, err := os.Stat(req + ".ack"); err != nil {
+		t.Fatal("lost ack after publication failure")
+	}
+	check(os.Remove(status))
+	check(run())
+	if _, err := os.Stat(status); !os.IsNotExist(err) {
+		t.Fatal("ack replayed")
+	}
+	check(core.WritePrivateJSON(req, map[string]any{"requestId": "attempt-two", "lastAttemptAt": time.Now().UnixMilli()}))
+	if err := run(); err == nil {
+		t.Fatal("missing archive accepted")
+	}
+	raw, err := core.ReadPrivateFile(status)
+	check(err)
+	var result struct{ RequestID, Phase string }
+	check(json.Unmarshal(raw, &result))
+	if result.RequestID != "attempt-two" || result.Phase != "error" {
+		t.Fatalf("uncorrelated terminal %+v", result)
+	}
+	if _, err := os.Stat(req + ".ack"); !os.IsNotExist(err) {
+		t.Fatal("ack retained after terminal")
+	}
+}

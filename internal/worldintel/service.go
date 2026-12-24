@@ -40,6 +40,7 @@ type cachedPolyQuote struct {
 }
 
 type cachedEventScore struct {
+	hasUrgency    bool
 	urgency       float64
 	sentiment     string
 	confidence    float64
@@ -199,44 +200,38 @@ func (s *Service) maybePruneRetention(ctx context.Context) {
 }
 
 func (s *Service) scoreEventCached(ctx context.Context, ev IntelEvent, textSHA string) IntelEvent {
-	if s != nil && textSHA != "" {
-		s.scoreCacheMu.Lock()
-		cached, hit := s.scoreCache[textSHA]
-		s.scoreCacheMu.Unlock()
-		if hit {
-			ev.Untrusted = true
-			if cached.urgency > ev.Urgency {
-				ev.Urgency = cached.urgency
-			}
-			ev.Sentiment = cached.sentiment
-			ev.Confidence = cached.confidence
-			ev.ScoreProvider = cached.scoreProvider
-			return ev
-		}
+	text := strings.TrimSpace(ev.Title + " " + ev.Summary)
+	if text == "" {
+		ev.Untrusted = true
+		ev.Urgency = max(clamp01(ev.Urgency), 0.25)
+		ev.Sentiment, ev.Confidence, ev.ScoreProvider = "neutral", 0.5, "deterministic-fallback"
+		return ev
 	}
-	scored := ScoreEvent(ctx, s.scorer, ev)
-	if s != nil && textSHA != "" {
-		s.scoreCacheMu.Lock()
-		if s.scoreCache == nil {
-			s.scoreCache = make(map[string]cachedEventScore, 256)
-		}
-		if _, exists := s.scoreCache[textSHA]; !exists {
-			if len(s.scoreCacheOrder) >= maxScoreCacheSize {
-				evictKey := s.scoreCacheOrder[0]
-				s.scoreCacheOrder = s.scoreCacheOrder[1:]
-				delete(s.scoreCache, evictKey)
-			}
-			s.scoreCacheOrder = append(s.scoreCacheOrder, textSHA)
-		}
-		s.scoreCache[textSHA] = cachedEventScore{
-			urgency:       scored.Urgency,
-			sentiment:     scored.Sentiment,
-			confidence:    scored.Confidence,
-			scoreProvider: scored.ScoreProvider,
-		}
-		s.scoreCacheMu.Unlock()
+	if textSHA == "" {
+		return s.scoreText(ctx, text).apply(ev)
 	}
-	return scored
+	s.scoreCacheMu.Lock()
+	cached, hit := s.scoreCache[textSHA]
+	s.scoreCacheMu.Unlock()
+	if hit {
+		return cached.apply(ev)
+	}
+	score := s.scoreText(ctx, text)
+	s.scoreCacheMu.Lock()
+	if s.scoreCache == nil {
+		s.scoreCache = make(map[string]cachedEventScore, 256)
+	}
+	if _, exists := s.scoreCache[textSHA]; !exists {
+		if len(s.scoreCacheOrder) >= maxScoreCacheSize {
+			evictKey := s.scoreCacheOrder[0]
+			s.scoreCacheOrder = s.scoreCacheOrder[1:]
+			delete(s.scoreCache, evictKey)
+		}
+		s.scoreCacheOrder = append(s.scoreCacheOrder, textSHA)
+	}
+	s.scoreCache[textSHA] = score
+	s.scoreCacheMu.Unlock()
+	return score.apply(ev)
 }
 
 // Close closes the pub/sub bus, background workers, idle HTTP connections, and SQLite handles cleanly.
@@ -367,7 +362,7 @@ func (s *Service) ensureFixtureSeed(ctx context.Context) error {
 		ev.Catalyst = DetectCatalyst(ev.Title, ev.Summary, KindRSS)
 		ev.BodySHA256 = news.Hash([]byte(ev.Title + "\n" + ev.Summary))
 		ev.LinkVerified = ev.URL != ""
-		ev = ScoreEvent(ctx, s.scorer, ev)
+		ev = s.scoreEventCached(ctx, ev, "")
 
 		src, sErr := s.store.getSource(ctx, ev.SourceID)
 		if sErr != nil {
@@ -689,20 +684,46 @@ func (s *Service) setEnabled(ctx context.Context, ids []string, enabled, activat
 	return rows[:len(rows)-n], n, nil
 }
 
+const (
+	MaxListLimit     = 500
+	MaxLookbackHours = 720
+)
+
+func ValidateListLimit(limit int) error {
+	if limit < 1 || limit > MaxListLimit {
+		return fmt.Errorf("parameter must be an integer between 1 and %d", MaxListLimit)
+	}
+	return nil
+}
+
+func listLimit(limit int) int {
+	if limit <= 0 || limit > MaxListLimit {
+		return 100
+	}
+	return limit
+}
+
+func validateUrgency(v float64) error {
+	if math.IsNaN(v) || v < 0 || v > 1 {
+		return errors.New("minUrgency must be between 0 and 1")
+	}
+	return nil
+}
+
 // ListEvents queries scored global events matching optional filters.
 func (s *Service) ListEvents(ctx context.Context, filter EventFilter) ([]IntelEvent, error) {
+	if err := validateUrgency(filter.MinUrgency); err != nil {
+		return nil, err
+	}
 	if err := s.ensureFixtureSeed(ctx); err != nil {
 		return nil, err
 	}
-	wantLimit := filter.Limit
-	if wantLimit <= 0 || wantLimit > 500 {
-		wantLimit = 100
-	}
+	wantLimit := listLimit(filter.Limit)
 	queryFilter := filter
 	if filter.SignalOnly || (strings.TrimSpace(filter.Lang) != "" && strings.ToLower(strings.TrimSpace(filter.Lang)) != "all") {
 		wider := wantLimit * 3
-		if wider > 500 {
-			wider = 500
+		if wider > MaxListLimit {
+			wider = MaxListLimit
 		}
 		queryFilter.Limit = wider
 	}
@@ -1124,13 +1145,16 @@ func (s *Service) GetMapSummaryForLang(ctx context.Context, category string, min
 // language distribution filtered by langFilter ("", "all", "en", or ISO code) and hydrated
 // with cached SQLite translations for translateLang.
 func (s *Service) GetMapSummaryFiltered(ctx context.Context, category string, minUrgency float64, hours int, langFilter, translateLang string) (MapSummary, error) {
+	if err := validateUrgency(minUrgency); err != nil {
+		return MapSummary{}, err
+	}
 	if err := s.ensureFixtureSeed(ctx); err != nil {
 		return MapSummary{}, err
 	}
 	var since int64
 	if hours > 0 {
-		if hours > 720 {
-			hours = 720
+		if hours > MaxLookbackHours {
+			hours = MaxLookbackHours
 		}
 		since = s.now().UTC().Unix() - int64(hours)*3600
 	}
@@ -1188,37 +1212,19 @@ func (s *Service) ListPredictions(ctx context.Context, filter PredictionFilter) 
 	if err := s.ensureFixtureSeed(ctx); err != nil {
 		return PredictionList{}, err
 	}
-	fetchLimit := filter.Limit
-	if fetchLimit <= 0 {
-		fetchLimit = 100
-	}
-	// Over-fetch slightly when sports filtering is active so caller receives full requested limit.
-	queryFilter := filter
-	if !filter.IncludeSports && fetchLimit < 250 {
-		queryFilter.Limit = min(250, fetchLimit*3)
-	}
-	rawMarkets, err := s.store.listPredictions(ctx, queryFilter)
+	now := s.now().UTC()
+	markets, err := s.store.listPredictions(ctx, filter, func(m PredictionMarket) bool {
+		if !s.fixtureMode && (m.UpdatedAt <= 0 || m.UpdatedAt > now.Unix() || m.UpdatedAt < now.Unix()-24*3600) {
+			return false
+		}
+		return !IsExpiredOrResolvedPrediction(m, now) && (filter.IncludeSports || !IsNoisySportsOrMicroMarket(m.Question, m.Slug, m.Category))
+	})
 	if err != nil {
 		return PredictionList{}, err
 	}
-	nowTime := s.now().UTC()
-	staleCutoff := nowTime.Unix() - 24*3600
-	markets := make([]PredictionMarket, 0, len(rawMarkets))
-	for _, m := range rawMarkets {
-		if IsExpiredOrResolvedPrediction(m, nowTime) {
-			continue
-		}
-		if !s.fixtureMode && m.UpdatedAt > 0 && m.UpdatedAt < staleCutoff {
-			continue
-		}
-		if !filter.IncludeSports && IsNoisySportsOrMicroMarket(m.Question, m.Slug, m.Category) {
-			continue
-		}
+	for i := range markets {
+		m := &markets[i]
 		m.Category = ClassifyPredictionCategory(m.Question, m.Slug, m.Category, m.Tickers)
-		markets = append(markets, m)
-		if len(markets) >= fetchLimit {
-			break
-		}
 	}
 	return PredictionList{
 		Markets: markets,
@@ -1379,7 +1385,8 @@ func (s *Service) syncInternal(ctx context.Context, sourceID string, force bool)
 func (s *Service) syncFixtureSource(ctx context.Context, src SourceConfig, nowSec, nowMs int64) (int, int, error) {
 	switch src.Kind {
 	case KindPolymarket:
-		preds, err := s.store.listPredictions(ctx, PredictionFilter{Venue: src.Kind, Limit: 20})
+		list, err := s.ListPredictions(ctx, PredictionFilter{Venue: src.Kind, Limit: 20, IncludeSports: true})
+		preds := list.Markets
 		if err != nil {
 			return 0, 0, err
 		}

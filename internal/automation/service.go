@@ -223,22 +223,43 @@ func (s *Service) ListTriggers(ctx context.Context) ([]Trigger, error) {
 	return s.store.listTriggers(ctx)
 }
 
-// SaveTrigger validates and upserts an event-driven trigger.
-func (s *Service) SaveTrigger(ctx context.Context, in TriggerInput) (Trigger, error) {
+// PrepareTrigger computes the script revision from the actual source, never
+// from a caller-supplied digest. Both preview and persistence use this path.
+func PrepareTrigger(ctx context.Context, in TriggerInput, read func(context.Context, string) (string, error)) (Trigger, error) {
 	tr, err := NormalizeTriggerInput(in)
 	if err != nil {
 		return Trigger{}, err
 	}
 	tr.Condition.ScriptDigest = ""
 	if tr.Kind == KindFasedScript && tr.Enabled {
-		if s.cfg.ScriptReader == nil {
+		if read == nil {
 			return Trigger{}, errors.New("script reader unavailable")
 		}
-		src, err := s.cfg.ScriptReader(ctx, tr.Condition.ScriptID)
+		src, err := read(ctx, tr.Condition.ScriptID)
 		if err != nil {
 			return Trigger{}, err
 		}
 		tr.Condition.ScriptDigest = fasedscript.SourceDigest(src)
+	}
+	return tr, nil
+}
+
+func (s *Service) SaveTrigger(ctx context.Context, in TriggerInput) (Trigger, error) {
+	return s.saveTrigger(ctx, in, false)
+}
+
+// SaveReviewedTrigger rejects a source change even after the decision was claimed.
+func (s *Service) SaveReviewedTrigger(ctx context.Context, in TriggerInput) (Trigger, error) {
+	return s.saveTrigger(ctx, in, true)
+}
+
+func (s *Service) saveTrigger(ctx context.Context, in TriggerInput, reviewed bool) (Trigger, error) {
+	tr, err := PrepareTrigger(ctx, in, s.cfg.ScriptReader)
+	if err != nil {
+		return Trigger{}, err
+	}
+	if reviewed && tr.Condition.ScriptDigest != in.Condition.ScriptDigest {
+		return Trigger{}, errors.New("trigger script changed, request fresh approval")
 	}
 	saved, err := s.store.saveTrigger(ctx, tr)
 	if err != nil {
@@ -601,24 +622,91 @@ func (s *Service) EvaluateTrigger(ctx context.Context, id string, dryRun, ignore
 
 // EvaluateNow sweeps all enabled triggers unless paused or kill-switched.
 func (s *Service) EvaluateNow(ctx context.Context) (SweepResult, error) {
-	return s.evaluateFiltered(ctx, nil)
+	return s.EvaluateScope(ctx, SweepAll)
 }
 
-// EvaluateMatching sweeps enabled triggers matching any of kinds unless paused or kill-switched.
-func (s *Service) EvaluateMatching(ctx context.Context, kinds ...string) (SweepResult, error) {
-	if len(kinds) == 0 {
-		return s.evaluateFiltered(ctx, nil)
+type SweepScope uint8
+
+const (
+	SweepAll SweepScope = iota + 1
+	SweepMarket
+	SweepIntel
+)
+
+func (scope SweepScope) includes(kind string) bool {
+	switch scope {
+	case SweepAll:
+		return true
+	case SweepMarket:
+		return kind == KindPrice || kind == KindIndicator || kind == KindDrawingBreach || kind == KindFasedScript
+	case SweepIntel:
+		return kind == KindNews || kind == KindPrediction
 	}
-	allowed := make(map[string]bool, len(kinds))
-	for _, k := range kinds {
-		if norm := strings.ToLower(strings.TrimSpace(k)); norm != "" {
-			allowed[norm] = true
+	return false
+}
+
+func (s *Service) ActiveFeedTargets(ctx context.Context) ([][2]string, error) {
+	triggers, err := s.ListTriggers(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var targets [][2]string
+	for _, tr := range triggers {
+		if tr.Enabled && SweepMarket.includes(tr.Kind) {
+			targets = append(targets, [2]string{tr.Condition.Venue, tr.Condition.Symbol})
 		}
 	}
-	return s.evaluateFiltered(ctx, allowed)
+	return targets, nil
 }
 
-func (s *Service) evaluateFiltered(ctx context.Context, kinds map[string]bool) (SweepResult, error) {
+// IntelFeed is owned by the evaluator loop. Notifications only invalidate
+// the durable query, never execute a trigger directly.
+type IntelFeed struct {
+	Events      <-chan worldintel.StreamEvent
+	source      *worldintel.Service
+	unsubscribe func()
+	sequence    uint64
+	closed      bool
+}
+
+func (f *IntelFeed) Close() { f.Attach(nil); f.closed = true }
+func (f *IntelFeed) Attach(s *worldintel.Service) {
+	if f.closed || f.source == s {
+		return
+	}
+	if f.unsubscribe != nil {
+		f.unsubscribe()
+	}
+	*f = IntelFeed{source: s}
+	if s != nil {
+		f.Events, f.unsubscribe = s.Subscribe(worldintel.StreamFilter{})
+	}
+}
+func (f *IntelFeed) Refresh(ctx context.Context, current *worldintel.Service, ev worldintel.StreamEvent, ok bool) bool {
+	if ctx.Err() != nil || f.Events == nil {
+		return false
+	}
+	if current != f.source {
+		f.Attach(current)
+		return false
+	}
+	if !ok {
+		f.Attach(nil)
+		f.source = current
+		return false
+	}
+	if ev.Delivery <= f.sequence {
+		return false
+	}
+	missed := ev.Delivery != f.sequence+1 || ev.Gap
+	f.sequence = ev.Delivery
+	return missed || ev.Type == "event" && ev.Event != nil || ev.Type == "prediction" && ev.Prediction != nil
+}
+
+func (s *Service) EvaluateScope(ctx context.Context, scope SweepScope) (SweepResult, error) {
+	if scope < SweepAll || scope > SweepIntel {
+		return SweepResult{}, errors.New("unknown automation sweep scope")
+	}
 	state, err := s.store.getState(ctx)
 	if err != nil {
 		return SweepResult{}, err
@@ -639,7 +727,7 @@ func (s *Service) evaluateFiltered(ctx context.Context, kinds map[string]bool) (
 		if !tr.Enabled {
 			continue
 		}
-		if len(kinds) > 0 && !kinds[tr.Kind] {
+		if !scope.includes(tr.Kind) {
 			continue
 		}
 		res, eErr := s.evaluateTrigger(ctx, tr, false, false)
@@ -1474,4 +1562,46 @@ func severityUrgency(severity string) float64 {
 func hashFingerprint(raw string) string {
 	sum := sha256.Sum256([]byte(raw))
 	return hex.EncodeToString(sum[:8])
+}
+
+// SweepSchedule keeps short bursts in one source from delaying the other.
+// Only the evaluator goroutine accesses these timers.
+type SweepSchedule struct{ Market, Intel sweepTimer }
+type sweepTimer struct{ timer *time.Timer }
+
+func (t *sweepTimer) Reset() {
+	const delay = 500 * time.Millisecond
+	if t.timer == nil {
+		t.timer = time.NewTimer(delay)
+	} else {
+		t.timer.Reset(delay)
+	}
+}
+func (t *sweepTimer) Ready() <-chan time.Time {
+	if t.timer == nil {
+		return nil
+	}
+	return t.timer.C
+}
+func (s *SweepSchedule) Stop() {
+	for _, t := range []*sweepTimer{&s.Market, &s.Intel} {
+		if t.timer != nil {
+			t.timer.Stop()
+			t.timer = nil
+		}
+	}
+}
+
+func (s *Service) CreateNotification(ctx context.Context, in NotificationInput) (Notification, error) {
+	if strings.TrimSpace(in.Title) == "" {
+		return Notification{}, errors.New("title is required")
+	}
+	n := in.Notification()
+	n.Category, n.Kind, n.EventKey = in.Category, in.Kind, in.EventKey
+	n.TxSignature, n.DedupeKey, n.Urgency = in.TxSignature, in.DedupeKey, in.Urgency
+	return s.RecordNotification(ctx, n)
+}
+
+func (s *Service) PublishTelegramCommand(command string) {
+	s.PublishStream(StreamEvent{Type: "telegram_command", Timestamp: s.now().UnixMilli(), Command: command})
 }

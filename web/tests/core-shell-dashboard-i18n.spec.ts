@@ -366,6 +366,7 @@ test("Step 6 hidden News wire waits for visibility and recovers on return", asyn
           ? [
               {
                 id: "source-local",
+                lane: "fast",
                 title: "Local visibility test",
                 sourceName: "Fixture",
                 publishedAt: 1700000000,
@@ -389,6 +390,10 @@ test("Step 6 hidden News wire waits for visibility and recovers on return", asyn
   await page.getByTestId("overview-templates-btn").click();
   const visibility = async (hidden: boolean) =>
     page.evaluate((h) => {
+      Object.defineProperty(document, "visibilityState", {
+        configurable: true,
+        value: h ? "hidden" : "visible",
+      });
       Object.defineProperty(document, "hidden", {
         configurable: true,
         value: h,
@@ -403,11 +408,82 @@ test("Step 6 hidden News wire waits for visibility and recovers on return", asyn
   expect(reads).toBe(0);
   await visibility(false);
   await expect(wire.getByText("Local visibility test")).toBeVisible();
+  const filter = wire.getByRole("button", { name: "Signal", exact: true });
+  await filter.click();
+  await expect(filter).toHaveAttribute("aria-pressed", "true");
+  await expect(wire.getByText("Local visibility test")).toBeVisible();
   const first = reads;
   await visibility(true);
   await expect(wire.getByText("Local visibility test")).toHaveCount(0);
   expect(reads).toBe(first);
   await visibility(false);
+  await expect(filter).toHaveAttribute("aria-pressed", "true");
+  await wire.getByRole("button", { name: "All", exact: true }).click();
   await expect(wire.getByText("Local visibility test")).toBeVisible();
   expect(reads).toBe(first + 1);
+});
+
+test("Dashboard drops stale wallet and control state after a partial outage", async ({
+  page,
+}) => {
+  let offline = false;
+  const wallet = {
+    id: "audit-wallet",
+    name: "Coverage fixture",
+    publicKey: "11111111111111111111111111111111",
+    role: "trading",
+    policy: {},
+    rpc: { configured: true, cluster: "mainnet-beta" },
+  };
+  await page.route("**/api/v1/wallets", (route) =>
+    offline
+      ? route.fulfill({ status: 503, json: { error: "unavailable" } })
+      : route.fulfill({ json: { wallets: [wallet] } }),
+  );
+  await page.route("**/api/v1/wallets/audit-wallet/balance", (route) =>
+    route.fulfill({
+      json: {
+        walletId: wallet.id,
+        cluster: wallet.rpc.cluster,
+        publicKey: wallet.publicKey,
+        sol: "7",
+        lamports: "7000000000",
+      },
+    }),
+  );
+  await page.route("**/api/v1/automation/state", (route) =>
+    offline
+      ? route.fulfill({ status: 503, json: { error: "unavailable" } })
+      : route.continue(),
+  );
+  await page.goto(url + "/#overview");
+  const claim = JSON.parse(
+    await readFile(join(dir, "claim-code.json"), "utf8"),
+  );
+  await openOwnerSetup(page, claim.code);
+  await page.getByLabel("Create owner password").fill(fixturePassword);
+  await page
+    .getByRole("button", { name: "Claim workspace", exact: true })
+    .click();
+  const total = page.locator('.dash-kpi[data-kpi="portfolio"] .dash-kpi-value');
+  const refresh = page.locator('.dash-topbar button[aria-label="Refresh"]');
+  const row = page
+    .getByTestId("overview-terminal-grid")
+    .locator('[data-section="wallets"] .dash-row');
+  await expect(total).toHaveText("7 SOL");
+  await expect(row).toContainText("Coverage fixture");
+  offline = true;
+  await refresh.click();
+  await expect(page.locator(".f-ntf-toast.is-error").first()).toContainText(
+    "Dashboard data unavailable",
+  );
+  await expect(total).toHaveText("—");
+  await expect(row).toHaveCount(0);
+  await expect(
+    page.locator(".dash-auto-strip button.secondary"),
+  ).toBeDisabled();
+  offline = false;
+  await refresh.click();
+  await expect(total).toHaveText("7 SOL");
+  await expect(page.locator(".dash-auto-strip button.secondary")).toBeEnabled();
 });

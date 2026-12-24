@@ -630,7 +630,7 @@ func TestSignerEnrollmentRecovery(t *testing.T) {
 		if has, e := s.hasPassword(ctx); e != nil || has {
 			t.Fatal("Core password must remain unset")
 		}
-		if o, e := s.remoteOwner(ctx); e != nil || o.UserID != 0 {
+		if o, e := readRemoteOwner(ctx, s.db); e != nil || o.UserID != 0 {
 			t.Fatal("device registration not rolled back")
 		}
 		for _, path := range []string{bootstrap, cfg.OwnerBootstrapTokenFile} {
@@ -655,10 +655,268 @@ func TestSignerEnrollmentRecovery(t *testing.T) {
 	if err = s.VerifyOwnerPassword(ctx, original); err != nil {
 		t.Fatal(err)
 	}
-	if owner, e := s.remoteOwner(ctx); e != nil || len(owner.Devices) != 1 || owner.Devices[0].NodeID != "first" {
+	if owner, e := readRemoteOwner(ctx, s.db); e != nil || len(owner.Devices) != 1 || owner.Devices[0].NodeID != "first" {
 		t.Fatal("first device did not persist")
 	}
 	if code := set(original); code != 409 {
 		t.Fatalf("duplicate enrollment: %d", code)
+	}
+}
+
+func TestStageCAuditPairingActivity(t *testing.T) {
+	ctx := t.Context()
+	s, err := OpenStore(filepath.Join(t.TempDir(), "fased"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	now := time.Unix(1760000000, 0)
+	s.now = func() time.Time { return now }
+	exchange := func() (string, error) {
+		code, err := s.IssuePairingCode(ctx, "Browser", time.Minute)
+		if err != nil {
+			t.Fatal(err)
+		}
+		token, _, err := s.ExchangePairingCode(ctx, code.Code, "Browser", "", "cloudflare", "")
+		return token, err
+	}
+	token, err := exchange()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var seen int64
+	if err = s.db.QueryRowContext(ctx, "SELECT last_seen_at FROM session_activity WHERE token_hash=?", tokenHash(token)).Scan(&seen); err != nil || seen != now.Unix() {
+		t.Errorf("activity at issuance = %d, %v", seen, err)
+	}
+	if _, err = s.db.ExecContext(ctx, "CREATE TRIGGER deny_activity BEFORE INSERT ON session_activity BEGIN SELECT RAISE(ABORT,'activity unavailable'); END"); err != nil {
+		t.Fatal(err)
+	}
+	if tok, err := exchange(); err == nil || tok != "" {
+		t.Error("session issued without activity")
+	}
+	var count int
+	if err = s.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM sessions").Scan(&count); err != nil || count != 1 {
+		t.Errorf("sessions after failed issuance = %d, %v", count, err)
+	}
+}
+
+func TestStageCAuditPairingPublishFailure(t *testing.T) {
+	ctx := t.Context()
+	dir := filepath.Join(t.TempDir(), "fased")
+	s, err := OpenStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	issue := func() string {
+		code, err := s.IssuePairingCode(ctx, "Browser", time.Minute)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return code.Code
+	}
+	exchange := func(code string) error {
+		_, _, err := s.ExchangePairingCode(ctx, code, "Browser", "", "cloudflare", "")
+		return err
+	}
+	code := issue()
+	path := filepath.Join(dir, pairingStateFile)
+	// Replace the destination only after the single-use code has been consumed.
+	now := s.now
+	blocked := false
+	s.now = func() time.Time {
+		if !blocked {
+			st, err := s.loadPairingStateLocked()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(st.Codes) == 0 {
+				if err = os.Rename(path, path+".consumed"); err != nil {
+					t.Fatal(err)
+				}
+				if err = os.Mkdir(path, 0700); err != nil {
+					t.Fatal(err)
+				}
+				blocked = true
+			}
+		}
+		return now()
+	}
+	err = exchange(code)
+	s.now = now
+	if !blocked || err == nil {
+		t.Fatal("device publication failure not observed")
+	}
+	if err = os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.Rename(path+".consumed", path); err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	if err = s.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM sessions").Scan(&n); err != nil || n != 0 {
+		t.Errorf("sessions after failure = %d, %v", n, err)
+	}
+	if exchange(code) == nil {
+		t.Fatal("consumed code accepted")
+	}
+	if err = exchange(issue()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestD5PairedDeviceRemovalRetry(t *testing.T) {
+	s := fixtureStore(t)
+	ctx := t.Context()
+	code, err := s.IssuePairingCode(ctx, "test", time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tok, device, err := s.ExchangePairingCode(ctx, code.Code, "test", "", "cloudflare", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.db.Exec("CREATE TRIGGER hold_revoke BEFORE DELETE ON session_activity BEGIN SELECT RAISE(ABORT,'fixture'); END"); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.RevokePairedDevice(ctx, device.ID); err == nil || !s.Session(ctx, tok) {
+		t.Fatal("partial device removal", err)
+	}
+	if _, err = s.db.Exec("DROP TRIGGER hold_revoke"); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.RevokePairedDevice(ctx, device.ID); err != nil || s.Session(ctx, tok) {
+		t.Fatal("device removal retry", err)
+	}
+	var n int
+	if err = s.db.QueryRow("SELECT COUNT(*) FROM session_activity WHERE token_hash=?", tokenHash(tok)).Scan(&n); err != nil || n != 0 {
+		t.Fatal("orphaned activity", err)
+	}
+}
+
+func issueF1(t *testing.T, s *Store) string {
+	t.Helper()
+	c, err := s.IssuePairingCode(t.Context(), " Work\t laptop ", time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c.Code
+}
+
+func TestF1CanceledPairing(t *testing.T) {
+	s := fixtureStore(t)
+	code := issueF1(t, s)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := s.IssuePairingCode(ctx, "", 0); err != context.Canceled {
+		t.Error("canceled issue", err)
+	}
+	if _, _, err := s.ExchangePairingCode(ctx, code, "", "", "ssh", ""); err != context.Canceled {
+		t.Error("canceled exchange", err)
+	}
+	if _, _, err := s.ExchangePairingCode(t.Context(), code, "", "", "ssh", ""); err != nil {
+		t.Fatal("cancellation consumed grant", err)
+	}
+}
+
+func TestF1PairingReadFailure(t *testing.T) {
+	s := fixtureStore(t)
+	token, device, err := s.ExchangePairingCode(t.Context(), issueF1(t, s), "", "", "ssh", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, _, err = s.ListPairedDevices(ctx, token); err != context.Canceled {
+		t.Error("canceled list", err)
+	}
+	if _, err = s.db.Exec("ALTER TABLE session_activity RENAME TO unavailable_activity"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err = s.ListPairedDevices(t.Context(), token); err == nil {
+		t.Error("activity read error hidden")
+	}
+	if _, err = s.db.Exec("ALTER TABLE unavailable_activity RENAME TO session_activity"); err != nil {
+		t.Fatal(err)
+	}
+	if list, id, err := s.ListPairedDevices(t.Context(), token); err != nil || len(list) != 1 || id != device.ID {
+		t.Fatal("lost device after read failure", err)
+	}
+}
+
+func TestF1ConcurrentPairingRestart(t *testing.T) {
+	s := fixtureStore(t)
+	code := issueF1(t, s)
+	results := make(chan string, 6)
+	for range cap(results) {
+		go func() {
+			token, _, err := s.ExchangePairingCode(t.Context(), code, "\n", "Fallback", "tailscale", "node")
+			if err != nil && err != ErrUnauthorized {
+				t.Error(err)
+			}
+			results <- token
+		}()
+	}
+	winner := ""
+	for range cap(results) {
+		if tok := <-results; tok != "" {
+			if winner != "" {
+				t.Error("multiple winners")
+			}
+			winner = tok
+		}
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s = reopenFixtureStore(t, s.dir)
+	if _, _, err := s.ExchangePairingCode(t.Context(), code, "", "", "tailscale", "node"); err != ErrUnauthorized {
+		t.Fatal("grant replayed", err)
+	}
+	hash := tokenHash(winner)
+	if !s.matchPairedSessionNode(hash, "node") || s.matchPairedSessionNode(hash, "other") {
+		t.Fatal("wrong binding after restart")
+	}
+	if list, _, err := s.ListPairedDevices(t.Context(), winner); err != nil || len(list) != 1 || !list[0].Current || list[0].Label != "Work laptop" {
+		t.Fatal("invalid device", err)
+	}
+}
+
+func TestF1PairingCapacityAndScopedRevocation(t *testing.T) {
+	s := fixtureStore(t)
+	var first, last string
+	for i := range 33 {
+		token, _, err := s.ExchangePairingCode(t.Context(), issueF1(t, s), "", "", "ssh", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if i == 0 {
+			first = token
+		}
+		last = token
+	}
+	if list, _, err := s.ListPairedDevices(t.Context(), last); err != nil || len(list) != 32 || s.Session(t.Context(), first) {
+		t.Fatal("capacity eviction", err)
+	}
+	h, err := NewHTTPHandler(s, "http://127.0.0.1:7331", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	paired, end := context.WithCancel(t.Context())
+	defer end()
+	other, stop := context.WithCancel(t.Context())
+	defer stop()
+	defer h.registerSessionStream(tokenHash(last), end)()
+	defer h.registerSessionStream("unrelated", stop)()
+	r := httptest.NewRequest("POST", "http://127.0.0.1:7331/api/v1/auth/pair/manage", strings.NewReader(`{"action":"revoke-all"}`))
+	r.Header.Set("Origin", "http://127.0.0.1:7331")
+	r.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	h.pairManageAPI(w, r.WithContext(context.WithValue(r.Context(), privateIPCKey{}, true)))
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"revoked":32`) || s.Session(t.Context(), last) || paired.Err() == nil {
+		t.Fatal("revoke-all", w.Code, w.Body.String())
+	}
+	if other.Err() != nil {
+		t.Fatal("unrelated stream disconnected")
 	}
 }

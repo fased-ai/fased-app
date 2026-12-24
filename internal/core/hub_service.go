@@ -12,11 +12,5 @@ func (s *Store) hubService() (*hub.Service, error) {
 	if s == nil {
 		return nil, venuecrypto.ErrUnavailable
 	}
-	return s.catalog.get(s, s.factories.catalog)
-}
-func (s *Store) closeHubService() error {
-	if svc := s.catalog.detach(); svc != nil {
-		return svc.Close()
-	}
-	return nil
+	return s.catalog.get(s, openHubService)
 }
