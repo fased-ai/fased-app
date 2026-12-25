@@ -91,7 +91,7 @@ Pass `--keep-public-ssh` (`... | sudo bash -s -- --server --keep-public-ssh`) on
 3. **Save your server details:** Copy these values from the final wizard summary card before closing your terminal:
    - **Tailscale domain:** `https://<host>.<tailnet>.ts.net`
    - **SSH over Tailscale:** `ssh <user>@<host>.<tailnet>.ts.net`
-   - **One-click `#pair=` URL:** opens your private server session directly.
+   - **One-click `#pair=` URL:** starts one-time device enrollment. Keep this link private. Use the plain HTTPS address for return visits.
 4. **Claim your server:** Open the `#pair=` link on your Tailscale-connected device, set a mandatory **Owner Password** (`8+` chars), and add an optional **Passkey**.
 5. **Pair more devices later:** Approve from **Settings → Connection**, or SSH via Tailscale and run `sudo fased pair`.
 
@@ -100,7 +100,8 @@ Pass `--keep-public-ssh` (`... | sudo bash -s -- --server --keep-public-ssh`) on
 ## Security defaults
 
 - **Key isolation** — The signer runs separately from the web UI. Mainnet signing requires explicit authorization. If protected key storage is unavailable, custody remains unavailable. You can still explore without funding a wallet.
-- **Private VPS access:** After setup, Fased serves only over private Tailscale HTTPS (`:443`), enables automatic OS security patches, disables public SSH passwords, and drops unsolicited public inbound ports (`sudo fased server firewall --reset` re-opens public access anytime).
+- **Private VPS access** uses Tailscale HTTPS on port 443. Restrict access to intended users and devices in your tailnet. After HTTPS verification, confirm lockdown to apply SSH hardening and inbound firewall rules. With `--keep-public-ssh` or without confirmation, existing firewall and SSH authentication rules remain unchanged. Verify host rules with `sudo fased server firewall --status`, then check the hosting firewall and SSH login policy separately. Keep console access available.
+- **Owner access** belongs to one Fased owner per instance. Use Settings → Security → Change password or the login screen’s Recovery instructions if locked out. Offline recovery requires access to the host and the correct profile. Stop Core and signer first. Confirm which services were updated before restarting. Resetting the owner password revokes sessions and does not recover lost wallet keys or provider credentials.
 - **Local checklist:** Keep full-disk encryption and an OS lock screen enabled, set an **Owner Password**, enroll a **Passkey**, and save an offline wallet backup.
 
 ---

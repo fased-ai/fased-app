@@ -1,5 +1,9 @@
 import { expect, it } from "vitest";
-import { instanceOrigin, remoteInstanceOrigin } from "./connection";
+import {
+  instanceOrigin,
+  remoteInstanceOrigin,
+  ownerPasswordError,
+} from "./connection";
 it("admits only credential-free Tailscale HTTPS Remote origins", () => {
   for (const value of [
     "https://node.owner.ts.net",
@@ -51,4 +55,12 @@ it("admits Tailscale, Cloudflare, and custom domain HTTPS Remote origins", () =>
     "https://fased.example.com/path",
   ])
     expect(() => remoteInstanceOrigin(value), value).toThrow();
+});
+it("checks new owner passwords like Core without changing login credentials", () => {
+  expect(ownerPasswordError("  abcdef  ", 6)).toBe("");
+  expect(ownerPasswordError("  abcdef  ", 8)).toBeTruthy();
+  expect(ownerPasswordError("😀".repeat(4), 8)).toBeTruthy();
+  expect(ownerPasswordError("é".repeat(512), 8)).toBe("");
+  expect(ownerPasswordError("é".repeat(513), 8)).toBeTruthy();
+  expect(ownerPasswordError("12345678\ud800", 8)).toBeTruthy();
 });

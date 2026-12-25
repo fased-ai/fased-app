@@ -1,3 +1,4 @@
+import { accountLabel } from "../../provider-signin-ui";
 import type { ChatSession } from "./useChatSession";
 import { useEffect, type FormEvent } from "react";
 import {
@@ -232,7 +233,7 @@ export function useChatComposer(
     session.activeModel === "OpenAI fixture"
       ? session.t("OpenAI test")
       : session.activeModel) ||
-    activeAccount?.name ||
+    (activeAccount && accountLabel(activeAccount)) ||
     activeProviderName ||
     session.t("Local only · choose a provider");
 

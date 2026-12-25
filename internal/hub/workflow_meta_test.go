@@ -1,6 +1,7 @@
 package hub
 
 import (
+	"encoding/json"
 	"testing"
 
 	"github.com/fased-ai/fased-app/internal/tasks"
@@ -43,5 +44,33 @@ func TestExtractWorkflowMetadataDeterministicVsAIAndRuleAudit(t *testing.T) {
 	}
 	if len(slotsAI.Scripts) != 1 || slotsAI.Scripts[0] != "ema-rsi-trend" {
 		t.Fatalf("expected attached script slot, got %+v", slotsAI.Scripts)
+	}
+}
+
+func TestPortableTaskFlow(t *testing.T) {
+	a := tasks.TaskAttachments{AIProvider: "private", AIModel: "custom", GrantID: "issued", ScriptDigests: map[string]string{"script": "digest"}, PromptTemplate: "summarize"}
+	g := &tasks.WorkflowGraph{Version: 1, Nodes: []tasks.WorkflowNode{{ID: "ai", Kind: tasks.NodeKindAIGovernor, Subtype: "analysis", Config: map[string]any{"provider": "private", "model": "custom", "disclosure": "owner", "connectionRef": "account", "format": "brief"}}}}
+	check := func(a *tasks.TaskAttachments, g *tasks.WorkflowGraph) {
+		t.Helper()
+		if a == nil || a.PromptTemplate != "summarize" || a.GrantID != "" || a.ScriptDigests != nil || a.AIProvider != "" || a.AIModel != "" {
+			t.Error("account or grant crossed Hub boundary")
+		}
+		if cfg := g.Nodes[0].Config; len(cfg) != 1 || cfg["format"] != "brief" {
+			t.Error("node carried local route")
+		}
+	}
+	out := serializeTaskNonCustodialPayload(tasks.Task{Attachments: a, WorkflowGraph: g})
+	check(out.Attachments, out.WorkflowGraph)
+	raw, err := json.Marshal(TaskFlowPayload{Attachments: &a, WorkflowGraph: g})
+	if err != nil {
+		t.Fatal(err)
+	}
+	draft, err := taskFlowDraft(Package{Payload: string(raw)}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check(&draft.Attachments, draft.WorkflowGraph)
+	if g.Nodes[0].Config["provider"] != "private" || a.GrantID != "issued" {
+		t.Fatal("modified owner task")
 	}
 }

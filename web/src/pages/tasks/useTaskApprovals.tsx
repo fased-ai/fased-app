@@ -1,3 +1,4 @@
+import { useState } from "react";
 import type { TaskSession } from "./useTaskSession";
 import type { TaskData } from "./useTaskData";
 import { type FormEvent } from "react";
@@ -5,6 +6,7 @@ import {
   activateUniversalTask,
   approveTaskRevision,
   needsStepUpToActivate,
+  researchNode,
   reflectTaskNow,
   rejectTaskRevision,
   requestTaskStepUpToken,
@@ -19,15 +21,44 @@ import {
 } from "../../tasks";
 import { requestPasskeyStepUpToken } from "../../wallets";
 export function useTaskApprovals(session: TaskSession, taskData: TaskData) {
-  async function handleActivate(task: UniversalTask, token?: string) {
+  const [routeReview, setRouteReview] = useState<UniversalTask | null>(null);
+  async function handleActivate(
+    task: UniversalTask,
+    token?: string,
+    reviewed = false,
+  ) {
     if (isHubDraft(task)) {
       session.setReview({ task });
+      return;
+    }
+    if (
+      !token &&
+      !reviewed &&
+      task.goalDomain !== "mining" &&
+      task.execMode !== "standalone" &&
+      (task.workflowGraph?.nodes.some(researchNode) ||
+        task.attachments?.aiProvider ||
+        task.workflowGraph?.nodes.some(
+          (n) =>
+            n.kind === "ai_governor" &&
+            n.config?.provider &&
+            n.config.provider !== "auto",
+        ))
+    ) {
+      setRouteReview(task);
       return;
     }
     session.setBusyId(task.id);
     session.setError("");
     try {
-      await activateUniversalTask(session.reqCore, task.id, token);
+      await activateUniversalTask(
+        session.reqCore,
+        task.id,
+        token,
+        task.goalDomain !== "mining" && task.execMode !== "standalone"
+          ? task.policyHash
+          : undefined,
+      );
       await taskData.loadTasks();
       await taskData.loadSelectedDetail();
       session.setStepUpTarget(null);
@@ -259,6 +290,8 @@ export function useTaskApprovals(session: TaskSession, taskData: TaskData) {
   }
 
   return {
+    routeReview,
+    setRouteReview,
     handleActivate,
     handleSaveGraph,
     handleUpdateReflectionPolicy,

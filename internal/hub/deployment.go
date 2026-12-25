@@ -167,7 +167,8 @@ var (
 func isSensitiveExportKey(k string) bool {
 	lk := strings.ToLower(strings.TrimSpace(k))
 	switch lk {
-	case "wallethandle", "walletid", "accountid", "broker", "apikey", "api_key", "secret", "privatekey", "private_key",
+	case "grantid", "scriptdigests", "connectionref", "aiprovider", "aimodel", "mcpread", "disclosure", "isolatedruntime",
+		"wallethandle", "walletid", "accountid", "broker", "apikey", "api_key", "secret", "privatekey", "private_key",
 		"passphrase", "password", "token", "accesstoken", "refreshtoken", "authorization", "cookie", "headers", "header",
 		"webhooksecret", "webhookurl", "webhook_url", "credentials", "bearer", "x-api-key", "chatid", "chat_id", "telegramtoken":
 		return true
@@ -246,6 +247,10 @@ func SanitizeWorkflowGraphForExport(g *tasks.WorkflowGraph) *tasks.WorkflowGraph
 			clone.Nodes[i].Label = sanitizeTextForExport(n.Label)
 			if len(n.Config) > 0 {
 				if clean, ok := sanitizeExportValue(n.Config, 0).(map[string]any); ok {
+					if n.Kind == tasks.NodeKindAIGovernor {
+						delete(clean, "provider")
+						delete(clean, "model")
+					}
 					clone.Nodes[i].Config = clean
 				}
 			}
@@ -254,18 +259,19 @@ func SanitizeWorkflowGraphForExport(g *tasks.WorkflowGraph) *tasks.WorkflowGraph
 	return &clone
 }
 
+// Share authoring inputs only. Grants, local routes and activation evidence
+// belong to the receiving instance, even for older packages and forks.
+func portableAttachments(a *tasks.TaskAttachments) *tasks.TaskAttachments {
+	if a == nil || (a.PersonaID == "" && len(a.SkillIDs) == 0 && a.StrategyID == "" && a.ScriptID == "" && a.HybridCadenceSec == 0 && a.PromptTemplate == "") {
+		return nil
+	}
+	return &tasks.TaskAttachments{PersonaID: a.PersonaID, SkillIDs: append([]string(nil), a.SkillIDs...), StrategyID: a.StrategyID, ScriptID: a.ScriptID, HybridCadenceSec: a.HybridCadenceSec, PromptTemplate: sanitizeTextForExport(a.PromptTemplate)}
+}
+
 func serializeTaskNonCustodialPayload(t tasks.Task) TaskFlowPayload {
 	spec := t.ScheduleSpec
 	spec.RunAt = 0
-	var attPtr *tasks.TaskAttachments
-	if t.Attachments.PersonaID != "" || len(t.Attachments.SkillIDs) > 0 || t.Attachments.StrategyID != "" || t.Attachments.ScriptID != "" || t.Attachments.AIProvider != "" || t.Attachments.AIModel != "" || t.Attachments.HybridCadenceSec != 0 || t.Attachments.PromptTemplate != "" {
-		cp := t.Attachments
-		cp.PromptTemplate = sanitizeTextForExport(cp.PromptTemplate)
-		if len(t.Attachments.SkillIDs) > 0 {
-			cp.SkillIDs = append([]string(nil), t.Attachments.SkillIDs...)
-		}
-		attPtr = &cp
-	}
+	attPtr := portableAttachments(&t.Attachments)
 	var conPtr *tasks.TaskConstraints
 	if t.Constraints != (tasks.TaskConstraints{}) {
 		cp := t.Constraints
@@ -718,8 +724,8 @@ func taskFlowDraft(pkg Package, bindings *InstallBindings) (tasks.Task, error) {
 		schedSpec.RunAt = 0
 	}
 	var att tasks.TaskAttachments
-	if flow.Attachments != nil {
-		att = *flow.Attachments
+	if clean := portableAttachments(flow.Attachments); clean != nil {
+		att = *clean
 	}
 	var con tasks.TaskConstraints
 	if flow.Constraints != nil {

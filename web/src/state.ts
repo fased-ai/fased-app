@@ -1,21 +1,11 @@
+import directory from "../../internal/providers/capabilities.json";
 export type WalletMode = "watch" | "external" | "automation" | "skip";
 export type Host = "local" | "vps";
+export type Provider = "none" | keyof typeof directory.providers;
 export const providerValues = [
   "none",
-  "openai",
-  "anthropic",
-  "xai",
-  "moonshot",
-  "moonshot-intl",
-  "kimi-code",
-  "ollama-cloud",
-  "google",
-  "openrouter",
-  "qwen",
-  "opencode",
-  "local",
+  ...Object.keys(directory.providers),
 ] as const;
-export type Provider = (typeof providerValues)[number];
 export function isProvider(value: unknown): value is Provider {
   return (
     typeof value === "string" &&
@@ -58,18 +48,8 @@ export const defaultSetup: SetupSettings = {
   walletMode: "skip",
   provider: "none",
 };
-export const providerNames: Record<Provider, string> = {
-  none: "No AI connection",
-  openai: "OpenAI",
-  anthropic: "Claude",
-  xai: "Grok / xAI",
-  moonshot: "Kimi",
-  "moonshot-intl": "Kimi International",
-  "kimi-code": "Kimi Code",
-  "ollama-cloud": "Ollama Cloud",
-  google: "Google",
-  openrouter: "OpenRouter",
-  qwen: "Qwen",
-  opencode: "OpenCode Zen",
-  local: "Local server",
-};
+export function providerName(provider: Provider) {
+  if (provider === "none") return "No AI connection";
+  const item = directory.providers[provider];
+  return "DisplayName" in item ? item.DisplayName : item.Name;
+}

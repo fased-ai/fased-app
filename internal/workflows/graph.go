@@ -23,6 +23,7 @@ type wfNodeState struct {
 	sigEmitted bool
 	thrHit     bool
 	outJSON    string
+	evidence   []observation
 }
 
 func matchesWorkflowEdge(e tasks.WorkflowEdge, srcNode, dstNode tasks.WorkflowNode, st wfNodeState) bool {
@@ -116,6 +117,17 @@ func (s Runtime) RunGraph(ctx context.Context, task tasks.Task, input tasks.RunI
 	if input.MacroGuardActive && input.MacroGuardAction == "reduce_size" && input.MacroSizeMultiplier > 0 && input.MacroSizeMultiplier < 1 {
 		ctx = withMacroSizeScale(ctx, input.MacroSizeMultiplier)
 	}
+	research := task.ResearchGraph()
+	if research {
+		if err := task.CheckResearchGraph(); err != nil {
+			return tasks.RunOutput{}, err
+		}
+		if input.CheckResearchLease(ctx) != nil || input.ParentRunID != "" || input.EventPayloadJSON != "" || input.ParentOutputJSON != "" || workspaceFrame(ctx) != nil {
+			return tasks.RunOutput{}, errors.New("research requires a direct run or active lease")
+		}
+	}
+	records := map[string]researchRecord{}
+	var researchErr error
 	frame := workspaceFrame(ctx)
 	if task.Imported() && frame == nil {
 		return tasks.RunOutput{}, errors.New("imported graph requires Paper review")
@@ -189,10 +201,12 @@ func (s Runtime) RunGraph(ctx context.Context, task tasks.Task, input tasks.RunI
 
 		if edges := inEdges[node.ID]; len(edges) > 0 {
 			matchedAny := false
+			matchedAll := true
 			for _, e := range edges {
 				srcNode := nodeByID[e.Source]
 				srcState := nodeStates[e.Source]
 				if !matchesWorkflowEdge(e, srcNode, node, srcState) {
+					matchedAll = false
 					continue
 				}
 				matchedAny = true
@@ -209,7 +223,7 @@ func (s Runtime) RunGraph(ctx context.Context, task tasks.Task, input tasks.RunI
 					}
 				}
 			}
-			if !matchedAny {
+			if !matchedAny || node.ResearchNode() && !matchedAll {
 				trace.Status = "skipped"
 				trace.Summary = "Skipped (branch not taken)"
 				trace.DurationMs = time.Since(nStart).Milliseconds()
@@ -256,23 +270,51 @@ func (s Runtime) RunGraph(ctx context.Context, task tasks.Task, input tasks.RunI
 			}
 			switch strings.ToLower(strings.TrimSpace(node.Subtype)) {
 			case "world_intel":
-				if wi, wErr := s.Intel(); wErr == nil && wi != nil {
-					evs, _ := wi.ListEvents(ctx, worldintel.EventFilter{MinUrgency: 0.6, Limit: 5})
-					graphContext["intelCount"] = len(evs)
-					if len(evs) > 0 {
-						graphContext["topCatalyst"] = evs[0].Title
-						graphContext["topUrgency"] = evs[0].Urgency
-						graphContext["topSentiment"] = evs[0].Sentiment
-						trace.Summary = fmt.Sprintf("%d urgent catalysts (top: %s %.0f%%)", len(evs), evs[0].Sentiment, evs[0].Urgency*100)
-						if evs[0].Urgency >= 0.75 {
-							finalOut.ThresholdHit = true
-							st.thrHit = true
-						}
-					} else {
-						trace.Summary = "No urgent catalysts in window"
+				var evs []worldintel.IntelEvent
+				viaMCP := research && node.Config["mcpRead"] == "get_world_intel" && input.TriggerSource == "scheduler"
+				if viaMCP {
+					if s.ScheduledIntel == nil {
+						return tasks.RunOutput{}, errors.New("scheduled MCP unavailable")
 					}
+					var err error
+					evs, err = s.ScheduledIntel(ctx, input)
+					if err != nil {
+						return tasks.RunOutput{}, errors.New("scheduled World Intel MCP permission or read failed")
+					}
+				} else if wi, wErr := s.Intel(); wErr == nil && wi != nil {
+					filter := worldintel.EventFilter{MinUrgency: 0.6, Limit: 5}
+					if research {
+						// Since is inclusive. An observation expires at exactly one hour.
+						filter.Since = s.Now().Unix() - researchEvidenceLifetimeSeconds + 1
+					}
+					evs, _ = wi.ListEvents(ctx, filter)
 				} else {
 					trace.Summary = "WorldIntel offline"
+					break
+				}
+				if research {
+					for _, ev := range evs {
+						st.evidence = append(st.evidence, observation{Source: ev.SourceID, ID: ev.ID, Observed: ev.PublishedAt, Text: ev.Title, Value: ev.Urgency, Unit: "urgency_fraction"})
+					}
+				} else {
+					graphContext["intelCount"] = len(evs)
+				}
+				if len(evs) > 0 {
+					if !research {
+						graphContext["topCatalyst"] = evs[0].Title
+					}
+					graphContext["topUrgency"] = evs[0].Urgency
+					graphContext["topSentiment"] = evs[0].Sentiment
+					trace.Summary = fmt.Sprintf("%d urgent catalysts (top: %s %.0f%%)", len(evs), evs[0].Sentiment, evs[0].Urgency*100)
+					if evs[0].Urgency >= 0.75 {
+						finalOut.ThresholdHit = true
+						st.thrHit = true
+					}
+				} else {
+					trace.Summary = "No urgent catalysts in window"
+				}
+				if viaMCP {
+					trace.Summary = "MCP get_world_intel · " + trace.Summary
 				}
 			case "wen_round":
 				if mEng, mErr := s.Mining(); mErr == nil && mEng != nil {
@@ -448,7 +490,20 @@ func (s Runtime) RunGraph(ctx context.Context, task tasks.Task, input tasks.RunI
 					trace.Summary = "FasedScript condition skipped (no scriptId)"
 				} else {
 					dedupeSignals := input.TriggerSource != "manual" && (frame == nil || !frame.replay)
+					if research {
+						delete(graphContext, "barTime")
+						delete(graphContext, "candleCount")
+					}
 					sigSide, matched, sigSummary, sErr := s.evalWorkflowFasedScriptCondition(ctx, task, node.ID, effectiveCfg, scriptID, dedupeSignals, graphContext)
+					if research && sErr == nil {
+						bar, _ := graphContext["barTime"].(int64)
+						count, _ := graphContext["candleCount"].(int)
+						iv := nonEmpty(configString(node.Config, "interval"), "15m")
+						seconds, _ := marketdata.IntervalSeconds(iv)
+						if bar > 0 && seconds > 0 {
+							st.evidence = []observation{{Source: "FasedScript", ID: scriptID, Observed: bar + seconds, Text: sigSummary, Value: float64(count), Unit: "closed_bars"}}
+						}
+					}
 					if sErr != nil {
 						if frame != nil {
 							return tasks.RunOutput{}, sErr
@@ -513,6 +568,32 @@ func (s Runtime) RunGraph(ctx context.Context, task tasks.Task, input tasks.RunI
 			st.thrHit = condPassed
 
 		case tasks.NodeKindAIGovernor:
+			if node.ResearchNode() {
+				if err := input.CheckResearchLease(ctx); err != nil {
+					return tasks.RunOutput{}, err
+				}
+				rec, err := s.research(ctx, task, node, inEdges[node.ID], nodeStates, records, &finalOut)
+				if leaseErr := input.CheckResearchLease(ctx); leaseErr != nil {
+					return tasks.RunOutput{}, leaseErr
+				}
+				if err != nil {
+					researchErr = err
+					trace.Status = "failed"
+					trace.Summary = err.Error()
+					st.failed = true
+					finalOut.Status = "failed"
+				} else {
+					records[node.ID] = rec
+					st.evidence = rec.Evidence
+					trace.Summary = "Research complete · " + rec.Model
+					if *rec.Result.Abstain {
+						trace.Summary = "Abstained · " + rec.Model
+						finalOut.Status = "skipped"
+						st.condPassed = false
+					}
+				}
+				break
+			}
 			if task.ExecMode == tasks.ExecStandalone {
 				trace.Status = "skipped"
 				trace.Summary = "Skipped (Standalone zero-AI mode)"
@@ -573,19 +654,22 @@ func (s Runtime) RunGraph(ctx context.Context, task tasks.Task, input tasks.RunI
 					}
 				}
 				govTask := task
+				ref, model, routeErr := task.AISelection(node)
+				if routeErr != nil {
+					finalOut.Status = "failed"
+					finalOut.RecommendPause = true
+					finalOut.DecisionSummary = routeErr.Error()
+					finalOut.PauseReason = routeErr.Error()
+					return finalOut, routeErr
+				}
+				govTask.Attachments.AIProvider, govTask.Attachments.AIModel = ref, model
 				if !task.Tainted {
-					if pOv := configString(effectiveCfg, "provider"); pOv != "" {
-						govTask.Attachments.AIProvider = pOv
-					}
-					if mOv := configString(effectiveCfg, "model"); mOv != "" {
-						govTask.Attachments.AIModel = mOv
-					}
 					if prOv := configString(effectiveCfg, "prompt"); prOv != "" {
 						govTask.Attachments.PromptTemplate = prOv
 					}
 				}
 				failClosed := configBoolDefault(effectiveCfg, "failClosed", true)
-				if task.Tainted {
+				if task.Tainted || ref != "" {
 					failClosed = true
 				}
 				govInput := input
@@ -1134,6 +1218,9 @@ func (s Runtime) RunGraph(ctx context.Context, task tasks.Task, input tasks.RunI
 		if trace.Summary != "" {
 			summaries = append(summaries, fmt.Sprintf("%s: %s", node.Label, trace.Summary))
 		}
+		if research && finalOut.Status != "completed" {
+			break
+		}
 		if finalOut.Status == "pending_approval" {
 			break
 		}
@@ -1156,9 +1243,18 @@ func (s Runtime) RunGraph(ctx context.Context, task tasks.Task, input tasks.RunI
 	if firstRejection != nil {
 		resPayload["rejection"] = firstRejection
 	}
+	if research {
+		finalOut.SignalEmitted, finalOut.ThresholdHit = false, false
+		resPayload["research"] = records
+		delete(resPayload, "context")
+		if len(records) == 0 && researchErr == nil {
+			finalOut.Status = "skipped"
+			finalOut.DecisionSummary = "Waiting for required evidence"
+		}
+	}
 	resB, _ := json.Marshal(resPayload)
 	finalOut.ResultJSON = string(resB)
-	return finalOut, nil
+	return finalOut, researchErr
 }
 
 func configBoolDefault(m map[string]any, key string, fallback bool) bool {

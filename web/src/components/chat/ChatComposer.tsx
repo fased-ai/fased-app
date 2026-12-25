@@ -1,9 +1,9 @@
+import { SchedulePrompt } from "./SchedulePrompt";
+import { AIPrivacy } from "../../pages/AIPrivacy";
+
 import { useEffect, type FormEvent, type RefObject } from "react";
 import { ArrowUp, Mic, MicOff, Plug, Square, Zap } from "../../icons";
-import {
-  AIModelPicker,
-  ConnectionPicker,
-} from "../../pages/AIConnectionPickers";
+import { ModelPicker } from "../../pages/AIConnectionPickers";
 import type { Connection } from "../../ai-connection";
 import { useUI } from "../../ui-preferences";
 import type { ChatModelDraft } from "../../workspace";
@@ -17,7 +17,6 @@ export function ChatComposer({
   modelSummaryLabel,
   activeConnectionRef,
   activeModel,
-  connection,
   voiceSupported,
   voiceListening,
   onChange,
@@ -100,42 +99,20 @@ export function ChatComposer({
       </label>
 
       <div className="cht-composer-toolbar">
+        <SchedulePrompt value={value} />
         <details ref={modelMenuRef} className="reply-model-menu cht-model-menu">
           <summary aria-label={t("Reply model")} title={modelSummaryLabel}>
             {modelSummaryLabel}
           </summary>
           <div className="reply-model-panel cht-model-panel">
-            <ConnectionPicker
-              value={activeConnectionRef}
-              onChange={(ref) => {
-                const account =
-                  connection?.connections?.find((a) => a.ref === ref) ??
-                  (connection?.ref === ref ? connection : null);
-                const nextModel =
-                  account?.catalog?.models.find(
-                    (item) =>
-                      item.connectionRef === ref &&
-                      item.selectable &&
-                      item.recommended,
-                  ) ??
-                  account?.catalog?.models.find(
-                    (item) => item.connectionRef === ref && item.selectable,
-                  );
-                onModelSelect({
-                  connectionRef: ref,
-                  model: ref ? (nextModel?.id ?? "") : "",
-                });
-              }}
+            <ModelPicker
+              pin={{ connectionRef: activeConnectionRef, model: activeModel }}
+              empty="No AI"
+              onPick={(pin) => onModelSelect(pin)}
             />
-            <AIModelPicker
-              value={activeModel}
+            <AIPrivacy
               connectionRef={activeConnectionRef}
-              onChange={(next) =>
-                onModelSelect({
-                  connectionRef: activeConnectionRef,
-                  model: next,
-                })
-              }
+              model={activeModel}
             />
             <div className="cht-model-panel-actions">
               <button

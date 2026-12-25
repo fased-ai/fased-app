@@ -397,3 +397,48 @@ func (e *Engine) ListRevisions(ctx context.Context, id string, limit int) ([]Tas
 func (e *Engine) DailyLossMicroUSD(ctx context.Context, id string, since int64) (int64, error) {
 	return taskWork(e, ctx, func(ctx context.Context) (int64, error) { return e.store.DailyLossMicroUSD(ctx, id, since) })
 }
+
+type ProviderTask struct {
+	Name  string `json:"name"`
+	Grant bool   `json:"grant"`
+}
+
+// ProviderTasks includes node overrides and drafts, even beyond the first list page.
+func (e *Engine) ProviderTasks(ctx context.Context, ref string) ([]ProviderTask, error) {
+	return taskWork(e, ctx, func(ctx context.Context) ([]ProviderTask, error) {
+		rows, err := e.store.db.QueryContext(ctx, "SELECT name,attachments_json,workflow_graph_json,tainted FROM tasks ORDER BY name")
+		if err != nil {
+			return nil, err
+		}
+		defer rows.Close()
+		var out []ProviderTask
+		for rows.Next() {
+			var t Task
+			var a, g string
+			if err := rows.Scan(&t.Name, &a, &g, &t.Tainted); err != nil {
+				return nil, err
+			}
+			if err := json.Unmarshal([]byte(a), &t.Attachments); err != nil {
+				return nil, err
+			}
+			used := t.Attachments.AIProvider == ref
+			if !used && g != "" && !t.Tainted {
+				if err := json.Unmarshal([]byte(g), &t.WorkflowGraph); err != nil {
+					return nil, err
+				}
+				if t.WorkflowGraph != nil {
+					for _, n := range t.WorkflowGraph.Nodes {
+						if n.Config["provider"] == ref {
+							used = true
+							break
+						}
+					}
+				}
+			}
+			if used {
+				out = append(out, ProviderTask{Name: t.Name, Grant: t.Attachments.GrantID != ""})
+			}
+		}
+		return out, rows.Err()
+	})
+}

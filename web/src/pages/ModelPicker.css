@@ -1,0 +1,110 @@
+.wt .ai-model-trigger,
+.wt .ai-options-scroll button,
+.wt .ai-options label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  min-width: 0;
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  padding: 9px 12px;
+}
+.wt .ai-model-trigger,
+.wt .ai-options label {
+  background: var(--wt-raised-2);
+  border: 0;
+  border-radius: 6px;
+}
+.wt .ai-model-trigger svg,
+.wt .ai-options svg {
+  flex-shrink: 0;
+}
+.wt dialog:has(> .ai-picker-page) > :not(.ai-picker-page) {
+  display: none !important;
+}
+.wt dialog:has(> .ai-picker-page),
+.wt .ai-picker-modal {
+  width: min(440px, 94vw);
+  height: auto;
+  max-height: 90dvh;
+}
+.wt .ai-picker-page h2 {
+  font-size: 15px;
+  padding: 14px 18px;
+  margin: 0;
+}
+.wt .ai-options {
+  display: grid;
+  gap: 12px;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  max-height: calc(88dvh - 70px);
+  padding: 10px 16px 16px;
+}
+.wt .ai-options input {
+  min-width: 0;
+  flex: 1;
+  background: none;
+  border: none;
+  padding: 0;
+  box-shadow: none;
+}
+.wt .ai-options-scroll {
+  max-height: 48dvh;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.wt .ai-options-scroll header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px;
+  border-top: 1px solid var(--wt-border);
+  padding: 14px 10px 6px;
+  margin-top: 6px;
+  overflow-wrap: anywhere;
+}
+.wt .ai-options-scroll small,
+.wt .model-defaults small {
+  display: block;
+  color: var(--wt-muted);
+  font-size: 12px;
+}
+.wt .ai-options-scroll button {
+  background: transparent;
+  border: 0;
+  font-weight: 400;
+}
+.wt
+  .ai-options-scroll
+  button:is(:hover, :focus-visible, [aria-pressed="true"]) {
+  background: var(--wt-raised-2);
+  color: var(--shell-accent);
+}
+.wt .ai-options-scroll button:focus-visible,
+.wt .ai-options label:focus-within {
+  outline: 1px solid var(--shell-accent);
+  outline-offset: -1px;
+}
+.wt .ai-options > .secondary {
+  justify-self: end;
+}
+.wt .model-defaults {
+  display: grid;
+  gap: 14px;
+  padding: 16px;
+}
+.wt .model-defaults fieldset {
+  min-width: 0;
+  border: 0;
+  margin: 0;
+  padding: 0;
+}
+.wt .model-defaults legend {
+  padding: 0;
+  margin-bottom: 6px;
+  font-weight: 600;
+}

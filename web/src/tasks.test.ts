@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+  activateUniversalTask,
   handoffTaskDraftToTasks,
   consumeTaskDraft,
   autoLayoutWorkflowGraph,
@@ -62,6 +63,29 @@ describe("tasks formatters and defaults", () => {
     });
   });
 
+  it("requires owner confirmation for scheduled research", () => {
+    expect(
+      needsStepUpToActivate({
+        approvalPolicy: "manual",
+        executionBinding: {},
+        workflowGraph: {
+          version: 1,
+          viewport: { x: 0, y: 0, zoom: 1 },
+          nodes: [
+            {
+              id: "a",
+              label: "Analysis",
+              kind: "ai_governor",
+              subtype: "analysis",
+              x: 0,
+              y: 0,
+            },
+          ],
+          edges: [],
+        },
+      }),
+    ).toBe(true);
+  });
   it("requires step-up for tainted or automatic wallet tasks", () => {
     expect(
       needsStepUpToActivate({
@@ -213,4 +237,94 @@ it("does not navigate to an older draft when storage refuses a handoff", () => {
   } finally {
     vi.unstubAllGlobals();
   }
+});
+
+it("offers reusable AI research nodes without a provider-specific signal", () => {
+  const kinds = NODE_PALETTE_TEMPLATES.filter(
+    (n) => n.kind === "ai_governor",
+  ).map((n) => n.subtype);
+  expect(kinds).toEqual(
+    expect.arrayContaining(["analysis", "classification", "generation"]),
+  );
+  expect(kinds).not.toContain("grok_sentiment");
+});
+
+it("schedules only the reviewed prompt as an inactive local draft", async () => {
+  const { promptDraft } = await import("./tasks");
+  const d = promptDraft(
+    " Explain headlines ",
+    { connectionRef: "local-ref", model: "small" },
+    300,
+  );
+  expect(d.status).toBe("draft");
+  expect(d.attachments).toEqual({ aiProvider: "local-ref", aiModel: "small" });
+  expect(d.goalObjective).toBe("Explain headlines");
+  expect(d.workflowGraph.nodes[1].config).toEqual({ useTaskObjective: true });
+  expect(d.executionBinding).toEqual({});
+  expect(() => promptDraft(" ", { connectionRef: "", model: "" }, 1)).toThrow();
+});
+
+it("keeps explicit Task review without granting a retired runtime", async () => {
+  const request = vi.fn().mockResolvedValue({ task: {} });
+  const core = { request } as unknown as Parameters<
+    typeof activateUniversalTask
+  >[0];
+  await activateUniversalTask(core, "draft", "step", "policy");
+  expect(request.mock.calls[0][2]).toEqual({});
+  expect(request.mock.calls[0][4]).toEqual({
+    "If-Match": '"policy"',
+    "X-Fased-Step-Up": "step",
+  });
+  const { promptDraft } = await import("./tasks");
+  const draft = Reflect.apply(promptDraft, undefined, [
+    "Review news",
+    { connectionRef: "account", model: "model" },
+    300,
+    "codex",
+  ]);
+  expect(draft.workflowGraph.nodes[1].config).toEqual({
+    useTaskObjective: true,
+  });
+  expect(draft.status).toBe("draft");
+  expect(draft.executionBinding).toEqual({});
+});
+
+it("chains independently pinned research nodes from closed bars without inheriting Chat", async () => {
+  const { promptDraft } = await import("./tasks");
+  const first = { connectionRef: "one", model: "small" };
+  const second = { connectionRef: "two", model: "other" };
+  const draft = promptDraft("Review", first, 300, {
+    scriptId: "trend",
+    symbol: "BTC",
+    interval: "5m",
+    steps: [
+      { kind: "analysis" },
+      { kind: "classification", pin: second },
+      { kind: "generation" },
+    ],
+  });
+  const { nodes, edges } = draft.workflowGraph;
+  expect(nodes.map((n) => n.subtype)).toEqual([
+    "fasedscript",
+    "analysis",
+    "classification",
+    "generation",
+  ]);
+  expect(nodes[0].config).toMatchObject({
+    evalMode: "bar_close",
+    scriptId: "trend",
+    symbol: "BTC",
+  });
+  expect(nodes[2].config).toMatchObject({ provider: "two", model: "other" });
+  expect(nodes[3].config).toEqual({ useTaskObjective: true });
+  expect(edges.map((e) => e.source)).toEqual(
+    nodes.slice(0, -1).map((n) => n.id),
+  );
+  expect(edges.map((e) => e.target)).toEqual(nodes.slice(1).map((n) => n.id));
+  expect(() =>
+    promptDraft("Review", first, 300, {
+      steps: [{ kind: "analysis", pin: { ...second, model: "" } }],
+    }),
+  ).toThrow();
+  expect(draft.status).toBe("draft");
 });

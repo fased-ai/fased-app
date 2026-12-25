@@ -285,7 +285,7 @@ func buildServerInitPlanForManager(transport, domain, listen, dataDir, binPath, 
 	domain = strings.TrimPrefix(strings.TrimPrefix(domain, "https://"), "http://")
 	domain = strings.TrimSuffix(domain, "/")
 
-	normListen, port, err := validateLoopbackListen(listen)
+	normListen, _, err := validateLoopbackListen(listen)
 	if err != nil {
 		return serverInitPlan{}, err
 	}
@@ -374,7 +374,7 @@ func buildServerInitPlanForManager(transport, domain, listen, dataDir, binPath, 
 		if domain != "" {
 			return serverInitPlan{}, errors.New("ssh transport runs on loopback only; omit --domain")
 		}
-		commands = append(commands, fmt.Sprintf("ssh -N -L %d:%s <user>@<server-ip>", port, normListen))
+		commands = append(commands, sshTunnelCommand("http://"+normListen))
 	default:
 		return serverInitPlan{}, errors.New("transport must be tailscale, cloudflare, domain, or ssh")
 	}
@@ -934,7 +934,7 @@ func serverInstallCommand(args []string, defaultDataDir string, out, errOut io.W
 			}
 		}
 		if sshCommand != "" {
-			fmt.Fprintf(out, "SSH:   %s\n", sshCommand)
+			printTunnelInstructions(out, sshCommand, pairURL)
 		}
 		fmt.Fprintf(out, "Pair:  %s\n", pairURL)
 	}

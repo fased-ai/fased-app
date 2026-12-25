@@ -1,3 +1,4 @@
+import { RouteFields } from "./AIRoles";
 import { Dialog } from "../components/shared";
 import { Plus, Trash2 } from "../icons";
 import {
@@ -108,6 +109,20 @@ export function TaskComposerModal(props: TaskComposerProps) {
             </select>
           </label>
 
+          {form.goalDomain !== "mining" &&
+            form.execMode !== "standalone" &&
+            form.composerMode !== "workflow" && (
+              <fieldset className="tsk-field tsk-span-2">
+                <legend>{t("Task AI")}</legend>
+
+                <RouteFields
+                  scheduled
+                  pin={form.route}
+                  onPick={form.setAIPin}
+                  empty="Select before activation"
+                />
+              </fieldset>
+            )}
           <label className="tsk-field tsk-span-2">
             <span>{t("Objective")}</span>
             <input

@@ -552,3 +552,81 @@ func TestStep6PaperResults(t *testing.T) {
 		t.Fatalf("results %v, err %v", got, err)
 	}
 }
+
+func TestCopilotReviewedPaper(t *testing.T) {
+	ctx := t.Context()
+	now := time.Unix(1800000000, 0)
+	price := 100.0
+	stale := false
+	svc, err := NewService(Config{DataDir: t.TempDir(), Now: func() time.Time { return now }, MarketReader: func(context.Context, string, string, string, int) ([]marketdata.Candle, error) {
+		bars := makeTestCandles(price, []float64{price, price})
+		for i := range bars {
+			bars[i].Time = now.Unix() - int64(2-i)*60
+			if stale {
+				bars[i].Time -= 3600
+			}
+		}
+		return bars, nil
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+	req := OrderRequest{AccountID: "paper", ExecutionMode: "paper", Mode: ModeAIAgent, Source: SourceAIAgent, Venue: "hyperliquid", Symbol: "BTC", Strategy: "market", Interval: "1m", Side: "buy", Quantity: 2}
+	stale = true
+	if _, err = svc.ReviewPaper(ctx, req); err == nil {
+		t.Fatal("accepted stale quote")
+	}
+	stale = false
+	submit := func() {
+		t.Helper()
+		review, e := svc.ReviewPaper(ctx, req)
+		if e != nil {
+			t.Fatal(e)
+		}
+		if _, e = svc.SubmitReviewedPaper(ctx, req, review); e != nil {
+			t.Fatal(e)
+		}
+	}
+	review, err := svc.ReviewPaper(ctx, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	price = 101
+	if _, err = svc.SubmitReviewedPaper(ctx, req, review); err == nil {
+		t.Fatal("accepted changed quote")
+	}
+	submit()
+	check := func(q float64) {
+		t.Helper()
+		ps, e := svc.store.openPaperPositions(ctx)
+		if e != nil || q == 0 && len(ps) != 0 || q > 0 && (len(ps) != 1 || ps[0].Quantity != q) {
+			t.Fatalf("wanted %v got %+v %v", q, ps, e)
+		}
+	}
+	check(2)
+	req.Side = "sell"
+	req.ReduceOnly = true
+	req.Quantity = 1
+	req.Strategy = "limit"
+	req.EntryPrice = 110
+	submit()
+	check(2)
+	now = now.Add(time.Minute)
+	price = 112
+	if _, err = svc.EvaluateActive(ctx); err != nil {
+		t.Fatal(err)
+	}
+	check(1)
+	req.Strategy = "market"
+	req.EntryPrice = 0
+	submit()
+	check(0)
+	fills, e := svc.store.listPaperFills(ctx, 10)
+	if e != nil || len(fills) != 3 {
+		t.Fatal("expected three Paper receipts", len(fills), e)
+	}
+	if _, err = svc.ReviewPaper(ctx, req); err == nil {
+		t.Fatal("close with no position")
+	}
+}

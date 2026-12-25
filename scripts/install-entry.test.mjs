@@ -412,3 +412,14 @@ test("install.ps1 enforces fail-closed TLS, SHA-256 pre-extraction verification,
   );
   assert.deepEqual(stack, [], "Unclosed delimiters in install.ps1");
 });
+
+test("Local setup distinguishes this computer, owner password and reopening", () => {
+  for (const entry of [unixTemplate, windowsTemplate]) {
+    assert.match(entry, /this computer only/i);
+    assert.match(entry, /confirm your Owner Password/i);
+    assert.match(entry, /fased open/);
+    assert.match(entry, /fased service restart/);
+    assert.doesNotMatch(entry, /signed auto-updates/);
+    assert.match(entry, /at least 6 characters/i);
+  }
+});

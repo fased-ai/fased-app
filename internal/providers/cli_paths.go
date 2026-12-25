@@ -98,6 +98,19 @@ func IsElectronGUIAntigravity(binPath string) bool {
 	if strings.Contains(resolved, ".app/Contents/MacOS/") {
 		return true
 	}
+	// Some Linux packages put a shell launcher in /usr/bin, separate
+	// from the Electron resources. Inspect a bounded prefix without running it.
+	if info, err := os.Stat(resolved); err == nil && info.Mode().IsRegular() && info.Size() <= 16384 {
+		if f, err := os.Open(resolved); err == nil {
+			defer f.Close()
+			var buf [16384]byte
+			n, _ := f.Read(buf[:])
+			script := string(buf[:n])
+			if strings.HasPrefix(script, "#!") && strings.Contains(script, "/antigravity/antigravity-app") {
+				return true
+			}
+		}
+	}
 	dir := filepath.Dir(resolved)
 	for _, marker := range []string{"resources.pak", "LICENSE.electron.txt", "chrome_100_percent.pak"} {
 		if info, err := os.Stat(filepath.Join(dir, marker)); err == nil && !info.IsDir() {

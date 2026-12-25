@@ -43,8 +43,12 @@ func TestQuotaAPIFailurePausesSharedAccount(t *testing.T) {
 			if !status.PlanPaused || state.Epoch <= epoch || s.AI.AiConnectionValid(account.Ref) {
 				t.Fatal("paused account retained authority", status.PlanPaused, state.Epoch)
 			}
-			if _, err = s.AI.RefreshProviderModels(t.Context(), account.Ref, providers.FixtureAITransport{}); err != nil {
-				t.Fatal(err)
+			var requests atomic.Int32
+			if _, err = s.AI.RefreshProviderModels(t.Context(), account.Ref, aiTestTransport(func(*http.Request) (*http.Response, error) {
+				requests.Add(1)
+				return nil, errors.New("unexpected refresh")
+			})); err == nil || requests.Load() != 0 {
+				t.Fatal("paused account must reject refresh before transport")
 			}
 			status, _ = s.AI.AIConnection(account.Ref)
 			if !status.PlanPaused {
@@ -399,5 +403,101 @@ func TestMiningRPMConcurrentWalletCapacity(t *testing.T) {
 	}
 	if _, _, err = s.beginMiningRPC("rpc", 1); err == nil {
 		t.Fatal("overbooked")
+	}
+}
+
+func TestProviderQuotaRegistryCoverage(t *testing.T) {
+	s := fixtureStore(t)
+	ctx := t.Context()
+	rules, err := s.ListServiceQuotas(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]int{}
+	for _, r := range rules {
+		if r.Category == "ai_provider" {
+			seen[r.ServiceID]++
+		}
+	}
+	for _, id := range providers.CanonicalProviderOrder {
+		if seen[id] != 1 {
+			t.Errorf("%s has %d quota records", id, seen[id])
+		}
+	}
+	r, err := s.RecordServiceUsage(ctx, "local", 0, 338)
+	if err != nil || r.CreditsToday != 338 || r.RequestsToday != 1 || r.SpentTodayUSD != 0 {
+		t.Fatal("local usage not recorded", err)
+	}
+	r.DailyCreditBudget = 338
+	if _, err = s.UpsertServiceQuota(ctx, r); err != nil {
+		t.Fatal(err)
+	}
+	if decision, err := s.CheckServiceQuota(ctx, "local"); err != nil || decision.Allowed {
+		t.Fatal("spent local quota not enforced", err)
+	}
+	if decision, err := s.CheckServiceQuota(ctx, "openai"); err != nil || !decision.Allowed {
+		t.Fatal("unrelated provider blocked", err)
+	}
+}
+
+func TestWorkerQuotaUnavailable(t *testing.T) {
+	for _, bad := range []string{"directory", "corrupt"} {
+		t.Run(bad, func(t *testing.T) {
+			s := fixtureStore(t)
+			s.quotasMu.Lock()
+			s.quotasLoaded = false
+			path := s.serviceQuotasPath()
+			var err error
+			if bad == "directory" {
+				err = os.Mkdir(path, 0700)
+			} else {
+				err = os.WriteFile(path, []byte("{"), 0600)
+			}
+			s.quotasMu.Unlock()
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, provider := range []string{"openai", "google"} {
+				if s.AI.CheckQuota(t.Context(), provider) == nil {
+					t.Errorf("%s admitted with unavailable policy", provider)
+				}
+			}
+		})
+	}
+}
+
+func TestWorkerQuotaDenial(t *testing.T) {
+	for _, id := range []string{"openai", "google"} {
+		t.Run(id, func(t *testing.T) {
+			s := fixtureStore(t)
+			ctx := t.Context()
+			rule := ServiceQuotaRule{ServiceID: id, Category: "ai_provider", DailyCreditBudget: 12, Paused: true, FailoverService: "other"}
+			if _, err := s.UpsertServiceQuota(ctx, rule); err != nil {
+				t.Fatal(err)
+			}
+			if s.AI.CheckQuota(ctx, id) == nil {
+				t.Fatal("paused provider admitted")
+			}
+			rule.Paused = false
+			if _, err := s.UpsertServiceQuota(ctx, rule); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.AI.CheckQuota(ctx, id); err != nil {
+				t.Fatal(err)
+			}
+			s.AI.RecordServiceUsage(ctx, id, 0, 12)
+			if s.AI.CheckQuota(ctx, id) == nil {
+				t.Fatal("exhausted provider admitted")
+			}
+			if err := s.flushServiceQuotas(); err != nil {
+				t.Fatal(err)
+			}
+			s.quotasMu.Lock()
+			s.quotasLoaded = false
+			s.quotasMu.Unlock()
+			if s.AI.CheckQuota(ctx, id) == nil {
+				t.Fatal("quota lost after reload")
+			}
+		})
 	}
 }

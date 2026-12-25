@@ -418,15 +418,12 @@ func TestAgentBoundaryTrigger(t *testing.T) {
 	s := fixtureStore(t)
 	ctx := t.Context()
 	calls := 0
-	s.Turns.Resolve = func(context.Context, string, string, string, string, string) (agents.Route, error) {
+	s.Turns.TriggerPrompt = func(_ context.Context, content string) (string, error) {
 		calls++
-		return agents.Route{Provider: "local", Model: "one"}, nil
-	}
-	s.Turns.Stream = func(_ context.Context, _ agents.Route, p agents.Prompt, _ agents.Callbacks) (agents.Result, error) {
-		if len(p.Tools) != 0 || !strings.Contains(p.Messages[len(p.Messages)-1].Content, "untrusted_trigger_event") {
+		if !strings.Contains(content, "untrusted_trigger_event") {
 			t.Error("trigger escaped isolation")
 		}
-		return agents.Result{}, io.ErrUnexpectedEOF
+		return "", io.ErrUnexpectedEOF
 	}
 	if err := s.Turns.RunTrigger(ctx, "test", "event", true); err == nil || calls != 1 {
 		t.Fatal("unexpected trigger route", calls, err)
@@ -588,5 +585,38 @@ func TestG5ActionBounds(t *testing.T) {
 	}
 	if d, err := e.preview(t.Context(), nil, "", script(strings.Repeat("<", 6000))); err == nil || d.PayloadJSON != "" {
 		t.Fatalf("oversized normalized preview returned %d bytes, %v", len(d.PayloadJSON), err)
+	}
+}
+
+type triageRouteProbe struct {
+	calls int
+	pin   providers.RolePin
+}
+
+func (p *triageRouteProbe) CloudTriagePin(context.Context) (providers.RolePin, error) {
+	return p.pin, nil
+}
+func (p *triageRouteProbe) RunAITask(_ context.Context, r providers.AITaskRequest) (providers.AITaskResult, error) {
+	p.calls++
+	if r.AccountRef != p.pin.Ref || r.Model != p.pin.Model || !r.Untrusted {
+		return providers.AITaskResult{}, io.ErrUnexpectedEOF
+	}
+	return providers.AITaskResult{}, io.EOF
+}
+func TestBackgroundRouteSelection(t *testing.T) {
+	s := fixtureStore(t)
+	s.Turns.Resolve = func(context.Context, string, string, string, string, string) (agents.Route, error) {
+		t.Error("trigger inherited interactive selection")
+		return agents.Route{}, io.EOF
+	}
+	_ = s.Turns.RunTrigger(t.Context(), "bg", "event", true)
+	p := &triageRouteProbe{}
+	triage := worldintel.Triage(p, time.Now)
+	if _, err := triage(t.Context(), "data", worldintel.CanonicalStory{}); err == nil || p.calls != 0 {
+		t.Error("selected unrelated cloud account")
+	}
+	p.pin = providers.RolePin{Ref: "chosen", Model: "exact"}
+	if _, err := triage(t.Context(), "data", worldintel.CanonicalStory{}); err != io.EOF || p.calls != 1 {
+		t.Error("missing explicit model")
 	}
 }

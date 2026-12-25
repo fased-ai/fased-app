@@ -1,5 +1,411 @@
 // Static interface copy; user records, model output and raw receipts are never catalog keys.
 export const pageCopy = {
+  "Local schedule expires": [
+    "Конец локального расписания",
+    "Fin del horario local",
+    "本地计划到期",
+    "로컬 일정 만료",
+  ],
+  "For scheduled AI, set expiry within 24 hours, 1–24 total runs and no spending. Leave blank for a manual draft.":
+    [
+      "Для ИИ по расписанию задайте срок до 24 часов, 1–24 запуска и нулевые расходы. Для ручного черновика оставьте пустым.",
+      "Para programar IA, elige hasta 24 horas, entre 1 y 24 ejecuciones y gasto cero. Deja en blanco para un borrador manual.",
+      "定时 AI 须在 24 小时内到期，共运行 1–24 次，禁止付费。手动草稿请留空。",
+      "예약 AI는 24시간 이내, 총 1~24회, 비용 0으로 설정하세요. 수동 초안은 비워 두세요.",
+    ],
+  "Manage account": [
+    "Управление аккаунтом",
+    "Gestionar cuenta",
+    "管理账户",
+    "계정 관리",
+  ],
+  "Request a new compile check": [
+    "Заново проверить компиляцию",
+    "Volver a comprobar la compilación",
+    "重新检查编译",
+    "컴파일 다시 확인",
+  ],
+  "Compiled · save only": [
+    "Скомпилировано · только сохранение",
+    "Compilado · solo guardar",
+    "已编译 · 仅保存",
+    "컴파일됨 · 저장만",
+  ],
+  "Proposed FasedScript": [
+    "Предложенный FasedScript",
+    "FasedScript propuesto",
+    "建议的 FasedScript",
+    "제안된 FasedScript",
+  ],
+  "Reject original and review edits in Chat": [
+    "Отклонить исходный вариант и проверить правки в чате",
+    "Rechazar el original y revisar cambios en el chat",
+    "拒绝原稿并在聊天中审核修改",
+    "원본 거절 후 채팅에서 수정 검토",
+  ],
+  "Restore previous catalog": [
+    "Восстановить прежний каталог",
+    "Recuperar catálogo anterior",
+    "恢复之前的目录",
+    "이전 카탈로그 복원",
+  ],
+  "Task AI": ["ИИ задачи", "IA de tarea", "任务 AI", "작업 AI"],
+  Abstained: ["Нет вывода", "Sin conclusión", "未作判断", "판단 보류"],
+  "Research only": [
+    "Только исследование",
+    "Solo investigación",
+    "仅研究",
+    "연구 전용",
+  ],
+  Alternative: ["Альтернатива", "Alternativa", "替代方案", "대안"],
+  Uncertainty: ["Неопределённость", "Incertidumbre", "不确定性", "불확실성"],
+  confidence: ["уверенность", "confianza", "置信度", "신뢰도"],
+  "Valid until": ["Действует до", "Válido hasta", "有效期至", "유효 기한"],
+  "Scheduled World Intel read via MCP": [
+    "Чтение World Intel по расписанию через MCP",
+    "Lectura programada de World Intel por MCP",
+    "通过 MCP 定时读取 World Intel",
+    "MCP로 World Intel 예약 읽기",
+  ],
+  "One local read per scheduled run. Up to five headlines from the past hour with urgency of at least 60%. Manual drafts use the local snapshot.":
+    [
+      "Одно локальное чтение за запуск по расписанию. До пяти заголовков за час со срочностью от 60%. Ручные черновики используют локальный снимок.",
+      "Una lectura local por ejecución programada. Hasta cinco titulares de la última hora con urgencia del 60% o más. Los borradores manuales usan la copia local.",
+      "每次计划运行本地读取一次。最多五条最近一小时内紧急度至少 60% 的标题。手动草稿使用本地快照。",
+      "예약 실행마다 로컬 읽기 한 번. 최근 한 시간 동안 긴급도 60% 이상인 제목 최대 5개. 수동 초안은 로컬 스냅샷을 사용합니다.",
+    ],
+  "Local research. Connect News or closed-bar FasedScript and select a local model. Run a draft now or review a schedule under Execution & Limits. No actions or notifications.":
+    [
+      "Локальное исследование. Подключите новости или FasedScript по закрытым свечам и выберите локальную модель. Запустите черновик или проверьте расписание в настройках выполнения и лимитов. Без действий и уведомлений.",
+      "Investigación local. Conecta Noticias o FasedScript con velas cerradas y elige un modelo local. Ejecuta un borrador o revisa el horario en Ejecución y límites. Sin acciones ni avisos.",
+      "本地研究。连接新闻或收盘 K 线 FasedScript 并选择本地模型。立即运行草稿或在执行与限制中查看计划。无操作或通知。",
+      "로컬 연구. 뉴스 또는 마감 봉 FasedScript를 연결하고 로컬 모델을 선택하세요. 초안을 실행하거나 실행 및 제한에서 일정을 검토하세요. 작업과 알림은 없습니다.",
+    ],
+  "Include bars": ["Включить свечи", "Incluir velas", "包含 K 线", "봉 포함"],
+  "Choose reply model": [
+    "Выберите модель ответа",
+    "Elegir modelo de respuesta",
+    "选择回复模型",
+    "응답 모델 선택",
+  ],
+  "Choose account": [
+    "Выберите аккаунт",
+    "Elegir cuenta",
+    "选择账户",
+    "계정 선택",
+  ],
+  "Preview selected chart data": [
+    "Проверить выбранные данные графика",
+    "Ver datos seleccionados del gráfico",
+    "预览所选图表数据",
+    "선택한 차트 데이터 미리 보기",
+  ],
+  "Challenge my trade. Cite opposing evidence from the selected bars, identify a price or condition that invalidates the thesis, and flag missing evidence. Do not place orders.":
+    [
+      "Оспорь мою сделку. Приведи контраргументы по выбранным свечам, назови цену или условие отмены гипотезы и укажи, каких данных не хватает. Не выставляй ордера.",
+      "Cuestiona mi operación. Cita pruebas en contra de las velas seleccionadas, indica un precio o condición que invalide la tesis y señala qué datos faltan. No envíes órdenes.",
+      "质疑我的交易。引用所选 K 线中的反证，指出使假设失效的价格或条件以及缺失的证据。不要下单。",
+      "거래에 반론을 제시하세요. 선택한 봉에서 반대 근거를 인용하고 가설을 무효화할 가격이나 조건과 부족한 근거를 알려주세요. 주문하지 마세요.",
+    ],
+  "Challenge my trade": [
+    "Оспорить сделку",
+    "Cuestionar mi operación",
+    "质疑我的交易",
+    "거래 반론 검토",
+  ],
+  "Schedule this prompt": [
+    "Запланировать запрос",
+    "Programar esta consulta",
+    "定时运行此提示",
+    "이 프롬프트 예약",
+  ],
+  "Inactive draft saved. Edit and approve separately in Tasks.": [
+    "Неактивный черновик сохранён. Измените и подтвердите отдельно в задачах.",
+    "Borrador inactivo guardado. Edita y aprueba aparte en Tareas.",
+    "已保存未启用草稿。请在任务中单独编辑并批准。",
+    "비활성 초안을 저장했습니다. 작업에서 별도로 편집하고 승인하세요.",
+  ],
+  "Research prompt": [
+    "Запрос исследования",
+    "Consulta de investigación",
+    "研究提示",
+    "연구 프롬프트",
+  ],
+  "Only this prompt and recent News headlines will go to the selected local model. No chat history, chart, tools or trading access.":
+    [
+      "Выбранная локальная модель получит только запрос и свежие заголовки. Без истории чата, графика, инструментов и доступа к торговле.",
+      "El modelo local solo recibe la consulta y titulares recientes. Sin historial, gráfico, herramientas ni acceso a operaciones.",
+      "所选本地模型仅接收此提示和最近的新闻标题。不含聊天记录、图表、工具或交易权限。",
+      "선택한 로컬 모델에 이 프롬프트와 최근 뉴스 제목만 전송합니다. 대화 기록, 차트, 도구 및 거래 권한은 제외됩니다.",
+    ],
+  "Choose local account": [
+    "Выберите локальный аккаунт",
+    "Elegir cuenta local",
+    "选择本地账户",
+    "로컬 계정 선택",
+  ],
+  "Interval in minutes": [
+    "Интервал в минутах",
+    "Intervalo en minutos",
+    "间隔分钟数",
+    "간격(분)",
+  ],
+  "Draft report on this instance · 6 runs maximum · expires in 24 hours · no paid inference":
+    [
+      "Черновик отчёта здесь · до 6 запусков · срок 24 часа · без платных вызовов",
+      "Informe local · máximo 6 ejecuciones · caduca en 24 horas · sin inferencia de pago",
+      "本机报告草稿 · 最多 6 次 · 24 小时后到期 · 无付费推理",
+      "이 인스턴스의 보고서 초안 · 최대 6회 · 24시간 후 만료 · 유료 추론 없음",
+    ],
+  "Save inactive draft": [
+    "Сохранить неактивный черновик",
+    "Guardar borrador inactivo",
+    "保存未启用草稿",
+    "비활성 초안 저장",
+  ],
+  "Chat untested": [
+    "Чат не проверен",
+    "Chat sin probar",
+    "聊天未测试",
+    "채팅 미확인",
+  ],
+  "Test Chat": ["Проверить чат", "Probar chat", "测试聊天", "채팅 테스트"],
+  "No MCP tools granted for this test. Send only a ping to OpenAI.": [
+    "Без доступа к инструментам MCP. Отправить только ping в OpenAI.",
+    "Sin herramientas MCP. Enviar solo un ping a OpenAI.",
+    "测试未授权 MCP 工具。只向 OpenAI 发送 ping。",
+    "MCP 도구 권한 없이 OpenAI에 ping만 보냅니다.",
+  ],
+  "Subscription expiry unavailable. Tasks blocked and untested. Fast, background and deep review require separate approval.":
+    [
+      "Срок подписки неизвестен. Задачи заблокированы и не проверены. Быстрый и фоновый режимы и глубокая проверка требуют отдельного разрешения.",
+      "Vencimiento desconocido. Tareas bloqueadas y sin probar. El modo rápido, el segundo plano y la revisión profunda requieren autorización aparte.",
+      "订阅到期时间未知。任务已禁用且未测试。快速、后台和深入审查需单独授权。",
+      "구독 만료일 미제공. 작업은 차단되어 테스트하지 않았습니다. 빠른 처리, 백그라운드 및 심층 검토에는 별도 승인이 필요합니다.",
+    ],
+  "Quota used and reset time": [
+    "Использование квоты и время сброса",
+    "Cuota usada y hora de reinicio",
+    "配额用量和重置时间",
+    "할당량 사용률 및 초기화 시간",
+  ],
+  "Model list valid until": [
+    "Список моделей действителен до",
+    "Lista de modelos válida hasta",
+    "模型列表有效期至",
+    "모델 목록 유효 기한",
+  ],
+  "Chat test failed": [
+    "Ошибка проверки чата",
+    "Falló la prueba de chat",
+    "聊天测试失败",
+    "채팅 테스트 실패",
+  ],
+  "Chat verified": [
+    "Чат проверен",
+    "Chat verificado",
+    "聊天已验证",
+    "채팅 확인됨",
+  ],
+  "Sign in with another ChatGPT account": [
+    "Войти с другой учётной записью ChatGPT",
+    "Entrar con otra cuenta de ChatGPT",
+    "使用其他 ChatGPT 账户登录",
+    "다른 ChatGPT 계정으로 로그인",
+  ],
+  "Device approval deadline": [
+    "Срок подтверждения устройства",
+    "Límite para autorizar el dispositivo",
+    "设备授权截止时间",
+    "기기 승인 기한",
+  ],
+  "Interactive only. Unattended Tasks require a local model or an authorized API key.":
+    [
+      "Только для интерактивной работы. Автономные задачи требуют локальной модели или разрешённого ключа API.",
+      "Solo para uso interactivo. Las tareas desatendidas requieren un modelo local o una clave API autorizada.",
+      "仅限交互使用。无人值守任务需要本地模型或已授权的 API 密钥。",
+      "대화형 전용입니다. 무인 작업에는 로컬 모델이나 승인된 API 키가 필요합니다.",
+    ],
+  "Refresh to check this account. Choose a ready model in Chat under Reply model.":
+    [
+      "Обновите данные для проверки учётной записи. В чате выберите доступную модель в разделе «Модель ответа».",
+      "Actualiza para revisar esta cuenta. En Chat, elige una opción disponible en Modelo de respuesta.",
+      "刷新以检查此账户。在聊天的回复模型中选择可用模型。",
+      "새로 고침하여 계정을 확인하세요. 채팅의 응답 모델에서 사용 가능한 모델을 선택하세요.",
+    ],
+  "Refresh to verify Chat models.": [
+    "Обновите список для проверки моделей чата.",
+    "Actualiza para verificar los modelos de chat.",
+    "刷新以验证聊天模型。",
+    "새로 고침하여 채팅 모델을 확인하세요.",
+  ],
+  "Verified Chat models": [
+    "Проверенные модели чата",
+    "Modelos de chat verificados",
+    "已验证的聊天模型",
+    "확인된 채팅 모델",
+  ],
+  "Remote server": [
+    "Удалённый сервер",
+    "Servidor remoto",
+    "远程服务器",
+    "원격 서버",
+  ],
+  "This computer": ["Этот компьютер", "Este equipo", "此计算机", "이 컴퓨터"],
+  "Install OpenAI Codex 0.180.0 (Apache-2.0) under ~/.fased/tools for the host user running Fased. Fased verifies the GitHub download before opening device sign-in. No npm or administrator access required.":
+    [
+      "Установить OpenAI Codex 0.180.0 (Apache-2.0) в ~/.fased/tools для пользователя Fased на этом узле. Fased проверит загрузку с GitHub до входа по коду. npm и права администратора не нужны.",
+      "Instala OpenAI Codex 0.180.0 (Apache-2.0) en ~/.fased/tools para el usuario que ejecuta Fased. Fased verifica la descarga de GitHub antes del acceso por código. No necesitas npm ni permisos de administrador.",
+      "为运行 Fased 的主机用户在 ~/.fased/tools 中安装 OpenAI Codex 0.180.0 (Apache-2.0)。Fased 在设备登录前验证 GitHub 下载。无需 npm 或管理员权限。",
+      "Fased 실행 계정의 ~/.fased/tools에 OpenAI Codex 0.180.0 (Apache-2.0)을 설치합니다. 기기 로그인 전 GitHub 다운로드를 검증합니다. npm과 관리자 권한은 필요 없습니다.",
+    ],
+  "Fased manages this installation.": [
+    "Установкой управляет Fased.",
+    "Fased gestiona esta instalación.",
+    "此安装由 Fased 管理。",
+    "Fased가 이 설치를 관리합니다.",
+  ],
+  "Use the existing installation on this host.": [
+    "Используйте имеющуюся установку на этом узле.",
+    "Usa la instalación existente en este equipo.",
+    "使用此主机上已有的安装。",
+    "이 호스트의 기존 설치를 사용하세요.",
+  ],
+  "Device approval opens at auth.openai.com. Login stays in the execution account’s Codex home. Chat can send your prompt, selected context and tool results to OpenAI. No sample is sent during setup.":
+    [
+      "Подтвердите устройство на auth.openai.com. Вход хранится в каталоге Codex учётной записи запуска. Чат может отправлять запрос, выбранный контекст и результаты инструментов в OpenAI. При настройке примеры не передаются.",
+      "Autoriza el dispositivo en auth.openai.com. La sesión se guarda en el directorio de Codex de la cuenta de ejecución. El chat puede enviar a OpenAI tu consulta, el contexto elegido y resultados de herramientas. La configuración no envía muestras.",
+      "在 auth.openai.com 授权设备。登录信息保存在运行账户的 Codex 目录中。聊天可能向 OpenAI 发送提示、所选上下文和工具结果。设置期间不发送示例。",
+      "auth.openai.com에서 기기를 승인하세요. 로그인은 실행 계정의 Codex 홈에 저장됩니다. 채팅은 요청, 선택한 문맥과 도구 결과를 OpenAI에 보낼 수 있습니다. 설정 중 예제는 전송하지 않습니다.",
+    ],
+  "Signed in. Check the model list before using Chat.": [
+    "Вход выполнен. Перед чатом проверьте список моделей.",
+    "Sesión iniciada. Revisa los modelos antes de chatear.",
+    "已登录。聊天前请检查模型列表。",
+    "로그인했습니다. 채팅 전에 모델 목록을 확인하세요.",
+  ],
+  "Chat requires a verified ChatGPT login.": [
+    "Для чата подтвердите вход в ChatGPT.",
+    "El chat requiere un inicio de sesión verificado en ChatGPT.",
+    "聊天需要已验证的 ChatGPT 登录。",
+    "채팅하려면 ChatGPT 로그인을 확인해야 합니다.",
+  ],
+  "Chat test, quota and expiry unknown. Tasks blocked. Fast/background and deep review need separate approval.":
+    [
+      "Результат проверки чата, квота и срок неизвестны. Задачи заблокированы. Быстрый, фоновый режимы и глубокий анализ требуют отдельного разрешения.",
+      "Prueba de chat, cuota y caducidad desconocidas. Tareas bloqueadas. El modo rápido, el segundo plano y el análisis profundo requieren aprobación aparte.",
+      "聊天测试结果、配额和到期时间未知。任务已禁用。快速、后台和深入审查需要单独批准。",
+      "채팅 테스트, 할당량과 만료일은 알 수 없습니다. 작업은 차단되었습니다. 빠른 처리, 백그라운드 및 심층 검토에는 별도 승인이 필요합니다.",
+    ],
+  "Automatic installation and device sign-in are unavailable for this runtime.":
+    [
+      "Для этой среды недоступны автоматическая установка и вход по коду.",
+      "Este entorno no admite instalación automática ni acceso por código de dispositivo.",
+      "此环境不支持自动安装和设备登录。",
+      "이 환경에서는 자동 설치와 기기 로그인을 사용할 수 없습니다.",
+    ],
+  "Advanced manual setup": [
+    "Ручная настройка",
+    "Configuración manual avanzada",
+    "高级手动设置",
+    "고급 수동 설정",
+  ],
+  "Install and sign in on the host running Fased. Enter the absolute executable path and a separate Codex home for this account. Never enter a token.":
+    [
+      "Установите Codex и войдите на узле Fased. Укажите абсолютный путь к программе и отдельный каталог Codex для этой учётной записи. Не вводите токен.",
+      "Instala e inicia sesión donde se ejecuta Fased. Indica la ruta absoluta del ejecutable y un directorio Codex propio para esta cuenta. Nunca introduzcas un token.",
+      "在运行 Fased 的主机上安装并登录。输入可执行文件绝对路径和此账户独立的 Codex 目录。切勿输入令牌。",
+      "Fased 실행 호스트에 설치하고 로그인하세요. 실행 파일의 절대 경로와 별도 계정용 Codex 홈을 입력하세요. 토큰을 입력하지 마세요.",
+    ],
+  "Repair and sign in": [
+    "Восстановить и войти",
+    "Reparar e iniciar sesión",
+    "修复并登录",
+    "복구 후 로그인",
+  ],
+  "Install and sign in": [
+    "Установить и войти",
+    "Instalar e iniciar sesión",
+    "安装并登录",
+    "설치 후 로그인",
+  ],
+  "Sign in with device code": [
+    "Войти по коду устройства",
+    "Acceder con código de dispositivo",
+    "使用设备代码登录",
+    "기기 코드로 로그인",
+  ],
+  "Use existing installation": [
+    "Использовать имеющуюся установку",
+    "Usar instalación existente",
+    "使用已有安装",
+    "기존 설치 사용",
+  ],
+  "Browser address unavailable": [
+    "Адрес для браузера недоступен",
+    "Dirección del navegador no disponible",
+    "浏览器地址不可用",
+    "브라우저 주소를 사용할 수 없습니다",
+  ],
+  "Data location": [
+    "Расположение данных",
+    "Ubicación de datos",
+    "数据位置",
+    "데이터 위치",
+  ],
+  "Check signer status in Settings → System. A locked signer cannot sign.": [
+    "Проверьте состояние подписанта в Настройки → Система. Заблокированный подписант не может подписывать.",
+    "Comprueba el firmante en Ajustes → Sistema. Un firmante bloqueado no puede firmar.",
+    "在设置 → 系统中检查签名器状态。锁定时无法签名。",
+    "설정 → 시스템에서 서명기 상태를 확인하세요. 잠긴 서명기는 서명할 수 없습니다.",
+  ],
+  "Trust only personal devices. A new browser on an enrolled Tailscale device can reconnect. Manage access in Settings → Security → Devices.":
+    [
+      "Доверяйте только личным устройствам. Новый браузер на зарегистрированном устройстве Tailscale может подключиться снова. Управление доступом в Настройки → Безопасность → Устройства.",
+      "Confía solo en dispositivos personales. Un navegador nuevo en un dispositivo Tailscale registrado puede reconectarse. Gestiona el acceso en Ajustes → Seguridad → Dispositivos.",
+      "仅信任个人设备。已注册的 Tailscale 设备上的新浏览器可以重新连接。在设置 → 安全 → 设备中管理访问。",
+      "개인 기기만 신뢰하세요. 등록된 Tailscale 기기의 새 브라우저는 다시 연결할 수 있습니다. 설정 → 보안 → 기기에서 접근을 관리하세요.",
+    ],
+  "Private one-time link. Only open it on your own device. It hides after one minute. Hiding does not revoke it.":
+    [
+      "Личная одноразовая ссылка. Открывайте только на своём устройстве. Через минуту ссылка скроется, но останется действительной.",
+      "Enlace privado de un solo uso. Ábrelo solo en tu dispositivo. Se oculta al minuto sin revocarse.",
+      "私密一次性链接。仅在自己的设备上打开。一分钟后隐藏，隐藏不会撤销链接。",
+      "개인 일회용 링크입니다. 본인 기기에서만 여세요. 1분 후 숨겨지지만 취소되지는 않습니다.",
+    ],
+  "Valid for 10 minutes.": [
+    "Действует 10 минут.",
+    "Válido durante 10 minutos.",
+    "有效期为 10 分钟。",
+    "10분간 유효합니다.",
+  ],
+  "Valid for 15 minutes.": [
+    "Действует 15 минут.",
+    "Válido durante 15 minutos.",
+    "有效期为 15 分钟。",
+    "15분간 유효합니다.",
+  ],
+  "Select and copy the link manually.": [
+    "Выделите и скопируйте ссылку вручную.",
+    "Selecciona y copia el enlace manualmente.",
+    "请手动选择并复制链接。",
+    "링크를 직접 선택하고 복사하세요.",
+  ],
+  "Hide link": ["Скрыть ссылку", "Ocultar enlace", "隐藏链接", "링크 숨기기"],
+  "For unattended Tasks, select a local model or an authorized API key and model. Chat sign-ins and CLI subscriptions are interactive only.":
+    [
+      "Для автономных задач выберите локальную модель или разрешённый API-ключ и модель. Вход через чат и подписки CLI доступны только в интерактивном режиме.",
+      "Para tareas desatendidas, elige un modelo local o una clave API autorizada y un modelo. Las sesiones de chat y las suscripciones CLI son solo para uso interactivo.",
+      "无人值守任务请选择本地模型或已授权的 API 密钥和模型。聊天登录和 CLI 订阅仅限交互使用。",
+      "무인 작업에는 로컬 모델 또는 승인된 API 키와 모델을 선택하세요. 채팅 로그인과 CLI 구독은 대화형으로만 사용할 수 있습니다.",
+    ],
+  "Open the link and enter the code only on the provider’s page. Enable device code login in ChatGPT security settings if prompted, then return here.":
+    [
+      "Откройте ссылку и введите код только на сайте провайдера. При необходимости включите вход по коду устройства в настройках безопасности ChatGPT и вернитесь сюда.",
+      "Abre el enlace e introduce el código solo en la página del proveedor. Si se solicita, activa el acceso con código de dispositivo en la seguridad de ChatGPT y vuelve aquí.",
+      "打开链接，仅在服务商页面输入代码。如有提示，请在 ChatGPT 安全设置中启用设备代码登录，然后返回此处。",
+      "링크를 열고 제공업체 페이지에서만 코드를 입력하세요. 안내가 표시되면 ChatGPT 보안 설정에서 기기 코드 로그인을 켜고 돌아오세요.",
+    ],
   budget: ["бюджет", "de presupuesto", "预算", "예산"],
   Note: ["Заметка", "Nota", "备注", "메모"],
   Sun: ["Вс", "Dom", "周日", "일"],

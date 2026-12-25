@@ -669,10 +669,14 @@ export function statusPillTone(
 }
 
 export function needsStepUpToActivate(
-  task: Pick<UniversalTask, "approvalPolicy" | "executionBinding" | "tainted">,
+  task: Pick<
+    UniversalTask,
+    "approvalPolicy" | "executionBinding" | "tainted" | "workflowGraph"
+  >,
 ): boolean {
   return Boolean(
     task.tainted ||
+    task.workflowGraph?.nodes.some(researchNode) ||
     (task.approvalPolicy === "auto" &&
       (task.executionBinding?.walletHandle || task.executionBinding?.venue)),
   );
@@ -830,13 +834,17 @@ export async function activateUniversalTask(
   core: AgentV2CoreClient,
   id: string,
   stepUpToken?: string,
+  reviewedPolicy?: string,
 ): Promise<UniversalTask> {
   const res = await core.request<{ task: UniversalTask }>(
     `tasks/${encodeURIComponent(id)}/activate`,
     "POST",
     {},
     undefined,
-    stepUpToken ? { "X-Fased-Step-Up": stepUpToken } : undefined,
+    {
+      ...(reviewedPolicy ? { "If-Match": JSON.stringify(reviewedPolicy) } : {}),
+      ...(stepUpToken ? { "X-Fased-Step-Up": stepUpToken } : {}),
+    },
   );
   return res.task;
 }
@@ -971,6 +979,17 @@ export async function requestTaskStepUpToken(
     { password, action: "task-activate", walletId: targetId, bindingDigest },
   );
   return res.stepUpToken;
+}
+
+export const researchLabels = {
+  analysis: "AI analysis",
+  classification: "AI classification",
+  generation: "AI generation",
+} as const;
+export function researchNode(n: Pick<WorkflowNode, "kind" | "subtype">) {
+  return (
+    n.kind === "ai_governor" && Object.hasOwn(researchLabels, n.subtype ?? "")
+  );
 }
 
 export const NODE_PALETTE_TEMPLATES: ReadonlyArray<{
@@ -1111,12 +1130,12 @@ export const NODE_PALETTE_TEMPLATES: ReadonlyArray<{
     label: "News Thesis AI",
     category: "AI",
   },
-  {
-    kind: "ai_governor",
-    subtype: "grok_sentiment",
-    label: "Grok / LLM Signal",
+  ...Object.entries(researchLabels).map(([subtype, label]) => ({
+    kind: "ai_governor" as const,
+    subtype,
+    label,
     category: "AI",
-  },
+  })),
   {
     kind: "action",
     subtype: "trade_order",
@@ -1422,4 +1441,128 @@ export async function rollbackTaskRevision(
     "POST",
     {},
   );
+}
+
+// Build from reviewed fields only. Never clone a conversation, its tools or a grant.
+export type ResearchStep = {
+  kind: "analysis" | "classification" | "generation";
+  pin?: import("./ai-routes").Pin;
+};
+export type ResearchPlan = {
+  steps: ResearchStep[];
+  scriptId?: string;
+  symbol?: string;
+  interval?: string;
+};
+
+export function promptDraft(
+  text: string,
+  pin: import("./ai-routes").Pin,
+  intervalSec: number,
+  plan?: ResearchPlan,
+) {
+  const prompt = text.trim();
+  if (
+    !prompt ||
+    new TextEncoder().encode(prompt).length > 1024 ||
+    !pin.model ||
+    !pin.connectionRef ||
+    pin.connectionRef === "auto" ||
+    !Number.isInteger(intervalSec) ||
+    intervalSec < 60 ||
+    intervalSec > 43200
+  )
+    throw Error(
+      "Choose a local model, a prompt up to 1024 bytes and an interval of 1–720 minutes.",
+    );
+  const steps = plan?.steps ?? [{ kind: "generation" }];
+  if (!steps.length || steps.length > 3)
+    throw Error("Choose one to three AI nodes.");
+  const script = plan?.scriptId?.trim();
+  if (
+    plan?.scriptId !== undefined &&
+    (!script || !plan.symbol?.trim() || !plan.interval)
+  )
+    throw Error("Choose a script, symbol and interval.");
+  const nodes: WorkflowNode[] = [
+    script
+      ? {
+          id: "bars",
+          kind: "condition",
+          subtype: "fasedscript",
+          label: "FasedScript",
+          x: 40,
+          y: 80,
+          config: {
+            scriptId: script,
+            symbol: plan?.symbol?.trim(),
+            interval: plan?.interval,
+            evalMode: "bar_close",
+          },
+        }
+      : {
+          id: "news",
+          kind: "data",
+          subtype: "world_intel",
+          label: "News",
+          x: 40,
+          y: 80,
+        },
+  ];
+  const edges: WorkflowEdge[] = [];
+  for (const { kind, pin: override } of steps) {
+    if (
+      !["analysis", "classification", "generation"].includes(kind) ||
+      (override &&
+        (!override.connectionRef ||
+          override.connectionRef === "auto" ||
+          !override.model))
+    )
+      throw Error("Choose an AI node and a local model.");
+    const id = "step-" + nodes.length;
+    edges.push({
+      id: "input-" + nodes.length,
+      source: nodes[nodes.length - 1].id,
+      target: id,
+      condition: "on_success",
+    });
+    nodes.push({
+      id,
+      kind: "ai_governor",
+      subtype: kind,
+      label: "AI " + kind,
+      x: 40 + 290 * nodes.length,
+      y: 80,
+      config: {
+        useTaskObjective: true,
+        ...(override
+          ? { provider: override.connectionRef, model: override.model }
+          : {}),
+      },
+    });
+  }
+  return {
+    name:
+      (script ? "FasedScript · " : "News research · ") +
+      Array.from(prompt).slice(0, 32).join(""),
+    goalDomain: "research",
+    goalObjective: prompt,
+    status: "draft",
+    execMode: "ai",
+    approvalPolicy: "manual",
+    executionBinding: {},
+    scheduleKind: "interval",
+    scheduleSpec: { intervalSec },
+    constraints: {
+      maxRuns: 6,
+      expiresAt: Math.floor(Date.now() / 1000) + 86400,
+    },
+    attachments: { aiProvider: pin.connectionRef, aiModel: pin.model },
+    workflowGraph: {
+      version: 1,
+      viewport: { x: 0, y: 0, zoom: 1 },
+      nodes,
+      edges,
+    },
+  } satisfies Partial<UniversalTask>;
 }

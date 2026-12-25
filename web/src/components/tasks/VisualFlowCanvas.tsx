@@ -24,6 +24,7 @@ import {
   autoLayoutWorkflowGraph,
   computeBezierPath,
   hasCycleInWorkflowGraph,
+  researchNode,
   NODE_PALETTE_TEMPLATES,
   nodeKindLabel,
   parseNodeTraces,
@@ -356,10 +357,11 @@ export function VisualFlowCanvas({
                   ? { side: "buy", notionalUsd: 250, orderType: "market" }
                   : tpl.kind === "ai_governor"
                     ? {
-                        provider:
-                          tpl.subtype === "grok_sentiment" ? "xai" : "auto",
-                        model: tpl.subtype === "grok_sentiment" ? "grok-3" : "",
-                        prompt: "Evaluate market regime, orderflow, and risk.",
+                        provider: "auto",
+                        model: "",
+                        prompt: researchNode(tpl)
+                          ? ""
+                          : "Evaluate market regime, orderflow, and risk.",
                       }
                     : tpl.kind === "action" && tpl.subtype === "grid_ladder"
                       ? {

@@ -173,8 +173,8 @@ func TestLocalProviderFailurePausesAndRevokesAccess(t *testing.T) {
 	if err != nil || !view.PlanPaused || state.Epoch <= epoch || s.AI.AiConnectionValid(account.Ref) || !strings.HasPrefix(view.PlanFailure, "Local model") {
 		t.Fatal("local failure retained access", view.PlanPaused, view.PlanFailure, err)
 	}
-	if _, err = s.AI.RefreshProviderModels(t.Context(), account.Ref, providers.FixtureAITransport{}); err != nil {
-		t.Fatal(err)
+	if _, err = s.AI.RefreshProviderModels(t.Context(), account.Ref, providers.FixtureAITransport{}); err == nil || !strings.Contains(err.Error(), "unlock") {
+		t.Fatal("paused account must reject refresh", err)
 	}
 	view, _ = s.AI.AIConnection(account.Ref)
 	if !view.PlanPaused {

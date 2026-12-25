@@ -84,7 +84,7 @@ var agentV2ToolRegistry = sync.OnceValues(func() ([]AgentToolSpec, map[string]ag
 		"draft_swap":                   actionTool(draftPreview(agents.PreviewDraftSwap), memoryTool((*agents.Memory).DraftSwap)),
 		"draft_strategy":               actionTool(draftPreview(agents.PreviewDraftStrategy), memoryTool((*agents.Memory).DraftStrategy)),
 		"request_secret":               actionTool(previewRequestSecret, executeRequestSecretMissingInput),
-		"draft_lab_script":             serviceAction(parseScript, describeScript, (*Store).quantLabService, saveScript),
+		"draft_lab_script":             actionTool(previewScript, executeScript),
 		"draft_event_trigger":          actionTool(previewDraftEventTrigger, executeDraftEventTrigger),
 		"save_desk_lesson":             serviceAction(validatedInput((*desk.LessonInput).ValidateDraft), describeLesson, (*Store).deskService, saveLesson),
 		"sync_world_intel":             serviceAction(validatedInput((*worldintel.SyncRequest).Validate), describeSync, (*Store).worldIntelService, syncIntel),
@@ -432,9 +432,46 @@ func parseScript(raw json.RawMessage) (quantlab.ScriptInput, error) {
 	return quantlab.ParseScriptDraft(raw, decodeToolArgs)
 }
 
-func describeScript(in quantlab.ScriptInput) (string, string) {
+type scriptReview struct {
+	quantlab.ScriptInput
+	Before *string `json:"before"`
+}
+
+func previewScript(ctx context.Context, s *Store, _ string, raw json.RawMessage) (agents.Draft, error) {
+	in, err := parseScript(raw)
+	if err != nil {
+		return agents.Draft{}, err
+	}
+	q, err := s.quantLabService()
+	if err != nil {
+		return agents.Draft{}, err
+	}
+	old, found, err := q.GetScript(ctx, in.ID)
+	if err != nil {
+		return agents.Draft{}, err
+	}
+	review := scriptReview{ScriptInput: in}
+	if found {
+		if old.BuiltIn || old.UntrustedHub || agents.UnsafeAIText(old.Source) {
+			return agents.Draft{}, errors.New("choose a new local strategy ID")
+		}
+		review.Before = &old.Source
+	}
 	title := fmt.Sprintf("Save FasedScript: %s (%s)", agents.SanitizeTitle(in.Name, in.ID), in.ID)
-	return title, agents.SanitizeTitle(in.Description, "Compiled Paper/Shadow FasedScript")
+	return agents.NewDraft(title, "Compile check passed. Save only, no deployment.", review)
+}
+func executeScript(ctx context.Context, s *Store, _ string, raw json.RawMessage) (any, error) {
+	var review scriptReview
+	if err := decodeToolArgs(raw, &review); err != nil {
+		return nil, err
+	}
+	q, err := s.quantLabService()
+	if err != nil {
+		return nil, err
+	}
+	review.CreateOnly = review.Before == nil
+	review.ExpectedSource = review.Before
+	return saveScript(ctx, q, review.ScriptInput)
 }
 
 func savedAction(id string, err error, fields map[string]any) (any, error) {

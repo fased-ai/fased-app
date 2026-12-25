@@ -62,13 +62,14 @@ describe("desktop-runtime helpers", () => {
     expect(shouldAllowNativeContextMenu(null, "")).toBe(false);
   });
 
-  it("maps Wails desktop origins to local core HTTP origin for MCP display", () => {
-    expect(resolveMcpDisplayOrigin("wails://wails/#settings")).toBe(
-      "http://127.0.0.1:7331",
-    );
-    expect(resolveMcpDisplayOrigin("http://wails.localhost/#overview")).toBe(
-      "http://127.0.0.1:7331",
-    );
+  it("never assumes a desktop port or displays credentials", () => {
+    for (const href of [
+      "wails://wails/#settings",
+      "http://wails.localhost/#overview",
+      "https://owner:secret@host.example/",
+      "http://host.example/",
+    ])
+      expect(resolveMcpDisplayOrigin(href)).toBe("");
     expect(resolveMcpDisplayOrigin("http://127.0.0.1:7341/#overview")).toBe(
       "http://127.0.0.1:7341",
     );
@@ -91,6 +92,18 @@ describe("desktop-runtime helpers", () => {
       },
     };
     expect(isDesktopAppRuntime()).toBe(true);
+    for (const url of [
+      "",
+      "http://127.0.0.1:7332/#pair=test",
+      "http://invalid.example",
+      "https://user:pass@box.ts.net",
+      "https://box.ts.net/?instance=test",
+    ]) {
+      vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+        Response.json({ url }),
+      );
+      await expect(resolveDesktopBrowserOrigin()).resolves.toBe("");
+    }
     expect(openExternalBrowserURL("http://127.0.0.1:7331/#wallets/api")).toBe(
       true,
     );

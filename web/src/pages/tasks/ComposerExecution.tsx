@@ -178,6 +178,35 @@ export function ComposerExecution({ form }: { form: ComposerForm }) {
             />
           </label>
 
+          {form.goalDomain === "research" && (
+            <label className="tsk-field">
+              <span>{t("Local schedule expires")}</span>
+              <input
+                type="datetime-local"
+                value={
+                  form.expiresAt
+                    ? new Date(
+                        form.expiresAt * 1000 -
+                          new Date(form.expiresAt * 1000).getTimezoneOffset() *
+                            60000,
+                      )
+                        .toISOString()
+                        .slice(0, 16)
+                    : ""
+                }
+                onChange={(e) =>
+                  form.setExpiresAt(
+                    Math.floor(Date.parse(e.target.value) / 1000) || 0,
+                  )
+                }
+              />
+              <small>
+                {t(
+                  "For scheduled AI, set expiry within 24 hours, 1–24 total runs and no spending. Leave blank for a manual draft.",
+                )}
+              </small>
+            </label>
+          )}
           <label className="tsk-field">
             <span>{t("Max runs / USD cap")}</span>
             <div className="tsk-dual-inputs">

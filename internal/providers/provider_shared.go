@@ -145,14 +145,17 @@ type ProviderMethod struct {
 	Name string `json:"name"`
 }
 type ProviderEntry struct {
-	Family  string              `json:"family,omitempty"`
-	Route   string              `json:"route,omitempty"`
-	ID      string              `json:"id"`
-	Name    string              `json:"name"`
-	Methods []ProviderMethod    `json:"methods"`
-	Servers []LocalServerPreset `json:"servers,omitempty"`
+	Capabilities ProviderCapabilities `json:"capabilities"`
+	Family       string               `json:"family,omitempty"`
+	Route        string               `json:"route,omitempty"`
+	ID           string               `json:"id"`
+	Name         string               `json:"name"`
+	Methods      []ProviderMethod     `json:"methods"`
+	Servers      []LocalServerPreset  `json:"servers,omitempty"`
 }
 type ProviderModel struct {
+	Disabled      bool               `json:"disabled,omitempty"`
+	Replacement   string             `json:"replacement,omitempty"`
 	Tier          string             `json:"tier,omitempty"`
 	Policy        *OpenAIModelPolicy `json:"policy,omitempty"`
 	ID            string             `json:"id"`
@@ -165,16 +168,17 @@ type ProviderModel struct {
 	Availability  string             `json:"availability"`
 }
 type ProviderCatalog struct {
-	Policy      string          `json:"policy"`
-	State       string          `json:"state"`
-	FetchedAt   int64           `json:"fetchedAt,omitempty"`
-	ExpiresAt   int64           `json:"expiresAt,omitempty"`
-	ReviewStale bool            `json:"reviewStale,omitempty"`
-	SHA256      string          `json:"sha256,omitempty"`
-	Source      string          `json:"source,omitempty"`
-	Version     int             `json:"version"`
-	Providers   []ProviderEntry `json:"providers"`
-	Models      []ProviderModel `json:"models"`
+	RateWindows []CodexRateWindow `json:"rateWindows,omitempty"`
+	Policy      string            `json:"policy"`
+	State       string            `json:"state"`
+	FetchedAt   int64             `json:"fetchedAt,omitempty"`
+	ExpiresAt   int64             `json:"expiresAt,omitempty"`
+	ReviewStale bool              `json:"reviewStale,omitempty"`
+	SHA256      string            `json:"sha256,omitempty"`
+	Source      string            `json:"source,omitempty"`
+	Version     int               `json:"version"`
+	Providers   []ProviderEntry   `json:"providers"`
+	Models      []ProviderModel   `json:"models"`
 }
 
 // Withhold a key-length suffix across reads so a credential split across chunks
@@ -324,6 +328,14 @@ func DynamicModelPolicy(provider, model, method string) *OpenAIModelPolicy {
 	case provider == "ollama-cloud":
 		p.Provider = "ollama-cloud"
 		p.WireVersion = "ollama-cloud-chat-v1"
+		return &p
+	case endpointProvider(provider):
+		if method != "api-key" {
+			return nil
+		}
+		p.Provider = provider
+		p.WireVersion = provider + "-chat-v1"
+		p.ModelSource = "account discovery"
 		return &p
 	case CompatibleProvider(provider):
 		in, cached, out, ok := registryCeilingPricing(reg)

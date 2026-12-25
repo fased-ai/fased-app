@@ -53,8 +53,17 @@ func TestKimiInternationalCatalogPreservesMainlandAccount(t *testing.T) {
 	if !bytes.Equal(beforeBytes, afterBytes) || legacy.Catalog.Models[0].Selectable || legacy.Catalog.Models[0].Availability != "currency-unsupported" {
 		t.Fatal("legacy CNY state changed")
 	}
-	if len(current.Catalog.Providers) != 12 {
-		t.Fatal("regional identity missing from shared catalog")
+	seen := map[string]int{}
+	for _, entry := range current.Catalog.Providers {
+		seen[entry.ID]++
+	}
+	for _, id := range providers.CanonicalProviderOrder {
+		if seen[id] != 1 {
+			t.Fatalf("expected one catalog entry for %s, got %d", id, seen[id])
+		}
+	}
+	if seen[old.Provider] != 1 || seen[current.Provider] != 1 || len(seen) != len(providers.CanonicalProviderOrder) {
+		t.Fatal("regional identity missing or unexpected provider in shared catalog")
 	}
 	bad := before
 	bad.Provider = "moonshot-intl"

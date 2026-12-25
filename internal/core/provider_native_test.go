@@ -102,7 +102,7 @@ func TestNativeProvidersEveryCurrentModelUsesSharedChat(t *testing.T) {
 			t.Run(model.ID, func(t *testing.T) {
 				s := fixtureStore(t)
 				a := addNativeAccount(t, s, provider, false)
-				if !modelChoice(a, model.ID).Selectable || len(a.Catalog.Providers) != 12 {
+				if !modelChoice(a, model.ID).Selectable || len(a.Catalog.Providers) != len(providers.CanonicalProviderOrder) {
 					t.Fatal("native discovery absent", a.Catalog)
 				}
 				res, err := runV2TestTurn(t, s, a.Ref, model.ID, "Summarize my saved fixture note", providers.FixtureAITransport{})
@@ -162,6 +162,7 @@ func TestNativeProvidersControlledHTTPS(t *testing.T) {
 			}
 			a, _ = s.AI.AIConnection(a.Ref)
 			model := providers.RegistryForProvider(provider).Models[0].ID
+			approvePrivacy(t, s, providers.Disclosure{Ref: a.Ref, Model: model, Purpose: "chat", Mode: "redacted", Tools: true})
 			res, err := runV2TestTurn(t, s, a.Ref, model, "Native HTTPS fixture", transport)
 			if err != nil || res.LastMessage == nil || calls < 2 {
 				t.Fatal("controlled native V2 completion failed", calls, err)
@@ -383,5 +384,83 @@ func TestCompatibleStreamEmitsDeltas(t *testing.T) {
 	})
 	if err != nil || res.Text != "Hello trader" || len(deltas) != 2 {
 		t.Fatalf("parseCompatibleV2SSE failed: err=%v text=%q deltas=%v", err, res.Text, deltas)
+	}
+}
+
+func TestEndpointExpansion(t *testing.T) {
+	s := fixtureStore(t)
+	s.providerFixture = false
+	s.AI.State.ApiCredentials = true
+	ctx := t.Context()
+	for _, tc := range []struct{ id, base, key string }{
+		{"compatible", "https://one.example/v1", disposableAPIInput},
+		{"compatible", "https://two.example/api/v1", ""},
+		{"private-gpu", "https://gpu.owner.ts.net/v1", disposableAPIInput},
+	} {
+		t.Run(tc.base, func(t *testing.T) {
+			a, e := s.AI.ChangeAIConnection(ctx, AIConnectionCommand{Action: "add", Provider: tc.id, Endpoint: tc.base, CredentialMode: tc.id, Key: tc.key, Passphrase: testVaultPassword})
+			if e != nil {
+				t.Fatal(e)
+			}
+			model := "sample-v1"
+			rt := aiTestTransport(func(r *http.Request) (*http.Response, error) {
+				want := ""
+				if tc.key != "" {
+					want = "Bearer " + tc.key
+				}
+				if r.URL.String() != tc.base+"/models" || r.Header.Get("Authorization") != want {
+					t.Error("wrong origin or credential")
+				}
+				return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(fmt.Sprintf(`{"object":"list","data":[{"id":%q}]}`, model))), Request: r}, nil
+			})
+			for _, id := range []string{"sample-v1", "sample-v2"} {
+				model = id
+				v, e := s.AI.RefreshProviderModels(ctx, a.Ref, rt)
+				if e != nil || v.Endpoint != tc.base || v.Capabilities.Destination != tc.base || v.Capabilities.TaskCandidate || len(v.Catalog.Models) != 1 || v.Catalog.Models[0].ID != id || !v.Catalog.Models[0].Selectable {
+					t.Fatalf("discovery %v %s %s %+v", e, v.Endpoint, v.Catalog.State, v.Capabilities)
+				}
+				data, _ := json.Marshal(v)
+				if tc.key != "" && bytes.Contains(data, []byte(tc.key)) {
+					t.Fatal("key exposed")
+				}
+			}
+			pin := providers.RolePin{Ref: a.Ref, Model: model}
+			if s.AI.CheckPin(ctx, pin, false) != nil || s.AI.CheckPin(ctx, pin, true) == nil {
+				t.Fatal("role admission")
+			}
+			pin.Model = "sample-v1"
+			if s.AI.CheckPin(ctx, pin, false) == nil {
+				t.Fatal("retired model remained available")
+			}
+			mode := "redacted"
+			if tc.id == "private-gpu" {
+				mode = "private"
+			}
+			called := 0
+			stream := aiTestTransport(func(r *http.Request) (*http.Response, error) {
+				called++
+				if r.URL.String() != tc.base+"/chat/completions" || strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ") != tc.key {
+					t.Error("wrong generation binding")
+				}
+				raw := `data: {"id":"c1","object":"chat.completion.chunk","model":"sample-v2","choices":[{"index":0,"delta":{"role":"assistant","content":"Hi"}}]}
+
+data: {"id":"c1","object":"chat.completion.chunk","model":"sample-v2","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}
+
+data: {"id":"c1","object":"chat.completion.chunk","model":"sample-v2","choices":[],"usage":{"prompt_tokens":10,"completion_tokens":1,"total_tokens":11}}
+
+data: [DONE]
+
+`
+				return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(raw)), Request: r}, nil
+			})
+			if _, e := runV2TestTurn(t, s, a.Ref, model, "Hi", stream); e == nil || called != 0 {
+				t.Fatal("sent without disclosure")
+			}
+			approvePrivacy(t, s, providers.Disclosure{Ref: a.Ref, Model: model, Mode: mode, Purpose: "chat"})
+			result, e := runV2TestTurn(t, s, a.Ref, model, "Hi", stream)
+			if e != nil || called != 1 || result.LastMessage == nil || result.LastMessage.Content != "Hi" {
+				t.Fatalf("chat %v calls %d", e, called)
+			}
+		})
 	}
 }

@@ -1855,3 +1855,25 @@
   background: var(--wt-danger-bg);
   color: var(--wt-danger);
 }
+
+.tsk-permissions {
+  flex: 1;
+  overflow: auto;
+  width: min(100%, 44rem);
+  margin-inline: auto;
+  padding: 1rem;
+  overflow-wrap: anywhere;
+}
+.tsk-permissions .wt-form-stack {
+  margin-block: 1rem;
+}
+.tsk-options {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-block: 8px;
+}
+.tsk-options button[aria-pressed="true"] {
+  color: var(--accent, #42c1f5);
+  box-shadow: inset 0 -2px currentColor;
+}

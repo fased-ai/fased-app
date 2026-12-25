@@ -142,6 +142,20 @@ func (s *Store) admitTrigger(ctx context.Context, t Task, source string, stamp i
 	status, action, summary := "uncertain", "fill_admitted", "Fill admitted. Reconcile the outcome before any retry."
 	occurred := stamp
 	trigger, stage, message := "event:trade.fill", "fill", "Verified fill receipt"
+	if scheduled && t.ResearchGraph() {
+		// Reserve a full attempt even if usage is never returned after a crash.
+		var used int
+		day := now - now%86400
+		if err = tx.QueryRowContext(ctx, "SELECT count(*) FROM task_signal_dedupe WHERE task_id='@research' AND node_id='daily' AND bar_time=?", day).Scan(&used); err != nil {
+			return "", err
+		}
+		if used >= 24 {
+			return "", errResearchQuota
+		}
+		if _, err = tx.ExecContext(ctx, "INSERT INTO task_signal_dedupe(task_id,node_id,bar_time,signal_kind,claimed_at) VALUES('@research','daily',?,?,?)", day, source+":"+time.Unix(stamp, 0).UTC().Format(time.RFC3339), now); err != nil {
+			return "", err
+		}
+	}
 	if scheduled {
 		occurred = stamp * 1000
 		trigger, stage, message = "scheduler", "schedule", "Scheduled interval admitted"

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net/url"
+	"os"
 	"regexp"
 	"strings"
 	"time"
@@ -14,6 +15,9 @@ import (
 )
 
 type providerCLIAuthAttempt struct {
+	epoch  uint64
+	digest [32]byte
+	home   string
 	view   CLIAuthView
 	cancel context.CancelFunc
 	kill   func()
@@ -30,27 +34,12 @@ func stripANSI(s string) string {
 	return ansiCSIPattern.ReplaceAllString(s, "")
 }
 
-func isAllowedDeviceAuthHost(host string) bool {
-	h := strings.ToLower(strings.TrimSpace(host))
-	switch h {
-	case "auth.openai.com", "openai.com", "platform.openai.com",
-		"accounts.google.com", "oauth2.googleapis.com",
-		"claude.ai", "console.anthropic.com", "anthropic.com",
-		"x.ai", "accounts.x.ai", "console.x.ai":
-		return true
-	}
-	return strings.HasSuffix(h, ".openai.com") ||
-		strings.HasSuffix(h, ".anthropic.com") ||
-		strings.HasSuffix(h, ".google.com") ||
-		strings.HasSuffix(h, ".x.ai")
-}
-
 func ParseDeviceAuthLine(raw string) (string, string) {
 	line := stripANSI(raw)
 	verificationURL := ""
 	if match := httpsURLRegex.FindString(line); match != "" {
 		cleaned := strings.TrimRight(match, ".,;:!?)]}>\"'")
-		if u, err := url.Parse(cleaned); err == nil && u.Scheme == "https" && u.Host != "" && u.User == nil && isAllowedDeviceAuthHost(u.Hostname()) {
+		if u, err := url.Parse(cleaned); err == nil && u.Scheme == "https" && u.User == nil && strings.EqualFold(u.Host, "auth.openai.com") {
 			verificationURL = cleaned
 		}
 	}
@@ -73,24 +62,6 @@ func ParseDeviceAuthLine(raw string) (string, string) {
 		}
 	}
 	return verificationURL, userCode
-}
-
-func cliAuthCommandArgs(provider, binary string) ([]string, error) {
-	switch provider {
-	case "openai":
-		return []string{"login", "--device-auth"}, nil
-	case "xai":
-		return []string{"login", "--device-auth"}, nil
-	case "anthropic":
-		return []string{"auth", "login"}, nil
-	case "google":
-		if binary == "antigravity" {
-			return nil, errors.New("Antigravity ACP requires Google sign-in; run 'antigravity acp --login' in a terminal, then click Check again")
-		}
-		return nil, errors.New("Gemini CLI requires interactive terminal sign-in; run 'gemini' in a terminal, then click Check again")
-	default:
-		return nil, errors.New("unsupported CLI subscription provider")
-	}
 }
 
 // Caller holds s.provider.mu.
@@ -126,17 +97,29 @@ func (s *Connections) cancelCLIAuthLocked() {
 }
 
 func (s *Connections) startProviderCLIAuth(ctx context.Context, c AIConnectionCommand) (AIConnectionView, error) {
+	if c.Ref != "" {
+		v, err := s.AIConnection(c.Ref)
+		if err != nil || v.Ref != c.Ref || v.Binary != "codex" || v.AuthMethod != "cli" || v.Locked || v.Disabled || v.PlanPaused {
+			return AIConnectionView{}, errIdentityUnknown
+		}
+	}
 	runner := s.cliRunner()
-	spec, _, ok := resolveCLIConnectTarget(ctx, runner, c.Provider, c.Binary, "", "")
+	if c.Provider != "openai" || (c.Binary != "" && c.Binary != "codex") {
+		return AIConnectionView{}, errors.New("device setup is only enabled for Codex. Other clients require an independent interactive terminal")
+	}
+	if c.ConfigDir != "" || c.BinaryPath != "" || c.ShadowHome != "" || c.LaunchArgs != "" {
+		return AIConnectionView{}, errors.New("sign in to manual CLI installations on the execution host, then check again")
+	}
+	spec, status, ok := resolveCLIConnectTarget(ctx, runner, c.Provider, c.Binary, "", "")
 	if !ok {
 		return AIConnectionView{}, errors.New("select a supported CLI subscription provider")
 	}
-	args, err := cliAuthCommandArgs(spec.Provider, spec.Binary)
-	if err != nil {
-		return AIConnectionView{}, err
+	args := []string{"login", "--device-auth"}
+	if status.Problem != "" {
+		return AIConnectionView{}, errors.New(status.Problem)
 	}
-	binPath, err := runner.LookPath(spec.Binary)
-	if err != nil || binPath == "" {
+	binPath := status.BinaryPath
+	if binPath == "" {
 		return AIConnectionView{}, errors.New(spec.Label + " is not installed on this host")
 	}
 
@@ -153,15 +136,29 @@ func (s *Connections) startProviderCLIAuth(ctx context.Context, c AIConnectionCo
 	s.cancelCLIAuthLocked()
 
 	authCtx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
-	stdout, stderr, waitFn, killFn, startErr := runner.Start(authCtx, binPath, args, "")
+	native, ok := runner.(envCLIRunner)
+	if !ok {
+		cancel()
+		s.State.Mu.Unlock()
+		return AIConnectionView{}, errors.New("isolated device login unavailable")
+	}
+	home, err := os.MkdirTemp(s.Dir, "codex-device-")
+	if err != nil {
+		cancel()
+		s.State.Mu.Unlock()
+		return AIConnectionView{}, errors.New("cannot create private Codex home")
+	}
+	stdout, stderr, waitFn, killFn, startErr := native.StartWithEnv(authCtx, binPath, args, "", []string{"CODEX_HOME=" + home})
 	if startErr != nil {
+		_ = os.Remove(home)
 		cancel()
 		s.State.Mu.Unlock()
 		return AIConnectionView{}, errors.New("cannot start " + spec.Label + " sign-in")
 	}
 
-	attempt := &providerCLIAuthAttempt{
+	attempt := &providerCLIAuthAttempt{home: home,
 		view: CLIAuthView{
+			Ref:       c.Ref,
 			ID:        id,
 			Provider:  spec.Provider,
 			Binary:    spec.Binary,
@@ -170,6 +167,10 @@ func (s *Connections) startProviderCLIAuth(ctx context.Context, c AIConnectionCo
 		},
 		cancel: cancel,
 		kill:   killFn,
+	}
+	if c.Ref != "" {
+		st := s.CredentialLocked(c.Ref)
+		attempt.epoch, attempt.digest = st.Epoch, st.digest
 	}
 	attempt.timer = time.AfterFunc(10*time.Minute, func() {
 		s.State.Mu.Lock()
@@ -189,59 +190,53 @@ func (s *Connections) startProviderCLIAuth(ctx context.Context, c AIConnectionCo
 }
 
 func (s *Connections) watchProviderCLIAuth(attempt *providerCLIAuthAttempt, runner CLIRunner, spec cliProviderSpec, stdout, stderr io.ReadCloser, waitFn func() error) {
-	scanDone := make(chan string, 2)
+	scanDone := make(chan struct{}, 2)
 	scanStream := func(r io.ReadCloser) {
 		defer r.Close()
-		var lastErrLine string
+
 		scanner := bufio.NewScanner(io.LimitReader(r, 256*1024))
 		scanner.Buffer(make([]byte, 4096), 64*1024)
 		for scanner.Scan() {
 			rawLine := scanner.Text()
-			clean := SanitizeDiagValue(stripANSI(rawLine), 200)
-			if clean != "" {
-				lastErrLine = clean
-			}
 			vURL, uCode := ParseDeviceAuthLine(rawLine)
 			if vURL == "" && uCode == "" {
 				continue
 			}
-			changed := false
+
 			s.State.Mu.Lock()
 			if s.State.cliAuth == attempt && (attempt.view.State == "starting" || attempt.view.State == "awaiting-code") {
 				if vURL != "" && attempt.view.VerificationURL != vURL {
 					attempt.view.VerificationURL = vURL
-					changed = true
+
 				}
 				if uCode != "" && attempt.view.UserCode != uCode {
 					attempt.view.UserCode = uCode
-					changed = true
+
 				}
 				if attempt.view.State != "awaiting-code" {
 					attempt.view.State = "awaiting-code"
-					changed = true
+
 				}
 			}
 			s.State.Mu.Unlock()
-			if changed {
 
-			}
 		}
-		scanDone <- lastErrLine
+		scanDone <- struct{}{}
 	}
 
 	if stdout != nil {
 		go scanStream(stdout)
 	} else {
-		scanDone <- ""
+		scanDone <- struct{}{}
 	}
 	if stderr != nil {
 		go scanStream(stderr)
 	} else {
-		scanDone <- ""
+		scanDone <- struct{}{}
 	}
 
-	l1 := <-scanDone
-	l2 := <-scanDone
+	<-scanDone
+	<-scanDone
 	waitErr := error(nil)
 	if waitFn != nil {
 		waitErr = waitFn()
@@ -254,14 +249,10 @@ func (s *Connections) watchProviderCLIAuth(attempt *providerCLIAuthAttempt, runn
 	}
 
 	if waitErr == nil {
-		status := probeSingleCLI(context.Background(), runner, spec)
+		status := probeSingleCLIWithConfig(context.Background(), runner, spec, "", attempt.home)
 		s.State.Mu.Lock()
-		for i, cur := range s.State.cliCache {
-			if cur.Provider == spec.Provider {
-				s.State.cliCache[i] = status
-			}
-		}
 		if s.State.cliAuth == attempt {
+			attempt.view.VerificationURL, attempt.view.UserCode = "", ""
 			if status.Authenticated {
 				attempt.view.State = "authenticated"
 				attempt.view.Message = status.Account
@@ -275,17 +266,11 @@ func (s *Connections) watchProviderCLIAuth(attempt *providerCLIAuthAttempt, runn
 		return
 	}
 
-	msg := l2
-	if msg == "" {
-		msg = l1
-	}
-	if msg == "" {
-		msg = SanitizeDiagValue(waitErr.Error(), 160)
-	}
 	s.State.Mu.Lock()
 	if s.State.cliAuth == attempt {
 		attempt.view.State = "failed"
-		attempt.view.Message = msg
+		attempt.view.VerificationURL, attempt.view.UserCode = "", ""
+		attempt.view.Message = "Device sign-in failed or expired. Start again."
 	}
 	s.State.Mu.Unlock()
 

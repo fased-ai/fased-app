@@ -1,3 +1,6 @@
+import { useEffect, useState } from "react";
+import { remoteInstanceOrigin } from "./connection";
+
 type WailsRuntimeWindow = Window & {
   runtime?: {
     BrowserOpenURL?: (url: string) => void;
@@ -91,39 +94,56 @@ export function openExternalBrowserURL(url: string): boolean {
 }
 
 export async function resolveDesktopBrowserOrigin(): Promise<string> {
-  if (typeof window === "undefined") return "http://127.0.0.1:7331";
-  if (isDesktopAppRuntime() && typeof fetch === "function") {
-    try {
-      const res = await fetch("/api/v1/installation/browser-url", {
-        cache: "no-store",
-      });
-      if (res.ok) {
-        const data = (await res.json()) as { url?: string };
-        const raw = (data?.url || "").trim().replace(/\/+$/, "");
-        if (/^https?:\/\/[^/\s]+/i.test(raw)) {
-          return raw;
-        }
-      }
-    } catch {
-      // Fall through to resolveMcpDisplayOrigin fallback.
-    }
+  if (typeof window === "undefined") return "";
+  if (!isDesktopAppRuntime())
+    return resolveMcpDisplayOrigin(window.location.href);
+  try {
+    const res = await fetch("/api/v1/installation/browser-url", {
+      cache: "no-store",
+      redirect: "error",
+    });
+    if (!res.ok) return "";
+    const data = await res.json();
+    const raw = typeof data.url === "string" ? data.url : "";
+    if (!/^https?:\/\/[^/?#\\\s]+\/?$/.test(raw)) return "";
+    return resolveMcpDisplayOrigin(raw);
+  } catch {
+    return "";
   }
-  return resolveMcpDisplayOrigin(window.location.href);
 }
 
 export function resolveMcpDisplayOrigin(locationHref: string): string {
   try {
     const parsed = new URL(locationHref);
+    if (parsed.username || parsed.password) return "";
+    if (parsed.protocol === "https:")
+      return remoteInstanceOrigin(parsed.origin);
     if (
-      (parsed.protocol === "http:" || parsed.protocol === "https:") &&
-      parsed.hostname !== "wails.localhost"
-    ) {
+      parsed.protocol === "http:" &&
+      ["127.0.0.1", "localhost", "[::1]"].includes(parsed.hostname) &&
+      Number(parsed.port) >= 1024
+    )
       return parsed.origin;
-    }
   } catch {
-    // Fall through to default local core loopback origin.
+    // An unavailable instance has no usable endpoint.
   }
-  return "http://127.0.0.1:7331";
+  return "";
+}
+
+export function useBrowserOrigin(active: boolean) {
+  const [origin, setOrigin] = useState("");
+  useEffect(() => {
+    let current = true;
+    if (active)
+      void resolveDesktopBrowserOrigin().then((value) => {
+        if (current) setOrigin(value);
+      });
+    else setOrigin("");
+    return () => {
+      current = false;
+    };
+  }, [active]);
+  return active ? origin : "";
 }
 
 let desktopRuntimeInitialized = false;

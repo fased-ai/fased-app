@@ -359,29 +359,31 @@ func (m Manager) waitForPreparingEndpoint(ctx context.Context, p Plan, instanceI
 	}
 }
 
+// ServeRoute checks the daemon configuration, not client reachability.
+// An unused port is distinct from a conflicting route or Funnel policy.
+func (m Manager) ServeRoute(ctx context.Context, p Plan) (bool, error) {
+	cfg, _, err := m.config(ctx)
+	if err != nil {
+		return false, err
+	}
+	state, err := routeState(cfg, p)
+	return state == "owned", err
+}
+
 // Verify checks the existing private route without changing Serve or owner state.
 // The exact inventory excludes Funnel and unrelated/foreign endpoints.
 func (m Manager) Verify(ctx context.Context, p Plan, instanceID string) error {
 	if _, _, err := routeParts(p); err != nil {
 		return errors.New("private Tailscale HTTPS route required")
 	}
-	cfg, _, err := m.config(ctx)
-	if err != nil {
-		return err
-	}
-	if state, err := routeState(cfg, p); err != nil || state != "owned" {
+	if ok, err := m.ServeRoute(ctx, p); err != nil || !ok {
 		return errors.New("Serve/Funnel configuration changed; preserve access and inspect it before lockdown")
 	}
 	if err := m.verifyEndpoint(ctx, p, instanceID); err != nil {
 		return err
 	}
-	// The proof takes place on another device, so recheck the owned route and
-	// Funnel boundary before using it for readiness or network lockdown.
-	cfg, _, err = m.config(ctx)
-	if err != nil {
-		return err
-	}
-	if state, err := routeState(cfg, p); err != nil || state != "owned" {
+	// A different device verified the endpoint. Recheck ownership before lockdown.
+	if ok, err := m.ServeRoute(ctx, p); err != nil || !ok {
 		return errors.New("Serve/Funnel configuration changed during private verification")
 	}
 	return nil

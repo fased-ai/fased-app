@@ -1,5 +1,7 @@
+import { endpointHint } from "../../ai-connection";
+import { CLISetup, ClaudeSetup } from "../../components/CLISetup";
 import type { ProviderSetup } from "./useProviderSetup";
-import { RefreshCw, Copy, TerminalSquare } from "../../icons";
+import { Copy, TerminalSquare } from "../../icons";
 import { PROVIDER_API_KEY_URLS } from "../../ai-connection";
 export function useCredentialForm(providerSetup: ProviderSetup) {
   function renderCredentialForm() {
@@ -22,194 +24,214 @@ export function useCredentialForm(providerSetup: ProviderSetup) {
         }}
         autoComplete="off"
       >
-        {providerSetup.isLocal && (
+        {(providerSetup.isLocal || providerSetup.custom) && (
           <label>
             {providerSetup.uiText("Endpoint")}
             <input
               type="url"
               value={providerSetup.endpoint}
+              placeholder={
+                providerSetup.custom
+                  ? endpointHint(providerSetup.provider)
+                  : undefined
+              }
               maxLength={256}
               spellCheck={false}
-              onChange={(e) => providerSetup.setEndpoint(e.target.value)}
+              onChange={(e) => {
+                providerSetup.setEndpoint(e.target.value);
+                if (providerSetup.custom) providerSetup.setKey("");
+              }}
             />
           </label>
         )}
-        {providerSetup.method === "cli" && (
-          <>
-            {providerSetup.providerClis.length > 1 &&
-              !providerSetup.view?.ref && (
-                <div
-                  className="segmented-control"
-                  role="group"
-                  aria-label={providerSetup.uiText("Runtime")}
-                >
-                  {providerSetup.providerClis.map((c) => (
-                    <button
-                      key={c.binary}
-                      type="button"
-                      aria-pressed={
-                        providerSetup.cliStatus?.binary === c.binary
-                      }
-                      disabled={
-                        providerSetup.busy ||
-                        !!providerSetup.signIn ||
-                        !!providerSetup.cliAuth
-                      }
-                      onClick={() => providerSetup.setCliBinary(c.binary)}
-                    >
-                      {c.authenticated && (
-                        <span
-                          className="cli-status-dot"
-                          data-state="ready"
-                          aria-hidden="true"
-                        />
-                      )}
-                      {c.label}
-                    </button>
-                  ))}
-                </div>
-              )}
-            <div className="cli-status-card">
-              <div className="cli-status-head">
-                <TerminalSquare size={15} />
-                <strong>
-                  {providerSetup.cliStatus?.label || providerSetup.providerName}
-                </strong>
-                {providerSetup.cliStatus?.version && (
-                  <span className="provider-model-pill cli-version-pill">
-                    {`v${providerSetup.cliStatus.version}`}
-                  </span>
+        {providerSetup.provider === "anthropic" && <ClaudeSetup />}
+        {providerSetup.method === "cli" &&
+          providerSetup.provider !== "google" && (
+            <>
+              {providerSetup.providerClis.length > 1 &&
+                !providerSetup.view?.ref && (
+                  <div
+                    className="segmented-control"
+                    role="group"
+                    aria-label={providerSetup.uiText("Runtime")}
+                  >
+                    {providerSetup.providerClis.map((c) => (
+                      <button
+                        key={c.binary}
+                        type="button"
+                        aria-pressed={
+                          providerSetup.cliStatus?.binary === c.binary
+                        }
+                        disabled={
+                          providerSetup.busy ||
+                          !!providerSetup.signIn ||
+                          !!providerSetup.cliAuth
+                        }
+                        onClick={() => providerSetup.setCliBinary(c.binary)}
+                      >
+                        {c.authenticated && (
+                          <span
+                            className="cli-status-dot"
+                            data-state="ready"
+                            aria-hidden="true"
+                          />
+                        )}
+                        {c.label}
+                      </button>
+                    ))}
+                  </div>
                 )}
-                <span
-                  className="provider-model-pill"
-                  data-state={
-                    providerSetup.cliStatus?.authenticated ? "ready" : "stale"
-                  }
-                >
-                  {providerSetup.uiText(
-                    providerSetup.cliStatus?.authenticated
-                      ? "Connected"
-                      : providerSetup.cliStatus?.installed
-                        ? "Sign in required"
-                        : "Not installed",
+              <div className="cli-status-card">
+                <div className="cli-status-head">
+                  <TerminalSquare size={15} />
+                  <strong>
+                    {providerSetup.cliStatus?.label ||
+                      providerSetup.providerName}
+                  </strong>
+                  {providerSetup.cliStatus?.version && (
+                    <span className="provider-model-pill cli-version-pill">
+                      {`v${providerSetup.cliStatus.version}`}
+                    </span>
                   )}
-                </span>
-              </div>
-              {providerSetup.cliStatus?.account && (
-                <p className="cli-status-account">
-                  {providerSetup.cliStatus.account}
-                </p>
-              )}
-            </div>
-            {providerSetup.cliStatus && !providerSetup.cliStatus.installed && (
-              <div className="cli-hint-row">
-                <code>{providerSetup.cliStatus.installHint}</code>
-                <button
-                  type="button"
-                  className="icon-button"
-                  aria-label={
-                    providerSetup.copiedText ===
-                    providerSetup.cliStatus.installHint
-                      ? providerSetup.uiText("Copied")
-                      : providerSetup.uiText("Copy")
-                  }
-                  title={
-                    providerSetup.copiedText ===
-                    providerSetup.cliStatus.installHint
-                      ? providerSetup.uiText("Copied")
-                      : providerSetup.uiText("Copy")
-                  }
-                  onClick={() =>
-                    void providerSetup.copyText(
-                      providerSetup.cliStatus.installHint,
-                    )
-                  }
-                >
-                  <Copy size={14} />
-                </button>
-              </div>
-            )}
-            {providerSetup.cliStatus &&
-              providerSetup.cliStatus.installed &&
-              !providerSetup.cliStatus.authenticated && (
-                <div className="cli-hint-row">
-                  <code>{providerSetup.cliStatus.loginCommand}</code>
-                  <button
-                    type="button"
-                    className="icon-button"
-                    aria-label={
-                      providerSetup.copiedText ===
-                      providerSetup.cliStatus.loginCommand
-                        ? providerSetup.uiText("Copied")
-                        : providerSetup.uiText("Copy")
-                    }
-                    title={
-                      providerSetup.copiedText ===
-                      providerSetup.cliStatus.loginCommand
-                        ? providerSetup.uiText("Copied")
-                        : providerSetup.uiText("Copy")
-                    }
-                    onClick={() =>
-                      void providerSetup.copyText(
-                        providerSetup.cliStatus.loginCommand,
-                      )
+                  <span
+                    className="provider-model-pill"
+                    data-state={
+                      providerSetup.cliStatus?.authenticated ? "ready" : "stale"
                     }
                   >
-                    <Copy size={14} />
-                  </button>
+                    {providerSetup.uiText(
+                      providerSetup.cliStatus?.authenticated
+                        ? "Connected"
+                        : providerSetup.cliStatus?.installed
+                          ? "Sign in required"
+                          : "Not installed",
+                    )}
+                  </span>
                 </div>
-              )}
-            {providerSetup.cliStatus?.installed &&
-              providerSetup.cliStatus.authenticated &&
-              !providerSetup.view?.ref && (
-                <>
-                  <label>
-                    {providerSetup.uiText("Name")}
-                    <input
-                      value={providerSetup.cliName}
-                      maxLength={80}
-                      autoComplete="off"
-                      placeholder={providerSetup.cliStatus.label}
-                      onChange={(e) => providerSetup.setCliName(e.target.value)}
-                    />
-                  </label>
-                  <label>
-                    {providerSetup.uiText("Binary path")}
-                    <input
-                      value={providerSetup.cliBinaryPath}
-                      maxLength={260}
-                      autoComplete="off"
-                      spellCheck={false}
-                      placeholder={
-                        providerSetup.cliStatus.binaryPath ||
-                        providerSetup.cliStatus.binary
+                {providerSetup.cliStatus?.account && (
+                  <p className="cli-status-account">
+                    {providerSetup.cliStatus.account}
+                  </p>
+                )}
+              </div>
+              {providerSetup.cliStatus &&
+                !providerSetup.cliStatus.installed && (
+                  <div className="cli-hint-row">
+                    <code>{providerSetup.cliStatus.installHint}</code>
+                    <button
+                      type="button"
+                      className="icon-button"
+                      aria-label={
+                        providerSetup.copiedText ===
+                        providerSetup.cliStatus.installHint
+                          ? providerSetup.uiText("Copied")
+                          : providerSetup.uiText("Copy")
                       }
-                      onChange={(e) =>
-                        providerSetup.setCliBinaryPath(e.target.value)
+                      title={
+                        providerSetup.copiedText ===
+                        providerSetup.cliStatus.installHint
+                          ? providerSetup.uiText("Copied")
+                          : providerSetup.uiText("Copy")
                       }
-                    />
-                  </label>
-                  <label>
-                    {providerSetup.uiText("Config directory")}
-                    <input
-                      value={providerSetup.cliConfigDir}
-                      maxLength={260}
-                      autoComplete="off"
-                      spellCheck={false}
-                      onChange={(e) =>
-                        providerSetup.setCliConfigDir(e.target.value)
+                      onClick={() =>
+                        void providerSetup.copyText(
+                          providerSetup.cliStatus.installHint,
+                        )
                       }
-                    />
-                  </label>
-                </>
-              )}
-          </>
-        )}
+                    >
+                      <Copy size={14} />
+                    </button>
+                  </div>
+                )}
+              {providerSetup.cliStatus &&
+                providerSetup.cliStatus.installed &&
+                !providerSetup.cliStatus.authenticated && (
+                  <div className="cli-hint-row">
+                    <code>{providerSetup.cliStatus.loginCommand}</code>
+                    <button
+                      type="button"
+                      className="icon-button"
+                      aria-label={
+                        providerSetup.copiedText ===
+                        providerSetup.cliStatus.loginCommand
+                          ? providerSetup.uiText("Copied")
+                          : providerSetup.uiText("Copy")
+                      }
+                      title={
+                        providerSetup.copiedText ===
+                        providerSetup.cliStatus.loginCommand
+                          ? providerSetup.uiText("Copied")
+                          : providerSetup.uiText("Copy")
+                      }
+                      onClick={() =>
+                        void providerSetup.copyText(
+                          providerSetup.cliStatus.loginCommand,
+                        )
+                      }
+                    >
+                      <Copy size={14} />
+                    </button>
+                  </div>
+                )}
+              {providerSetup.cliStatus?.installed &&
+                providerSetup.cliStatus.authenticated &&
+                !providerSetup.view?.ref && (
+                  <>
+                    <label>
+                      {providerSetup.uiText("Name")}
+                      <input
+                        value={providerSetup.cliName}
+                        maxLength={80}
+                        autoComplete="off"
+                        placeholder={providerSetup.cliStatus.label}
+                        onChange={(e) =>
+                          providerSetup.setCliName(e.target.value)
+                        }
+                      />
+                    </label>
+                    {providerSetup.cliStatus.binary !== "codex" && (
+                      <>
+                        <label>
+                          {providerSetup.uiText("Binary path")}
+                          <input
+                            value={providerSetup.cliBinaryPath}
+                            maxLength={260}
+                            autoComplete="off"
+                            spellCheck={false}
+                            placeholder={
+                              providerSetup.cliStatus.binaryPath ||
+                              providerSetup.cliStatus.binary
+                            }
+                            onChange={(e) =>
+                              providerSetup.setCliBinaryPath(e.target.value)
+                            }
+                          />
+                        </label>
+                        <label>
+                          {providerSetup.uiText("Config directory")}
+                          <input
+                            value={providerSetup.cliConfigDir}
+                            maxLength={260}
+                            autoComplete="off"
+                            spellCheck={false}
+                            onChange={(e) =>
+                              providerSetup.setCliConfigDir(e.target.value)
+                            }
+                          />
+                        </label>
+                      </>
+                    )}
+                  </>
+                )}
+            </>
+          )}
         {providerSetup.method !== "sign-in" &&
           providerSetup.method !== "cli" && (
             <label>
               {providerSetup.uiText(
-                providerSetup.isLocal ? "API key (optional)" : "API key",
+                providerSetup.isLocal || providerSetup.provider === "compatible"
+                  ? "API key (optional)"
+                  : "API key",
               )}
               <input
                 type="password"
@@ -253,7 +275,8 @@ export function useCredentialForm(providerSetup: ProviderSetup) {
           )}
         {providerSetup.needsPassphrase &&
           (providerSetup.method !== "cli" ||
-            !!providerSetup.cliStatus?.authenticated) && (
+            !!providerSetup.cliStatus?.authenticated ||
+            !!providerSetup.view?.ref) && (
             <label>
               {providerSetup.uiText("Vault passphrase")}
               <input
@@ -316,7 +339,7 @@ export function useCredentialForm(providerSetup: ProviderSetup) {
                         providerSetup.passphrase.length < 12)
                     }
                     onClick={() =>
-                      void providerSetup.change("sign-in-disconnect")
+                      providerSetup.setReview("sign-in-disconnect")
                     }
                   >
                     {providerSetup.uiText("Disconnect")}
@@ -326,64 +349,22 @@ export function useCredentialForm(providerSetup: ProviderSetup) {
             </>
           ) : providerSetup.method === "cli" ? (
             <>
-              {providerSetup.cliStatus && !providerSetup.cliStatus.installed ? (
-                <>
-                  {providerSetup.cliStatus.canAutoInstall && (
-                    <button
-                      type="button"
-                      className="primary"
-                      data-testid="cli-install-btn"
-                      disabled={providerSetup.busy}
-                      onClick={() => void providerSetup.change("cli-install")}
-                    >
-                      {providerSetup.uiText(
-                        providerSetup.busy ? "Installing..." : "Install CLI",
-                      )}
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    className="secondary"
-                    disabled={providerSetup.busy}
-                    onClick={() => void providerSetup.change("cli-probe")}
-                  >
-                    <RefreshCw
-                      size={14}
-                      className={providerSetup.busy ? "spin" : ""}
-                    />
-                    <span>{providerSetup.uiText("Check again")}</span>
-                  </button>
-                </>
-              ) : providerSetup.cliStatus &&
-                !providerSetup.cliStatus.authenticated ? (
-                <>
-                  {(providerSetup.cliStatus.supportsDevice ||
-                    providerSetup.provider === "anthropic") && (
-                    <button
-                      type="button"
-                      className="primary"
-                      disabled={providerSetup.busy || !!providerSetup.cliAuth}
-                      onClick={() =>
-                        void providerSetup.change("cli-auth-start")
-                      }
-                    >
-                      {providerSetup.uiText("Sign in via CLI")}
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    className="secondary"
-                    disabled={providerSetup.busy}
-                    onClick={() => void providerSetup.change("cli-probe")}
-                  >
-                    <RefreshCw
-                      size={14}
-                      className={providerSetup.busy ? "spin" : ""}
-                    />
-                    <span>{providerSetup.uiText("Check again")}</span>
-                  </button>
-                </>
-              ) : (
+              {providerSetup.cliStatus && (
+                <CLISetup
+                  status={providerSetup.cliStatus}
+                  remote={providerSetup.core.connection?.location === "remote"}
+                  busy={providerSetup.busy || !!providerSetup.cliAuth}
+                  existing={!!providerSetup.view?.ref}
+                  path={providerSetup.cliBinaryPath}
+                  setPath={providerSetup.setCliBinaryPath}
+                  config={providerSetup.cliConfigDir}
+                  setConfig={providerSetup.setCliConfigDir}
+                  onInstall={() => void providerSetup.change("cli-install")}
+                  onLogin={() => void providerSetup.change("cli-auth-start")}
+                  onProbe={() => void providerSetup.change("cli-probe")}
+                />
+              )}
+              {providerSetup.cliStatus?.authenticated && (
                 <>
                   <button
                     className="primary"
@@ -396,20 +377,12 @@ export function useCredentialForm(providerSetup: ProviderSetup) {
                     }
                   >
                     {providerSetup.uiText(
-                      providerSetup.view?.ref ? "Reconnect" : "Connect CLI",
+                      providerSetup.view?.ref
+                        ? "Reconnect"
+                        : providerSetup.provider === "google"
+                          ? "Connect Google"
+                          : "Connect",
                     )}
-                  </button>
-                  <button
-                    type="button"
-                    className="secondary"
-                    disabled={providerSetup.busy}
-                    onClick={() => void providerSetup.change("cli-probe")}
-                  >
-                    <RefreshCw
-                      size={14}
-                      className={providerSetup.busy ? "spin" : ""}
-                    />
-                    <span>{providerSetup.uiText("Check again")}</span>
                   </button>
                 </>
               )}
@@ -421,8 +394,10 @@ export function useCredentialForm(providerSetup: ProviderSetup) {
                 disabled={
                   providerSetup.busy ||
                   !providerSetup.view ||
-                  (providerSetup.isLocal
-                    ? !providerSetup.endpoint
+                  (providerSetup.isLocal || providerSetup.custom
+                    ? !providerSetup.endpoint ||
+                      (providerSetup.provider === "private-gpu" &&
+                        !providerSetup.key)
                     : !providerSetup.key) ||
                   (providerSetup.needsPassphrase &&
                     providerSetup.passphrase.length < 12)
@@ -489,7 +464,7 @@ export function useCredentialForm(providerSetup: ProviderSetup) {
                     (providerSetup.needsPassphrase &&
                       providerSetup.passphrase.length < 12)
                   }
-                  onClick={() => void providerSetup.change("remove")}
+                  onClick={() => providerSetup.setReview("remove")}
                 >
                   {providerSetup.uiText("Remove")}
                 </button>

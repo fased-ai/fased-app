@@ -1,3 +1,4 @@
+import { pickRoute } from "../../ai-routes";
 import { useEffect, useRef, useState } from "react";
 import {
   chatRoute,
@@ -254,19 +255,30 @@ export function useChatSession(profile: AgentProfileV2) {
     : connection?.ref
       ? [connection]
       : [];
-  const activeConnectionRef = chatRoute(
-    allConnections,
-    modelSelection?.connectionRef ||
-      v2.detail?.thread.connectionRef ||
-      (profile.provider !== "none" ? profile.connectionRef : undefined),
+  const thread = v2.detail?.thread;
+  const choice = pickRoute(
+    connection?.roles,
+    "chat",
+    modelSelection,
+    thread?.connectionRef
+      ? { connectionRef: thread.connectionRef, model: thread.model || "" }
+      : undefined,
+    profile.provider !== "none" && profile.connectionRef
+      ? { connectionRef: profile.connectionRef, model: profile.model || "" }
+      : undefined,
   );
+  const activeConnectionRef = choice
+    ? "connectionRef" in choice
+      ? choice.connectionRef
+      : ""
+    : connection?.roleError
+      ? ""
+      : chatRoute(allConnections);
   const activeAccount = activeConnectionRef
     ? (allConnections.find((a) => a.ref === activeConnectionRef) ?? null)
     : null;
   const activeModel =
-    (modelSelection?.model ??
-      v2.detail?.thread.model ??
-      (profile.provider !== "none" && profile.model ? profile.model : "")) ||
+    (choice && "model" in choice ? choice.model : "") ||
     activeAccount?.catalog?.models.find(
       (m) =>
         m.connectionRef === activeAccount.ref && m.selectable && m.recommended,

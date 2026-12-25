@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/fased-ai/fased-app/internal/agents"
+	"github.com/fased-ai/fased-app/internal/providers"
 )
 
 const agentV2TurnTimeout = 5 * time.Minute
@@ -193,17 +194,49 @@ func (h *HTTPHandler) agentsV2API(w http.ResponseWriter, r *http.Request, token 
 			writeError(w, 405, "method not allowed")
 		}
 
+	case rel == "/ai-privacy":
+		if r.Method != http.MethodPut {
+			writeError(w, 405, "method not allowed")
+			return
+		}
+		var request providers.Disclosure
+		if !h.decodeMutation(w, r, token, true, 4096, &request) {
+			return
+		}
+		review, err := h.store.AI.ReviewDisclosure(request)
+		agentReply(w, 200, review, err, "")
+	case rel == "/ai-roles":
+		if r.Method != http.MethodPut {
+			writeError(w, 405, "method not allowed")
+			return
+		}
+		var roles providers.Roles
+		if !h.decodeMutation(w, r, token, true, 4096, &roles) {
+			return
+		}
+		err := h.store.AI.SaveRoles(ctx, roles)
+		agentReply(w, 200, roles, err, "")
 	case rel == "/model-manifest":
 		switch r.Method {
 		case http.MethodGet:
 			writeJSON(w, 200, h.store.AI.ModelManifestStatus(ctx))
 		case http.MethodPut:
 			var req struct {
-				URL      string          `json:"url"`
-				Source   string          `json:"source"`
-				Manifest json.RawMessage `json:"manifest"`
+				URL            string          `json:"url"`
+				Source         string          `json:"source"`
+				Manifest       json.RawMessage `json:"manifest"`
+				RollbackSHA256 string          `json:"rollbackSHA256"`
 			}
 			if !h.decodeMutation(w, r, token, true, 640*1024, &req) {
+				return
+			}
+			if req.RollbackSHA256 != "" {
+				if req.URL != "" || req.Source != "" || len(req.Manifest) > 0 {
+					writeError(w, 400, "rollback cannot include an update")
+					return
+				}
+				status, err := h.store.AI.RollbackModelManifest(ctx, req.RollbackSHA256)
+				agentReply(w, 200, status, err, "")
 				return
 			}
 			status, err := h.store.AI.ApplyModelManifest(ctx, req.URL, req.Source, req.Manifest)

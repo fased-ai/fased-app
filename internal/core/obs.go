@@ -8,6 +8,8 @@ import (
 	"regexp"
 	"runtime/debug"
 	"strings"
+
+	"github.com/fased-ai/fased-app/internal/agents"
 )
 
 var (
@@ -31,6 +33,9 @@ func isSensitiveLogKey(key string) bool {
 // before structured log emission.
 func redactLogString(raw string) string {
 	cleaned := logSecretPattern.ReplaceAllString(raw, "[REDACTED]")
+	if agents.UnsafeAIText(raw) {
+		return "[REDACTED]"
+	}
 	cleaned = strings.NewReplacer("\r", " ", "\n", " ", "\t", " ").Replace(cleaned)
 	if len(cleaned) > 512 {
 		cleaned = cleaned[:512] + "..."

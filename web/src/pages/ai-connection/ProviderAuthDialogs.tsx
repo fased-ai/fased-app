@@ -60,7 +60,7 @@ export function ProviderAuthDialogs({
                       {providerSetup.uiText(
                         signIn.provider === "openrouter"
                           ? "Copy the code from the finished tab"
-                          : "Copy the 127.0.0.1 URL from the finished tab — connection error is normal",
+                          : "After sign-in, the new tab may be blank or show a connection error. Copy the full 127.0.0.1 address from that tab and paste it below. Keep it private.",
                       )}
                     </p>
                   </li>
@@ -86,6 +86,7 @@ export function ProviderAuthDialogs({
                               ? undefined
                               : "http://127.0.0.1:.../auth/callback?..."
                           }
+                          type="password"
                           value={providerSetup.callback}
                           maxLength={4096}
                           autoComplete="off"
@@ -188,7 +189,13 @@ export function ProviderAuthDialogs({
       )}
       {cliAuth && !signIn && (
         <Dialog
-          title={providerSetup.cliAuthLabel}
+          title={
+            cliAuth.binary === "codex"
+              ? providerSetup.uiText(
+                  cliAuth.ref ? "Reconnect ChatGPT" : "Sign in to ChatGPT",
+                )
+              : providerSetup.cliAuthLabel
+          }
           onClose={() => void providerSetup.change("cli-auth-cancel")}
         >
           <form
@@ -204,12 +211,29 @@ export function ProviderAuthDialogs({
                 cliAuth.state === "failed"
                   ? "Unavailable"
                   : cliAuth.state === "authenticated"
-                    ? "Connected"
+                    ? "Approved"
                     : "Waiting for sign-in",
               )}
             </p>
+            {providerSetup.error && (
+              <p role="alert">{providerSetup.uiText(providerSetup.error)}</p>
+            )}
             {cliAuth.state === "failed" && cliAuth.message && (
               <p role="alert">{cliAuth.message}</p>
+            )}
+            {cliAuth.binary === "codex" &&
+              cliAuth.state === "awaiting-code" && (
+                <p className="field-note">
+                  {providerSetup.uiText(
+                    "Open the link and enter the code only on the provider’s page. Enable device code login in ChatGPT security settings if prompted, then return here.",
+                  )}
+                </p>
+              )}
+            {cliAuth.state === "awaiting-code" && cliAuth.expiresAt > 0 && (
+              <p>
+                {providerSetup.uiText("Device approval deadline")} ·{" "}
+                {new Date(cliAuth.expiresAt * 1000).toLocaleTimeString()}
+              </p>
             )}
             {cliAuth.verificationUrl && (
               <a
@@ -275,7 +299,7 @@ export function ProviderAuthDialogs({
                       providerSetup.passphrase.length < 12)
                   }
                 >
-                  {providerSetup.uiText("Connect CLI")}
+                  {providerSetup.uiText(cliAuth.ref ? "Reconnect" : "Connect")}
                 </button>
               )}
               <button

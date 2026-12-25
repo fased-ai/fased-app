@@ -3,7 +3,7 @@ package providers
 import (
 	"bytes"
 	"context"
-	_ "embed"
+	"embed"
 	"encoding/json"
 	"errors"
 	"github.com/fased-ai/fased-app/internal/agents"
@@ -16,37 +16,6 @@ import (
 	"github.com/fased-ai/fased-app/internal/news"
 )
 
-type providerDefinition struct{ ID, Name, Host, Version string }
-
-func ProviderDefinitionFor(id string) (providerDefinition, bool) {
-	switch id {
-	case "", "openai":
-		return providerDefinition{"openai", "OpenAI", "api.openai.com", ""}, true
-	case "anthropic":
-		return providerDefinition{"anthropic", "Anthropic", "api.anthropic.com", "2026-10-21"}, true
-	case "local":
-		return providerDefinition{"local", "Local server", "local.fased.invalid", ""}, true
-	case "xai":
-		return providerDefinition{"xai", "xAI", "api.x.ai", ""}, true
-	case "ollama-cloud":
-		return providerDefinition{"ollama-cloud", "Ollama Cloud", "ollama.com", ""}, true
-	case "kimi-code":
-		return providerDefinition{"kimi-code", "Kimi Code", "api.kimi.ai", ""}, true
-	case "moonshot-intl":
-		return providerDefinition{"moonshot-intl", "Kimi International", "api.moonshot.ai", ""}, true
-	case "moonshot":
-		return providerDefinition{"moonshot", "Moonshot / Kimi", "api.moonshot.cn", ""}, true
-	case "google":
-		return providerDefinition{"google", "Google", "generativelanguage.googleapis.com", ""}, true
-	case "openrouter":
-		return providerDefinition{"openrouter", "OpenRouter", "openrouter.ai", ""}, true
-	case "qwen":
-		return providerDefinition{"qwen", "Qwen", "dashscope-intl.aliyuncs.com", ""}, true
-	case "opencode":
-		return providerDefinition{"opencode", "OpenCode Zen", "opencode.ai", ""}, true
-	}
-	return providerDefinition{}, false
-}
 func modelProvider(m CurrentModel) string {
 	if m.Provider == "" {
 		return "openai"
@@ -60,56 +29,6 @@ func PolicyProvider(p *OpenAIModelPolicy) string {
 	return p.Provider
 }
 
-var CanonicalProviderOrder = []string{
-	"openai",
-	"anthropic",
-	"google",
-	"xai",
-	"openrouter",
-	"moonshot",
-	"moonshot-intl",
-	"kimi-code",
-	"qwen",
-	"opencode",
-	"ollama-cloud",
-	"local",
-}
-
-func providerEntries() []ProviderEntry {
-	out := []ProviderEntry{}
-	for _, id := range CanonicalProviderOrder {
-		p, _ := ProviderDefinitionFor(id)
-		methods := []ProviderMethod{{ID: "api-key", Name: "API key"}}
-		if id == "local" {
-			methods = []ProviderMethod{{ID: "local", Name: "Local server"}}
-		}
-		if id == "openai" || id == "openrouter" || id == "google" {
-			label := "Sign in"
-			if id == "openai" {
-				label = "Continue with ChatGPT"
-			}
-			methods = append(methods, ProviderMethod{ID: "sign-in", Name: label})
-		}
-		entry := ProviderEntry{ID: id, Name: p.Name, Methods: methods}
-		if id == "local" {
-			entry.Servers = LocalServerPresets()
-		}
-		if id == "moonshot" {
-			entry.Name, entry.Family, entry.Route = "Kimi", "moonshot", "China · CNY"
-		}
-		if id == "moonshot-intl" {
-			entry.Family, entry.Route = "moonshot", "International · USD"
-		}
-		if id == "kimi-code" {
-			entry.Family, entry.Route = "moonshot", "Code · Interactive"
-		}
-		if id == "qwen" {
-			entry.Route = "ModelStudio · Singapore"
-		}
-		out = append(out, entry)
-	}
-	return out
-}
 func ProviderOrigin(id string) string {
 	p, ok := ProviderDefinitionFor(id)
 	if !ok {
@@ -281,33 +200,26 @@ func NativeFixtureResponse(r *http.Request, provider string) (*http.Response, er
 	return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": []string{"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(stream)), Request: r}, nil
 }
 
-//go:embed provider_anthropic.json
-var anthropicModelSource []byte
+//go:embed provider_*.json
+var bundledModels embed.FS
 
-//go:embed provider_xai.json
-var xaiModelSource []byte
+var nativeRegistries = loadNativeRegistries(definitions)
 
-//go:embed provider_moonshot.json
-var moonshotModelSource []byte
-
-//go:embed provider_moonshot_intl.json
-var moonshotIntlModelSource []byte
-
-//go:embed provider_google.json
-var googleModelSource []byte
-
-//go:embed provider_openrouter.json
-var openrouterModelSource []byte
-
-//go:embed provider_qwen.json
-var qwenModelSource []byte
-
-//go:embed provider_opencode.json
-var opencodeModelSource []byte
-
-var nativeRegistries = func() map[string]modelRegistry {
+func loadNativeRegistries(directory []providerDefinition) map[string]modelRegistry {
 	out := map[string]modelRegistry{}
-	for id, raw := range map[string][]byte{"anthropic": anthropicModelSource, "xai": xaiModelSource, "moonshot": moonshotModelSource, "moonshot-intl": moonshotIntlModelSource, "google": googleModelSource, "openrouter": openrouterModelSource, "qwen": qwenModelSource, "opencode": opencodeModelSource} {
+	for _, p := range directory {
+		if p.DiscoveryOnly || endpointProvider(p.ID) {
+			continue
+		}
+		id := p.ID
+		switch id {
+		case "openai", "local", "kimi-code", "ollama-cloud":
+			continue
+		}
+		raw, err := bundledModels.ReadFile("provider_" + strings.ReplaceAll(id, "-", "_") + ".json")
+		if err != nil {
+			panic("missing bundled model policy for " + id)
+		}
 		var r modelRegistry
 		if json.Unmarshal(raw, &r) != nil || r.Version != 1 || r.Provider != id || r.Policy != "latest-only" || len(r.Models) == 0 || len(r.Models) > 16 || r.ExpiresAt <= r.ReviewedAt {
 			panic("invalid native registry")
@@ -323,7 +235,7 @@ var nativeRegistries = func() map[string]modelRegistry {
 		out[id] = r
 	}
 	return out
-}()
+}
 
 func RegistryForProvider(id string) modelRegistry {
 	if id == "ollama-cloud" {
@@ -517,7 +429,7 @@ func maxModelBudget(id string) int64 {
 
 func SecretCardProvider(raw string) (string, string, bool) {
 	id := strings.ToLower(strings.TrimSpace(raw))
-	if id == "" || id == "local" || id == "test" {
+	if id == "" || id == "local" || id == "test" || endpointProvider(id) {
 		return "", "", false
 	}
 	def, ok := ProviderDefinitionFor(id)

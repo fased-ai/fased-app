@@ -463,6 +463,7 @@ func calcRealizedPnL(side string, qty, entry, exitPrice float64) float64 {
 }
 
 type submitOrderPreflight struct {
+	reviewed   *PaperReview
 	depth      *paperDepth
 	batchSlots int
 	batchUSD   float64
@@ -499,6 +500,9 @@ func (s *Service) bindAccount(ctx context.Context, req OrderRequest) (AccountSco
 // SubmitOrder validates risk limits and kill switch, initializes the strategy plan,
 // and stores it in trade.sqlite. Execution remains strictly paper/simulated unless explicitly gated.
 func (s *Service) SubmitOrder(ctx context.Context, rawReq OrderRequest) (OrderPlan, error) {
+	return s.submitOrder(ctx, rawReq, nil)
+}
+func (s *Service) submitOrder(ctx context.Context, rawReq OrderRequest, reviewed *PaperReview) (OrderPlan, error) {
 	req, err := NormalizeOrderRequest(rawReq)
 	var scope AccountScope
 	if err == nil {
@@ -559,7 +563,7 @@ func (s *Service) SubmitOrder(ctx context.Context, rawReq OrderRequest) (OrderPl
 	if depth != nil {
 		riskPrice = depth.riskPrice(req)
 	}
-	pre := submitOrderPreflight{depth: depth, scope: scope,
+	pre := submitOrderPreflight{reviewed: reviewed, depth: depth, scope: scope,
 		req:       req,
 		candles:   candles,
 		markPrice: markPrice,
@@ -813,6 +817,13 @@ func (s *Service) commitPreparedOrder(ctx context.Context, plan OrderPlan, pre s
 	var paperRes paperFillResult
 
 	s.opMu.Lock()
+	if pre.reviewed != nil {
+		current, e := s.paperSnapshot(ctx, pre.req, pre.candles)
+		if e != nil || current != *pre.reviewed || pre.req.Quantity != plan.Quantity {
+			s.opMu.Unlock()
+			return OrderPlan{}, errors.New("Paper simulation changed, request fresh approval")
+		}
+	}
 	freshPol, checked, err := s.orderRiskLocked(ctx, pre, plan.Status == StatusActive)
 	if err != nil || checked.Quantity != plan.Quantity {
 		s.opMu.Unlock()

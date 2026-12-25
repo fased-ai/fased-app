@@ -3,6 +3,7 @@ package agents
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"regexp"
 	"slices"
@@ -23,7 +24,7 @@ var ErrMemoryNotFound = errors.New("memory not found")
 var credential = regexp.MustCompile(`(?i)\b(?:bearer\s+\S+|sk-[a-z0-9_-]{12,}|(?:api[_ -]?key|access[_ -]?token|password|private[_ -]?key|seed phrase)\s*[:=]\s*\S+|-----BEGIN [A-Z ]*PRIVATE KEY)`)
 
 func SanitizeTitle(title, fallback string) string {
-	t := strings.TrimSpace(title)
+	t := strings.TrimSpace(SafeAIText(title))
 	t = strings.Join(strings.Fields(t), " ")
 	if t == "" {
 		t = fallback
@@ -448,5 +449,10 @@ func (m AgentV2Memory) VisibleTo(profile string) bool {
 }
 
 func ContainsCredential(fields ...string) bool {
+	for _, field := range fields {
+		if UnsafeAIText(field) || (strings.Contains(field, "{") && json.Valid([]byte(field)) && !SafeArguments(field)) {
+			return true
+		}
+	}
 	return credential.MatchString(strings.Join(fields, " "))
 }

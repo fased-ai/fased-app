@@ -1,5 +1,5 @@
 import { useAIConnection } from "../ai-connection";
-import { AIModelPicker } from "../pages/AIConnectionPickers";
+import { ModelPicker } from "../pages/AIConnectionPickers";
 import { Suspense, useEffect, useRef, useState } from "react";
 import { lazyWithRetry } from "../lib/chunk-recovery";
 import { useUI } from "../ui-preferences";
@@ -168,74 +168,15 @@ export function WorkspaceDialogs() {
               />
               {connected && (
                 <>
-                  <label>
-                    {uiText("Account")}
-                    <select
-                      aria-label={uiText("Account")}
-                      value={newAccount}
-                      disabled={agents.busy}
-                      onFocus={() => void refreshConnections()}
-                      onChange={(e) => {
-                        const ref = e.target.value;
-                        const chosen = accounts.find(
-                          (item) => item.ref === ref,
-                        );
-                        setNewAccount(ref);
-                        setNewModel(
-                          chosen?.catalog?.models.find(
-                            (item) => item.selectable && item.recommended,
-                          )?.id ||
-                            chosen?.catalog?.models.find(
-                              (item) => item.selectable,
-                            )?.id ||
-                            "",
-                        );
-                      }}
-                    >
-                      <option value="">{uiText("No AI")}</option>
-                      {accounts.map((item) => (
-                        <option
-                          key={item.ref}
-                          value={item.ref}
-                          disabled={item.locked}
-                        >
-                          {item.name ||
-                            connections?.catalog?.providers.find(
-                              (provider) => provider.id === item.provider,
-                            )?.name ||
-                            item.provider}{" "}
-                          ·{" "}
-                          {uiText(
-                            item.authMethod === "oauth"
-                              ? "Google"
-                              : item.authMethod === "sign-in"
-                                ? "ChatGPT"
-                                : item.authMethod === "cli"
-                                  ? item.binary === "antigravity"
-                                    ? "ACP"
-                                    : "CLI"
-                                  : item.authMethod === "local"
-                                    ? "Server"
-                                    : "API key",
-                          )}
-                        </option>
-                      ))}
-                      {newAccount && !account && (
-                        <option value={newAccount} disabled>
-                          {uiText("Unavailable")}
-                        </option>
-                      )}
-                    </select>
-                  </label>
-                  {newAccount && (
-                    <AIModelPicker
-                      value={newModel}
-                      onChange={setNewModel}
-                      connectionRef={newAccount}
-                      allowDemo={false}
-                      disabled={agents.busy}
-                    />
-                  )}
+                  <ModelPicker
+                    pin={{ connectionRef: newAccount, model: newModel }}
+                    empty="No AI"
+                    disabled={agents.busy}
+                    onPick={(pin) => {
+                      setNewAccount(pin.connectionRef);
+                      setNewModel(pin.model);
+                    }}
+                  />
                   <button
                     type="button"
                     className="text-button"

@@ -415,24 +415,34 @@ export function TradeStrategiesTab({
           upperPrice: opts?.upperPrice,
           levels: opts?.levels,
         });
+        const research = tpl.category === "research";
         const created = await createUniversalTask(coreRef.current, {
+          ...(research ? { workflowGraph: graph } : {}),
           name: opts?.scriptName
             ? `${opts.scriptName} · ${useSymbol}`
             : `${useSymbol} ${tpl.name}`,
-          goalDomain: tpl.category === "news" ? "news" : "trading",
+          goalDomain: research
+            ? "research"
+            : tpl.category === "news"
+              ? "news"
+              : "trading",
           goalObjective: tpl.description,
           scheduleKind: schedKind,
           scheduleSpec: schedSpec,
           execMode: tpl.execMode,
-          approvalPolicy: "semi_auto",
-          executionBinding: {
-            venue: useVenue,
-            symbol: useSymbol,
-            ...(opts?.accountId && opts.accountId !== "paper"
-              ? { accountId: opts.accountId }
-              : {}),
-            ...(opts?.walletHandle ? { walletHandle: opts.walletHandle } : {}),
-          },
+          approvalPolicy: research ? "manual" : "semi_auto",
+          executionBinding: research
+            ? { venue: useVenue, symbol: useSymbol }
+            : {
+                venue: useVenue,
+                symbol: useSymbol,
+                ...(opts?.accountId && opts.accountId !== "paper"
+                  ? { accountId: opts.accountId }
+                  : {}),
+                ...(opts?.walletHandle
+                  ? { walletHandle: opts.walletHandle }
+                  : {}),
+              },
           attachments: opts?.scriptId
             ? { scriptId: opts.scriptId, strategyId: opts.scriptId }
             : undefined,
@@ -446,11 +456,9 @@ export function TradeStrategiesTab({
           status: "draft",
           createdVia: "ui",
         });
-        const withGraph = await saveTaskGraph(
-          coreRef.current,
-          created.id,
-          graph,
-        );
+        const withGraph = research
+          ? { task: created }
+          : await saveTaskGraph(coreRef.current, created.id, graph);
         await loadLab();
         setDeployOpen(false);
         setStudioMode("workflow");

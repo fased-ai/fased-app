@@ -16,6 +16,7 @@ import (
 // decoder rejects caller-supplied account, execution mode and source fields.
 func ParsePaperOrderDraft(raw json.RawMessage, decode func(json.RawMessage, any) error) (trade.OrderRequest, error) {
 	var a struct {
+		ReduceOnly      bool    `json:"reduceOnly,omitempty"`
 		Venue           string  `json:"venue,omitempty"`
 		Symbol          string  `json:"symbol"`
 		Interval        string  `json:"interval,omitempty"`
@@ -37,11 +38,15 @@ func ParsePaperOrderDraft(raw json.RawMessage, decode func(json.RawMessage, any)
 	if err := decode(raw, &a); err != nil {
 		return trade.OrderRequest{}, err
 	}
+	if strings.TrimSpace(a.Venue) == "" || strings.TrimSpace(a.Strategy) == "" {
+		return trade.OrderRequest{}, errors.New("confirm the Paper venue and order strategy")
+	}
 	return trade.NormalizeOrderRequest(trade.OrderRequest{
 		Venue:           a.Venue,
 		Symbol:          a.Symbol,
 		Interval:        a.Interval,
 		Mode:            trade.ModeAIAgent,
+		ReduceOnly:      a.ReduceOnly,
 		Strategy:        a.Strategy,
 		Side:            a.Side,
 		Quantity:        a.Quantity,

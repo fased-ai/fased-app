@@ -361,3 +361,128 @@
 .wt .provider-action-bar .wt-switch {
   margin-left: auto;
 }
+
+.wt .provider-usage {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--wt-text);
+  overflow-wrap: anywhere;
+}
+.wt .provider-usage meter {
+  width: 70px;
+  vertical-align: middle;
+}
+.wt .provider-models summary,
+.wt summary.settings-runtimes-label {
+  cursor: pointer;
+  padding: 8px 0;
+}
+.wt .provider-models details {
+  overflow-wrap: anywhere;
+}
+
+.wt .provider-impact {
+  max-height: 40vh;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  padding-inline-start: 20px;
+}
+.wt .providers-list > details > summary {
+  cursor: pointer;
+  padding: 10px 8px;
+  color: var(--wt-muted);
+}
+.wt .providers-list > h4 {
+  margin: 12px 10px 4px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  color: var(--wt-muted);
+}
+.wt .providers-list > .provider-action-btn {
+  width: 100%;
+  justify-content: center;
+  min-height: 34px;
+  margin-bottom: 6px;
+}
+.wt .providers-list .provider-account {
+  padding: 10px 12px;
+  border-radius: 6px;
+  color: var(--wt-text);
+}
+.wt .providers-list .provider-account[aria-pressed="true"] {
+  box-shadow: inset 2px 0 var(--shell-accent);
+}
+.wt .provider-account small {
+  font-size: 12px;
+  color: var(--wt-muted);
+}
+.wt .provider-editor > .agent-record-body .connection-status {
+  margin: 0;
+  font-size: 13px;
+  color: var(--wt-muted);
+}
+.wt .provider-editor > .provider-models,
+.wt .provider-editor > details {
+  border-top: 1px solid var(--wt-border);
+  padding-block: 14px;
+  margin: 0;
+}
+.wt .provider-editor details > summary {
+  cursor: pointer;
+  padding-block: 5px;
+}
+.wt .provider-editor > .provider-models > header {
+  margin-bottom: 10px;
+}
+.wt .provider-editor > .provider-models details {
+  font-size: 13px;
+}
+.wt .providers-list .providers-list-head {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: stretch;
+  gap: 6px;
+  margin: 0;
+}
+.wt .providers-list-head > .provider-action-btn {
+  grid-column: 1/-1;
+  grid-row: 2;
+  justify-content: center;
+}
+@media (max-width: 768px) {
+  .wt .providers-layout > .providers-list.settings-providers-list {
+    gap: 4px;
+    max-height: min(45dvh, 340px);
+    align-content: start;
+  }
+  .wt .providers-list .providers-list-head {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 32px;
+    gap: 3px;
+  }
+  .wt .providers-list-head > .provider-action-btn {
+    grid-column: auto;
+    grid-row: auto;
+  }
+  .wt .providers-list .providers-list-head button {
+    padding: 4px;
+    white-space: normal;
+    line-height: 1.2;
+    min-width: 0;
+    font-size: 12px;
+  }
+  .wt .providers-list > .providers-search {
+    margin: 0;
+    padding-block: 0;
+  }
+  .wt .providers-list > h4 {
+    margin-block: 6px 2px;
+  }
+  .wt .providers-list .provider-account {
+    padding: 6px 10px;
+  }
+}

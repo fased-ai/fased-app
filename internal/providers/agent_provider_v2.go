@@ -29,6 +29,9 @@ type providerToolCall = agents.ProviderToolCall
 type Result = agents.Result
 
 func Resolve(ctx context.Context, s *Connections, explicitRef, threadRef, explicitModel, threadModel, profileID string) (Route, error) {
+	return resolve(ctx, s, explicitRef, threadRef, explicitModel, threadModel, profileID, true)
+}
+func resolve(ctx context.Context, s *Connections, explicitRef, threadRef, explicitModel, threadModel, profileID string, interactive bool) (Route, error) {
 	if err := ctx.Err(); err != nil {
 		return Route{}, err
 	}
@@ -36,12 +39,26 @@ func Resolve(ctx context.Context, s *Connections, explicitRef, threadRef, explic
 		return Route{}, errors.New("invalid AI model identifier")
 	}
 	profileRef, profileProvider, profileModel := "", "", ""
-	if p, err := s.GetAgentProfile(ctx, profileID); err == nil {
-		profileRef = p.Ref
-		profileProvider = p.Provider
-		profileModel = p.Model
-	}
+	if interactive {
+		if p, err := s.GetAgentProfile(ctx, profileID); err == nil {
+			profileRef = p.Ref
+			profileProvider = p.Provider
+			profileModel = p.Model
+		}
 
+		if (explicitRef == "" || explicitRef == "auto") && threadRef == "" && profileRef == "" && explicitModel == "" && threadModel == "" {
+			roles, err := s.Roles()
+			if err != nil {
+				return Route{}, err
+			}
+			if pin, ok := roles["chat"]; ok {
+				if err := s.CheckPin(ctx, pin, false); err != nil {
+					return Route{}, err
+				}
+				explicitRef, explicitModel = pin.Ref, pin.Model
+			}
+		}
+	}
 	pickModel := func(v AIConnectionView) string {
 		if m := strings.TrimSpace(explicitModel); m != "" {
 			return m
@@ -93,8 +110,16 @@ func Resolve(ctx context.Context, s *Connections, explicitRef, threadRef, explic
 
 	buildResolved := func(v AIConnectionView) (Route, error) {
 		model := pickModel(v)
+		for _, m := range v.Catalog.Models {
+			if m.ID == model && m.Disabled {
+				return Route{}, errors.New("selected model is disabled")
+			}
+		}
 		if model == "" {
 			return Route{}, fmt.Errorf("no model available for provider %s", v.Provider)
+		}
+		if (!v.TestOnly || v.AuthMethod == "sign-in" || (v.AuthMethod == "cli" && v.Binary == "codex")) && !s.pinAvailable(v, RolePin{Ref: v.Ref, Model: model}, false) {
+			return Route{}, errors.New("refresh the account and select an available model")
 		}
 		return Route{
 			Ref:        v.Ref,
@@ -126,6 +151,7 @@ func Resolve(ctx context.Context, s *Connections, explicitRef, threadRef, explic
 				}
 				return buildResolved(v)
 			}
+			return Route{}, errors.New("saved AI connection is unavailable, choose a provider before continuing")
 		} else if strings.ContainsAny(ref, ":/\\ \t\n.") || len(ref) > 32 {
 			return Route{}, errors.New("invalid AI connection reference")
 		}
@@ -187,21 +213,12 @@ func Resolve(ctx context.Context, s *Connections, explicitRef, threadRef, explic
 	return Route{}, errors.New("no AI provider connected; connect one in Providers first")
 }
 
-func Stream(ctx context.Context, s *Connections, target Route, prompt agents.Prompt, cb agents.Callbacks) (Result, error) {
+func streamAdmitted(ctx context.Context, s *Connections, target Route, prompt agents.Prompt, cb agents.Callbacks) (Result, error) {
 	if err := ctx.Err(); err != nil {
 		return Result{}, err
 	}
 	if target.Fixture && s.AgentV2TransportOverride() == nil {
 		return runFixtureProviderV2(ctx, prompt, cb)
-	}
-	if s != nil && target.Provider != "" {
-		// A quota recommendation never authorizes forwarding conversation history.
-		if err := s.CheckQuota(ctx, target.Provider); err != nil {
-			return Result{}, err
-		}
-	}
-	if err := ctx.Err(); err != nil {
-		return Result{}, err
 	}
 	var (
 		res Result
@@ -245,7 +262,7 @@ func Stream(ctx context.Context, s *Connections, target Route, prompt agents.Pro
 		}
 	}
 	if err == nil && s != nil && target.Provider != "" {
-		if target.Provider != "local" && target.AuthMethod != "local" {
+		if target.Provider != "local" && !membershipQuota(target.Provider) && (target.AuthMethod == "api-key" || target.AuthMethod == "oauth") {
 			cost, known := s.EstimateCost(target.Provider, target.Model, res.InputTokens, res.CachedTokens, res.OutputTokens)
 			if !known {
 				// Preserve the quota estimate for providers without published USD pricing.
@@ -368,6 +385,9 @@ func CallResponsesV2(ctx context.Context, client *http.Client, target Route, pro
 		}
 		payload["tools"] = tools
 		payload["tool_choice"] = "auto"
+	}
+	if schema, ok := ctx.Value(researchSchemaKey{}).(map[string]any); ok && target.Provider == "local" {
+		payload["response_format"] = map[string]any{"type": "json_schema", "json_schema": map[string]any{"name": "research", "strict": true, "schema": schema}}
 	}
 	if target.AuthMethod != "sign-in" {
 		payload["max_output_tokens"] = 4096
@@ -529,6 +549,7 @@ func ParseResponsesV2SSE(body io.Reader, cb agents.Callbacks) (Result, error) {
 		case "response.completed", "response.incomplete":
 			seenTerminal = true
 			var r struct {
+				Model  string `json:"model"`
 				ID     string `json:"id"`
 				Status string `json:"status"`
 				Output []struct {
@@ -554,7 +575,10 @@ func ParseResponsesV2SSE(body io.Reader, cb agents.Callbacks) (Result, error) {
 				if r.ID != "" {
 					out.ResponseID = r.ID
 				}
-				if r.Status != "" {
+				out.ReportedModel = r.Model
+				if kind == "response.incomplete" {
+					out.FinishReason = "incomplete"
+				} else if r.Status != "" {
 					out.FinishReason = r.Status
 				}
 				if r.Usage != nil {
@@ -1088,6 +1112,7 @@ func ParseCompatibleV2SSE(body io.Reader, cb agents.Callbacks) (Result, error) {
 	scanner.Buffer(make([]byte, 8192), 2*1024*1024)
 
 	var out Result
+	var mixedModels bool
 	var textBuf, reasonBuf strings.Builder
 	byIndex := map[int]*providerToolCall{}
 	order := []int{}
@@ -1115,6 +1140,7 @@ func ParseCompatibleV2SSE(body io.Reader, cb agents.Callbacks) (Result, error) {
 			continue
 		}
 		var frame struct {
+			Model   string `json:"model"`
 			ID      string `json:"id"`
 			Choices []struct {
 				Delta struct {
@@ -1148,6 +1174,16 @@ func ParseCompatibleV2SSE(body io.Reader, cb agents.Callbacks) (Result, error) {
 		}
 		if frame.Error != nil && frame.Error.Message != "" {
 			return Result{}, fmt.Errorf("provider stream error: %s", SanitizeDiagValue(frame.Error.Message, 240))
+		}
+		if frame.Model != "" {
+			if out.ReportedModel != "" && out.ReportedModel != frame.Model {
+				mixedModels = true
+			}
+			if !mixedModels {
+				out.ReportedModel = frame.Model
+			} else {
+				out.ReportedModel = ""
+			}
 		}
 		if frame.ID != "" {
 			out.ResponseID = frame.ID

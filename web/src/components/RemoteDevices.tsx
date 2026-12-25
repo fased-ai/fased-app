@@ -38,7 +38,14 @@ function DeviceList({
     void load();
   }, [route]);
 
+  useEffect(() => {
+    if (!link) return;
+    const timer = window.setTimeout(() => setLink(""), 60000);
+    return () => window.clearTimeout(timer);
+  }, [link]);
+
   async function change(id?: string) {
+    setLink("");
     setError("");
     setCopied(false);
     try {
@@ -47,7 +54,7 @@ function DeviceList({
           ? { action: "revoke", [paired ? "deviceId" : "nodeId"]: id }
           : { action: paired ? "issue" : "invite" };
       const result = await core.request<{ url?: string }>(route, "POST", body);
-      if (!paired || id === undefined) setLink(result.url ?? "");
+      if (id === undefined) setLink(result.url ?? "");
       await load();
     } catch (e) {
       setError(e instanceof Error ? e.message : t("Connection unavailable"));
@@ -87,28 +94,52 @@ function DeviceList({
           );
         })}
         {link && (
-          <div className="settings-row">
-            <label>
-              {t("Open on your other device")}
-              <input
-                readOnly
-                value={link}
-                onFocus={(e) => e.currentTarget.select()}
-                autoComplete="off"
-              />
-            </label>
-            <button
-              type="button"
-              className="secondary"
-              onClick={() => {
-                void navigator.clipboard?.writeText(link).then(() => {
-                  setCopied(true);
-                });
-              }}
-            >
-              {copied ? t("Copied") : t("Copy")}
-            </button>
-          </div>
+          <>
+            <p role="status">
+              {t(
+                "Private one-time link. Only open it on your own device. It hides after one minute. Hiding does not revoke it.",
+              )}{" "}
+              {paired ? t("Valid for 10 minutes.") : t("Valid for 15 minutes.")}
+            </p>
+            <div className="settings-row">
+              <label>
+                {t("Open on your other device")}
+                <input
+                  readOnly
+                  value={link}
+                  onFocus={(e) => e.currentTarget.select()}
+                  autoComplete="off"
+                />
+              </label>
+              <button
+                type="button"
+                className="secondary"
+                onClick={() => {
+                  if (!navigator.clipboard) {
+                    setError(t("Select and copy the link manually."));
+                    return;
+                  }
+                  void navigator.clipboard
+                    .writeText(link)
+                    .then(() => {
+                      setCopied(true);
+                    })
+                    .catch(() =>
+                      setError(t("Select and copy the link manually.")),
+                    );
+                }}
+              >
+                {copied ? t("Copied") : t("Copy")}
+              </button>
+              <button
+                type="button"
+                className="secondary"
+                onClick={() => setLink("")}
+              >
+                {t("Hide link")}
+              </button>
+            </div>
+          </>
         )}
         {error && <p role="alert">{error}</p>}
       </div>

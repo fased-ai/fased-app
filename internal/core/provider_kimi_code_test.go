@@ -71,6 +71,8 @@ func TestKimiCodeAccountChatAndRestart(t *testing.T) {
 		w.Header().Set("Content-Type", response.Header.Get("Content-Type"))
 		io.Copy(w, response.Body)
 	})
+	approvePrivacy(t, s, providers.Disclosure{Ref: account.Ref, Model: model, Mode: "redacted", Purpose: "chat"})
+	checkMembershipUsage(t, s)
 	res, err := runV2TestTurn(t, s, account.Ref, model, "Summarize this synthetic note", rt)
 	if err != nil || res.LastMessage == nil || posts != 1 {
 		t.Fatal("shared V2 Chat completion failed", err, posts)
@@ -136,6 +138,7 @@ func TestKimiCodeReceiptAndDispatchRefusals(t *testing.T) {
 		w.Header().Set("Content-Type", res.Header.Get("Content-Type"))
 		io.Copy(w, res.Body)
 	})
+	approvePrivacy(t, s, providers.Disclosure{Ref: account.Ref, Model: policy.Model, Mode: "redacted", Purpose: "chat"})
 	if _, err = runV2TestTurn(t, s, account.Ref, policy.Model, "synthetic", rt); err == nil || posts != 1 {
 		t.Fatal("quota HTTP 429 did not fail closed", posts, err)
 	}

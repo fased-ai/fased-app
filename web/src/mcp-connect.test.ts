@@ -10,12 +10,12 @@ import {
 } from "./mcp-connect";
 
 describe("mcp-connect snippet builders", () => {
-  it("normalizes wails desktop origins to local loopback", () => {
-    const ep = resolveLocalMcpEndpoints("wails://wails/#chat");
-    expect(ep.origin).toBe("http://127.0.0.1:7331");
-    expect(ep.mcpUrl).toBe("http://127.0.0.1:7331/mcp");
-    expect(ep.apiMcpUrl).toBe("http://127.0.0.1:7331/api/v1/mcp");
-    expect(ep.llmsTxtUrl).toBe("http://127.0.0.1:7331/llms.txt");
+  it("uses the resolved custom desktop port", () => {
+    const ep = resolveLocalMcpEndpoints("http://127.0.0.1:7941/#chat");
+    expect(ep.origin).toBe("http://127.0.0.1:7941");
+    expect(ep.mcpUrl).toBe("http://127.0.0.1:7941/mcp");
+    expect(ep.apiMcpUrl).toBe("http://127.0.0.1:7941/api/v1/mcp");
+    expect(ep.llmsTxtUrl).toBe("http://127.0.0.1:7941/llms.txt");
   });
 
   it("preserves remote HTTPS origins", () => {

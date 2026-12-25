@@ -1004,3 +1004,13 @@ func TestRemoteProviderSignInPersistsAccentColor(t *testing.T) {
 		t.Fatalf("expected persisted AccentColor #27C5DA, got %q", done.AccentColor)
 	}
 }
+
+func TestRepeatedProviderIdentity(t *testing.T) {
+	s := fixtureStore(t)
+	a := completeSignInFixture(t, s, true)
+	b := completeSignInFixture(t, s, true)
+	saved, err := s.AI.AIConnection()
+	if err != nil || a.Ref != b.Ref || len(saved.Connections) != 1 {
+		t.Fatal("repeat OAuth login duplicated the same subject")
+	}
+}

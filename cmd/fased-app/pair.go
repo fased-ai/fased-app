@@ -7,12 +7,15 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"os/user"
 	"path/filepath"
+	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 
@@ -122,23 +125,53 @@ func pairCommand(args []string, out, errOut io.Writer) error {
 	}
 }
 
+var sshLoginName = regexp.MustCompile(`^[a-zA-Z0-9_][a-zA-Z0-9_.-]*[$]?$`)
+
 func sshTunnelCommand(listenURL string) string {
 	u, err := url.Parse(listenURL)
-	port := "7331"
-	if err == nil && u.Port() != "" {
-		port = u.Port()
+	if err != nil {
+		return ""
 	}
-	username := "root"
-	if uCur, err := user.Current(); err == nil && uCur.Username != "" {
-		username = uCur.Username
-	} else if envUser := os.Getenv("USER"); envUser != "" {
-		username = envUser
+	target, port, err := validateLoopbackListen(u.Host)
+	if err != nil {
+		return ""
 	}
-	host := "<server-ip>"
-	if h, err := os.Hostname(); err == nil && h != "" {
-		host = h
+	login := strings.TrimSpace(os.Getenv("SUDO_USER"))
+	if login == "" {
+		if cur, e := user.Current(); e == nil {
+			login = cur.Username
+		}
 	}
-	return fmt.Sprintf("ssh -N -L %s:127.0.0.1:%s %s@%s", port, port, username, host)
+	if !sshLoginName.MatchString(login) || login == "fased-app" || login == "fased-signer" {
+		login = "ADMIN"
+	}
+	host, _ := os.Hostname()
+	if !sshLoginName.MatchString(host) {
+		host = "SERVER"
+	}
+	opt := ""
+	if fields := strings.Fields(os.Getenv("SSH_CONNECTION")); len(fields) == 4 {
+		if ip := net.ParseIP(fields[2]); ip != nil && !ip.IsUnspecified() {
+			host = ip.String()
+		}
+		if n, e := strconv.ParseUint(fields[3], 10, 16); e == nil && n != 0 && n != 22 {
+			opt = fmt.Sprintf(" -p %d", n)
+		}
+	}
+	return fmt.Sprintf("ssh -N -L %s:%s -o ExitOnForwardFailure=yes%s %s@%s", net.JoinHostPort(u.Hostname(), strconv.Itoa(port)), target, opt, login, host)
+}
+
+func printTunnelInstructions(out io.Writer, command, origin string) {
+	fmt.Fprintln(out, "On your computer, verify the SSH login, host and port against your working SSH connection. Replace ADMIN or SERVER if shown.")
+	fmt.Fprintf(out, "SSH:   %s\n", command)
+	fmt.Fprintln(out, "Leave the tunnel open. If the port is busy, resolve the conflict before opening Fased.")
+	fmt.Fprintln(out, "Open the one-time link privately on that computer. Set and confirm your Owner Password in Fased (at least 8 characters).")
+	if u, err := url.Parse(origin); err == nil && u.Scheme == "http" {
+		if _, _, err := validateLoopbackListen(u.Host); err == nil {
+			fmt.Fprintf(out, "Return with the tunnel open: http://%s/\n", u.Host)
+		}
+	}
+	fmt.Fprintln(out, "Never save the setup link. For another link use Settings > Security > Devices > Add device.")
 }
 
 func pairIssueCommand(args []string, defaultDataDir string, out, errOut io.Writer) error {
@@ -279,7 +312,7 @@ func pairIssueCommand(args []string, defaultDataDir string, out, errOut io.Write
 		}
 	}
 	if sshCmd != "" {
-		fmt.Fprintf(out, "SSH:   %s\n", sshCmd)
+		printTunnelInstructions(out, sshCmd, useOrigin)
 	}
 	fmt.Fprintf(out, "Link:  %s\n", pairURL)
 	fmt.Fprintf(out, "Code:  %s\n", code)

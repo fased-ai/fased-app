@@ -49,6 +49,7 @@ type Lease struct {
 	threadID     string
 	profileID    string
 	messageID    string
+	runCheck     func(context.Context) error
 	allowedTools map[string]bool
 	callbacks    Callbacks
 
@@ -149,6 +150,13 @@ func (l *Lease) Snapshot() (calls []AgentToolCall, approvals []AgentApproval, aw
 }
 
 func (b *Bridge) RegisterTurn(turnCtx context.Context, prompt Prompt, cb Callbacks) *Lease {
+	if prompt.Purpose != "" && prompt.Purpose != "chat" {
+		prompt.Tools = nil
+	}
+	return b.register(turnCtx, prompt, cb, nil)
+}
+
+func (b *Bridge) register(turnCtx context.Context, prompt Prompt, cb Callbacks, runCheck func(context.Context) error) *Lease {
 	if turnCtx == nil {
 		turnCtx = context.Background()
 	}
@@ -174,8 +182,8 @@ func (b *Bridge) RegisterTurn(turnCtx context.Context, prompt Prompt, cb Callbac
 		threadID:     strings.TrimSpace(prompt.ThreadID),
 		profileID:    strings.TrimSpace(prompt.ProfileID),
 		messageID:    strings.TrimSpace(prompt.MessageID),
-		allowedTools: allowed,
-		callbacks:    cb,
+		allowedTools: allowed, runCheck: runCheck,
+		callbacks: cb,
 	}
 	lease.Tainted.Store(prompt.TurnTainted)
 
@@ -221,7 +229,8 @@ func (b *Lease) authorized(r *http.Request) bool {
 func (b *Bridge) handleMCP(w http.ResponseWriter, r *http.Request) {
 	turnID := strings.Trim(strings.TrimPrefix(r.URL.Path, "/mcp"), "/")
 	lease := b.resolveLease(turnID)
-	if lease == nil || !lease.HasTools() || !lease.authorized(r) {
+	sessions := r.Header.Values("Mcp-Session-Id")
+	if lease == nil || !lease.HasTools() || !lease.authorized(r) || len(sessions) > 1 || len(sessions) == 1 && sessions[0] != lease.ID || lease.runCheck != nil && lease.runCheck(r.Context()) != nil {
 		http.Error(w, "CLI MCP bridge authorization required", http.StatusUnauthorized)
 		return
 	}
@@ -231,6 +240,7 @@ func (b *Bridge) handleMCP(w http.ResponseWriter, r *http.Request) {
 	defer stop()
 	r = r.WithContext(ctx)
 	if r.Method == http.MethodDelete {
+		lease.Release()
 		w.WriteHeader(http.StatusOK)
 		return
 	}
@@ -274,6 +284,9 @@ func (b *Bridge) ExecuteLeaseTool(reqCtx context.Context, lease *Lease, toolName
 	if lease == nil || b.resolveLease(lease.ID) != lease || lease.turnCtx.Err() != nil || reqCtx.Err() != nil || !lease.allowedTools[toolName] {
 		return nil, &cliMCPRPCError{code: -32602, msg: "tool not authorized for this turn"}
 	}
+	if !SafeArguments(string(rawArgs)) {
+		return nil, &cliMCPRPCError{code: -32602, msg: "unsafe tool arguments"}
+	}
 	isRead := MCPReadTools[toolName]
 	isDraft := MCPDraftTools[toolName]
 	if !isRead && !isDraft {
@@ -282,6 +295,9 @@ func (b *Bridge) ExecuteLeaseTool(reqCtx context.Context, lease *Lease, toolName
 	entry, known := b.store.available(reqCtx, toolName)
 	if !known {
 		return nil, &cliMCPRPCError{code: -32602, msg: "tool unavailable"}
+	}
+	if lease.runCheck != nil {
+		return b.readRun(reqCtx, lease, entry, rawArgs)
 	}
 	count := lease.toolCalls.Add(1)
 	if int(count) > AgentV2MaxToolCallsPerTurn {
@@ -360,7 +376,7 @@ func (b *Bridge) ExecuteLeaseTool(reqCtx context.Context, lease *Lease, toolName
 			return nil, &cliMCPRPCError{code: -32603, msg: "failed to queue approval: " + apErr.Error()}
 		}
 		lease.awaitingApproval.Store(true)
-		b.store.Notify(callCtx, ap.ID, "Approval required: "+ap.Title, ap.Summary, AllowTelegramButtonsForApproval(ap.ToolName, ap.PayloadJSON, ap.Tainted))
+		b.store.Notify(callCtx, ap.ID, "Approval required: "+deliveryText(ap.Title), deliveryText(ap.Summary), AllowTelegramButtonsForApproval(ap.ToolName, ap.PayloadJSON, ap.Tainted))
 
 		lease.recordsMu.Lock()
 		if tc.ID != "" {
@@ -377,15 +393,7 @@ func (b *Bridge) ExecuteLeaseTool(reqCtx context.Context, lease *Lease, toolName
 			apCopy := ap
 			lease.callbacks.OnApproval(&apCopy)
 		}
-		return mcpToolSuccessResult(map[string]any{
-			"status":     "awaiting_approval",
-			"executed":   false,
-			"approvalId": ap.ID,
-			"threadId":   thID,
-			"toolName":   toolName,
-			"title":      ap.Title,
-			"summary":    ap.Summary,
-		}), nil
+		return mcpDraftResult(ap, thID, toolName), nil
 	}
 
 	if lease.Tainted.Load() && IsEgressToolBlockedWhenTainted(toolName) {
@@ -439,7 +447,7 @@ func (b *Bridge) ExecuteLeaseTool(reqCtx context.Context, lease *Lease, toolName
 	if tcPersisted {
 		if execErr != nil {
 			tc.Status = "error"
-			tc.ErrorText = execErr.Error()
+			tc.ErrorText = SafeAIText(execErr.Error())
 			tc.ResultJSON = EncodeToolResultJSON(map[string]any{"status": "error", "error": execErr.Error()})
 		} else {
 			tc.Status = "completed"

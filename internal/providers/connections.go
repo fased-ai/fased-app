@@ -27,10 +27,12 @@ var bind sync.Once
 func BindPlatform(p Platform) { bind.Do(func() { platform = p }) }
 
 type Connections struct {
-	State      State
-	Dir        string
-	InstanceID func() string
-	Db         interface {
+	privacyMu   sync.Mutex
+	disclosures map[privacyKey]Review
+	State       State
+	Dir         string
+	InstanceID  func() string
+	Db          interface {
 		BeginTx(context.Context, *sql.TxOptions) (*sql.Tx, error)
 		QueryRowContext(context.Context, string, ...any) *sql.Row
 	}

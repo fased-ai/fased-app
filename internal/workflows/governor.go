@@ -71,7 +71,7 @@ func (s Runtime) govern(ctx context.Context, task tasks.Task, personas []tasks.T
 	if strings.TrimSpace(task.Attachments.PromptTemplate) != "" {
 		rawUserData += "\nCustom Instructions: " + strings.TrimSpace(task.Attachments.PromptTemplate)
 	}
-	turnRes, rErr := s.Ask(ctx, task, sysB.String(), rawUserData)
+	turnRes, rErr := s.Ask(ctx, task, sysB.String(), rawUserData, nil)
 	if rErr == nil && strings.TrimSpace(turnRes.Text) != "" {
 		cleanText := strings.TrimSpace(turnRes.Text)
 		if len(cleanText) > 360 {

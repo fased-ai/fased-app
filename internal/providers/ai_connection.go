@@ -13,8 +13,10 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -26,6 +28,7 @@ import (
 )
 
 type AIConnectionCommand struct {
+	ModelID        string       `json:"modelId,omitempty"`
 	claimApproval  func() error // Local Agent V2 callback only. Never decoded from the wire.
 	Workspace      string       `json:"workspace,omitempty"`
 	GoogleProject  string       `json:"googleProject,omitempty"`
@@ -50,6 +53,9 @@ type AIConnectionCommand struct {
 	Passphrase     string       `json:"passphrase,omitempty"`
 }
 type AIConnectionView struct {
+	Roles                         Roles               `json:"roles,omitempty"`
+	RoleError                     bool                `json:"roleError,omitempty"`
+	Capabilities                  AccountCapabilities `json:"capabilities"`
 	Workspace                     string              `json:"workspace,omitempty"`
 	GoogleProject                 string              `json:"googleProject,omitempty"`
 	GoogleSignInAvailable         bool                `json:"googleSignInAvailable"`
@@ -117,22 +123,27 @@ type State struct {
 	// Closed in every runtime constructor. Only controlled tests set this field.
 	ApiCredentials bool
 	nextEpoch      uint64
+	modelWake      chan struct{}
 	Accounts       map[string]*ProviderCredential
 	Mu             sync.Mutex
 }
 type ProviderCredential struct {
-	osProtected    bool
-	manuallyLocked bool
-	planPaused     bool
-	planFailure    string
-	superseded     map[string]bool
-	discovery      ModelDiscovery
-	modelRefresh   uint64
-	Epoch          uint64
-	ref            string
-	Key            []byte
-	Expires        int64
-	digest         [32]byte
+	modelEpoch       map[string]uint64
+	osProtected      bool
+	manuallyLocked   bool
+	planPaused       bool
+	planFailure      string
+	superseded       map[string]bool
+	discovery        ModelDiscovery
+	modelRefresh     uint64
+	retryDiscoveryAt int64
+	cachedDiscovery  bool
+	discovering      chan struct{}
+	Epoch            uint64
+	ref              string
+	Key              []byte
+	Expires          int64
+	digest           [32]byte
 }
 
 func TestAICredential(key string) bool {
@@ -141,9 +152,10 @@ func TestAICredential(key string) bool {
 func (s *Connections) AiVaultPath() string { return filepath.Join(s.Dir, "ai-credentials.json") }
 
 type AiVaultCollection struct {
-	Version  int               `json:"version"`
-	Default  string            `json:"default"`
-	Accounts []AiVaultEnvelope `json:"accounts"`
+	DisabledModels map[string][]string `json:"disabledModels,omitempty"`
+	Version        int                 `json:"version"`
+	Default        string              `json:"default"`
+	Accounts       []AiVaultEnvelope   `json:"accounts"`
 }
 
 // Sixteen maximum sign-in envelopes include base64 expansion and JSON metadata.
@@ -217,6 +229,11 @@ func (s *Connections) WriteAIVaultCollection(col AiVaultCollection) error {
 			return err
 		}
 	}
+	for ref := range col.DisabledModels {
+		if _, err := col.account(ref); err != nil || len(col.DisabledModels[ref]) == 0 {
+			delete(col.DisabledModels, ref)
+		}
+	}
 	if err := ValidateAIVaultCollection(col); err != nil {
 		return err
 	}
@@ -224,7 +241,7 @@ func (s *Connections) WriteAIVaultCollection(col AiVaultCollection) error {
 		return os.Remove(s.AiVaultPath())
 	}
 	var value any = col
-	if col.Version == 3 && len(col.Accounts) == 1 && col.Default == col.Accounts[0].Ref {
+	if len(col.DisabledModels) == 0 && col.Version == 3 && len(col.Accounts) == 1 && col.Default == col.Accounts[0].Ref {
 		value = col.Accounts[0]
 	}
 	serialized, err := json.Marshal(value)
@@ -238,6 +255,10 @@ func (s *Connections) ReadAIVault(refs ...string) (AiVaultEnvelope, error) {
 	if e != nil {
 		return AiVaultEnvelope{}, e
 	}
+	return col.account(refs...)
+}
+
+func (col AiVaultCollection) account(refs ...string) (AiVaultEnvelope, error) {
 	ref := col.Default
 	if len(refs) > 0 && refs[0] != "" {
 		ref = refs[0]
@@ -249,6 +270,42 @@ func (s *Connections) ReadAIVault(refs ...string) (AiVaultEnvelope, error) {
 	}
 	return AiVaultEnvelope{}, os.ErrNotExist
 }
+
+// Disambiguate only generated Codex names, in saved order. Never rewrite
+// authenticated vault metadata or expose account IDs as display labels.
+func (col AiVaultCollection) displayName(env AiVaultEnvelope) string {
+	spec, _ := cliSpecForTarget("openai", "codex")
+	base := spec.Label
+	isDefault := func(a AiVaultEnvelope) bool {
+		return a.Provider == "openai" && a.Mode == "cli" && a.Name == base
+	}
+	if !isDefault(env) {
+		return env.Name
+	}
+	used := make(map[string]bool)
+	for _, a := range col.Accounts {
+		if !isDefault(a) {
+			used[strings.ToLower(strings.TrimSpace(a.Name))] = true
+		}
+	}
+	name := base
+	next := 2
+	for _, a := range col.Accounts {
+		if !isDefault(a) {
+			continue
+		}
+		for used[strings.ToLower(name)] {
+			name = base + " " + strconv.Itoa(next)
+			next++
+		}
+		if a.Ref == env.Ref {
+			return name
+		}
+		used[strings.ToLower(name)] = true
+	}
+	return env.Name
+}
+
 func (s *Connections) CredentialLocked(ref string) *ProviderCredential {
 	if ref == "" {
 		return &ProviderCredential{}
@@ -279,6 +336,8 @@ func (s *Connections) clearAIConnectionLocked(refs ...string) {
 	state.osProtected = false
 	state.Key = nil
 	state.discovery = ModelDiscovery{}
+	state.cachedDiscovery = false
+	state.retryDiscoveryAt = 0
 	state.ref = ""
 	state.Expires = 0
 	state.digest = [32]byte{}
@@ -296,6 +355,8 @@ func (s *Connections) LockAIConnection() {
 
 }
 func (s *Connections) aiConnectionLocked(refs ...string) (v AIConnectionView, err error) {
+	var disabledModels []string
+	defer func() { v.Capabilities = accountCapabilities(v) }()
 	v = AIConnectionView{CredentialMode: "test", AdmissionPolicy: ModelPolicy(), Provider: "openai", Model: FixtureAIModel, Locked: true, TestOnly: true, InputMicrousdPerToken: 1, OutputMicrousdPerToken: 4}
 	defer func() {
 		v.PersistentTaskAccessAvailable = s.persistentTaskAccessAvailable
@@ -309,6 +370,13 @@ func (s *Connections) aiConnectionLocked(refs ...string) (v AIConnectionView, er
 			if state := s.State.Accounts[v.Ref]; state != nil {
 				if c, ok := ParseAnthropicWorkspace(state.Key, v.CredentialMode); ok {
 					v.Workspace = c.Workspace
+				}
+			}
+		}
+		if endpointProvider(v.Provider) {
+			if state := s.State.Accounts[v.Ref]; state != nil {
+				if c, e := parseEndpoint(v.Provider, state.Key); e == nil {
+					v.Endpoint = c.Base
 				}
 			}
 		}
@@ -331,6 +399,7 @@ func (s *Connections) aiConnectionLocked(refs ...string) (v AIConnectionView, er
 		}
 		if v.CredentialMode == "openai-signin" {
 			v.AuthMethod = "sign-in"
+			v.PersistentTaskAccessAvailable = false
 			if policy := chatModelPolicyForMethod(v.Model, "sign-in"); policy != nil {
 				v.AdmissionPolicy = *policy
 			}
@@ -342,6 +411,7 @@ func (s *Connections) aiConnectionLocked(refs ...string) (v AIConnectionView, er
 		}
 		if v.CredentialMode == "cli" {
 			v.AuthMethod = "cli"
+			v.PersistentTaskAccessAvailable = false
 			v.MCPBridgeEnabled = true
 			if state := s.State.Accounts[v.Ref]; state != nil {
 				if cred, ok := ParseCLIProviderCredential(state.Key); ok {
@@ -368,11 +438,36 @@ func (s *Connections) aiConnectionLocked(refs ...string) (v AIConnectionView, er
 		}
 		v.Catalog = DiscoveredProviderCatalog(v, d, s.Now().Unix())
 		enrichCatalogFromDirManifest(s.Dir, v, &v.Catalog)
+		if v.AuthMethod == "cli" && v.Provider == "anthropic" && !s.ProviderFixture() {
+			v.Catalog.Models = nil
+			v.Catalog.State = "unavailable"
+			v.Model = ""
+			v.MCPBridgeEnabled = false
+		}
 		if state := s.State.Accounts[v.Ref]; state != nil {
 			for i, m := range v.Catalog.Models {
+				if slices.Contains(disabledModels, m.ID) {
+					row := &v.Catalog.Models[i]
+					row.Disabled = true
+					row.Selectable = false
+					row.Recommended = false
+					if v.Model == m.ID {
+						v.Model = ""
+					}
+				}
 				if state.superseded[m.ID] {
 					v.Catalog.Models[i].Availability = "superseded"
 					v.Catalog.Models[i].Selectable = false
+				}
+			}
+		}
+		if v.usesAccountModels(d) {
+			v.Model = ""
+			for i, m := range v.Catalog.Models {
+				if m.Selectable && m.Policy != nil {
+					v.Catalog.Models[i].Recommended = true
+					v.Model, v.AdmissionPolicy = m.ID, *m.Policy
+					break
 				}
 			}
 		}
@@ -385,7 +480,11 @@ func (s *Connections) aiConnectionLocked(refs ...string) (v AIConnectionView, er
 		v.CredentialModes = append([]string(nil), CanonicalProviderOrder...)
 	}
 	v.LiveCallsEnabled = ActivationEnabled && s.State.ApiCredentials
-	env, e := s.ReadAIVault(refs...)
+	col, e := s.ReadAIVaultCollection()
+	var env AiVaultEnvelope
+	if e == nil {
+		env, e = col.account(refs...)
+	}
 	if errors.Is(e, os.ErrNotExist) {
 		if len(refs) > 0 {
 			s.clearAIConnectionLocked(refs[0])
@@ -400,7 +499,8 @@ func (s *Connections) aiConnectionLocked(refs ...string) (v AIConnectionView, er
 		return v, errors.New("credential vault unavailable; preserve it before recovery")
 	}
 	state := s.CredentialLocked(env.Ref)
-	v.Name = env.Name
+	disabledModels = col.DisabledModels[env.Ref]
+	v.Name = col.displayName(env)
 	v.Disabled = env.Disabled
 	v.AccentColor = env.AccentColor
 	v.Provider = aiVaultProvider(env)
@@ -413,8 +513,13 @@ func (s *Connections) aiConnectionLocked(refs ...string) (v AIConnectionView, er
 		v.Model, v.AdmissionPolicy = AdmittedOpenAIModel, ModelPolicy(AdmittedOpenAIModel)
 	}
 	if v.Provider != "openai" {
-		v.Model = RegistryForProvider(v.Provider).Models[0].ID
-		v.AdmissionPolicy = ModelPolicy(v.Model)
+		if models := RegistryForProvider(v.Provider).Models; len(models) > 0 {
+			v.Model = models[0].ID
+			v.AdmissionPolicy = ModelPolicy(v.Model)
+		} else {
+			v.Model = ""
+			v.AdmissionPolicy = OpenAIModelPolicy{}
+		}
 	}
 	if !v.TestOnly {
 		if v.Provider == "openai" {
@@ -444,12 +549,14 @@ func (s *Connections) aiConnectionLocked(refs ...string) (v AIConnectionView, er
 	return v, nil
 }
 func (s *Connections) AIConnection(refs ...string) (AIConnectionView, error) {
+	roles, roleErr := s.Roles()
 	cached := s.LoadProviderModelCacheMap(context.Background())
 	s.State.Mu.Lock()
 	defer s.State.Mu.Unlock()
 	s.ProbeTaskSecrets(context.Background())
 	s.applyCachedModelDiscoveryLocked(cached)
 	v, e := s.aiConnectionLocked(refs...)
+	v.Roles, v.RoleError = roles, roleErr != nil
 	if e != nil {
 		return v, e
 	}
@@ -467,6 +574,7 @@ func (s *Connections) AIConnection(refs ...string) (AIConnectionView, error) {
 		}
 		// Host-level CLI inventory and device-auth state belong on root v only.
 		a.HostCLIs = nil
+		a.Catalog.Providers = []ProviderEntry{}
 		a.CLIAuth = nil
 		v.Connections = append(v.Connections, a)
 	}
@@ -477,7 +585,7 @@ func (s *Connections) AiConnectionValid(ref string) bool {
 		return true
 	}
 	v, e := s.AIConnection(ref)
-	return e == nil && v.Ref == ref && !v.Locked && !v.PlanPaused
+	return e == nil && v.Ref == ref && !v.Locked && !v.Disabled && !v.PlanPaused
 }
 
 // An unmetered-provider failure revokes permissions without deleting its
@@ -486,7 +594,7 @@ func (s *Connections) PauseSignInAccount(ref, failure string) error {
 	s.State.Mu.Lock()
 	defer s.State.Mu.Unlock()
 	env, err := s.ReadAIVault(ref)
-	quotaAPI := env.Version == 4 && (env.Provider == "kimi-code" || env.Provider == "ollama-cloud") && (env.Mode == "test" || env.Mode == env.Provider)
+	quotaAPI := env.Version == 4 && membershipQuota(env.Provider) && (env.Mode == "test" || env.Mode == env.Provider)
 	if err != nil || env.Ref != ref || !(quotaAPI || env.Version == 5 && aiVaultMode(env) == "openai-signin" || env.Version == 6 && env.Provider == "local" && aiVaultMode(env) == "local") {
 		return nil
 	}
@@ -521,6 +629,14 @@ func (s *Connections) ChangeAIConnection(ctx context.Context, c AIConnectionComm
 		c.Server = ""
 	}
 
+	if endpointProvider(c.Provider) && (c.Action == "save" || c.Action == "add") {
+		cred := endpointCredential{strings.TrimSuffix(strings.TrimSpace(c.Endpoint), "/"), c.Key}
+		if !cred.valid(c.Provider) || c.CredentialMode != "" && c.CredentialMode != c.Provider {
+			return AIConnectionView{}, errors.New("use an HTTPS base ending in /v1. Private GPU requires a Tailscale hostname and key")
+		}
+		raw, _ := json.Marshal(cred)
+		c.Key, c.CredentialMode, c.Endpoint = string(raw), c.Provider, ""
+	}
 	if c.Endpoint != "" && (c.Provider != "local" || (c.Action != "save" && c.Action != "add")) {
 		return AIConnectionView{}, errors.New("endpoint belongs to a local connection")
 	}
@@ -560,7 +676,10 @@ func (s *Connections) ChangeAIConnection(ctx context.Context, c AIConnectionComm
 			return AIConnectionView{}, errors.New("invalid accent color")
 		}
 	}
-	if c.Disabled != nil && c.Action != "set-enabled" {
+	if c.ModelID != "" && c.Action != "set-model-enabled" {
+		return AIConnectionView{}, platform.Conflict
+	}
+	if c.Disabled != nil && c.Action != "set-enabled" && c.Action != "set-model-enabled" {
 		return AIConnectionView{}, errors.New("disabled state requires set-enabled")
 	}
 	if c.SignInID != "" || c.Callback != "" || c.Remote {
@@ -574,6 +693,9 @@ func (s *Connections) ChangeAIConnection(ctx context.Context, c AIConnectionComm
 			return AIConnectionView{}, errors.New("model refresh accepts an account only")
 		}
 		if v, err := s.AIConnection(c.Ref); err == nil && v.AuthMethod == "cli" {
+			if _, ok := s.cliRunner().(interactiveCLIRunner); ok && (v.Binary == "codex" || v.Binary == "antigravity") {
+				return s.RefreshProviderModels(ctx, c.Ref, nil)
+			}
 			s.probeHostCLIs(ctx, true)
 			return s.AIConnection(c.Ref)
 		}
@@ -587,13 +709,12 @@ func (s *Connections) ChangeAIConnection(ctx context.Context, c AIConnectionComm
 	if err != nil {
 		return v, err
 	}
-	if c.Action == "remove" && c.Ref != "" {
+	if c.Ref != "" && (c.Action == "remove" || c.Action == "save" && v.Ref != c.Ref) {
 		s.deleteProviderModelCache(ctx, c.Ref)
+	}
+	if c.Action == "remove" {
 
 		return v, nil
-	}
-	if c.Action == "lock" || c.Action == "save" || c.Action == "add" || c.Action == "unlock" || c.Action == "set-enabled" {
-
 	}
 	if c.Action == "unlock" && v.Ref != "" && len(cached) > 0 {
 		s.State.Mu.Lock()
@@ -710,6 +831,44 @@ func (s *Connections) changeAIConnection(ctx context.Context, c AIConnectionComm
 		}
 		v = AIConnectionView{}
 	}
+	if c.Action == "set-model-enabled" {
+		if c.Ref == "" || !ValidProviderModelID(c.ModelID) || c.Disabled == nil || c.Key != "" || c.Passphrase != "" || c.Name != "" || v.Locked || v.Disabled || v.PlanPaused {
+			return v, platform.Conflict
+		}
+		for _, m := range v.Catalog.Models {
+			if m.ID != c.ModelID || m.ConnectionRef != c.Ref || m.Provider != v.Provider || m.Method != v.AuthMethod || (!m.Selectable && !m.Disabled) {
+				continue
+			}
+			if *c.Disabled == m.Disabled {
+				return v, nil
+			}
+			col, err := s.ReadAIVaultCollection()
+			if err != nil {
+				return v, err
+			}
+			if col.DisabledModels == nil {
+				col.DisabledModels = make(map[string][]string)
+			}
+			ids := col.DisabledModels[c.Ref]
+			if *c.Disabled {
+				ids = append(ids, m.ID)
+			} else {
+				ids = slices.DeleteFunc(ids, func(id string) bool { return id == m.ID })
+			}
+			col.DisabledModels[c.Ref] = ids
+			if err := s.WriteAIVaultCollection(col); err != nil {
+				return v, err
+			}
+			// Previously reviewed routes cannot revive after a disable/enable cycle.
+			state := s.CredentialLocked(c.Ref)
+			if state.modelEpoch == nil {
+				state.modelEpoch = make(map[string]uint64)
+			}
+			state.modelEpoch[m.ID]++
+			return s.aiConnectionLocked(c.Ref)
+		}
+		return v, errors.New("refresh and select an available account model")
+	}
 	if c.Action == "set-enabled" {
 		if c.Ref == "" || c.Disabled == nil || c.Key != "" || c.Passphrase != "" || c.Provider != "" || c.Name != "" || c.CredentialMode != "" || c.Workspace != "" || c.Endpoint != "" || c.Server != "" {
 			return v, errors.New("enable toggle accepts an account and disabled flag only")
@@ -731,6 +890,9 @@ func (s *Connections) changeAIConnection(ctx context.Context, c AIConnectionComm
 		if foundIdx < 0 {
 			return v, platform.Conflict
 		}
+		if col.Accounts[foundIdx].Disabled == *c.Disabled {
+			return v, nil
+		}
 		oldEncoded, _ := json.Marshal(col.Accounts[foundIdx])
 		oldDigest := sha256.Sum256(oldEncoded)
 		col.Accounts[foundIdx].Disabled = *c.Disabled
@@ -740,6 +902,19 @@ func (s *Connections) changeAIConnection(ctx context.Context, c AIConnectionComm
 		if state := s.State.Accounts[c.Ref]; state != nil && state.digest == oldDigest {
 			newEncoded, _ := json.Marshal(col.Accounts[foundIdx])
 			state.digest = sha256.Sum256(newEncoded)
+			// A disable/enable cycle restores the original envelope digest.
+			// Invalidate earlier disclosures and any unfinished discovery.
+			s.State.nextEpoch++
+			state.Epoch = s.State.nextEpoch
+			if !*c.Disabled {
+				state.retryDiscoveryAt = 0
+			}
+			if state.discovery.State == "loading" {
+				state.discovery = ModelDiscovery{State: "unverified"}
+			}
+		}
+		if !*c.Disabled {
+			s.wakeModelsLocked()
 		}
 		EvictCodexAppServerSessions()
 		return s.aiConnectionLocked(c.Ref)
@@ -753,6 +928,9 @@ func (s *Connections) changeAIConnection(ctx context.Context, c AIConnectionComm
 	}
 	if provider == "" {
 		provider = "openai"
+	}
+	if endpointProvider(provider) && (c.Action == "save" || c.Action == "add") && provider != c.Provider {
+		return v, errors.New("select an endpoint explicitly")
 	}
 	if provider == "local" && (c.Action == "save" || c.Action == "add") && c.Provider != "local" {
 		return v, errors.New("local replacement requires explicit provider and endpoint")
@@ -968,6 +1146,9 @@ func (a AuthenticatedAITransport) RoundTrip(r *http.Request) (*http.Response, er
 	v, e := a.Store.aiConnectionLocked(a.Ref)
 	state := a.Store.CredentialLocked(a.Ref)
 	allowed := e == nil && !v.Locked && !v.Disabled && v.Ref == a.Ref && (a.route == nil || a.route.matches(v))
+	if endpoint, research := r.Context().Value(researchEndpointKey{}).(string); research && (v.Provider != "local" || v.AuthMethod != "local" || endpoint != v.Endpoint) {
+		allowed = false
+	}
 	if a.ModelsOnly && (r.URL.Path != ProviderModelsPath(v.Provider) || r.Method != "GET" || !ProviderRequestAllowed(v.Provider, r)) {
 		allowed = false
 	}
@@ -1066,13 +1247,28 @@ func (a AuthenticatedAITransport) RoundTrip(r *http.Request) (*http.Response, er
 	if project != "" {
 		copy.Header.Set("x-goog-user-project", project)
 	}
-	if v.Provider == "anthropic" {
+	if endpointProvider(v.Provider) {
+		cred, err := parseEndpoint(v.Provider, key)
+		if err != nil || cred.Base != v.Endpoint {
+			return nil, errors.New("endpoint binding changed")
+		}
+		clear(key)
+		key = []byte(cred.Key)
+		defer clear(key)
+		copy.URL, _ = url.Parse(cred.Base + strings.TrimPrefix(r.URL.Path, "/v1"))
+		copy.Host = copy.URL.Host
+		copy = copy.WithContext(context.WithValue(copy.Context(), endpointBinding{}, cred.Base))
+		if cred.Key != "" {
+			copy.Header.Set("Authorization", "Bearer "+cred.Key)
+		}
+	} else if v.Provider == "anthropic" {
 		copy.Header.Set("x-api-key", string(key))
 		copy.Header.Set("anthropic-version", "2026-10-21")
 	} else {
 		copy.Header.Set("Authorization", "Bearer "+string(key))
 	}
 	if local != nil {
+		copy.Header.Del("Authorization")
 		copy = localprovider.Bind(copy, *local)
 	}
 	defer copy.Header.Del("Authorization")
@@ -1175,6 +1371,10 @@ func (s *Connections) aiCredentialModeAllowed(mode string) bool {
 	return mode == "test" || (ok && mode != "" && s.State.ApiCredentials)
 }
 func ValidAICredential(mode, key string) bool {
+	if endpointProvider(mode) {
+		_, err := parseEndpoint(mode, []byte(key))
+		return err == nil
+	}
 	if mode == "anthropic" && (strings.HasPrefix(key, "sk-ant-oat") || strings.HasPrefix(key, "{")) {
 		return false
 	}
@@ -1527,6 +1727,9 @@ func (s *Connections) RestoreOSProtectedConnections(ctx context.Context) {
 			}
 		}
 		encoded, _ := json.Marshal(env)
+		if !env.Disabled && len(state.Key) == 0 {
+			s.wakeModelsLocked()
+		}
 		state.digest = sha256.Sum256(encoded)
 		state.ref = env.Ref
 		clear(state.Key)

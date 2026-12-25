@@ -1,142 +1,295 @@
+import { useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import {
+  accountLabel,
+  catalogExpired,
+  connectionMethod,
+} from "../provider-signin-ui";
 import { useUI } from "../ui-preferences";
-import { useAIConnection } from "../ai-connection";
+import { useAIConnection, type Connection } from "../ai-connection";
+import { roleNames, type Pin, type Role } from "../ai-routes";
+import { Dialog } from "../components/shared";
+import { Search, ChevronDown, Check } from "../icons";
+import "./ModelPicker.css";
 
-function displayModelName(value: string, t: (key: string) => string): string {
-  return value === "fixture-openai-v1" || value === "OpenAI fixture"
-    ? t("OpenAI test")
-    : value;
+type Props = {
+  pin: Pin;
+  onPick: (pin: Pin, provider: string) => void;
+  empty: string;
+  scheduled?: boolean;
+  localOnly?: boolean;
+  disabled?: boolean;
+  defaults?: boolean;
+};
+function choices(a: Connection, restricted = false) {
+  return a.catalog?.version === 1
+    ? a.catalog.models.filter(
+        (m) =>
+          m.provider === a.provider &&
+          !(restricted && a.authMethod === "local" && /cloud/i.test(m.id)) &&
+          m.connectionRef === a.ref &&
+          m.method === a.authMethod &&
+          m.availability !== "hidden" &&
+          !m.disabled,
+      )
+    : [];
 }
-
-export function ConnectionPicker({
-  value,
-  onChange,
-}: {
-  value: string;
-  onChange: (ref: string) => void;
-}) {
-  const { t: uiText } = useUI();
-  const { view, refresh } = useAIConnection();
-  return (
-    <label>
-      <span>{uiText("Provider")}</span>
-      <select
-        value={value}
-        aria-label={uiText("Provider")}
-        onChange={(e) => onChange(e.target.value)}
-        onFocus={() => void refresh()}
-      >
-        <option value="">{uiText("No AI")}</option>
-        {(view?.connections ?? (view?.ref ? [view] : [])).map((account) => (
-          <option
-            key={account.ref}
-            value={account.ref}
-            disabled={account.locked || account.planPaused}
-          >
-            {account.name ||
-              view?.catalog?.providers.find((p) => p.id === account.provider)
-                ?.name ||
-              account.provider ||
-              uiText("Unavailable")}{" "}
-            ·{" "}
-            {uiText(
-              account.authMethod === "oauth" || account.authMethod === "sign-in"
-                ? "Sign in"
-                : account.authMethod === "local"
-                  ? "Server"
-                  : "API key",
-            )}
-            {(account.planPaused || account.locked) &&
-              ` · ${uiText(account.planPaused ? "Paused" : "Locked")}`}
-          </option>
-        ))}
-        {value &&
-          !(view?.connections ?? (view?.ref ? [view] : [])).some(
-            (a) => a.ref === value,
-          ) && (
-            <option value={value} disabled>
-              {uiText("Previous connection unavailable")}
-            </option>
+function label(a: Connection) {
+  return accountLabel(a) || a.provider || "";
+}
+function reason(a: Connection, localOnly?: boolean) {
+  if (a.disabled) return "Disabled";
+  if (a.locked) return "Locked";
+  if (a.planPaused) return "Paused";
+  if (localOnly && a.provider !== "local") return "Local model required";
+  if (catalogExpired(a)) return "Refresh models";
+  return "";
+}
+function useAccounts() {
+  const { view, core } = useAIConnection();
+  return {
+    accounts: view?.connections ?? (view?.ref ? [view] : []),
+    roles: view?.roles,
+    host: core?.connection?.location === "remote" ? "Server" : "This computer",
+  };
+}
+export function ModelChoices({
+  pin,
+  onPick,
+  empty,
+  scheduled,
+  localOnly,
+  defaults,
+  close,
+}: Props & { close: () => void }) {
+  const { t } = useUI();
+  const { accounts, roles, host } = useAccounts();
+  const [query, setQuery] = useState("");
+  const search = useRef<HTMLInputElement>(null);
+  useLayoutEffect(() => search.current?.focus(), []);
+  const match = (s: string) =>
+    s.toLowerCase().includes(query.trim().toLowerCase());
+  function pick(next: Pin, provider: string) {
+    onPick(next, provider);
+    close();
+  }
+  const rows = accounts
+    .map((a) => {
+      const status = reason(a, localOnly);
+      const models = choices(a, scheduled || localOnly).filter((m) =>
+        match([a.provider, label(a), m.name, m.id].join(" ")),
+      );
+      if (!models.length && !match(label(a) + " " + a.provider)) return null;
+      const held = scheduled && !a.capabilities?.taskCandidate;
+      return (
+        <section key={a.ref}>
+          <header>
+            <strong>{label(a)}</strong>
+            <small>
+              {t(connectionMethod(a))} · {t(host)}
+              {a.capabilities?.pricing && " · " + t(a.capabilities.pricing)}
+              {status
+                ? " · " + t(status)
+                : held
+                  ? " · " + t("Draft only · scheduling unavailable")
+                  : ""}
+            </small>
+          </header>
+          {!models.length && !status && (
+            <small>{t("No available models")}</small>
           )}
-      </select>
-    </label>
+          {models.map((m) => {
+            const selected = pin.connectionRef === a.ref && pin.model === m.id;
+            const unavailable = !m.selectable || m.availability !== "available";
+            return (
+              <button
+                type="button"
+                key={m.id}
+                disabled={!!status || unavailable}
+                aria-pressed={selected}
+                onClick={() =>
+                  pick({ connectionRef: a.ref, model: m.id }, a.provider || "")
+                }
+              >
+                <span>
+                  {m.name === "OpenAI fixture" || m.id === "fixture-openai-v1"
+                    ? t("OpenAI test")
+                    : m.name || m.id}
+                  {unavailable && (
+                    <small>
+                      {t(m.availability)}
+                      {m.replacement ? " → " + m.replacement : ""}
+                    </small>
+                  )}
+                </span>
+                {selected && <Check size={15} />}
+              </button>
+            );
+          })}
+        </section>
+      );
+    })
+    .filter(Boolean);
+  return (
+    <div
+      className="ai-options"
+      onKeyDown={(e) => {
+        if (e.key === "Escape") {
+          e.preventDefault();
+          e.stopPropagation();
+          close();
+        }
+        if (e.key === "Enter" && e.target === search.current) {
+          e.preventDefault();
+          if (query.trim())
+            e.currentTarget
+              .querySelector<HTMLButtonElement>("section button:enabled")
+              ?.focus();
+        }
+        if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+          e.preventDefault();
+          const nodes = Array.from(
+            e.currentTarget.querySelectorAll<HTMLElement>(
+              "input,button:enabled",
+            ),
+          );
+          const i = nodes.indexOf(e.target as HTMLElement);
+          nodes[
+            (i + nodes.length + (e.key === "ArrowDown" ? 1 : -1)) % nodes.length
+          ]?.focus();
+        }
+      }}
+    >
+      <label>
+        <Search size={15} />
+        <input
+          type="search"
+          ref={search}
+          value={query}
+          aria-label={t("Search models")}
+          placeholder={t("Search models or providers")}
+          onChange={(e) => setQuery(e.target.value)}
+        />
+      </label>
+      <div className="ai-options-scroll">
+        {!query && (
+          <button
+            type="button"
+            onClick={() => pick({ connectionRef: "", model: "" }, "none")}
+          >
+            {t(empty)}
+          </button>
+        )}
+        {!defaults &&
+          !query &&
+          (Object.keys(roleNames) as Role[]).map((role) => {
+            const p = roles?.[role];
+            if (!p || !("model" in p)) return null;
+            const a = accounts.find((x) => x.ref === p.connectionRef);
+            const ok =
+              a &&
+              !reason(a, localOnly) &&
+              choices(a, scheduled || localOnly).some(
+                (m) =>
+                  m.id === p.model &&
+                  m.selectable &&
+                  m.availability === "available",
+              );
+            return (
+              <button
+                type="button"
+                key={role}
+                disabled={!ok}
+                onClick={() => a && pick(p, a.provider || "")}
+              >
+                <span>
+                  {t(roleNames[role])}
+                  <small>
+                    {a ? label(a) : t("Unavailable")} · {p.model}
+                    {scheduled && !a?.capabilities?.taskCandidate
+                      ? " · " + t("Draft only · scheduling unavailable")
+                      : ""}
+                  </small>
+                </span>
+              </button>
+            );
+          })}
+        {rows.length ? (
+          rows
+        ) : (
+          <p>
+            {t(
+              query
+                ? "No matching models"
+                : "Connect a provider to choose a model.",
+            )}
+          </p>
+        )}
+      </div>
+      <button type="button" className="secondary" onClick={close}>
+        {t("Cancel")}
+      </button>
+    </div>
   );
 }
-
-export function AIModelPicker({
-  value,
-  onChange,
-  connectionRef,
-  allowDemo = true,
-  disabled = false,
-}: {
-  value: string;
-  onChange: (v: string) => void;
-  connectionRef: string;
-  allowDemo?: boolean;
-  disabled?: boolean;
-}) {
-  const { t: uiText } = useUI();
-  const { view } = useAIConnection();
-  const selected = connectionRef
-    ? (view?.connections?.find((a) => a.ref === connectionRef) ??
-      (view?.ref === connectionRef ? view : null))
-    : view;
-  const models =
-    selected?.catalog?.version === 1 ? selected.catalog.models : [];
+export function ModelPicker(props: Props) {
+  const { t } = useUI();
+  const { accounts } = useAccounts();
+  const [open, setOpen] = useState(false);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const a = accounts.find((x) => x.ref === props.pin.connectionRef);
+  const m =
+    a &&
+    choices(a, props.scheduled || props.localOnly).find(
+      (x) => x.id === props.pin.model,
+    );
+  const value = props.pin.connectionRef
+    ? (a ? label(a) + " · " : "") +
+      (m?.name || props.pin.model || t("Choose model"))
+    : t(props.empty);
+  const parent = open ? trigger.current?.closest("dialog") : null;
+  function close() {
+    setOpen(false);
+    requestAnimationFrame(() => trigger.current?.focus());
+  }
+  const body = open ? <ModelChoices {...props} close={close} /> : null;
+  const title = t("Choose model");
   return (
-    <label>
-      <span>{uiText("Model")}</span>
-      <select
-        aria-label={uiText("Model")}
-        disabled={disabled}
-        value={value}
-        onChange={(e) => onChange(e.target.value)}
+    <>
+      <button
+        type="button"
+        className="ai-model-trigger"
+        ref={trigger}
+        disabled={props.disabled}
+        aria-haspopup="dialog"
+        aria-expanded={open}
+        onClick={() => setOpen(true)}
       >
-        {allowDemo &&
-          (!connectionRef ||
-            selected?.provider === "openai" ||
-            !selected?.provider) && <option value="">{uiText("No AI")}</option>}
-        {!allowDemo && !value && (
-          <option value="" disabled>
-            {uiText("Model")}
-          </option>
+        <span>{value}</span>
+        <ChevronDown size={15} />
+      </button>
+      {!!props.pin.connectionRef &&
+        (!a || !m || !m.selectable || reason(a, props.localOnly)) && (
+          <small>{t("Previous selection unavailable")}</small>
         )}
-        {value && !models.some((model) => model.id === value) && (
-          <option value={value} disabled>
-            {uiText("Unavailable model: ")}
-            {value}
-          </option>
-        )}
-        {[true, false].map((recommended) => {
-          const group = models.filter((m) => m.recommended === recommended);
-          if (!group.length) return null;
-          return (
-            <optgroup
-              key={String(recommended)}
-              label={uiText(recommended ? "Recommended" : "All models")}
-            >
-              {group.map((model) => (
-                <option
-                  key={model.id}
-                  value={model.id}
-                  disabled={
-                    !connectionRef ||
-                    !model.selectable ||
-                    model.connectionRef !== connectionRef
-                  }
-                  title={
-                    model.selectable
-                      ? displayModelName(model.id, uiText)
-                      : uiText("Unavailable")
-                  }
-                >
-                  {displayModelName(model.name, uiText)}
-                </option>
-              ))}
-            </optgroup>
-          );
-        })}
-      </select>
-    </label>
+      {open &&
+        (parent ? (
+          createPortal(
+            <div className="ai-picker-page" role="group" aria-label={title}>
+              <h2>{title}</h2>
+              {body}
+            </div>,
+            parent,
+          )
+        ) : (
+          <Dialog
+            className="wt-modal-compact ai-picker-modal"
+            title={title}
+            onClose={close}
+          >
+            {body}
+          </Dialog>
+        ))}
+    </>
   );
 }

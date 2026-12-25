@@ -138,3 +138,25 @@ it("refuses retired execution targets even through a saved News alias", () => {
     ).toBe(venue);
   }
 });
+
+it("uses the same three read-only nodes for news and strategy research", () => {
+  for (const id of ["wf-news-briefing", "wf-strategy-review"]) {
+    const graph = buildStrategyWorkflowGraph(id, {
+      venue: "hyperliquid",
+      symbol: "BTC",
+      scriptId: "sample",
+    });
+    expect(graph.nodes.map((n) => n.subtype)).toEqual([
+      id === "wf-news-briefing" ? "world_intel" : "fasedscript",
+      "analysis",
+      "classification",
+      "generation",
+    ]);
+    expect(graph.edges.map((e) => e.target)).toEqual([
+      "analysis",
+      "classification",
+      "generation",
+    ]);
+    expect(graph.nodes.some((n) => n.kind === "action")).toBe(false);
+  }
+});

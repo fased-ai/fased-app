@@ -1,3 +1,5 @@
+import { customEndpoint } from "../../ai-connection";
+import { cliProbe } from "../../components/CLISetup";
 import type { Provider } from "../../state";
 import { useUI } from "../../ui-preferences";
 import { useEffect, useRef, useState } from "react";
@@ -12,7 +14,11 @@ import {
   type HostCLIStatus,
   type CLIAuthView,
 } from "../../ai-connection";
-import { isCompleteSignInCallback } from "../../provider-signin-ui";
+import {
+  isCompleteSignInCallback,
+  preferDeviceLogin,
+  setupRuntimes,
+} from "../../provider-signin-ui";
 export function useProviderSetup(startNew: boolean) {
   const { t: uiText } = useUI();
   const {
@@ -44,6 +50,22 @@ export function useProviderSetup(startNew: boolean) {
       setSelected(assignedAccount);
   }, [assignedAccount]);
   const [newProvider, setNewProvider] = useState("openai");
+  const openAIMethod = preferDeviceLogin(
+    core.connection?.location === "remote",
+    "openai",
+    root?.hostClis?.find(
+      (c) => c.provider === "openai" && c.binary === "codex",
+    ),
+  )
+    ? "cli"
+    : root?.signInAvailable
+      ? "sign-in"
+      : "api-key";
+  const googleMethod = setupRuntimes("google", root?.hostClis).length
+    ? "cli"
+    : root?.googleSignInAvailable
+      ? "sign-in"
+      : "api-key";
   const [newMethod, setNewMethod] = useState("api-key");
   const [cliName, setCliName] = useState("");
   const [cliBinary, setCliBinary] = useState("");
@@ -52,6 +74,9 @@ export function useProviderSetup(startNew: boolean) {
   const [copiedText, setCopiedText] = useState("");
   const copiedTimer = useRef<number | null>(null);
   const [callback, setCallback] = useState("");
+  const [review, setReview] = useState<
+    "disable" | "remove" | "sign-in-disconnect" | null
+  >(null);
   const [editOpen, setEditOpen] = useState(false);
   const [wizardOpen, setWizardOpen] = useState(false);
 
@@ -87,11 +112,12 @@ export function useProviderSetup(startNew: boolean) {
     setNewProvider(nextProvider);
     setGoogleProject("");
     setNewMethod(
-      providersPreset.method ||
+      (nextProvider === "anthropic" ? "api-key" : providersPreset.method) ||
+        (nextProvider === "google" ? googleMethod : null) ||
         (nextProvider === "local"
           ? "local"
-          : nextProvider === "openai" && root?.signInAvailable
-            ? "sign-in"
+          : nextProvider === "openai"
+            ? openAIMethod
             : "api-key"),
     );
     setServerPreset(defaultLocalEndpoint);
@@ -104,21 +130,21 @@ export function useProviderSetup(startNew: boolean) {
     setCliConfigDir("");
     setCallback("");
     clearProvidersPreset();
-  }, [providersPreset, clearProvidersPreset, root?.signInAvailable]);
+  }, [providersPreset, clearProvidersPreset, openAIMethod, googleMethod]);
   useEffect(() => {
     if (
-      root?.signInAvailable &&
+      openAIMethod !== "api-key" &&
       !root?.signIn &&
       !methodChosen.current &&
       !providersPreset &&
-      (selected === "new" || (!root.ref && !root.connections?.length)) &&
+      (selected === "new" || (!root?.ref && !root?.connections?.length)) &&
       newProvider === "openai" &&
-      newMethod !== "sign-in"
+      newMethod !== openAIMethod
     ) {
-      setNewMethod("sign-in");
+      setNewMethod(openAIMethod);
     }
   }, [
-    root?.signInAvailable,
+    openAIMethod,
     root?.signIn,
     root?.ref,
     root?.connections?.length,
@@ -148,6 +174,7 @@ export function useProviderSetup(startNew: boolean) {
 
   useEffect(() => {
     setEditOpen(false);
+    setReview(null);
   }, [selected, core.instanceId, root?.signIn?.id]);
 
   const view =
@@ -187,20 +214,25 @@ export function useProviderSetup(startNew: boolean) {
   const provider =
     view?.provider || (selected && selected !== "new" ? "" : newProvider);
   const isLocal = provider === "local";
+  const custom = customEndpoint(provider);
   useEffect(() => {
     setEndpoint(
-      isLocal && view?.ref
+      (isLocal || custom) && view?.ref
         ? view.locked
           ? ""
           : view.endpoint || ""
         : isLocal
           ? serverPreset
-          : defaultLocalEndpoint,
+          : custom
+            ? ""
+            : defaultLocalEndpoint,
     );
   }, [
     core.instanceId,
     selected,
     isLocal,
+    custom,
+    provider,
     view?.ref,
     view?.locked,
     view?.endpoint,
@@ -227,8 +259,12 @@ export function useProviderSetup(startNew: boolean) {
         : view.authMethod || "api-key"
       : newMethod;
   const signIn = root?.signIn;
-  const providerClis: HostCLIStatus[] =
-    root?.hostClis?.filter((c) => c.provider === provider) || [];
+  const providerClis: HostCLIStatus[] = view?.ref
+    ? (root?.hostClis ?? []).filter(
+        (c) =>
+          c.provider === provider && (!view.binary || c.binary === view.binary),
+      )
+    : setupRuntimes(provider, root?.hostClis);
   const cliStatus: HostCLIStatus | undefined = view?.ref
     ? providerClis.find((c) => !view.binary || c.binary === view.binary) ||
       providerClis[0]
@@ -270,7 +306,7 @@ export function useProviderSetup(startNew: boolean) {
       : signIn.state === "callback-ready"
     : false;
   const statusText = view?.ref
-    ? `${uiText(view.disabled ? "Disabled" : view.planPaused ? "Paused" : view.locked ? "Locked" : "Unlocked")} · ${providerName}`
+    ? `${uiText(view.disabled ? "Disabled" : view.planPaused ? "Paused" : view.locked ? "Locked" : "Connected")} · ${uiText(core.connection?.location === "remote" ? "Remote server" : "This computer")}`
     : uiText(
         root && !view && selected && selected !== "new"
           ? "Unavailable"
@@ -310,14 +346,18 @@ export function useProviderSetup(startNew: boolean) {
           ? {
               provider,
               ...(provider === "anthropic" && workspace ? { workspace } : {}),
-              ...(isLocal
+              ...(isLocal || custom
                 ? {
                     endpoint,
-                    server: !view.ref ? server?.id : undefined,
+                    server: isLocal && !view.ref ? server?.id : undefined,
                     ...(credential ? { key: credential } : {}),
                   }
                 : { key: credential }),
-              credentialMode: isLocal ? "local" : apiMode ? provider : "test",
+              credentialMode: isLocal
+                ? "local"
+                : custom || apiMode
+                  ? provider
+                  : "test",
             }
           : {}),
       };
@@ -345,10 +385,15 @@ export function useProviderSetup(startNew: boolean) {
                   ...(needsPassphrase ? { passphrase: secret } : {}),
                 };
       const selectedBinary =
-        cliAuth?.binary || (providerClis.length > 1 ? cliStatus?.binary : "");
+        cliAuth?.binary ||
+        (provider === "google" || providerClis.length > 1
+          ? cliStatus?.binary
+          : "");
+      const connectRef = cliAuth ? cliAuth.ref : view.ref;
+      const useFields = !cliAuth;
       const cliCommand =
         action === "cli-probe"
-          ? { action: "cli-probe" }
+          ? cliProbe(cliStatus?.binary, cliBinaryPath, cliConfigDir)
           : action === "cli-install"
             ? {
                 action: "cli-install",
@@ -367,19 +412,22 @@ export function useProviderSetup(startNew: boolean) {
                 ? { action: "cli-auth-cancel", signInId: cliAuth?.id }
                 : {
                     action: "cli-connect",
+                    ...(cliAuth ? { signInId: cliAuth.id } : {}),
                     provider: cliAuth?.provider || provider,
                     ...(selectedBinary ? { binary: selectedBinary } : {}),
-                    ...(view.ref ? { ref: view.ref } : {}),
-                    ...(cliName.trim() ? { name: cliName.trim() } : {}),
-                    ...(cliBinaryPath.trim()
+                    ...(connectRef ? { ref: connectRef } : {}),
+                    ...(useFields && cliName.trim()
+                      ? { name: cliName.trim() }
+                      : {}),
+                    ...(useFields && cliBinaryPath.trim()
                       ? { binaryPath: cliBinaryPath.trim() }
                       : {}),
-                    ...(cliConfigDir.trim()
+                    ...(useFields && cliConfigDir.trim()
                       ? { configDir: cliConfigDir.trim() }
                       : {}),
                     ...(needsPassphrase ? { passphrase: secret } : {}),
                   };
-      const next = await core.request<Connection>(
+      let next = await core.request<Connection>(
         "ai/connection",
         "POST",
         action.startsWith("sign-in-")
@@ -388,6 +436,23 @@ export function useProviderSetup(startNew: boolean) {
             ? cliCommand
             : command,
       );
+      if (action === "cli-install") {
+        setView(next);
+        const checked = next.hostClis?.find((c) => c.binary === "codex");
+        if (
+          !view.ref &&
+          checked?.installed &&
+          !checked.authenticated &&
+          !checked.problem
+        ) {
+          next = await core.request<Connection>("ai/connection", "POST", {
+            action: "cli-auth-start",
+            provider: "openai",
+            binary: "codex",
+            ...(view.ref ? { ref: view.ref } : {}),
+          });
+        }
+      }
       if (
         action !== "sign-in-start" &&
         action !== "sign-in-cancel" &&
@@ -552,11 +617,13 @@ export function useProviderSetup(startNew: boolean) {
     setGoogleProject("");
     setCliName("");
     setNewMethod(
-      id === "local"
-        ? "local"
-        : id === "openai" && root?.signInAvailable
-          ? "sign-in"
-          : "api-key",
+      id === "google"
+        ? googleMethod
+        : id === "local"
+          ? "local"
+          : id === "openai"
+            ? openAIMethod
+            : "api-key",
     );
     setServerPreset(defaultLocalEndpoint);
     setEndpoint(defaultLocalEndpoint);
@@ -590,6 +657,8 @@ export function useProviderSetup(startNew: boolean) {
     change,
     chooseProvider,
     toggleAccountEnabled,
+    review,
+    setReview,
     uiText,
     root,
     error,
@@ -635,6 +704,7 @@ export function useProviderSetup(startNew: boolean) {
     busy,
     provider,
     isLocal,
+    custom,
     catalogProvider,
     providerFamily,
     regionalProviders,

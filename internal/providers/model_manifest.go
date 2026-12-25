@@ -41,6 +41,8 @@ var allowedManifestCapabilities = map[string]bool{
 }
 
 type ModelManifestEntry struct {
+	Status        string   `json:"status,omitempty"`
+	Replacement   string   `json:"replacement,omitempty"`
 	Provider      string   `json:"provider"`
 	ID            string   `json:"id"`
 	Name          string   `json:"name,omitempty"`
@@ -62,12 +64,13 @@ type ModelManifest struct {
 }
 
 type ModelManifestStatus struct {
-	Loaded     bool                 `json:"loaded"`
-	Source     string               `json:"source,omitempty"`
-	UpdatedAt  int64                `json:"updatedAt,omitempty"`
-	SHA256     string               `json:"sha256,omitempty"`
-	ModelCount int                  `json:"modelCount"`
-	Models     []ModelManifestEntry `json:"models,omitempty"`
+	CanRollback bool                 `json:"canRollback,omitempty"`
+	Loaded      bool                 `json:"loaded"`
+	Source      string               `json:"source,omitempty"`
+	UpdatedAt   int64                `json:"updatedAt,omitempty"`
+	SHA256      string               `json:"sha256,omitempty"`
+	ModelCount  int                  `json:"modelCount"`
+	Models      []ModelManifestEntry `json:"models,omitempty"`
 }
 
 type cachedManifestRecord struct {
@@ -80,6 +83,7 @@ type cachedManifestRecord struct {
 }
 
 var (
+	manifestWriteMu    sync.Mutex
 	modelManifestMu    sync.Mutex
 	modelManifestCache = map[string]cachedManifestRecord{}
 )
@@ -140,6 +144,18 @@ func ParseAndValidateModelManifest(raw []byte) (ModelManifest, error) {
 		if _, ok := ProviderDefinitionFor(e.Provider); !ok {
 			return ModelManifest{}, errors.New("unknown model manifest provider")
 		}
+		switch e.Status {
+		case "", "hidden", "withdrawn":
+		case "renamed":
+			if e.Replacement == e.ID || !ValidProviderModelID(e.Replacement) {
+				return ModelManifest{}, errors.New("invalid model replacement")
+			}
+		default:
+			return ModelManifest{}, errors.New("invalid model status")
+		}
+		if e.Status != "renamed" && e.Replacement != "" {
+			return ModelManifest{}, errors.New("unexpected replacement")
+		}
 		if !ValidProviderModelID(e.ID) {
 			return ModelManifest{}, errors.New("invalid model manifest id")
 		}
@@ -189,6 +205,20 @@ func ParseAndValidateModelManifest(raw []byte) (ModelManifest, error) {
 				}
 			}
 			e.Capabilities = cleaned
+		}
+	}
+	for _, e := range m.Models {
+		if e.Status == "renamed" {
+			valid := false
+			for _, target := range m.Models {
+				if target.Provider == e.Provider && target.ID == e.Replacement && target.Status == "" {
+					valid = true
+					break
+				}
+			}
+			if !valid {
+				return ModelManifest{}, errors.New("replacement must be an active model of this provider")
+			}
 		}
 	}
 	return m, nil
@@ -303,7 +333,7 @@ func resolveModelFromDirManifest(dir, provider, modelID string) (CurrentModel, b
 	}
 	base, hasBase := CurrentProviderModel(id)
 	overlay := manifestEntryToCurrentModel(entry)
-	if hasBase {
+	if hasBase && modelProvider(base) == entry.Provider {
 		if overlay.Name == id && base.Name != "" {
 			overlay.Name = base.Name
 		}
@@ -367,13 +397,22 @@ func enrichCatalogFromDirManifest(dir string, v AIConnectionView, catalog *Provi
 		if !found {
 			continue
 		}
-		if entry.Name != "" {
+		if entry.Status != "" {
+			m.Selectable = false
+			m.Recommended = false
+			m.Availability = entry.Status
+			m.Replacement = entry.Replacement
+		}
+		if entry.Name != "" && v.AuthMethod != "sign-in" {
 			m.Name = entry.Name
 		}
 		if m.Policy == nil {
 			m.Policy = DynamicModelPolicy(v.Provider, m.ID, m.Method)
 		}
 		m.Policy = entry.overlay(m.Policy)
+	}
+	if v.AuthMethod == "sign-in" || v.Binary == "codex" {
+		return
 	}
 	for _, entry := range rec.manifest.Models {
 		if entry.Provider != v.Provider || existing[entry.ID] {
@@ -384,24 +423,10 @@ func enrichCatalogFromDirManifest(dir string, v AIConnectionView, catalog *Provi
 		if name == "" {
 			name = entry.ID
 		}
-		avail := "unverified"
-		selectable := false
-		switch {
-		case v.Disabled:
-			avail = "disabled"
-		case v.Ref == "":
-			avail = "disconnected"
-		case v.Locked:
-			avail = "locked"
-		case v.TestOnly:
-			avail = "fixture"
-			selectable = true
-		case !v.LiveCallsEnabled && v.AuthMethod != "cli":
-			avail = "disabled"
-			selectable = true
-		case catalog.State == "ready" || v.AuthMethod == "cli":
-			avail = "available"
-			selectable = true
+		// Imported metadata may describe a model, never grant an entitlement.
+		avail := entry.Status
+		if avail == "" {
+			avail = "unverified"
 		}
 		catalog.Models = append(catalog.Models, ProviderModel{
 			ID:            entry.ID,
@@ -410,7 +435,7 @@ func enrichCatalogFromDirManifest(dir string, v AIConnectionView, catalog *Provi
 			Method:        v.AuthMethod,
 			ConnectionRef: v.Ref,
 			Availability:  avail,
-			Selectable:    selectable,
+			Replacement:   entry.Replacement,
 			Policy:        pol,
 		})
 	}
@@ -433,8 +458,9 @@ func (s *Connections) ModelManifestStatus(_ context.Context) ModelManifestStatus
 	}
 	models := make([]ModelManifestEntry, len(rec.manifest.Models))
 	copy(models, rec.manifest.Models)
+	_, canRollback := s.previousManifest(rec)
 	return ModelManifestStatus{
-		Loaded:     true,
+		Loaded: true, CanRollback: canRollback,
 		Source:     rec.manifest.Source,
 		UpdatedAt:  rec.manifest.UpdatedAt,
 		SHA256:     rec.sha256,
@@ -475,14 +501,97 @@ func (s *Connections) SaveModelManifest(ctx context.Context, raw []byte, source 
 	if err != nil || len(encoded)+1 > modelManifestMaxBytes {
 		return ModelManifestStatus{}, errors.New("model manifest exceeds 512 KiB size limit")
 	}
+	manifestWriteMu.Lock()
+	defer manifestWriteMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return ModelManifestStatus{}, err
+	}
+	if prev, ok := loadDirManifestCached(s.Dir); ok {
+		if parsed.UpdatedAt <= prev.manifest.UpdatedAt {
+			old, _ := json.Marshal(prev.manifest)
+			if bytes.Equal(old, encoded) {
+				return s.ModelManifestStatus(ctx), nil
+			}
+			return ModelManifestStatus{}, errors.New("stale or conflicting manifest")
+		}
+		old, _ := json.Marshal(prev.manifest)
+		snapshot := manifestSnapshot{Previous: prev.manifest, Digest: sha256.Sum256(old), For: sha256.Sum256(encoded)}
+		if err := s.WritePrivateJSON(filepath.Join(s.Dir, modelManifestFileName+".previous"), snapshot); err != nil {
+			return ModelManifestStatus{}, err
+		}
+	}
+	return s.activateManifest(ctx, parsed)
+}
+
+type manifestSnapshot struct {
+	Previous    ModelManifest
+	Digest, For [32]byte
+}
+
+// Rollback restores descriptive fields only. Keep explicit withdrawals and
+// require a new account list before making a selection again.
+func (s *Connections) RollbackModelManifest(ctx context.Context, expected string) (ModelManifestStatus, error) {
+	manifestWriteMu.Lock()
+	defer manifestWriteMu.Unlock()
+	current, ok := loadDirManifestCached(s.Dir)
+	if !ok || expected != current.sha256 {
+		return ModelManifestStatus{}, errors.New("current manifest changed")
+	}
+	previous, ok := s.previousManifest(current)
+	if !ok {
+		return ModelManifestStatus{}, errors.New("no verified rollback snapshot")
+	}
+	// Preserve the update watermark so replay cannot overwrite rollback.
+	previous.UpdatedAt = current.manifest.UpdatedAt
+	for _, e := range current.manifest.Models {
+		if e.Status == "" {
+			continue
+		}
+		if e.Status == "renamed" {
+			e.Status = "withdrawn"
+			e.Replacement = ""
+		}
+		replaced := false
+		for i, m := range previous.Models {
+			if m.Provider == e.Provider && m.ID == e.ID {
+				previous.Models[i] = e
+				replaced = true
+				break
+			}
+		}
+		if !replaced {
+			previous.Models = append(previous.Models, e)
+		}
+	}
+	merged, _ := json.Marshal(previous)
+	if _, err := ParseAndValidateModelManifest(merged); err != nil {
+		return ModelManifestStatus{}, err
+	}
+	return s.activateManifest(ctx, previous)
+}
+
+func (s *Connections) activateManifest(ctx context.Context, parsed ModelManifest) (ModelManifestStatus, error) {
+	if err := ctx.Err(); err != nil {
+		return ModelManifestStatus{}, err
+	}
 	if err := s.WritePrivateJSON(filepath.Join(s.Dir, modelManifestFileName), parsed); err != nil {
 		return ModelManifestStatus{}, err
 	}
+	s.invalidateManifest()
+	return s.ModelManifestStatus(ctx), nil
+}
+func (s *Connections) invalidateManifest() {
 	modelManifestMu.Lock()
 	delete(modelManifestCache, s.Dir)
 	modelManifestMu.Unlock()
-
-	return s.ModelManifestStatus(ctx), nil
+	s.State.Mu.Lock()
+	defer s.State.Mu.Unlock()
+	for _, state := range s.State.Accounts {
+		state.modelRefresh++
+		state.discovery = ModelDiscovery{State: "unverified"}
+		state.retryDiscoveryAt = 0
+	}
+	s.wakeModelsLocked()
 }
 
 func sanitizePublicManifestURL(u *url.URL) string {
@@ -565,13 +674,31 @@ func (s *Connections) ClearModelManifest(ctx context.Context) (ModelManifestStat
 	if s == nil || s.Dir == "" {
 		return ModelManifestStatus{}, errors.New("workspace directory unavailable")
 	}
+	manifestWriteMu.Lock()
+	defer manifestWriteMu.Unlock()
 	path := filepath.Join(s.Dir, modelManifestFileName)
 	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return ModelManifestStatus{}, err
 	}
-	modelManifestMu.Lock()
-	delete(modelManifestCache, s.Dir)
-	modelManifestMu.Unlock()
+	s.invalidateManifest()
+	if err := os.Remove(path + ".previous"); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return ModelManifestStatus{}, err
+	}
 
 	return ModelManifestStatus{}, nil
+}
+
+func (s *Connections) previousManifest(current cachedManifestRecord) (ModelManifest, bool) {
+	data, err := platform.ReadPrivateFile(filepath.Join(s.Dir, modelManifestFileName+".previous"))
+	var snap manifestSnapshot
+	if err != nil || json.Unmarshal(data, &snap) != nil {
+		return ModelManifest{}, false
+	}
+	raw, _ := json.Marshal(snap.Previous)
+	now, _ := json.Marshal(current.manifest)
+	previous, err := ParseAndValidateModelManifest(raw)
+	if err != nil || snap.Digest != sha256.Sum256(raw) || snap.For != sha256.Sum256(now) {
+		return ModelManifest{}, false
+	}
+	return previous, true
 }

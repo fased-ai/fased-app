@@ -32,16 +32,39 @@ describe("Agent reply defaults", () => {
   });
 });
 
+function admitted(provider: string, id: string) {
+  return {
+    provider,
+    ref: "ref",
+    catalog: {
+      models: [
+        {
+          provider,
+          id,
+          selectable: true,
+          recommended: true,
+          connectionRef: "ref",
+        },
+      ],
+    },
+  };
+}
+
 describe("Provider changes", () => {
   it("selects the connected model, clears Demo, and never carries a foreign model", () => {
     const model = "gpt-6.1-terra";
-    expect(modelForProviderChange("openai", model)).toBe(model);
-    expect(modelForProviderChange("none", model)).toBe("");
-    expect(modelForProviderChange("xai", model)).toBe("");
+    expect(modelForProviderChange("openai", admitted("openai", model))).toBe(
+      model,
+    );
+    expect(modelForProviderChange("none", admitted("openai", model))).toBe("");
+    expect(modelForProviderChange("xai", admitted("openai", model))).toBe("");
     expect(modelForProviderChange("openai", undefined)).toBe("");
     expect(
       agentReplyDefaults(
-        { provider: "none", model: modelForProviderChange("none", model) },
+        {
+          provider: "none",
+          model: modelForProviderChange("none", admitted("openai", model)),
+        },
         null,
       ).ready,
     ).toBe(true);
@@ -74,8 +97,12 @@ it("binds native provider defaults without carrying another provider or model", 
       agentReplyDefaults({ provider, model }, { ...access, locked: true })
         .ready,
     ).toBe(false);
-    expect(modelForProviderChange(provider, model)).toBe(model);
-    expect(modelForProviderChange(provider, "gpt-6.1-terra")).toBe("");
+    expect(modelForProviderChange(provider, admitted(provider, model))).toBe(
+      model,
+    );
+    expect(
+      modelForProviderChange(provider, admitted("openai", "gpt-6.1-terra")),
+    ).toBe("");
   }
 });
 
@@ -94,18 +121,42 @@ it("uses a local account for inherited replies without becoming Demo or cloud ac
   });
   expect(agentReplyDefaults(p, { ...a, provider: "openai" }).ready).toBe(false);
   expect(agentReplyDefaults(p, { ...a, locked: true }).ready).toBe(false);
-  expect(modelForProviderChange("local", p.model)).toBe(p.model);
+  expect(modelForProviderChange("local", admitted("local", p.model))).toBe(
+    p.model,
+  );
 });
 
 for (const model of ["google/gemma-4-e2b", "google/gemma-4-E2B-it"]) {
   it(`retains the exact local model ID ${model}`, () => {
-    expect(modelForProviderChange("local", model)).toBe(model);
+    expect(modelForProviderChange("local", admitted("local", model))).toBe(
+      model,
+    );
     expect(
       agentReplyDefaults(
         { provider: "local", model },
         { provider: "local", model, ref: "local-account", locked: false },
       ).ready,
     ).toBe(true);
-    expect(modelForProviderChange("openai", model)).toBe("");
+    expect(modelForProviderChange("openai", admitted("local", model))).toBe("");
   });
 }
+
+it("accepts registered model IDs without guessing ownership from the name", () => {
+  const account = {
+    ref: "a",
+    provider: "sample",
+    catalog: {
+      models: [
+        {
+          connectionRef: "a",
+          provider: "sample",
+          id: "new/family",
+          selectable: true,
+          recommended: true,
+        },
+      ],
+    },
+  };
+  expect(modelForProviderChange("sample", account)).toBe("new/family");
+  expect(modelForProviderChange("sample", { ...account, ref: "b" })).toBe("");
+});

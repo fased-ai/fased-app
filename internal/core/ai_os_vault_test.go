@@ -374,9 +374,15 @@ func TestOSProtectedConnectionsRestoreOnLocalAndRemoteRelogin(t *testing.T) {
 	if !locked.Locked {
 		t.Fatal("lock did not lock OS-protected account")
 	}
+	wake := s.AI.ModelRestores()
 	localToken, err := s.localOwnerSession(t.Context())
 	if err != nil {
 		t.Fatalf("localOwnerSession failed: %v", err)
+	}
+	select {
+	case <-wake:
+	default:
+		t.Fatal("restoring a non-CLI account missed discovery")
 	}
 	restoredLocal, _ := s.AI.AIConnection(added.Ref)
 	if restoredLocal.Locked {
@@ -396,4 +402,40 @@ func TestOSProtectedConnectionsRestoreOnLocalAndRemoteRelogin(t *testing.T) {
 	if restoredRemote.Locked {
 		t.Fatal("remoteSession did not restore OS-protected AI connection")
 	}
+}
+
+func TestCodexReloginWakesDiscovery(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("Linux OS vault")
+	}
+	s, err := openStoreWithTaskSecrets(fixtureDir(t), &testTaskSecrets{key: bytes.Repeat([]byte{92}, 32)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	s.AI.State.ApiCredentials = true
+	s.AI.State.CliRunner = &fakeCLIRunner{paths: map[string]string{"codex": "/usr/bin/codex"}, runHandler: func(string, []string, string) ([]byte, []byte, int, error) {
+		return []byte("Logged in using ChatGPT"), nil, 0, nil
+	}}
+	v, err := s.AI.ChangeAIConnection(t.Context(), AIConnectionCommand{Action: "cli-connect", Provider: "openai", Binary: "codex"})
+	if err != nil || !v.OSProtected {
+		t.Fatalf("setup: %v", err)
+	}
+	restored := s.AI.ModelRestores()
+	s.AI.LockAIConnection()
+	if _, err = s.localOwnerSession(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-restored:
+	default:
+		t.Fatal("login missed discovery")
+	}
+	s.AI.RestoreOSProtectedConnections(t.Context())
+	select {
+	case <-restored:
+		t.Fatal("duplicate refresh on active account")
+	default:
+	}
+	discoverCodexFixture(t, s, v.Ref, true)
 }

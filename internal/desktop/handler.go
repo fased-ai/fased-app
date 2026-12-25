@@ -697,6 +697,8 @@ func allowedAgentsV2(method, route string) bool {
 		return method == http.MethodGet
 	case "profiles":
 		return method == http.MethodGet || method == http.MethodPost
+	case "ai-roles", "ai-privacy":
+		return method == http.MethodPut
 	case "model-manifest":
 		return method == http.MethodGet || method == http.MethodPut || method == http.MethodDelete
 	case "threads":
@@ -1262,6 +1264,7 @@ func forwardStream(ctx context.Context, client *core.Client, original *http.Requ
 		"Accept",
 		"X-Fased-Pair",
 		"X-Fased-Step-Up",
+		"If-Match",
 		"X-Fased-Backup-Passphrase",
 		"X-Fased-Backup-Filename",
 		"X-Fased-Claim-Code",
@@ -1283,7 +1286,7 @@ func forward(ctx context.Context, client *core.Client, original *http.Request, b
 	if err != nil {
 		return nil, err
 	}
-	for _, name := range []string{"Authorization", "Content-Type", "X-CSRF-Token", "Accept", "X-Fased-Pair", "X-Fased-Step-Up"} {
+	for _, name := range []string{"Authorization", "Content-Type", "X-CSRF-Token", "Accept", "X-Fased-Pair", "X-Fased-Step-Up", "If-Match"} {
 		if value := original.Header.Get(name); value != "" {
 			r.Header.Set(name, value)
 		}
@@ -1357,6 +1360,10 @@ func allowedPassthroughContentType(route, ct string) bool {
 }
 
 func responseLimit(route string) int64 {
+	// Account-scoped model lists can exceed 32 KiB even with three accounts.
+	if route == "/api/v1/ai/connection" {
+		return 4 << 20
+	}
 	// The agent view includes the bounded 512 KiB document plus JSON escaping,
 	// progress and view fields. Other routes keep their original small bound.
 	if route == "/api/v1/system/backup" {

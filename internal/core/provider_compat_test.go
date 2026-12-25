@@ -200,6 +200,7 @@ func TestCompatibleRouterDiscoveryPaginationIsFiniteAndComplete(t *testing.T) {
 			for i := 0; i < 500; i++ {
 				rows = append(rows, map[string]any{"id": fmt.Sprintf("fixture/model-%d", i)})
 			}
+			rows[0]["id"] = "~vendor/model-latest"
 		} else if r.URL.Query().Get("offset") == "500" {
 			rows = append(rows, map[string]any{"id": "google/gemini-3.8-flash"})
 		} else {
@@ -208,7 +209,7 @@ func TestCompatibleRouterDiscoveryPaginationIsFiniteAndComplete(t *testing.T) {
 		return providers.FixtureAdmissionResponse(r, map[string]any{"data": rows}), nil
 	})
 	a, err := s.AI.RefreshProviderModels(t.Context(), a.Ref, rt)
-	if err != nil || calls != 2 || !modelChoice(a, "google/gemini-3.8-flash").Selectable {
+	if err != nil || calls != 2 || modelChoice(a, "~vendor/model-latest").Selectable || !modelChoice(a, "google/gemini-3.8-flash").Selectable {
 		t.Fatal("later page unavailable", calls, err)
 	}
 	for _, query := range []string{"?limit=501&offset=0", "?limit=500&offset=2000", "?limit=500&offset=0&offset=500", "?offset=0&limit=500"} {

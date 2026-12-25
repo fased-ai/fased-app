@@ -258,6 +258,11 @@ export function HyperliquidFundingModal({
     } catch (err) {
       if (err instanceof NoBrowserWalletError) {
         const origin = await resolveDesktopBrowserOrigin();
+        if (!origin) {
+          setBrowserHandoffUrl("");
+          setError(t("Browser address unavailable"));
+          return;
+        }
         const url = `${origin}/#wallets/api?hlAction=funding&accountId=${encodeURIComponent(account.id)}&tab=${encodeURIComponent(tab)}`;
         setBrowserHandoffUrl(url);
         setError(t("Open in Browser to sign with MetaMask / Rabby"));

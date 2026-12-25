@@ -23,6 +23,9 @@ import (
 
 // Store persists universal tasks, DAG edges, runs, logs, and composable libraries in SQLite.
 type Store struct {
+	researchTarget ResearchTarget
+
+	checkAI      func(context.Context, string, string) error
 	scriptSource func(context.Context, string) (string, error)
 	mu           sync.RWMutex
 	db           *sql.DB
@@ -443,7 +446,7 @@ func (s *Store) CreateTask(ctx context.Context, in Task) (Task, error) {
 		in.PolicyHash = ComputeTaskPolicyHash(in)
 	}
 	if in.Status == StatusActive {
-		if err := s.issueGrant(ctx, &in); err != nil {
+		if err := s.issueGrant(ctx, &in, nil); err != nil {
 			return Task{}, err
 		}
 	}
@@ -760,9 +763,27 @@ func (s *Store) setTaskStatus(ctx context.Context, id string, status TaskStatus,
 	}
 	nowUnix := s.now().Unix()
 	if status == StatusActive {
+		if t.ResearchGraph() && (reviewed == nil || !reviewed.ownerPanel || t.Status == StatusActive) {
+			return Task{}, errors.New("pause and review research before activation")
+		}
 		if reviewed != nil && !reviewed.ownerPanel && (t.HasLiveWalletBinding() || t.NeedsOwnerStepUpToActivate()) {
 			return Task{}, errors.New("activation requires owner step-up in the Tasks panel")
 		}
+		if s.checkAI != nil && t.GoalDomain != GoalMining && t.ExecMode != ExecStandalone {
+			for _, n := range t.GraphOrDefault().Nodes {
+				if n.Kind != NodeKindAIGovernor || strings.EqualFold(strings.TrimSpace(n.Subtype), SubtypeNewsThesis) {
+					continue
+				}
+				ref, model, err := t.AISelection(n)
+				if err == nil {
+					err = s.checkAI(ctx, ref, model)
+				}
+				if err != nil {
+					return Task{}, fmt.Errorf("AI node %s: %w", n.ID, err)
+				}
+			}
+		}
+
 		if t.Imported() {
 			return Task{}, errors.New("import requires a reviewed Paper run")
 		}
@@ -786,7 +807,7 @@ func (s *Store) setTaskStatus(ctx context.Context, id string, status TaskStatus,
 	}
 	previousGrant := t.Attachments.GrantID
 	if status == StatusActive && (t.Status != StatusActive || t.Attachments.GrantID == "") {
-		if err := s.issueGrant(ctx, &t); err != nil {
+		if err := s.issueGrant(ctx, &t, reviewed); err != nil {
 			return Task{}, err
 		}
 	}
@@ -1065,6 +1086,10 @@ func (s *Store) recordRun(ctx context.Context, run TaskRun, updatedHybridAt int6
 	if err != nil {
 		return Task{}, err
 	}
+	discarded := original != nil && original.ResearchGraph() && admitted && (t.Status != StatusActive || t.PolicyHash != original.PolicyHash || s.checkResearchGrant(t) != nil)
+	if discarded {
+		run.Status, run.ResultJSON, run.DecisionSummary, run.Error = "failed", "", "", "research grant no longer valid"
+	}
 	if run.ID == "" {
 		run.ID = randomHexID("run_")
 	}
@@ -1154,7 +1179,13 @@ INSERT INTO task_runs (
 		t.LastError = ""
 	}
 	if t.Status == StatusActive {
-		if t.runLimitReached() {
+		if t.ResearchGraph() && run.Status != "completed" {
+			t.Status = StatusPaused
+			t.NextRunAt = 0
+			if t.LastError == "" {
+				t.LastError = "Review the research result before resuming"
+			}
+		} else if t.runLimitReached() {
 			if run.Status != "pending_approval" || t.GoalDomain == GoalMining {
 				t.Status = StatusCompleted
 			}
@@ -1182,6 +1213,9 @@ WHERE id=?`,
 		return Task{}, err
 	}
 	mutated = true
+	if discarded {
+		return t, errRunReplaced
+	}
 	return t, nil
 }
 

@@ -365,7 +365,7 @@ case "$profile" in
       fi
     fi
     if [[ $wizard_local == 1 ]]; then
-      wiz_step_ok 3 4 "Started background service (http://$listen) & signed auto-updates"
+      wiz_step_ok 3 4 "Started background service (http://$listen)"
       if [[ $opened_browser == 1 ]]; then
         wiz_step_ok 4 4 "Opened Fased in your browser"
       else
@@ -380,12 +380,13 @@ case "$profile" in
         printf '  %s\n' "$(wiz_paint '\033[33m' "PATH: Add $bin_dir to your PATH to run 'fased' directly.")" >&2
       fi
       printf '\n  %s\n' "$(wiz_paint '\033[97m\033[1m' 'WHAT HAPPENS NEXT:')" >&2
-      printf '  1. Create your Owner Password (8+ chars) & optional Passkey\n' >&2
-      printf '  2. Add a wallet & Solana RPC in Wallets, or explore Trade & News\n' >&2
-      printf '  3. Signed automatic updates are ON (Settings -> Updates)\n' >&2
+      printf '  1. Open the URL above on this computer only. Return with fased open.\n' >&2
+      printf '  2. Create and confirm your Owner Password (at least 6 characters) in Fased, or skip for now.\n' >&2
+      printf '  3. Manage your password and optional passkey in Settings > Security.\n' >&2
       printf '\n  %s\n' "$(wiz_paint '\033[97m\033[1m' 'HELPER COMMANDS:')" >&2
       printf '  • Open UI:          fased open\n' >&2
-      printf '  • Service status:   fased status\n' >&2
+      printf '  • Service status:   fased service status\n' >&2
+      printf '  • Managed restart:   fased service restart\n' >&2
       printf '  • Full diagnostics: fased doctor\n' >&2
       printf '  • Manual update:    fased update self\n' >&2
       printf '  • Uninstall cleanly: fased uninstall (--purge deletes state)\n' >&2
@@ -417,7 +418,7 @@ case "$profile" in
           /usr/local/bin/fased-app "${ts_args[@]}" <&3
         fi
       else
-        printf "Installed hardened Fased server over SSH tunnel. Run 'sudo fased server tailscale' anytime to enable private HTTPS and lock down public ports.\n" >&2
+        printf "Installed hardened Fased server over SSH tunnel. For private HTTPS without changing public SSH rules, run 'sudo fased server tailscale --keep-public-ssh'.\n" >&2
       fi
     fi
     ;;

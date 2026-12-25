@@ -2,6 +2,7 @@ package core
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -77,6 +78,8 @@ func TestOllamaCloudAccountChatTasksMemoryAndRestart(t *testing.T) {
 			}
 			a, _ = s.AI.AIConnection(a.Ref)
 			model := providers.RegistryForProvider(provider).Models[0].ID
+			approvePrivacy(t, s, providers.Disclosure{Ref: a.Ref, Model: model, Mode: "redacted", Purpose: "chat"})
+			checkMembershipUsage(t, s)
 			res, err := runV2TestTurn(t, s, a.Ref, model, "Native HTTPS fixture", transport)
 			if err != nil || res.LastMessage == nil || calls < 2 {
 				t.Fatal("controlled ollama-cloud V2 completion failed", calls, err)
@@ -110,5 +113,14 @@ func TestOllamaServerCloudReusesLocalEngine(t *testing.T) {
 	}
 	if !providers.NewerProviderRecordForID(p.Model, providers.DiscoveredModel{ID: "gemma5:cloud"}, nil) {
 		t.Fatal("server cloud alias bypassed latest family")
+	}
+}
+
+func checkMembershipUsage(t *testing.T, s *Store) {
+	t.Helper()
+	s.AI.RecordServiceUsage = func(_ context.Context, id string, usd float64, tokens int64) {
+		if usd != 0 || tokens <= 0 {
+			t.Errorf("membership %s metered %v USD, %d tokens", id, usd, tokens)
+		}
 	}
 }

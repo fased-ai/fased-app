@@ -18,6 +18,7 @@ import {
 import {
   formatTaskSchedule,
   needsStepUpToActivate,
+  researchNode,
   parseNodeTraces,
   parseRunRejection,
   statusPillTone,
@@ -262,7 +263,12 @@ export function TaskRunInspector({
             type="button"
             className="wt-btn-soft"
             aria-label={t("Run now")}
-            disabled={busy || task.status === "killed"}
+            disabled={
+              busy ||
+              task.status === "killed" ||
+              (task.status !== "draft" &&
+                task.workflowGraph?.nodes.some(researchNode))
+            }
             onClick={() => onRunNow(task)}
           >
             <Zap size={13} aria-hidden="true" />
@@ -446,7 +452,11 @@ export function TaskRunInspector({
               <div className="tsk-stepup-banner">
                 <Shield size={14} aria-hidden="true" />
                 <span>
-                  {t("Owner confirmation required before live activation")}
+                  {t(
+                    task.workflowGraph?.nodes.some(researchNode)
+                      ? "Review local AI access before scheduling"
+                      : "Owner confirmation required before live activation",
+                  )}
                 </span>
               </div>
             )}
@@ -729,6 +739,9 @@ export function TaskRunInspector({
                             );
                           })()}
                           {run.resultJson && (
+                            <ResearchResults raw={run.resultJson} />
+                          )}
+                          {run.resultJson && (
                             <pre className="tsk-run-json f-mono">
                               {prettyJson(run.resultJson)}
                             </pre>
@@ -807,5 +820,74 @@ export function TaskRunInspector({
         )}
       </div>
     </section>
+  );
+}
+
+function ResearchResults({ raw }: { raw: string }) {
+  const { t } = useUI();
+  let data;
+  try {
+    data = JSON.parse(raw)?.research;
+  } catch {
+    return null;
+  }
+  if (!data || typeof data !== "object") return null;
+  return (
+    <>
+      {Object.keys(data).map((id) => {
+        const row = data[id],
+          r = row?.result;
+        if (
+          typeof r?.text !== "string" ||
+          !Array.isArray(r.sources) ||
+          !Array.isArray(row.evidence)
+        )
+          return null;
+        return (
+          <section key={id}>
+            <strong>
+              {String(row.kind)} · {String(row.model)} ·{" "}
+              {r.abstain ? t("Abstained") : t("Research only")}
+            </strong>
+            <p>{r.text}</p>
+            {typeof r.alternative === "string" && (
+              <p>
+                {t("Alternative")} · {r.alternative}
+              </p>
+            )}
+            {typeof r.uncertainty === "string" && (
+              <p>
+                {t("Uncertainty")} · {r.uncertainty}
+              </p>
+            )}
+            {typeof r.confidence === "number" && (
+              <p>
+                {String(r.signal)} · {Math.round(100 * r.confidence)}%{" "}
+                {t("confidence")}
+              </p>
+            )}
+            <small>
+              {t("Valid until")}{" "}
+              {new Date(Number(row.expiresAt) * 1000).toLocaleString()}
+            </small>
+            <ul>
+              {r.sources.map((index: number) => {
+                const source = row.evidence[index - 1];
+                return (
+                  source && (
+                    <li key={index}>
+                      {String(source.source)} · {String(source.text)} ·{" "}
+                      {new Date(
+                        Number(source.observedAt) * 1000,
+                      ).toLocaleString()}
+                    </li>
+                  )
+                );
+              })}
+            </ul>
+          </section>
+        );
+      })}
+    </>
   );
 }

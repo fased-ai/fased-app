@@ -7,6 +7,7 @@ import (
 
 	"github.com/fased-ai/fased-app/internal/agents"
 	"github.com/fased-ai/fased-app/internal/predictions"
+	"github.com/fased-ai/fased-app/internal/providers"
 	"github.com/fased-ai/fased-app/internal/tasks"
 	"github.com/fased-ai/fased-app/internal/workflows"
 )
@@ -14,12 +15,12 @@ import (
 func (s *Store) workflows() workflows.Runtime {
 	accounts := s.tradeAccounts()
 	return workflows.Runtime{
-		Wrap:          agents.WrapUntrustedContextBlock,
-		Tasks:         s.tasksEngine,
-		LoadedTasks:   s.loadedTasksEngine,
-		Market:        s.marketDataService,
-		Lab:           s.quantLabService,
-		Intel:         s.worldIntelService,
+		Wrap:        agents.WrapUntrustedContextBlock,
+		Tasks:       s.tasksEngine,
+		LoadedTasks: s.loadedTasksEngine,
+		Market:      s.marketDataService,
+		Lab:         s.quantLabService,
+		Intel:       s.worldIntelService, ScheduledIntel: s.scheduledIntel,
 		Trade:         s.tradeService,
 		Notifications: s.automationService,
 		Mining:        s.wenMiningEngine,
@@ -45,9 +46,16 @@ func (s *Store) workflows() workflows.Runtime {
 			return rt.Client.FetchMarketBook(ctx, id, slug)
 		},
 		Predict: s.predictionExecution().Execute,
-		Ask: func(ctx context.Context, task tasks.Task, instructions, rawUserData string) (workflows.Answer, error) {
-			r, err := s.AI.EvaluateWorkflow(ctx, task.Attachments.AIProvider, task.Attachments.AIModel, instructions, rawUserData)
-			return workflows.Answer{Text: r.Text, Provider: r.Provider, Model: r.Model, InputTokens: int64(r.InputTokens), OutputTokens: int64(r.OutputTokens)}, err
+		Ask: func(ctx context.Context, task tasks.Task, instructions, rawUserData string, schema map[string]any) (workflows.Answer, error) {
+			var r providers.AITaskResult
+			var err error
+			ref, model := task.Attachments.AIProvider, task.Attachments.AIModel
+			if task.ResearchGraph() {
+				r, err = s.AI.EvaluateResearch(ctx, ref, model, instructions, rawUserData, schema)
+			} else {
+				r, err = s.AI.EvaluateWorkflow(ctx, ref, model, instructions, rawUserData)
+			}
+			return workflows.Answer{CostMicroUSD: r.CostMicroUSD, Text: r.Text, Provider: r.Provider, Model: r.Model, InputTokens: int64(r.InputTokens), OutputTokens: int64(r.OutputTokens)}, err
 		},
 		Classify: s.AI.ClassifyForProfile,
 	}

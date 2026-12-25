@@ -229,8 +229,9 @@ func (st *store) saveScript(ctx context.Context, in ScriptInput) (ScriptRecord, 
 
 	var builtInInt int
 	var existingCreated int64
+	var prior string
 	exists := false
-	err = st.db.QueryRowContext(ctx, `SELECT built_in, created_at FROM scripts WHERE id=?`, id).Scan(&builtInInt, &existingCreated)
+	err = st.db.QueryRowContext(ctx, `SELECT built_in, created_at,source FROM scripts WHERE id=?`, id).Scan(&builtInInt, &existingCreated, &prior)
 	if err == nil {
 		exists = true
 		if builtInInt != 0 {
@@ -240,6 +241,9 @@ func (st *store) saveScript(ctx context.Context, in ScriptInput) (ScriptRecord, 
 		return ScriptRecord{}, err
 	}
 
+	if in.ExpectedSource != nil && (!exists || prior != *in.ExpectedSource) {
+		return ScriptRecord{}, errors.New("strategy changed, request fresh approval")
+	}
 	if !exists {
 		var customCount int
 		if err := st.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM scripts WHERE built_in=0`).Scan(&customCount); err != nil {

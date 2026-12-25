@@ -90,3 +90,20 @@ export function remoteInstanceOrigin(value: string): string {
     throw new Error("Invalid instance port.");
   return url.origin;
 }
+
+// Match auth.CheckPassword on creation only. Never normalize the stored secret.
+export function ownerPasswordError(value: string, minimum: 6 | 8): string {
+  if (
+    /[\uD800-\uDFFF]/u.test(value) ||
+    new TextEncoder().encode(value).length > 1024
+  )
+    return "Use a valid password of at most 1024 bytes.";
+  if (
+    Array.from(value.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, ""))
+      .length < minimum
+  )
+    return minimum === 8
+      ? "Use at least 8 characters."
+      : "Use at least 6 characters.";
+  return "";
+}

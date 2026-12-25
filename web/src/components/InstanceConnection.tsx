@@ -1,3 +1,4 @@
+import { useBrowserOrigin } from "../desktop-runtime";
 import { useUI } from "../ui-preferences";
 import "./instance-connection.css";
 import { useState, useId, type FormEvent } from "react";
@@ -32,6 +33,7 @@ export function InstanceSummary({ compact = false }: { compact?: boolean }) {
   const core = useCore();
   const [detailsOpen, setDetailsOpen] = useState(false);
   const info = core.connection;
+  const browserOrigin = useBrowserOrigin(!compact && !!info);
   if (!info) return null;
   const transportTag =
     info.location === "remote" ? transportLabel(info.remoteTransport) : "";
@@ -80,14 +82,42 @@ export function InstanceSummary({ compact = false }: { compact?: boolean }) {
         </div>
         <div>
           <dt>{uiText("Address")}</dt>
+          <dd>{browserOrigin || uiText("Browser address unavailable")}</dd>
+        </div>
+        <div>
+          <dt>{uiText("Data location")}</dt>
           <dd>
-            {location.hostname === "wails" ||
-            location.hostname === "wails.localhost"
-              ? uiText("Desktop connection")
-              : location.origin}
+            {info.location === "remote"
+              ? uiText("Remote server")
+              : uiText("This computer")}
           </dd>
         </div>
       </dl>
+      <p>
+        {uiText(
+          info.location === "remote"
+            ? info.remoteTransport === "ssh"
+              ? "Keep the SSH tunnel open. Reconnect it before reopening this address."
+              : info.remoteTransport === "tailscale"
+                ? "Reconnect to the private network before reopening the server address."
+                : "Reopen your server address."
+            : isNativeDesktopHost()
+              ? "Reopen Fased from your applications."
+              : "Reopen this address on this computer.",
+        )}
+      </p>
+      <p>
+        {uiText(
+          "Check signer status in Settings → System. A locked signer cannot sign.",
+        )}
+      </p>
+      {info.remoteTransport === "tailscale" && (
+        <p>
+          {uiText(
+            "Trust only personal devices. A new browser on an enrolled Tailscale device can reconnect. Manage access in Settings → Security → Devices.",
+          )}
+        </p>
+      )}
       <Disclosure
         label={uiText("Instance details")}
         icon={<Server size={14} />}

@@ -649,10 +649,11 @@ func Catalog() []AgentToolSpec {
 			Tier:        ToolTierAction,
 			Description: "Propose a simulated multi-strategy order plan (market, limit, bracket, trailing_atr, grid, dca, twap) subject to global kill switch and risk policy. Requires owner approval.",
 			Parameters: objectParameters(map[string]any{
-				"venue":           map[string]any{"type": "string", "description": "hyperliquid, binance, bybit, kraken, solana, or custom."},
+				"venue":           map[string]any{"type": "string", "description": "Use the explicitly selected Paper venue."},
 				"symbol":          map[string]any{"type": "string", "description": "Instrument ticker symbol."},
 				"strategy":        map[string]any{"type": "string", "description": "market, limit, bracket, trailing_atr, grid, dca, or twap."},
 				"side":            map[string]any{"type": "string", "description": "buy or sell."},
+				"reduceOnly":      map[string]any{"type": "boolean", "description": "Required true for a reduction or close. Confirm the Paper position, size and condition first. Use a limit for a conditional exit."},
 				"quantity":        map[string]any{"type": "number", "description": "Order quantity."},
 				"entryPrice":      map[string]any{"type": "number", "description": "Optional limit/entry price."},
 				"stopPrice":       map[string]any{"type": "number", "description": "Stop loss price (required for bracket)."},

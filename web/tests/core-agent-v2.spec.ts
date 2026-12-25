@@ -264,8 +264,8 @@ test("Non-OpenAI provider surfaces its own model in Chat composer without OpenAI
   await expect(replyModel).not.toContainText("openai");
 
   await replyModel.click();
-  await expect(composerForm.getByLabel("Model", { exact: true })).toHaveValue(
-    "google/gemini-3.8-flash",
+  await expect(composerForm.locator(".ai-model-trigger")).toContainText(
+    "Gemini 3.8 Flash",
   );
 });
 
@@ -741,4 +741,66 @@ test("Agent V2 chat hides legacy review rail and saves memory notes via Remember
       .getByRole("region", { name: "Rules & Memory", exact: true })
       .getByText("Track SOL weekly support levels", { exact: true }),
   ).toBeVisible({ timeout: 12000 });
+});
+
+test("Model defaults persist and supply a Chat role shortcut", async ({
+  page,
+}) => {
+  await stop();
+  await start(true, "127.0.0.1:0", "local", false);
+  await page.goto(url + "/#chat");
+  await openProviders(page);
+  const providers = page.getByRole("region", {
+    name: "Providers",
+    exact: true,
+  });
+  await providers.locator('[data-provider="openrouter"] > button').click();
+  await providers
+    .getByLabel("API key", { exact: true })
+    .fill("fased-test-openrouter-disposable-ui");
+  await providers
+    .getByLabel("Vault passphrase", { exact: true })
+    .fill("disposable-v2-router-vault");
+  await providers.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(
+    providers.getByRole("region", { name: "Models", exact: true }),
+  ).toContainText("Gemini 3.8 Flash", { timeout: 12000 });
+  await providers.getByRole("button", { name: "Model defaults" }).click();
+  const modal = page.getByRole("dialog", { name: "Model defaults" });
+  const chat = modal.getByRole("group", { name: "Chat / Code" });
+  await chat.locator(".ai-model-trigger").click();
+  await page
+    .getByRole("button", { name: "Gemini 3.8 Flash", exact: true })
+    .click();
+  await expect(chat.locator(".ai-model-trigger")).toContainText(
+    "Gemini 3.8 Flash",
+  );
+  const saved = page.waitForResponse((r) =>
+    r.url().endsWith("/agents/v2/ai-roles"),
+  );
+  await modal.getByRole("button", { name: "Save defaults" }).click();
+  expect((await saved).status()).toBe(200);
+  await expect(modal).toHaveCount(0);
+  await page.goto(url + "/#chat");
+  await page.reload();
+  const composer = page.locator("form.cht-composer");
+  await composer.getByLabel("Reply model", { exact: true }).click();
+  await composer.locator(".ai-model-trigger").click();
+  await page.getByRole("button", { name: /Chat \/ Code/ }).click();
+  await expect(composer.locator(".ai-model-trigger")).toContainText(
+    "Gemini 3.8 Flash",
+  );
+  await composer.getByText("What leaves this instance?").click();
+  const privacy = composer.locator(".ai-disclosure");
+  await privacy.getByLabel("Privacy mode").selectOption("redacted");
+  await privacy.getByRole("button", { name: "Review disclosure" }).click();
+  await expect(privacy.getByRole("status")).toContainText("openrouter.ai");
+  await privacy.getByRole("button", { name: "Approve for one hour" }).click();
+  await expect(privacy.getByRole("status")).toContainText("Approved until");
+  await privacy.getByLabel("Privacy mode").selectOption("local");
+  await privacy.getByRole("button", { name: "Review disclosure" }).click();
+  await privacy.getByRole("button", { name: "Confirm local only" }).click();
+  await expect(privacy.getByRole("status")).toContainText(
+    "Local only confirmed",
+  );
 });
