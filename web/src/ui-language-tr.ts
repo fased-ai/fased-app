@@ -1,6 +1,36 @@
 // Turkish (tr) UI copy for Fased Core catalog keys.
 // Product UI copy only; never translate user records, model outputs, or receipts.
 export const trCopy: Record<string, string> = {
+  Preference: "Tercih",
+  "Grant attached": "İzin bağlı",
+  "Review these assignments before continuing. No replacement will be selected.":
+    "Devam etmeden önce atamaları inceleyin. Yerine başka bir seçenek atanmaz.",
+  "No linked chats, agents, preferences or Tasks.":
+    "Bağlı sohbet, ajan, tercih veya görev yok.",
+  "Could not verify linked work. Refresh and try again.":
+    "Bağlantılar doğrulanamadı. Yenileyip tekrar deneyin.",
+  "Checking linked work…": "Bağlantılar kontrol ediliyor…",
+  "No matching providers": "Eşleşen sağlayıcı yok",
+  "Other providers": "Diğer sağlayıcılar",
+  "Google Cloud project ID": "Google Cloud proje kimliği",
+  "Closed bars": "Kapanmış mumlar",
+  "AI analysis": "Yapay zekâ analizi",
+  "AI classification": "Yapay zekâ sınıflandırması",
+  "AI generation": "Yapay zekâ ile üretim",
+  "Add node": "Düğüm ekle",
+  "Local evidence only · 6 runs · 24 hours · no paid inference":
+    "Yalnızca yerel veriler · 6 çalıştırma · 24 saat · ücretli çıkarım yok",
+  "Fased Chat uses an Anthropic API key with separate billing.":
+    "Fased sohbeti ayrı ücretlendirilen bir Anthropic API anahtarı kullanır.",
+  "Use your subscription separately in Claude Code":
+    "Aboneliğinizi Claude Code içinde ayrıca kullanın",
+  "Google setup guide": "Google kurulum kılavuzu",
+  "{count} of {total} enabled": "{total} seçenekten {count} tanesi etkin",
+  "Could not save model preference. Refresh and try again.":
+    "Model tercihi kaydedilemedi. Yenileyip tekrar deneyin.",
+  "{percent}% used": "%{percent} kullanıldı",
+  "This Task uses a retired connection method. Create a new Task and review its account and model.":
+    "Bu görev kullanımdan kaldırılmış bir bağlantı yöntemi kullanıyor. Yeni görev oluşturup hesabı ve modeli inceleyin.",
   "Local schedule expires": "Yerel plan sonu",
   "For scheduled AI, set expiry within 24 hours, 1–24 total runs and no spending. Leave blank for a manual draft.":
     "Planlı yapay zekâ için 24 saat içinde bitiş, toplam 1–24 çalıştırma ve sıfır harcama seçin. Elle çalıştırmak için boş bırakın.",

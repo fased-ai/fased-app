@@ -147,7 +147,11 @@ export function SchedulePrompt({ value }: { value: string }) {
                             aria-pressed={step.kind === kind}
                             onClick={() => change({ kind })}
                           >
-                            {t("AI " + kind)}
+                            {kind === "analysis"
+                              ? t("AI analysis")
+                              : kind === "classification"
+                                ? t("AI classification")
+                                : t("AI generation")}
                           </button>
                         ))}
                         {i > 0 && (

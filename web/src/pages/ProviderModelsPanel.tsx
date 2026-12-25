@@ -113,13 +113,9 @@ export function ProviderModelsPanel({
               ? " · " + uiText("Stale")
               : enabledCount < models.length
                 ? " · " +
-                  enabledCount +
-                  " " +
-                  uiText("of") +
-                  " " +
-                  models.length +
-                  " " +
-                  uiText("enabled")
+                  uiText("{count} of {total} enabled")
+                    .replace("{count}", String(enabledCount))
+                    .replace("{total}", String(models.length))
                 : ""}
           </summary>
           {failed && (
@@ -234,7 +230,10 @@ function CodexDiagnostics({
               value={usage.usedPercent}
               aria-label={t("Quota used and reset time")}
             />{" "}
-            {usage.usedPercent}% {t("used")}
+            {t("{percent}% used").replace(
+              "{percent}",
+              String(usage.usedPercent),
+            )}
           </span>
         )}
       </div>

@@ -1,5 +1,119 @@
 // Static interface copy; user records, model output and raw receipts are never catalog keys.
 export const pageCopy = {
+  Preference: ["Настройка", "Preferencia", "偏好设置", "환경설정"],
+  "Grant attached": [
+    "Разрешение выдано",
+    "Permiso asociado",
+    "已关联授权",
+    "권한 연결됨",
+  ],
+  "Review these assignments before continuing. No replacement will be selected.":
+    [
+      "Проверьте назначения. Замена не будет выбрана автоматически.",
+      "Revisa las asignaciones antes de continuar. No se elegirá un sustituto.",
+      "请先检查这些分配。系统不会自动选择替代项。",
+      "계속하기 전에 할당을 검토하세요. 대체 항목은 선택되지 않습니다.",
+    ],
+  "No linked chats, agents, preferences or Tasks.": [
+    "Нет связанных чатов, агентов, настроек или задач.",
+    "No hay chats, agentes, preferencias ni tareas vinculados.",
+    "未关联聊天、智能体、偏好设置或任务。",
+    "연결된 채팅, 에이전트, 환경설정 또는 작업이 없습니다.",
+  ],
+  "Could not verify linked work. Refresh and try again.": [
+    "Не удалось проверить связи. Обновите и повторите попытку.",
+    "No se pudieron verificar los vínculos. Actualiza e inténtalo de nuevo.",
+    "无法验证关联项。请刷新后重试。",
+    "연결 항목을 확인할 수 없습니다. 새로고침 후 다시 시도하세요.",
+  ],
+  "Checking linked work…": [
+    "Проверка связей…",
+    "Verificando vínculos…",
+    "正在检查关联项…",
+    "연결 항목 확인 중…",
+  ],
+  "No matching providers": [
+    "Подходящих провайдеров нет",
+    "No hay proveedores coincidentes",
+    "没有匹配的提供商",
+    "일치하는 제공업체 없음",
+  ],
+  "Other providers": [
+    "Другие провайдеры",
+    "Otros proveedores",
+    "其他提供商",
+    "기타 제공업체",
+  ],
+  "Google Cloud project ID": [
+    "Идентификатор проекта Google Cloud",
+    "ID del proyecto de Google Cloud",
+    "Google Cloud 项目 ID",
+    "Google Cloud 프로젝트 ID",
+  ],
+  "Closed bars": [
+    "Закрытые свечи",
+    "Velas cerradas",
+    "已收盘的 K 线",
+    "마감된 캔들",
+  ],
+  "AI analysis": ["Анализ ИИ", "Análisis con IA", "AI 分析", "AI 분석"],
+  "AI classification": [
+    "Классификация ИИ",
+    "Clasificación con IA",
+    "AI 分类",
+    "AI 분류",
+  ],
+  "AI generation": ["Генерация ИИ", "Generación con IA", "AI 生成", "AI 생성"],
+  "Add node": ["Добавить узел", "Añadir nodo", "添加节点", "노드 추가"],
+  "Local evidence only · 6 runs · 24 hours · no paid inference": [
+    "Только локальные данные · 6 запусков · 24 часа · без платных вызовов",
+    "Solo datos locales · 6 ejecuciones · 24 horas · sin inferencia de pago",
+    "仅限本地数据 · 6 次运行 · 24 小时 · 无付费推理",
+    "로컬 근거만 사용 · 6회 실행 · 24시간 · 유료 추론 없음",
+  ],
+  "Fased Chat uses an Anthropic API key with separate billing.": [
+    "Чат Fased использует ключ API Anthropic с отдельной оплатой.",
+    "El chat de Fased usa una clave de API de Anthropic con facturación aparte.",
+    "Fased 聊天使用单独计费的 Anthropic API 密钥。",
+    "Fased 채팅에는 별도로 청구되는 Anthropic API 키가 사용됩니다.",
+  ],
+  "Use your subscription separately in Claude Code": [
+    "Используйте подписку отдельно в Claude Code",
+    "Usa tu suscripción por separado en Claude Code",
+    "在 Claude Code 中单独使用订阅",
+    "Claude Code에서 구독을 별도로 사용하세요",
+  ],
+  "Google setup guide": [
+    "Руководство по настройке Google",
+    "Guía de configuración de Google",
+    "Google 设置指南",
+    "Google 설정 가이드",
+  ],
+  "{count} of {total} enabled": [
+    "Включено {count} из {total}",
+    "{count} de {total} habilitados",
+    "已启用 {count}/{total}",
+    "총 {total}개 중 {count}개 활성화",
+  ],
+  "Could not save model preference. Refresh and try again.": [
+    "Не удалось сохранить выбор модели. Обновите и повторите попытку.",
+    "No se pudo guardar la preferencia del modelo. Actualiza e inténtalo de nuevo.",
+    "无法保存模型偏好。请刷新后重试。",
+    "모델 설정을 저장할 수 없습니다. 새로고침 후 다시 시도하세요.",
+  ],
+  "{percent}% used": [
+    "Использовано {percent}%",
+    "{percent}% utilizado",
+    "已用 {percent}%",
+    "{percent}% 사용",
+  ],
+  "This Task uses a retired connection method. Create a new Task and review its account and model.":
+    [
+      "В задаче используется устаревший способ подключения. Создайте новую задачу и проверьте аккаунт и модель.",
+      "Esta tarea usa un método de conexión retirado. Crea otra y revisa la cuenta y el modelo.",
+      "此任务使用已停用的连接方式。请新建任务并检查账号和模型。",
+      "이 작업은 지원이 종료된 연결 방식을 사용합니다. 새 작업을 만들고 계정과 모델을 확인하세요.",
+    ],
   "Local schedule expires": [
     "Конец локального расписания",
     "Fin del horario local",
