@@ -29,6 +29,7 @@ type ProviderToolCall struct {
 }
 
 type Result struct {
+	ReportedModel    string `json:"-"`
 	CostMicroUSD     int64
 	ResponseID       string
 	Text             string
@@ -58,16 +59,17 @@ func (s *AgentV2SecretSubmission) containsInput(text string) bool {
 // Turns owns the conversation loop and approval state machine. It only receives
 // the tools and workflow capabilities bound to the current workspace.
 type Turns struct {
-	History      *History
-	Specs        func() []AgentToolSpec
-	Lookup       func(string) (ToolBinding, bool)
-	Resolve      func(context.Context, string, string, string, string, string) (Route, error)
-	Stream       func(context.Context, Route, Prompt, Callbacks) (Result, error)
-	Notify       func(context.Context, string, string, string, bool)
-	Secret       func(context.Context, AgentApproval, *AgentV2SecretSubmission, func() error) (map[string]any, error)
-	ReviewOrder  func(context.Context, AgentApproval, json.RawMessage) error
-	ExecuteOrder func(context.Context, string, json.RawMessage) (any, error)
-	RejectOrder  func(context.Context, string, json.RawMessage, string)
+	TriggerPrompt func(context.Context, string) (string, error)
+	History       *History
+	Specs         func() []AgentToolSpec
+	Lookup        func(string) (ToolBinding, bool)
+	Resolve       func(context.Context, string, string, string, string, string) (Route, error)
+	Stream        func(context.Context, Route, Prompt, Callbacks) (Result, error)
+	Notify        func(context.Context, string, string, string, bool)
+	Secret        func(context.Context, AgentApproval, *AgentV2SecretSubmission, func() error) (map[string]any, error)
+	ReviewOrder   func(context.Context, AgentApproval, json.RawMessage) error
+	ExecuteOrder  func(context.Context, string, json.RawMessage) (any, error)
+	RejectOrder   func(context.Context, string, json.RawMessage, string)
 }
 type ToolBinding struct {
 	Spec    AgentToolSpec
@@ -611,6 +613,9 @@ func (s *Turns) loop(ctx context.Context, threadID, latestQuery, handoffNote, hi
 			if argsJSON == "" {
 				argsJSON = "{}"
 			}
+			if !SafeArguments(argsJSON) {
+				return nil, false, errors.New("unsafe tool arguments blocked")
+			}
 			entry, known := s.currentTool(call.Name)
 			known = known && Granted(specs, entry.Spec)
 			tier := ToolTierRead
@@ -680,7 +685,7 @@ func (s *Turns) loop(ctx context.Context, threadID, latestQuery, handoffNote, hi
 				}
 				if execErr != nil {
 					tc.Status = "error"
-					tc.ErrorText = execErr.Error()
+					tc.ErrorText = SafeAIText(execErr.Error())
 					tc.ResultJSON = EncodeToolResultJSON(map[string]any{"status": "error", "error": execErr.Error()})
 				} else {
 					tc.Status = "completed"
@@ -746,7 +751,7 @@ func (s *Turns) loop(ctx context.Context, threadID, latestQuery, handoffNote, hi
 				return nil, false, err
 			}
 			totalDrafts++
-			s.Notify(ctx, ap.ID, "Approval required: "+ap.Title, ap.Summary, AllowTelegramButtonsForApproval(ap.ToolName, ap.PayloadJSON, turnTainted))
+			s.Notify(ctx, ap.ID, "Approval required: "+deliveryText(ap.Title), deliveryText(ap.Summary), AllowTelegramButtonsForApproval(ap.ToolName, ap.PayloadJSON, turnTainted))
 			awaitingApproval = true
 			emitEvent(emit, AgentStreamEvent{Type: "tool_call", ThreadID: threadID, MessageID: assistantMsg.ID, ToolCall: &tc})
 			emitEvent(emit, AgentStreamEvent{Type: "approval_required", ThreadID: threadID, MessageID: assistantMsg.ID, Approval: &ap})
@@ -842,7 +847,16 @@ func (s *Turns) resolveApproval(ctx context.Context, approvalID, decision, note 
 		return err
 	}
 	var saveErr error
+	if ap.ToolName == "workflow_trade_order" && tc.ToolName == ap.ToolName && tc.ArgsJSON == workflowBinding(ap.PayloadJSON) {
+		tc.ArgsJSON = ap.PayloadJSON
+	}
 	if newStatus == "approved" {
+		if ap.ToolName == "draft_trade_order" {
+			age := s.History.Now().Unix() - ap.CreatedAt
+			if age < 0 || age >= 300 {
+				return AgentV2ApprovalResult{}, errors.New("Paper review expired, request fresh approval")
+			}
+		}
 		// A retired or mismatched tool cannot consume a saved approval. Owners may still reject it.
 		if tc.ToolName != ap.ToolName {
 			return AgentV2ApprovalResult{}, s.History.Conflict
@@ -853,7 +867,7 @@ func (s *Turns) resolveApproval(ctx context.Context, approvalID, decision, note 
 				return AgentV2ApprovalResult{}, errors.New("tool no longer available")
 			}
 			switch ap.ToolName {
-			case "edit_workflow_graph", "draft_task_control", "draft_event_trigger", "draft_live_trade_order", "draft_trade_order", "draft_hub_install":
+			case "draft_lab_script", "edit_workflow_graph", "draft_task_control", "draft_event_trigger", "draft_live_trade_order", "draft_trade_order", "draft_hub_install":
 				draft, err := entry.Preview(ctx, thread.ProfileID, json.RawMessage(tc.ArgsJSON))
 				if err != nil || draft.PayloadJSON != ap.PayloadJSON {
 					return AgentV2ApprovalResult{}, errors.New("review changed, request fresh approval")
@@ -897,7 +911,7 @@ func (s *Turns) resolveApproval(ctx context.Context, approvalID, decision, note 
 			} else {
 				args := tc.ArgsJSON
 				switch ap.ToolName {
-				case "draft_task_control", "edit_workflow_graph", "draft_event_trigger", "draft_hub_install":
+				case "draft_lab_script", "draft_trade_order", "draft_task_control", "edit_workflow_graph", "draft_event_trigger", "draft_hub_install":
 					args = ap.PayloadJSON
 				}
 				res, execErr = entry.Execute(execCtx, thread.ProfileID, json.RawMessage(args))
@@ -905,7 +919,7 @@ func (s *Turns) resolveApproval(ctx context.Context, approvalID, decision, note 
 		}
 		if execErr != nil {
 			tc.Status = "error"
-			tc.ErrorText = execErr.Error()
+			tc.ErrorText = SafeAIText(execErr.Error())
 			tc.ResultJSON = EncodeToolResultJSON(map[string]any{"status": "error", "error": tc.ErrorText})
 		} else {
 			tc.Status = "completed"
@@ -1016,21 +1030,26 @@ func (s *Turns) RunTrigger(ctx context.Context, id, prompt string, untrusted boo
 	}
 	turnCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	content, d, r, err := s.prepare(turnCtx, target.ID, prompt, "", "")
-	if err == nil {
-		off := false
-		_, err = s.runResolved(turnCtx, d, content, r, AgentV2PromptInput{ToolsEnabled: &off}, nil)
-		if err == nil {
-			return nil
-		}
-		return err
-	}
-	if content == "" || ctx.Err() != nil {
+	content, err := PromptContent(prompt)
+	if err != nil {
 		return err
 	}
 	if _, err = s.History.AppendMessage(ctx, AgentV2Message{ThreadID: target.ID, Role: "user", Content: content, Status: "completed"}); err != nil {
 		return err
 	}
-	_, err = s.History.AppendMessage(ctx, AgentV2Message{ThreadID: target.ID, Role: "assistant", Content: "Trigger recorded. Connect an AI provider in Settings to run autonomous triage.", Status: "completed"})
-	return err
+	// Send this event alone. Never inherit a conversation, its tools or its Chat login.
+	var reply string
+	if s.TriggerPrompt != nil {
+		reply, err = s.TriggerPrompt(turnCtx, content)
+	}
+	status := "completed"
+	if err != nil || strings.TrimSpace(reply) == "" || UnsafeAIText(reply) {
+		if err == nil {
+			err = errors.New("background response unavailable")
+		}
+		status = "error"
+		reply = "Event saved. Background analysis unavailable. Check the Fast model and permissions."
+	}
+	_, saveErr := s.History.AppendMessage(ctx, AgentV2Message{ThreadID: target.ID, Role: "assistant", Content: reply, Status: status})
+	return errors.Join(err, saveErr)
 }

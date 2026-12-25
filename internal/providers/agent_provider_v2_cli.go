@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -317,7 +318,7 @@ func streamProviderCLIV2(ctx context.Context, s *Connections, target Route, prom
 	v, err := s.aiConnectionLocked(target.Ref)
 	state := s.CredentialLocked(target.Ref)
 	cred, ok := ParseCLIProviderCredential(state.Key)
-	lockedOut := err != nil || v.Ref != target.Ref || v.Locked || v.Disabled || v.PlanPaused || v.AuthMethod != "cli" || !ok || cred.Provider != target.Provider
+	lockedOut := (v.Provider == "anthropic" && !s.ProviderFixture()) || err != nil || v.Ref != target.Ref || v.Locked || v.Disabled || v.PlanPaused || v.AuthMethod != "cli" || !ok || cred.Provider != target.Provider
 	runner := s.cliRunner()
 	s.State.Mu.Unlock()
 	if lockedOut {
@@ -373,26 +374,30 @@ func WriteCLIMCPTempConfig(filename string, payload any) (dir string, filePath s
 	return dir, filePath, nil
 }
 
+func resolveCLIBinary(runner CLIRunner, cred cliProviderCredential) (string, error) {
+	lookupTarget := cred.Binary
+	if cred.BinaryPath != "" {
+		if !ValidCustomCLIBinaryPathForVendor(cred.BinaryPath, cred.Binary) {
+			return "", errors.New("invalid CLI binary path")
+		}
+		lookupTarget = ExpandCLIUserPath(cred.BinaryPath)
+	}
+	binPath, err := runner.LookPath(lookupTarget)
+	if err != nil || binPath == "" {
+		return "", errors.New(cred.Binary + " CLI is not installed on this host")
+	}
+
+	return binPath, nil
+}
+
 func streamCLIWithCred(ctx context.Context, runner CLIRunner, target Route, cred cliProviderCredential, prompt agents.Prompt, lease *agents.Lease, cb agents.Callbacks) (Result, error) {
 	if cred.Binary == "antigravity" {
 		return streamAntigravityACPV2(ctx, runner, target, cred, prompt, lease, cb)
 	}
 
-	lookupTarget := cred.Binary
-	if cred.BinaryPath != "" {
-		if !ValidCustomCLIBinaryPath(cred.BinaryPath) {
-			return Result{}, errors.New("invalid CLI binary path")
-		}
-		lookupTarget = ExpandCLIUserPath(cred.BinaryPath)
-	}
-	binPath, err := runner.LookPath(lookupTarget)
-	if (err != nil || binPath == "") && cred.BinaryPath != "" {
-		if _, isOS := runner.(OsCLIRunner); isOS && regularExecutableFile(lookupTarget) {
-			binPath, err = lookupTarget, nil
-		}
-	}
-	if err != nil || binPath == "" {
-		return Result{}, errors.New(cred.Binary + " CLI is not installed on this host")
+	binPath, err := resolveCLIBinary(runner, cred)
+	if err != nil {
+		return Result{}, err
 	}
 
 	sysPrompt, conversation := FormatCLIPrompt(prompt)
@@ -642,26 +647,34 @@ func appendSafeCLIExecArgs(provider string, base, extra []string) []string {
 	return out
 }
 
+var errAntigravityLogin = errors.New("Antigravity ACP requires Google sign-in. Run '" + antigravityLoginCommand + "' and reconnect")
+
 func streamAntigravityACPV2(ctx context.Context, runner CLIRunner, target Route, cred cliProviderCredential, prompt agents.Prompt, lease *agents.Lease, cb agents.Callbacks) (Result, error) {
 	interactive, ok := runner.(interactiveCLIRunner)
 	if !ok {
 		return Result{}, errors.New("Antigravity ACP requires interactive stdio support")
 	}
-	binPath, err := DiscoverAntigravityACP(runner, cred.BinaryPath)
-	if err != nil {
-		return Result{}, err
-	}
-	extraArgs, err := ParseSafeCLILaunchArgs(cred.LaunchArgs)
-	if err != nil {
-		return Result{}, err
-	}
+	_, isolated := runner.(*isolatedRunner)
+	binPath, cwd := "antigravity", "/work"
+	var extraArgs []string
+	if !isolated {
+		var err error
+		binPath, err = DiscoverAntigravityACP(runner, cred.BinaryPath)
+		if err != nil {
+			return Result{}, err
+		}
+		extraArgs, err = ParseSafeCLILaunchArgs(cred.LaunchArgs)
+		if err != nil {
+			return Result{}, err
+		}
 
-	cwd, err := os.MkdirTemp("", "fased-acp-turn-*")
-	if err != nil {
-		return Result{}, err
-	}
-	defer os.RemoveAll(cwd)
+		cwd, err = os.MkdirTemp("", "fased-acp-turn-*")
+		if err != nil {
+			return Result{}, err
+		}
+		defer os.RemoveAll(cwd)
 
+	}
 	execCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
 
@@ -759,7 +772,7 @@ func streamAntigravityACPV2(ctx context.Context, runner CLIRunner, target Route,
 	}
 	if initResp.Error != nil {
 		if isAntigravityAuthError(initResp.Error, "") {
-			return Result{}, errors.New("Antigravity ACP requires Google sign-in; run 'antigravity acp --login' and reconnect")
+			return Result{}, errAntigravityLogin
 		}
 		return Result{}, errors.New("Antigravity ACP initialize error: " + SanitizeDiagValue(initResp.Error.Message, 160))
 	}
@@ -787,7 +800,7 @@ func streamAntigravityACPV2(ctx context.Context, runner CLIRunner, target Route,
 	}
 	if sessResp.Error != nil {
 		if isAntigravityAuthError(sessResp.Error, "") {
-			return Result{}, errors.New("Antigravity ACP requires Google sign-in; run 'antigravity acp --login' and reconnect")
+			return Result{}, errAntigravityLogin
 		}
 		return Result{}, errors.New("Antigravity ACP session error: " + SanitizeDiagValue(sessResp.Error.Message, 160))
 	}
@@ -800,20 +813,19 @@ func streamAntigravityACPV2(ctx context.Context, runner CLIRunner, target Route,
 	activeSessionID = sessRes.SessionID
 	sessionIDMu.Unlock()
 
-	_, configModelSet := antigravityModelsFromSession(sessRes)
-	if modelOpt := resolveAntigravityModelOption(target.Model, configModelSet); modelOpt != "" {
-		if len(configModelSet) == 0 || configModelSet[modelOpt] {
-			_, _ = conn.call(execCtx, "session/set_config_option", map[string]any{
-				"sessionId": sessRes.SessionID,
-				"configId":  "model",
-				"value":     modelOpt,
-			})
-		} else {
-			_, _ = conn.call(execCtx, "session/set_model", map[string]any{
-				"sessionId": sessRes.SessionID,
-				"modelId":   target.Model,
-			})
-		}
+	models, configModelSet := antigravityModelsFromSession(sessRes)
+	if !slices.Contains(models, target.Model) {
+		return Result{}, errors.New("refresh ACP models and select an available model")
+	}
+	method := "session/set_model"
+	params := map[string]any{"sessionId": sessRes.SessionID, "modelId": target.Model}
+	if configModelSet[target.Model] {
+		method = "session/set_config_option"
+		params = map[string]any{"sessionId": sessRes.SessionID, "configId": "model", "value": target.Model}
+	}
+	selected, e := conn.call(execCtx, method, params)
+	if e != nil || selected.Error != nil || len(selected.Result) == 0 {
+		return Result{}, errors.New("ACP model selection refused")
 	}
 
 	sysPrompt, conversation := FormatCLIPrompt(prompt)
@@ -863,6 +875,9 @@ func streamAntigravityACPV2(ctx context.Context, runner CLIRunner, target Route,
 			break
 		}
 		if env.Method != "" && len(env.ID) > 0 {
+			if isolated {
+				return Result{}, errWorker
+			}
 			_ = conn.handleServerRequest(env)
 			continue
 		}
@@ -879,6 +894,9 @@ func streamAntigravityACPV2(ctx context.Context, runner CLIRunner, target Route,
 				} `json:"update"`
 			}
 			if json.Unmarshal(env.Params, &notif) == nil && (notif.SessionID == "" || notif.SessionID == sessRes.SessionID) {
+				if isolated && strings.HasPrefix(notif.Update.SessionUpdate, "tool_call") {
+					return Result{}, errWorker
+				}
 				if notif.Update.SessionUpdate == "agent_message_chunk" && notif.Update.Content != nil && notif.Update.Content.Type == "text" && notif.Update.Content.Text != "" {
 					if fullText.Len() < 1024*1024 {
 						fullText.WriteString(notif.Update.Content.Text)
@@ -901,12 +919,16 @@ func streamAntigravityACPV2(ctx context.Context, runner CLIRunner, target Route,
 				default:
 				}
 				if isAntigravityAuthError(env.Error, stderrMsg) {
-					return Result{}, errors.New("Antigravity ACP requires Google sign-in; run 'antigravity acp --login' and reconnect")
+					return Result{}, errAntigravityLogin
 				}
 				return Result{}, errors.New("Antigravity ACP error: " + SanitizeDiagValue(env.Error.Message, 160))
 			}
 			var res acpPromptResult
-			if json.Unmarshal(env.Result, &res) == nil && res.Usage != nil {
+			parsed := json.Unmarshal(env.Result, &res) == nil
+			if isolated && (!parsed || res.StopReason != "end_turn" || res.Usage == nil || res.Usage.InputTokens <= 0 || res.Usage.OutputTokens <= 0) {
+				return Result{}, errWorker
+			}
+			if parsed && res.Usage != nil {
 				if res.Usage.InputTokens > 0 {
 					turnResult.InputTokens = res.Usage.InputTokens
 				}
@@ -921,6 +943,9 @@ func streamAntigravityACPV2(ctx context.Context, runner CLIRunner, target Route,
 		}
 	}
 
+	if isolated && turnResult.OutputTokens == 0 {
+		return Result{}, errWorker
+	}
 	turnResult.Text = strings.TrimSpace(fullText.String())
 	if turnResult.Text == "" {
 		stderrMsg := ""

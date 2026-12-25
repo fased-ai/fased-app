@@ -319,6 +319,7 @@ export function buildChartCopilotPrompt(
 
 export interface ChartCopilotTelemetryPacket {
   badgeLabel: string;
+  chartOnly?: string;
   hiddenContext: string;
   hasRange: boolean;
   startTime?: number;
@@ -534,6 +535,10 @@ export function buildRangeChartContext(
     lines.push(`Sampled Bars (${samples.length}):\n  ${samples.join("\n  ")}`);
   }
 
+  const chartOnly = [
+    lines[0],
+    ...lines.slice(1).filter((line) => !line.startsWith("Current Live Mark:")),
+  ].join("\n");
   // Active Indicators & Plotted Strategy Series
   const indicatorNames = new Set<string>();
   for (const name of input.activeIndicatorNames ?? []) {
@@ -793,6 +798,7 @@ export function buildRangeChartContext(
 
   return {
     badgeLabel,
+    chartOnly,
     hiddenContext,
     hasRange,
     startTime: hasRange ? startSec : undefined,

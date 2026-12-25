@@ -1,0 +1,126 @@
+{
+  "version": 1,
+  "providers": {
+    "openai": {
+      "Name": "OpenAI",
+      "Host": "api.openai.com",
+      "Protocol": "responses",
+      "Login": "Continue with ChatGPT",
+      "Order": 1,
+      "TaskMethod": "api-key",
+      "SpendLimits": true
+    },
+    "anthropic": {
+      "Name": "Anthropic",
+      "Host": "api.anthropic.com",
+      "Version": "2026-10-21",
+      "Protocol": "messages",
+      "Order": 2,
+      "TaskMethod": "api-key",
+      "DisplayName": "Claude",
+      "SpendLimits": true
+    },
+    "google": {
+      "Name": "Google",
+      "Host": "generativelanguage.googleapis.com",
+      "Protocol": "chat-completions",
+      "BasePath": "/v1beta/openai",
+      "Login": "Sign in",
+      "Order": 3,
+      "TaskMethod": "api-key",
+      "SpendLimits": true
+    },
+    "xai": {
+      "Name": "xAI",
+      "Host": "api.x.ai",
+      "Protocol": "responses",
+      "Order": 4,
+      "TaskMethod": "api-key",
+      "DisplayName": "Grok / xAI",
+      "SpendLimits": true
+    },
+    "openrouter": {
+      "Name": "OpenRouter",
+      "Host": "openrouter.ai",
+      "Protocol": "chat-completions",
+      "BasePath": "/api/v1",
+      "ModelsPath": "/api/v1/models/user",
+      "Login": "Sign in",
+      "Order": 5,
+      "TaskMethod": "api-key",
+      "SpendLimits": true
+    },
+    "moonshot": {
+      "Name": "Moonshot / Kimi",
+      "Host": "api.moonshot.cn",
+      "Protocol": "chat-completions",
+      "Family": "moonshot",
+      "Route": "China · CNY",
+      "Order": 6,
+      "TaskMethod": "api-key",
+      "DisplayName": "Kimi"
+    },
+    "moonshot-intl": {
+      "Name": "Kimi International",
+      "Host": "api.moonshot.ai",
+      "Protocol": "chat-completions",
+      "Family": "moonshot",
+      "Route": "International · USD",
+      "Order": 7,
+      "TaskMethod": "api-key"
+    },
+    "kimi-code": {
+      "Name": "Kimi Code",
+      "Host": "api.kimi.ai",
+      "Protocol": "chat-completions",
+      "BasePath": "/coding/v1",
+      "Family": "moonshot",
+      "Route": "Code · Interactive",
+      "Order": 8
+    },
+    "qwen": {
+      "Name": "Qwen",
+      "Host": "dashscope-intl.aliyuncs.com",
+      "Protocol": "chat-completions",
+      "BasePath": "/compatible-mode/v1",
+      "ModelsPath": "/api/v1/models",
+      "Route": "ModelStudio · Singapore",
+      "Order": 9,
+      "TaskMethod": "api-key"
+    },
+    "opencode": {
+      "Name": "OpenCode Zen",
+      "Host": "opencode.ai",
+      "Protocol": "chat-completions",
+      "BasePath": "/inference/openai/v1",
+      "ModelsPath": "/inference/v1/models",
+      "Order": 10,
+      "TaskMethod": "api-key"
+    },
+    "ollama-cloud": {
+      "Name": "Ollama Cloud",
+      "Host": "ollama.com",
+      "Protocol": "chat-completions",
+      "Order": 11
+    },
+    "local": {
+      "Name": "Local server",
+      "Host": "local.fased.invalid",
+      "Protocol": "loopback",
+      "Order": 14,
+      "TaskMethod": "local"
+    },
+    "compatible": {
+      "Name": "OpenAI-compatible endpoint",
+      "Host": "compatible.fased.invalid",
+      "Protocol": "chat-completions",
+      "Order": 12
+    },
+    "private-gpu": {
+      "Name": "Private GPU (Tailscale)",
+      "Host": "gpu.fased.invalid",
+      "Protocol": "chat-completions",
+      "Order": 13
+    }
+  }
+}

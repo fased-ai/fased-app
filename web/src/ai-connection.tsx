@@ -1,3 +1,4 @@
+import { catalogCheckAt } from "./provider-signin-ui";
 import {
   createContext,
   useCallback,
@@ -113,6 +114,15 @@ export function planFailureDetails(failure: string) {
   };
 }
 
+export function customEndpoint(id: string) {
+  return id === "compatible" || id === "private-gpu";
+}
+export function endpointHint(id: string) {
+  return id === "private-gpu"
+    ? "https://gpu.your-network.ts.net/v1"
+    : "https://api.example.com/v1";
+}
+
 export type CredentialMode =
   Exclude<Provider, "none"> | "test" | "openai-signin" | "google-oauth" | "cli";
 
@@ -128,12 +138,15 @@ export type HostCLIStatus = {
   account?: string;
   supportsDevice: boolean;
   canAutoInstall?: boolean;
+  managed?: boolean;
+  problem?: string;
   loginCommand: string;
   installHint: string;
   models?: string[];
 };
 
 export type CLIAuthView = {
+  ref?: string;
   id: string;
   provider: string;
   binary: string;
@@ -145,6 +158,17 @@ export type CLIAuthView = {
 };
 
 export type Connection = {
+  roles?: import("./ai-routes").Roles;
+  roleError?: boolean;
+  capabilities?: {
+    destination: string;
+    chat: boolean;
+    taskCandidate: boolean;
+    reason?: string;
+    taskReason?: string;
+    pricing: string;
+    usage: string;
+  };
   authMethod?: "api-key" | "sign-in" | "local" | "oauth" | "cli";
   endpoint?: string;
   googleProject?: string;
@@ -178,6 +202,14 @@ export type Connection = {
   name?: string;
   connections?: Connection[];
   catalog?: {
+    source?: string;
+    rateWindows?: {
+      usedPercent: number;
+      windowDurationMins: number;
+      resetsAt: number;
+    }[];
+    fetchedAt?: number;
+    expiresAt?: number;
     version: number;
     state?: string;
     policy?: string;
@@ -185,6 +217,19 @@ export type Connection = {
       id: string;
       name: string;
       methods: { id: string; name: string }[];
+      capabilities?: {
+        version: number;
+        protocol: string;
+        destination: string;
+        platform: string;
+        spendLimits?: boolean;
+        runtimes?: string[];
+        discovery: string;
+        reviewedAt: number;
+        provenance: string;
+        retention: string;
+        taskMethod?: string;
+      };
       route?: string;
       family?: string;
       servers?: { id: string; name: string; endpoint: string }[];
@@ -199,7 +244,9 @@ export type Connection = {
       connectionRef: string;
       recommended: boolean;
       selectable: boolean;
+      disabled?: boolean;
       availability: string;
+      replacement?: string;
     }[];
   };
   credentialMode?: CredentialMode;
@@ -276,6 +323,44 @@ function useAIConnectionState(enabled: boolean): AIConnectionContextValue {
     };
   }, [enabled, refresh, core.mode, core.instanceId]);
 
+  // Discovery runs asynchronously after the vault opens. Read the result
+  // without triggering inference or keeping a failed account polling forever.
+  const checkAt =
+    enabled && core.mode === "ready" && view
+      ? catalogCheckAt(
+          view.connections?.length ? view.connections : [view],
+          Date.now() / 1000,
+        )
+      : Infinity;
+  useEffect(() => {
+    if (!Number.isFinite(checkAt)) return;
+    let cancelled = false;
+    let remaining = 12;
+    let timer: number;
+    const read = async () => {
+      const next = document.hidden ? null : await refresh();
+      if (cancelled || !next) return;
+      const now = Date.now() / 1000;
+      const due = catalogCheckAt(
+        next.connections?.length ? next.connections : [next],
+        now,
+        --remaining <= 0,
+      );
+      if (due === 0) timer = window.setTimeout(read, 3000);
+      else if (Number.isFinite(due) && remaining <= 0) {
+        remaining = 12;
+        timer = window.setTimeout(read, (due - now) * 1000 + 250);
+      }
+    };
+    timer = window.setTimeout(
+      read,
+      checkAt === 0 ? 3000 : Math.max(0, checkAt * 1000 - Date.now() + 250),
+    );
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [checkAt, refresh, core.instanceId]);
   return { view, setView, error, setError, refresh, core };
 }
 

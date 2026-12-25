@@ -1,3 +1,4 @@
+import { useBrowserOrigin } from "../desktop-runtime";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   getMCPDiscovery,
@@ -44,13 +45,8 @@ export function ConnectAgentModal({
   const [testing, setTesting] = useState(false);
   const [error, setError] = useState("");
 
-  const endpoints = useMemo(
-    () =>
-      resolveLocalMcpEndpoints(
-        typeof window !== "undefined" ? window.location.href : undefined,
-      ),
-    [],
-  );
+  const origin = useBrowserOrigin(open);
+  const endpoints = resolveLocalMcpEndpoints(origin);
 
   const testHandshake = useCallback(async () => {
     setTesting(true);
@@ -116,11 +112,20 @@ export function ConnectAgentModal({
   }
 
   const snippet = useMemo(
-    () => buildMcpSnippet(kind, endpoints.origin, mintedToken),
+    () =>
+      endpoints.origin
+        ? buildMcpSnippet(kind, endpoints.origin, mintedToken)
+        : "",
     [kind, endpoints.origin, mintedToken],
   );
 
   if (!open) return null;
+  if (!endpoints.origin)
+    return (
+      <Dialog onClose={onClose} title={t("Connect External Agent")}>
+        <p role="status">{t("Browser address unavailable")}</p>
+      </Dialog>
+    );
 
   return (
     <Dialog onClose={onClose} title={t("Connect External Agent")} wide>

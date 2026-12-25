@@ -1,6 +1,136 @@
 // Turkish (tr) UI copy for Fased Core catalog keys.
 // Product UI copy only; never translate user records, model outputs, or receipts.
 export const trCopy: Record<string, string> = {
+  Preference: "Tercih",
+  "Grant attached": "İzin bağlı",
+  "Review these assignments before continuing. No replacement will be selected.":
+    "Devam etmeden önce atamaları inceleyin. Yerine başka bir seçenek atanmaz.",
+  "No linked chats, agents, preferences or Tasks.":
+    "Bağlı sohbet, ajan, tercih veya görev yok.",
+  "Could not verify linked work. Refresh and try again.":
+    "Bağlantılar doğrulanamadı. Yenileyip tekrar deneyin.",
+  "Checking linked work…": "Bağlantılar kontrol ediliyor…",
+  "No matching providers": "Eşleşen sağlayıcı yok",
+  "Other providers": "Diğer sağlayıcılar",
+  "Google Cloud project ID": "Google Cloud proje kimliği",
+  "Closed bars": "Kapanmış mumlar",
+  "AI analysis": "Yapay zekâ analizi",
+  "AI classification": "Yapay zekâ sınıflandırması",
+  "AI generation": "Yapay zekâ ile üretim",
+  "Add node": "Düğüm ekle",
+  "Local evidence only · 6 runs · 24 hours · no paid inference":
+    "Yalnızca yerel veriler · 6 çalıştırma · 24 saat · ücretli çıkarım yok",
+  "Fased Chat uses an Anthropic API key with separate billing.":
+    "Fased sohbeti ayrı ücretlendirilen bir Anthropic API anahtarı kullanır.",
+  "Use your subscription separately in Claude Code":
+    "Aboneliğinizi Claude Code içinde ayrıca kullanın",
+  "Google setup guide": "Google kurulum kılavuzu",
+  "{count} of {total} enabled": "{total} seçenekten {count} tanesi etkin",
+  "Could not save model preference. Refresh and try again.":
+    "Model tercihi kaydedilemedi. Yenileyip tekrar deneyin.",
+  "{percent}% used": "%{percent} kullanıldı",
+  "This Task uses a retired connection method. Create a new Task and review its account and model.":
+    "Bu görev kullanımdan kaldırılmış bir bağlantı yöntemi kullanıyor. Yeni görev oluşturup hesabı ve modeli inceleyin.",
+  "Local schedule expires": "Yerel plan sonu",
+  "For scheduled AI, set expiry within 24 hours, 1–24 total runs and no spending. Leave blank for a manual draft.":
+    "Planlı yapay zekâ için 24 saat içinde bitiş, toplam 1–24 çalıştırma ve sıfır harcama seçin. Elle çalıştırmak için boş bırakın.",
+  "Manage account": "Hesabı yönet",
+  "Request a new compile check": "Derlemeyi tekrar denetle",
+  "Compiled · save only": "Derlendi · yalnızca kaydet",
+  "Proposed FasedScript": "Önerilen FasedScript",
+  "Reject original and review edits in Chat":
+    "Aslını reddet ve düzenlemeleri sohbette incele",
+  "Restore previous catalog": "Önceki kataloğu geri yükle",
+  "Task AI": "Görev yapay zekâsı",
+  Abstained: "Karar verilmedi",
+  "Research only": "Yalnızca araştırma",
+  Alternative: "Alternatif",
+  Uncertainty: "Belirsizlik",
+  confidence: "güven",
+  "Valid until": "Geçerlilik sonu",
+  "Scheduled World Intel read via MCP": "MCP ile planlı World Intel okuması",
+  "One local read per scheduled run. Up to five headlines from the past hour with urgency of at least 60%. Manual drafts use the local snapshot.":
+    "Planlı çalıştırma başına bir yerel okuma. Son saatte aciliyeti en az %60 olan en fazla beş başlık. Elle çalıştırılan taslaklar yerel anlık görüntüyü kullanır.",
+  "Local research. Connect News or closed-bar FasedScript and select a local model. Run a draft now or review a schedule under Execution & Limits. No actions or notifications.":
+    "Yerel araştırma. Haberler veya kapanmış mumlarla FasedScript bağlayıp yerel model seçin. Taslağı çalıştırın ya da Çalıştırma ve Sınırlar bölümünde planı inceleyin. İşlem ve bildirim yok.",
+  "Include bars": "Mumları ekle",
+  "Choose reply model": "Yanıt modelini seç",
+  "Choose account": "Hesap seç",
+  "Preview selected chart data": "Seçili grafik verilerini önizle",
+  "Challenge my trade. Cite opposing evidence from the selected bars, identify a price or condition that invalidates the thesis, and flag missing evidence. Do not place orders.":
+    "İşlemimi sorgula. Seçili mumlardan karşı kanıt göster, tezi geçersiz kılan fiyatı veya koşulu ve eksik kanıtları belirt. Emir verme.",
+  "Challenge my trade": "İşlemimi sorgula",
+  "Schedule this prompt": "Bu istemi planla",
+  "Inactive draft saved. Edit and approve separately in Tasks.":
+    "Etkin olmayan taslak kaydedildi. Görevlerde ayrı olarak düzenleyin ve onaylayın.",
+  "Research prompt": "Araştırma istemi",
+  "Only this prompt and recent News headlines will go to the selected local model. No chat history, chart, tools or trading access.":
+    "Seçilen yerel model yalnız bu istemi ve son haber başlıklarını alır. Sohbet geçmişi, grafik, araç veya işlem yetkisi verilmez.",
+  "Choose local account": "Yerel hesap seç",
+  "Interval in minutes": "Dakika cinsinden aralık",
+  "Draft report on this instance · 6 runs maximum · expires in 24 hours · no paid inference":
+    "Bu sunucuda rapor taslağı · en fazla 6 çalıştırma · 24 saat · ücretli çıkarım yok",
+  "Save inactive draft": "Etkin olmayan taslağı kaydet",
+  "Chat untested": "Sohbet denenmedi",
+  "Test Chat": "Sohbeti dene",
+  "No MCP tools granted for this test. Send only a ping to OpenAI.":
+    "MCP araçlarına izin verilmez. OpenAI'a yalnızca ping gönderin.",
+  "Subscription expiry unavailable. Tasks blocked and untested. Fast, background and deep review require separate approval.":
+    "Abonelik süresi bilinmiyor. Görevler kapalı ve denenmedi. Hızlı işlem, arka plan ve derin inceleme ayrı onay ister.",
+  "Quota used and reset time": "Kullanılan kota ve sıfırlama zamanı",
+  "Model list valid until": "Model listesinin geçerlilik sonu",
+  "Chat test failed": "Sohbet testi başarısız",
+  "Chat verified": "Sohbet doğrulandı",
+  "Sign in with another ChatGPT account":
+    "Başka bir ChatGPT hesabıyla giriş yap",
+  "Device approval deadline": "Cihaz onay süresi",
+  "Interactive only. Unattended Tasks require a local model or an authorized API key.":
+    "Yalnız etkileşimli kullanım içindir. Gözetimsiz görevler için yerel model veya yetkili API anahtarı gerekir.",
+  "Refresh to check this account. Choose a ready model in Chat under Reply model.":
+    "Hesabı kontrol etmek için yenileyin. Sohbette Yanıt modeli altında hazır bir model seçin.",
+  "Refresh to verify Chat models.":
+    "Sohbet modellerini doğrulamak için yenileyin.",
+  "Verified Chat models": "Doğrulanmış sohbet modelleri",
+  "Remote server": "Uzak sunucu",
+  "This computer": "Bu bilgisayar",
+  "Install OpenAI Codex 0.180.0 (Apache-2.0) under ~/.fased/tools for the host user running Fased. Fased verifies the GitHub download before opening device sign-in. No npm or administrator access required.":
+    "OpenAI Codex 0.180.0 (Apache-2.0) Fased'i çalıştıran kullanıcı için ~/.fased/tools altına kurulur. Fased cihazla girişten önce GitHub indirmesini doğrular. npm veya yönetici yetkisi gerekmez.",
+  "Fased manages this installation.": "Bu kurulumu Fased yönetir.",
+  "Use the existing installation on this host.":
+    "Bu makinedeki mevcut kurulumu kullanın.",
+  "Device approval opens at auth.openai.com. Login stays in the execution account’s Codex home. Chat can send your prompt, selected context and tool results to OpenAI. No sample is sent during setup.":
+    "Cihazı auth.openai.com üzerinden onaylayın. Oturum çalıştıran hesabın Codex dizininde kalır. Sohbet isteminizi, seçilen bağlamı ve araç sonuçlarını OpenAI'a gönderebilir. Kurulum sırasında örnek gönderilmez.",
+  "Signed in. Check the model list before using Chat.":
+    "Giriş yapıldı. Sohbetten önce model listesini kontrol edin.",
+  "Chat requires a verified ChatGPT login.":
+    "Sohbet için doğrulanmış ChatGPT oturumu gerekir.",
+  "Chat test, quota and expiry unknown. Tasks blocked. Fast/background and deep review need separate approval.":
+    "Sohbet testi, kota ve süre bilinmiyor. Görevler kapalı. Hızlı işlem, arka plan ve derin inceleme ayrı onay ister.",
+  "Automatic installation and device sign-in are unavailable for this runtime.":
+    "Bu ortamda otomatik kurulum ve cihazla giriş kullanılamaz.",
+  "Advanced manual setup": "Gelişmiş elle kurulum",
+  "Install and sign in on the host running Fased. Enter the absolute executable path and a separate Codex home for this account. Never enter a token.":
+    "Fased'in çalıştığı makinede kurup giriş yapın. Tam çalıştırılabilir dosya yolunu ve bu hesaba özel Codex dizinini girin. Erişim belirteci girmeyin.",
+  "Repair and sign in": "Onar ve giriş yap",
+  "Install and sign in": "Kur ve giriş yap",
+  "Sign in with device code": "Cihaz koduyla giriş yap",
+  "Use existing installation": "Mevcut kurulumu kullan",
+  "Browser address unavailable": "Tarayıcı adresi kullanılamıyor",
+  "Data location": "Veri konumu",
+  "Check signer status in Settings → System. A locked signer cannot sign.":
+    "Ayarlar → Sistem bölümünde imzalayıcıyı kontrol edin. Kilitliyken imzalayamaz.",
+  "Trust only personal devices. A new browser on an enrolled Tailscale device can reconnect. Manage access in Settings → Security → Devices.":
+    "Yalnız kişisel cihazlara güvenin. Kayıtlı Tailscale cihazında yeni tarayıcı tekrar bağlanabilir. Erişimi Ayarlar → Güvenlik → Cihazlar bölümünden yönetin.",
+  "Private one-time link. Only open it on your own device. It hides after one minute. Hiding does not revoke it.":
+    "Özel tek kullanımlık bağlantıyı yalnız kendi cihazınızda açın. Bir dakika sonra gizlenir. Gizlemek iptal etmez.",
+  "Valid for 10 minutes.": "10 dakika geçerli.",
+  "Valid for 15 minutes.": "15 dakika geçerli.",
+  "Select and copy the link manually.": "Bağlantıyı elle seçip kopyalayın.",
+  "Hide link": "Bağlantıyı gizle",
+  "For unattended Tasks, select a local model or an authorized API key and model. Chat sign-ins and CLI subscriptions are interactive only.":
+    "Gözetimsiz görevler için yerel model veya yetkili API anahtarı ve model seçin. Sohbet girişleri ve CLI abonelikleri yalnızca etkileşimli kullanım içindir.",
+  "Open the link and enter the code only on the provider’s page. Enable device code login in ChatGPT security settings if prompted, then return here.":
+    "Bağlantıyı açıp kodu yalnızca sağlayıcının sayfasına girin. İstenirse ChatGPT güvenlik ayarlarında cihaz koduyla girişi etkinleştirin ve buraya dönün.",
   "Bar replay assumes full fills with no fees, queue or latency. Stops take priority. Intrabar entries require a confirming close for profit targets.":
     "Mum tekrarı, komisyon, sıra veya gecikme olmadan tam gerçekleşme varsayar. Zarar durdurma önceliklidir. Mum içi girişlerde kâr almak için kapanış teyidi gerekir.",
   "Layout could not be saved. Changes remain in this window.":

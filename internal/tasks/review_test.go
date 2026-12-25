@@ -1105,3 +1105,68 @@ func TestC2ExplicitRollback(t *testing.T) {
 		t.Fatalf("changed revision: %d, %v", cur.ActiveRevision, err)
 	}
 }
+
+func TestAIRoleTaskPinsSurviveRestart(t *testing.T) {
+	dir := t.TempDir()
+	s, err := NewStore(dir, time.Now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	var saved []Task
+	for i := 1; i <= 2; i++ {
+		task := Task{Name: fmt.Sprint("Role ", i), GoalDomain: GoalResearch, GoalObjective: "test", Status: StatusDraft, ScheduleKind: ScheduleInterval, ScheduleSpec: ScheduleSpec{IntervalSec: 300}, ExecMode: ExecAI, Attachments: TaskAttachments{AIProvider: fmt.Sprintf("account%d", i), AIModel: fmt.Sprintf("model%d", i)}}
+		graph := DefaultWorkflowGraphForTask(task)
+		for j := range graph.Nodes {
+			if graph.Nodes[j].Kind == NodeKindAIGovernor {
+				graph.Nodes[j].Config = map[string]any{"provider": "auto"}
+			}
+		}
+		graph.Nodes = append(graph.Nodes, WorkflowNode{ID: "second", Kind: NodeKindAIGovernor, Subtype: "llm_eval", Config: map[string]any{"provider": "other", "model": "other-model"}})
+		graph.Edges = append(graph.Edges, WorkflowEdge{ID: "second-edge", Source: "n_ai", Target: "second", Condition: EdgeOnSuccess})
+		task.WorkflowGraph = &graph
+		got, err := s.CreateTask(ctx, task)
+		if err != nil {
+			t.Fatal(err)
+		}
+		saved = append(saved, got)
+	}
+	if err = s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s, err = NewStore(dir, time.Now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	for _, original := range saved {
+		got, err := s.GetTask(ctx, original.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, n := range got.WorkflowGraph.Nodes {
+			if n.Kind != NodeKindAIGovernor {
+				continue
+			}
+			ref, m, err := got.AISelection(n)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if n.ID == "second" {
+				if ref != "other" || m != "other-model" {
+					t.Fatal("node lost override")
+				}
+			} else if ref != original.Attachments.AIProvider || m != original.Attachments.AIModel {
+				t.Fatal("wrong inherited route")
+			}
+		}
+		if _, _, err := got.AISelection(WorkflowNode{Config: map[string]any{"provider": "other"}}); err == nil {
+			t.Fatal("partial binding inherited model")
+		}
+		before := ComputeTaskPolicyHash(got)
+		got.Attachments.AIModel = "different"
+		if before == ComputeTaskPolicyHash(got) {
+			t.Fatal("changed model retained approval")
+		}
+	}
+}

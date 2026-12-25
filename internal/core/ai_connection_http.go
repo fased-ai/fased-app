@@ -41,6 +41,19 @@ func (h *HTTPHandler) aiConnectionAPI(w http.ResponseWriter, r *http.Request, to
 	if !decodeJSON(w, r, &c) {
 		return
 	}
+	if c.Action == "review-access" {
+		if c.Ref == "" || c.Key != "" || c.Passphrase != "" {
+			writeError(w, 400, "select a saved connection")
+			return
+		}
+		review, err := h.providerAccess(r, c.Ref)
+		if err != nil {
+			writeError(w, 409, "Cannot check linked work. Refresh and try again.")
+			return
+		}
+		writeJSON(w, 200, review)
+		return
+	}
 	v, e := h.store.AI.ChangeAIConnection(r.Context(), c)
 	if e != nil {
 		status := 400
@@ -58,4 +71,44 @@ func (h *HTTPHandler) aiConnectionAPI(w http.ResponseWriter, r *http.Request, to
 		return
 	}
 	writeJSON(w, 200, v)
+}
+
+// Compose read-only owner data. No credentials, prompts or grant identifiers leave the domain.
+func (h *HTTPHandler) providerAccess(r *http.Request, ref string) (map[string]any, error) {
+	ctx := r.Context()
+	s := h.store
+	v, err := s.AI.AIConnection(ref)
+	if err != nil || v.Ref != ref || v.RoleError {
+		return nil, ErrConflict
+	}
+	var roles, names []string
+	for role, pin := range v.Roles {
+		if pin.Ref == ref {
+			roles = append(roles, role)
+		}
+	}
+	profiles, err := s.Profiles.ListAgentProfiles(ctx)
+	if err != nil {
+		return nil, err
+	}
+	ids := map[string]bool{}
+	for _, p := range profiles {
+		if p.ConnectionRef == ref {
+			names = append(names, p.Name)
+			ids[p.ID] = true
+		}
+	}
+	chats, err := s.History.ProviderChats(ctx, ref, ids)
+	if err != nil {
+		return nil, err
+	}
+	result := map[string]any{"profiles": names, "chats": chats, "roles": roles}
+	engine, err := s.existingTasksEngine()
+	if err != nil {
+		return nil, err
+	}
+	if engine != nil {
+		result["tasks"], err = engine.ProviderTasks(ctx, ref)
+	}
+	return result, err
 }

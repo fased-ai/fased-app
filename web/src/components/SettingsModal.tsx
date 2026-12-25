@@ -1,3 +1,4 @@
+import { ownerPasswordError } from "../connection";
 import "./settings-modal.css";
 import { Suspense, useEffect, useRef, useState } from "react";
 import { lazyWithRetry } from "../lib/chunk-recovery";
@@ -26,7 +27,7 @@ import {
   SlidersHorizontal,
 } from "../icons";
 import { AppearanceSettings, useUI } from "../ui-preferences";
-import { resolveMcpDisplayOrigin } from "../desktop-runtime";
+import { useBrowserOrigin } from "../desktop-runtime";
 import { fetchMainnetLiveStatus, type MainnetLiveStatus } from "../wallets";
 import { useWorkspace, type SettingsTab } from "../workspace";
 import { InstanceSummary, RemoteConnection } from "./InstanceConnection";
@@ -103,12 +104,43 @@ export function SettingsModal() {
   const paneRef = useRef<HTMLDivElement>(null);
   const navRef = useRef<HTMLElement>(null);
   const [mcp, setMcp] = useState<MCPDiscovery | null>(null);
+  const browserOrigin = useBrowserOrigin(
+    settingsModalTab != null && activeTab === "diagnostics",
+  );
+  const mcpTarget = browserOrigin
+    ? browserOrigin + (mcp?.endpoint ?? "/api/v1/mcp")
+    : "";
   const [mcpCopied, setMcpCopied] = useState(false);
   const [connectAgentOpen, setConnectAgentOpen] = useState(false);
   const [manifest, setManifest] = useState<ModelManifestStatus | null>(null);
   const [manifestUrl, setManifestUrl] = useState("");
   const [manifestBusy, setManifestBusy] = useState(false);
   const [manifestError, setManifestError] = useState("");
+  async function updateCatalog(action: "import" | "rollback" | "clear") {
+    if (manifestBusy) return;
+    setManifestBusy(true);
+    setManifestError("");
+    try {
+      const next =
+        action === "clear"
+          ? await clearModelManifestV2(core)
+          : await saveModelManifestV2(
+              core,
+              action === "rollback"
+                ? { rollbackSHA256: manifest?.sha256 }
+                : { url: manifestUrl.trim() },
+            );
+      setManifest(next);
+      setManifestUrl("");
+      window.dispatchEvent(new Event("ai-connection-changed"));
+    } catch (err) {
+      setManifestError(
+        err instanceof Error ? err.message : "Could not update model manifest",
+      );
+    } finally {
+      setManifestBusy(false);
+    }
+  }
   const [updateRecoveryOpen, setUpdateRecoveryOpen] = useState(false);
   const [sessionLockBusy, setSessionLockBusy] = useState(false);
   const [sessionLockError, setSessionLockError] = useState("");
@@ -424,12 +456,12 @@ export function SettingsModal() {
                           e.preventDefault();
                           setPwError("");
                           setPwSaved(false);
-                          if (newOwnerPw.length < minOwnerPwLen) {
-                            setPwError(
-                              minOwnerPwLen >= 8
-                                ? t("Use at least 8 characters.")
-                                : t("Use at least 6 characters."),
-                            );
+                          const error = ownerPasswordError(
+                            newOwnerPw,
+                            minOwnerPwLen,
+                          );
+                          if (error) {
+                            setPwError(t(error));
                             return;
                           }
                           if (newOwnerPw !== confirmOwnerPw) {
@@ -542,12 +574,12 @@ export function SettingsModal() {
                           e.preventDefault();
                           setPwError("");
                           setPwSaved(false);
-                          if (newOwnerPw.length < minOwnerPwLen) {
-                            setPwError(
-                              minOwnerPwLen >= 8
-                                ? t("Use at least 8 characters.")
-                                : t("Use at least 6 characters."),
-                            );
+                          const error = ownerPasswordError(
+                            newOwnerPw,
+                            minOwnerPwLen,
+                          );
+                          if (error) {
+                            setPwError(t(error));
                             return;
                           }
                           if (newOwnerPw !== confirmOwnerPw) {
@@ -699,14 +731,14 @@ export function SettingsModal() {
                   </div>
                   <div className="settings-endpoint-row">
                     <code className="mono">
-                      {`${resolveMcpDisplayOrigin(window.location.href)}${mcp?.endpoint ?? "/api/v1/mcp"}`}
+                      {mcpTarget || t("Browser address unavailable")}
                     </code>
                     <button
                       type="button"
                       className="secondary"
+                      disabled={!mcpTarget}
                       onClick={() => {
-                        const target = `${resolveMcpDisplayOrigin(window.location.href)}${mcp?.endpoint ?? "/api/v1/mcp"}`;
-                        void navigator.clipboard?.writeText(target);
+                        void navigator.clipboard?.writeText(mcpTarget);
                         setMcpCopied(true);
                         setTimeout(() => setMcpCopied(false), 1200);
                       }}
@@ -760,28 +792,7 @@ export function SettingsModal() {
                     className="settings-inline-form"
                     onSubmit={async (e) => {
                       e.preventDefault();
-                      const rawUrl = manifestUrl.trim();
-                      if (!rawUrl || manifestBusy) return;
-                      setManifestBusy(true);
-                      setManifestError("");
-                      try {
-                        const updated = await saveModelManifestV2(core, {
-                          url: rawUrl,
-                        });
-                        setManifest(updated);
-                        setManifestUrl("");
-                        window.dispatchEvent(
-                          new Event("ai-connection-changed"),
-                        );
-                      } catch (err) {
-                        setManifestError(
-                          err instanceof Error
-                            ? err.message
-                            : "Could not import model manifest",
-                        );
-                      } finally {
-                        setManifestBusy(false);
-                      }
+                      if (manifestUrl.trim()) await updateCatalog("import");
                     }}
                   >
                     <input
@@ -799,30 +810,22 @@ export function SettingsModal() {
                     >
                       {t("Import")}
                     </button>
+                    {manifest?.canRollback && manifest.sha256 && (
+                      <button
+                        type="button"
+                        className="secondary"
+                        disabled={manifestBusy}
+                        onClick={() => void updateCatalog("rollback")}
+                      >
+                        {t("Restore previous catalog")}
+                      </button>
+                    )}
                     {manifest?.loaded && (
                       <button
                         type="button"
                         className="secondary"
                         disabled={manifestBusy}
-                        onClick={async () => {
-                          setManifestBusy(true);
-                          setManifestError("");
-                          try {
-                            const updated = await clearModelManifestV2(core);
-                            setManifest(updated);
-                            window.dispatchEvent(
-                              new Event("ai-connection-changed"),
-                            );
-                          } catch (err) {
-                            setManifestError(
-                              err instanceof Error
-                                ? err.message
-                                : "Could not clear model manifest",
-                            );
-                          } finally {
-                            setManifestBusy(false);
-                          }
-                        }}
+                        onClick={() => void updateCatalog("clear")}
                       >
                         {t("Clear")}
                       </button>

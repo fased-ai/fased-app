@@ -240,6 +240,7 @@ export type ModelManifestEntry = {
 };
 
 export type ModelManifestStatus = {
+  canRollback?: boolean;
   loaded: boolean;
   source?: string;
   updatedAt?: number;

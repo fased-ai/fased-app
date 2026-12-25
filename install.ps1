@@ -555,12 +555,12 @@ try {
       if ((-not $NoOpen) -and ($DevelopmentOnly -eq '0') -and ([string]::IsNullOrWhiteSpace($env:CI)) -and ([string]::IsNullOrWhiteSpace($env:GITHUB_ACTIONS))) {
         try {
           & $AppBin 'open' | Out-Null
-          $openedBrowser = $true
+          $openedBrowser = ($LASTEXITCODE -eq 0)
         } catch {
         }
       }
       if ($WizardLocal) {
-        Write-Host "  [3/4] [OK] Started background task (http://$Listen) & signed auto-updates" -ForegroundColor Green
+        Write-Host "  [3/4] [OK] Started background task (http://$Listen)" -ForegroundColor Green
         if ($openedBrowser) {
           Write-Host '  [4/4] [OK] Opened Fased in your browser' -ForegroundColor Green
         } else {
@@ -574,13 +574,14 @@ try {
         }
         Write-Host ''
         Write-Host '  WHAT HAPPENS NEXT:' -ForegroundColor White
-        Write-Host '  1. Create your Owner Password (8+ chars) & optional Passkey'
-        Write-Host '  2. Add a wallet & Solana RPC in Wallets, or explore Trade & News'
-        Write-Host '  3. Signed automatic updates are ON (Settings -> Updates)'
+        Write-Host '  1. Open the URL above on this computer only. Return with fased open.'
+        Write-Host '  2. Create and confirm your Owner Password (at least 6 characters) in Fased, or skip for now.'
+        Write-Host '  3. Manage your password and optional passkey in Settings > Security.'
         Write-Host ''
         Write-Host '  HELPER COMMANDS:' -ForegroundColor White
         Write-Host '  * Open UI:           fased open'
-        Write-Host '  * Service status:    fased status'
+        Write-Host '  * Service status:    fased service status'
+        Write-Host '  * Managed restart:    fased service restart'
         Write-Host '  * Full diagnostics:  fased doctor'
         Write-Host '  * Manual update:     fased update self'
         Write-Host '  * Uninstall cleanly: fased uninstall (-Purge deletes state)'

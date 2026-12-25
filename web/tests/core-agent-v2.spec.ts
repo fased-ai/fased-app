@@ -165,7 +165,9 @@ test("Tier-1 market price and swap quote read tools stream inline summaries with
   await page.getByRole("button", { name: "Send", exact: true }).click();
   const quoteRow = page.locator("details.cht-tool-call summary").last();
   await expect(quoteRow).toContainText("Swap quote", { timeout: 12000 });
-  await expect(quoteRow).toContainText("1 SOL -> 70 USDC", { timeout: 12000 });
+  await expect(quoteRow).toContainText("SOL/USDC · 70.0000", {
+    timeout: 12000,
+  });
   await expect(quoteRow).toContainText("Done", { timeout: 12000 });
   expect(external).toEqual([]);
 });
@@ -219,13 +221,17 @@ test("Chat task_draft approval surfaces in Tasks panel and launches back in Chat
     .getByRole("button", { name: "Run in Chat", exact: true })
     .click();
   await expect(page).toHaveURL(/#chat$/, { timeout: 12000 });
+  await expect(page.locator("form.cht-composer textarea")).toHaveValue(
+    /Check live SOL price/,
+  );
+  const tools = page.getByRole("button", { name: /Tools · Enabled/ });
+  await tools.click();
   await expect(
-    page.getByRole("heading", { name: "SOL Volatility Watch" }),
-  ).toBeVisible({
-    timeout: 12000,
-  });
+    page.getByRole("button", { name: /Tools · Disabled/ }),
+  ).toHaveAttribute("aria-pressed", "false");
+  await page.getByRole("button", { name: "Send", exact: true }).click();
   await expect(page.locator(".cht-markdown").last()).toContainText(
-    "Fixture agent reviewed",
+    "Fixture response ready",
     { timeout: 12000 },
   );
 });
@@ -264,9 +270,12 @@ test("Non-OpenAI provider surfaces its own model in Chat composer without OpenAI
   await expect(replyModel).not.toContainText("openai");
 
   await replyModel.click();
-  await expect(composerForm.getByLabel("Model", { exact: true })).toHaveValue(
-    "google/gemini-3.8-flash",
-  );
+  await expect(
+    page
+      .getByRole("dialog", { name: "Choose model" })
+      .getByText("Gemini 3.8 Flash", { exact: true })
+      .first(),
+  ).toBeVisible();
 });
 
 test("Agent Settings Rules & Memory CRUD, Enter-to-reject feedback, and 5s Archive/Delete Undo work end-to-end", async ({
@@ -399,6 +408,10 @@ test("News Ask in Chat launches V2 chat with headline context", async ({
     .click();
 
   await expect(page).toHaveURL(/#chat$/, { timeout: 12000 });
+  const composer = page.getByLabel("Message", { exact: true });
+  await expect(composer).toHaveValue(/Urgent Strait of Hormuz tanker advisory/);
+  await expect(page.locator(".cht-user-bubble")).toHaveCount(0);
+  await page.getByRole("button", { name: "Send", exact: true }).click();
   await expect(page.locator(".cht-user-bubble").last()).toContainText(
     "Urgent Strait of Hormuz tanker advisory",
     { timeout: 12000 },
@@ -741,4 +754,72 @@ test("Agent V2 chat hides legacy review rail and saves memory notes via Remember
       .getByRole("region", { name: "Rules & Memory", exact: true })
       .getByText("Track SOL weekly support levels", { exact: true }),
   ).toBeVisible({ timeout: 12000 });
+});
+
+test("Model defaults persist and supply a Chat role shortcut", async ({
+  page,
+}) => {
+  await stop();
+  await start(true, "127.0.0.1:0", "local", false);
+  await page.goto(url + "/#chat");
+  await openProviders(page);
+  const providers = page.getByRole("region", {
+    name: "Providers",
+    exact: true,
+  });
+  await providers.locator('[data-provider="openrouter"] > button').click();
+  await providers
+    .getByLabel("API key", { exact: true })
+    .fill("fased-test-openrouter-disposable-ui");
+  await providers
+    .getByLabel("Vault passphrase", { exact: true })
+    .fill("disposable-v2-router-vault");
+  await providers.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(
+    providers.getByRole("region", { name: "Models", exact: true }),
+  ).toContainText("Gemini 3.8 Flash", { timeout: 12000 });
+  await providers.getByRole("button", { name: "Model defaults" }).click();
+  const modal = page.getByRole("dialog", { name: "Model defaults" });
+  const chat = modal.getByRole("group", { name: "Chat / Code" });
+  await chat.locator(".ai-model-trigger").click();
+  await page
+    .getByRole("button", { name: "Gemini 3.8 Flash", exact: true })
+    .click();
+  await expect(chat.locator(".ai-model-trigger")).toContainText(
+    "Gemini 3.8 Flash",
+  );
+  const saved = page.waitForResponse((r) =>
+    r.url().endsWith("/agents/v2/ai-roles"),
+  );
+  await modal.getByRole("button", { name: "Save defaults" }).click();
+  expect((await saved).status()).toBe(200);
+  await expect(modal).toHaveCount(0);
+  await page.goto(url + "/#chat");
+  await page.reload();
+  const composer = page.locator("form.cht-composer");
+  await composer.getByLabel("Reply model", { exact: true }).click();
+  await expect(
+    page.getByRole("dialog", { name: "Choose model" }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: /Chat \/ Code/ }).click();
+  await expect(composer.locator(".ai-model-trigger")).toContainText(
+    "google/gemini-3.8-flash",
+  );
+  await composer.getByRole("button", { name: "Privacy mode" }).click();
+  const privacy = page.locator(".ai-disclosure");
+  await privacy
+    .getByRole("button", { name: "Redacted cloud", exact: true })
+    .click();
+  await privacy.getByRole("button", { name: "Review disclosure" }).click();
+  await expect(privacy.getByRole("status")).toContainText("openrouter.ai");
+  await privacy.getByRole("button", { name: "Approve for one hour" }).click();
+  await expect(privacy.getByRole("status")).toContainText("Approved until");
+  await privacy
+    .getByRole("button", { name: "Local only", exact: true })
+    .click();
+  await privacy.getByRole("button", { name: "Review disclosure" }).click();
+  await privacy.getByRole("button", { name: "Confirm local only" }).click();
+  await expect(privacy.getByRole("status")).toContainText(
+    "Local only confirmed",
+  );
 });

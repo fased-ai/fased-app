@@ -10,10 +10,12 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/fased-ai/fased-app/internal/custody"
+	"github.com/fased-ai/fased-app/internal/providers"
 )
 
 // ServiceQuotaRule governs daily spend, credit budgets, RPM ceilings, and failover for AI Providers & Data/RPC APIs.
@@ -327,7 +329,7 @@ func defaultServiceQuotas(now time.Time) []ServiceQuotaRule {
 	day := now.UTC().Format("2006-01-02")
 	month := now.UTC().Format("2006-01")
 	ts := now.UTC().Unix()
-	return []ServiceQuotaRule{
+	rules := []ServiceQuotaRule{
 		{ServiceID: "openai", Category: "ai_provider", Label: "OpenAI", Unit: "usd", MaxDailyUSD: 20, MaxMonthlyUSD: 250, MaxRequestsPerMin: 60, FailClosed: true, DayUTC: day, MonthUTC: month, UpdatedAt: ts},
 		{ServiceID: "anthropic", Category: "ai_provider", Label: "Anthropic", Unit: "usd", MaxDailyUSD: 20, MaxMonthlyUSD: 250, MaxRequestsPerMin: 60, FailClosed: true, DayUTC: day, MonthUTC: month, UpdatedAt: ts},
 		{ServiceID: "google", Category: "ai_provider", Label: "Google Gemini", Unit: "usd", MaxDailyUSD: 15, MaxMonthlyUSD: 200, MaxRequestsPerMin: 60, FailClosed: true, DayUTC: day, MonthUTC: month, UpdatedAt: ts},
@@ -357,6 +359,16 @@ func defaultServiceQuotas(now time.Time) []ServiceQuotaRule {
 		{ServiceID: "twelvedata", Category: "data_api", Label: "Twelve Data Markets", Unit: "requests", DailyCreditBudget: 0, MaxRequestsPerMin: 0, FailClosed: false, DayUTC: day, MonthUTC: month, UpdatedAt: ts},
 		{ServiceID: "massive", Category: "data_api", Label: "Massive (Polygon.io)", Unit: "requests", DailyCreditBudget: 0, MaxRequestsPerMin: 0, FailClosed: false, DayUTC: day, MonthUTC: month, UpdatedAt: ts},
 	}
+	// Keep explicit budgets above. Newly registered providers meter tokens
+	// without inventing a spending cap or granting access to inference.
+	for _, id := range providers.CanonicalProviderOrder {
+		if slices.ContainsFunc(rules, func(r ServiceQuotaRule) bool { return r.ServiceID == id }) {
+			continue
+		}
+		def, _ := providers.ProviderDefinitionFor(id)
+		rules = append(rules, ServiceQuotaRule{ServiceID: id, Category: "ai_provider", Label: def.Name, Unit: "credits", FailClosed: true, DayUTC: day, MonthUTC: month, UpdatedAt: ts})
+	}
+	return rules
 }
 
 func (s *Store) serviceQuotasPath() string {
@@ -401,9 +413,7 @@ func (s *Store) loadServiceQuotasLocked(now time.Time) ([]ServiceQuotaRule, erro
 	}
 	var list []ServiceQuotaRule
 	if err := json.Unmarshal(raw, &list); err != nil || len(list) == 0 {
-		s.quotasCache = defaultServiceQuotas(now)
-		s.quotasLoaded = true
-		return s.quotasCache, nil
+		return nil, errors.New("invalid service quota policy")
 	}
 	defs := defaultServiceQuotas(now)
 	defByID := make(map[string]ServiceQuotaRule, len(defs))
@@ -605,7 +615,7 @@ func (s *Store) CheckServiceQuotaForSource(_ context.Context, serviceID, source 
 func (s *Store) checkQuotaLocked(sid, src, bucket string, now time.Time) (ServiceQuotaDecision, error) {
 	list, err := s.loadServiceQuotasLocked(now)
 	if err != nil {
-		return ServiceQuotaDecision{Allowed: true}, nil
+		return ServiceQuotaDecision{FailClosed: true, Reason: "service quota unavailable"}, err
 	}
 	for i := range list {
 		r := list[i]

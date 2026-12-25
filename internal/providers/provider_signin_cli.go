@@ -36,6 +36,8 @@ type HostCLIStatus struct {
 	Authenticated  bool     `json:"authenticated"`
 	Account        string   `json:"account,omitempty"`
 	SupportsDevice bool     `json:"supportsDevice"`
+	Problem        string   `json:"problem,omitempty"`
+	Managed        bool     `json:"managed,omitempty"`
 	CanAutoInstall bool     `json:"canAutoInstall,omitempty"`
 	LoginCommand   string   `json:"loginCommand"`
 	InstallHint    string   `json:"installHint"`
@@ -45,6 +47,7 @@ type HostCLIStatus struct {
 // CLIAuthView exposes an active or recently finished headless CLI login attempt
 // so web and remote UIs can show a device verification URL and short code.
 type CLIAuthView struct {
+	Ref             string `json:"ref,omitempty"`
 	ID              string `json:"id"`
 	Provider        string `json:"provider"`
 	Binary          string `json:"binary"`
@@ -74,7 +77,7 @@ var supportedCLIProviders = []cliProviderSpec{
 		Transport:      "cli",
 		SupportsDevice: true,
 		LoginCommand:   "codex login --device-auth",
-		InstallHint:    "npm install -g @openai/codex",
+		InstallHint:    "https://github.com/openai/codex/releases/tag/rust-v" + codexVersion,
 		Models:         []string{"gpt-5.4", "gpt-5.4-mini", "gpt-5.3-codex"},
 	},
 	{
@@ -84,7 +87,7 @@ var supportedCLIProviders = []cliProviderSpec{
 		Transport:      "cli",
 		SupportsDevice: false,
 		LoginCommand:   "claude auth login",
-		InstallHint:    "npm install -g @anthropic-ai/claude-code",
+		InstallHint:    "Independent client only. Subscription setup is on hold.",
 		Models:         []string{"claude-sonnet-4-6", "claude-opus-4-6", "claude-haiku-4-5"},
 	},
 	{
@@ -95,7 +98,6 @@ var supportedCLIProviders = []cliProviderSpec{
 		SupportsDevice: false,
 		LoginCommand:   antigravityLoginCommand,
 		InstallHint:    antigravityInstallHint,
-		Models:         []string{"gemini-4-neon", "gemini-4-carbon", "gemini-3.8-flash", "gemini-pro-orchestrator-neon"},
 	},
 	{
 		Provider:       "google",
@@ -104,7 +106,7 @@ var supportedCLIProviders = []cliProviderSpec{
 		Transport:      "cli",
 		SupportsDevice: false,
 		LoginCommand:   "gemini",
-		InstallHint:    "npm install -g @google/gemini-cli",
+		InstallHint:    "Gemini CLI installation is on hold.",
 		Models:         []string{"gemini-2.5-pro", "gemini-2.5-flash"},
 	},
 	{
@@ -114,7 +116,7 @@ var supportedCLIProviders = []cliProviderSpec{
 		Transport:      "cli",
 		SupportsDevice: true,
 		LoginCommand:   "grok login --device-auth",
-		InstallHint:    "npm install -g @xai-org/grok-cli",
+		InstallHint:    "Grok CLI installation is on hold.",
 		Models:         []string{"grok-4.7", "grok-4-fast"},
 	},
 }
@@ -156,6 +158,7 @@ func validCLIProvider(provider string) bool {
 }
 
 type cliProviderCredential struct {
+	Identity   string `json:"identity,omitempty"`
 	Version    int    `json:"version"`
 	Provider   string `json:"provider"`
 	Binary     string `json:"binary"`
@@ -255,6 +258,10 @@ func SanitizedCLIEnv() []string {
 }
 
 func (OsCLIRunner) LookPath(binary string) (string, error) {
+	// Keep embedded subscription mediation disabled even for saved host paths.
+	if strings.TrimSuffix(strings.ToLower(filepath.Base(binary)), ".exe") == "claude" {
+		return "", errors.New("embedded Claude subscription access is unavailable")
+	}
 	if p, err := exec.LookPath(binary); err == nil && p != "" {
 		return p, nil
 	}
@@ -269,7 +276,7 @@ func (OsCLIRunner) LookPath(binary string) (string, error) {
 func (OsCLIRunner) Run(ctx context.Context, binary string, args []string, stdin string) ([]byte, []byte, int, error) {
 	cmd := exec.CommandContext(ctx, binary, args...)
 	configureSubprocessGroup(cmd)
-	cmd.Env = SanitizedCLIEnv()
+	cmd.Env = managedCLIEnv(binary, SanitizedCLIEnv())
 	if stdin != "" {
 		cmd.Stdin = strings.NewReader(stdin)
 	}
@@ -296,7 +303,7 @@ func (OsCLIRunner) Start(ctx context.Context, binary string, args []string, stdi
 func (OsCLIRunner) StartWithEnv(ctx context.Context, binary string, args []string, stdin string, extraEnv []string) (io.ReadCloser, io.ReadCloser, func() error, func(), error) {
 	cmd := exec.CommandContext(ctx, binary, args...)
 	configureSubprocessGroup(cmd)
-	cmd.Env = mergeCLIEnv(SanitizedCLIEnv(), extraEnv)
+	cmd.Env = managedCLIEnv(binary, mergeCLIEnv(SanitizedCLIEnv(), extraEnv))
 	if stdin != "" {
 		cmd.Stdin = strings.NewReader(stdin)
 	}
@@ -328,6 +335,7 @@ func (OsCLIRunner) StartInteractive(ctx context.Context, binary string, args []s
 	} else {
 		cmd.Env = safeCLIEnv()
 	}
+	cmd.Env = managedCLIEnv(binary, cmd.Env)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, nil, nil, nil, nil, err
@@ -453,6 +461,9 @@ func probeSingleCLIWithConfig(ctx context.Context, runner CLIRunner, spec cliPro
 }
 
 func probeSingleCLIWithShadow(ctx context.Context, runner CLIRunner, spec cliProviderSpec, customBinaryPath, configDir, shadowHome string) HostCLIStatus {
+	if _, live := runner.(OsCLIRunner); live && spec.Provider == "anthropic" {
+		return HostCLIStatus{Provider: spec.Provider, Binary: spec.Binary, Label: spec.Label}
+	}
 	if spec.Binary == "antigravity" {
 		return probeAntigravityACPWithConfig(ctx, runner, spec, customBinaryPath, configDir)
 	}
@@ -470,7 +481,7 @@ func probeSingleCLIWithShadow(ctx context.Context, runner CLIRunner, spec cliPro
 		InstallHint:    spec.InstallHint,
 		Models:         append([]string(nil), spec.Models...),
 	}
-	canNPM := npmAvailable(runner)
+
 	lookupTarget := spec.Binary
 	if customBinaryPath != "" {
 		if !ValidCustomCLIBinaryPathForVendor(customBinaryPath, spec.Binary) {
@@ -479,13 +490,8 @@ func probeSingleCLIWithShadow(ctx context.Context, runner CLIRunner, spec cliPro
 		lookupTarget = ExpandCLIUserPath(customBinaryPath)
 	}
 	binPath, err := runner.LookPath(lookupTarget)
-	if (err != nil || binPath == "") && customBinaryPath != "" {
-		if _, isOS := runner.(OsCLIRunner); isOS && regularExecutableFile(lookupTarget) {
-			binPath, err = lookupTarget, nil
-		}
-	}
 	if err != nil || binPath == "" {
-		if customBinaryPath == "" && cliInstallNPMPackage(spec.Binary) != "" && canNPM {
+		if customBinaryPath == "" && canInstallCodex(spec.Binary) {
 			status.CanAutoInstall = true
 		}
 		return status
@@ -493,6 +499,14 @@ func probeSingleCLIWithShadow(ctx context.Context, runner CLIRunner, spec cliPro
 	status.Installed = true
 	status.BinaryPath = binPath
 	status.Version = probeCLIVersion(ctx, runner, binPath)
+	if spec.Binary == "codex" {
+		status.Managed = binPath == managedCodexPath()
+		if status.Version == "" || status.Managed && status.Version != codexVersion {
+			status.Problem = "Codex version could not be verified. Select a compatible installation or repair the managed copy."
+			status.CanAutoInstall = status.Managed && canInstallCodex(spec.Binary)
+			return status
+		}
+	}
 	if spec.Binary == "codex" && strings.TrimSpace(shadowHome) != "" {
 		if _, isOS := runner.(OsCLIRunner); isOS {
 			if _, prepErr := PrepareCodexShadowHome(configDir, shadowHome); prepErr != nil {
@@ -502,6 +516,16 @@ func probeSingleCLIWithShadow(ctx context.Context, runner CLIRunner, spec cliPro
 	}
 	extraEnv := cliConfigEnvWithShadow(spec.Provider, spec.Binary, configDir, shadowHome)
 
+	if _, native := runner.(OsCLIRunner); native && spec.Binary == "codex" && !status.Managed {
+		check, cancel := context.WithTimeout(ctx, 4*time.Second)
+		out, diag, code, err := runCLIWithOptionalEnv(check, runner, binPath, []string{"login", "--help"}, "", extraEnv)
+		cancel()
+		if err != nil || code != 0 || !strings.Contains(string(out)+string(diag), "--device-auth") {
+			status.Problem = "This installation does not report Codex device sign-in support. Update it on the execution host and check again."
+			status.SupportsDevice = false
+			return status
+		}
+	}
 	switch spec.Provider {
 	case "anthropic":
 		pctx, cancel := context.WithTimeout(ctx, 6*time.Second)
@@ -530,14 +554,9 @@ func probeSingleCLIWithShadow(ctx context.Context, runner CLIRunner, spec cliPro
 		}
 
 	case "openai":
-		pctx, cancel := context.WithTimeout(ctx, 4*time.Second)
-		out, errOut, code, runErr := runCLIWithOptionalEnv(pctx, runner, binPath, []string{"login", "status"}, "", extraEnv)
-		cancel()
-		combined := string(out) + "\n" + string(errOut)
-		lower := strings.ToLower(stripANSI(combined))
-		if code == 0 && runErr == nil && strings.Contains(lower, "logged in") {
+		if codexSignedIn(ctx, runner, binPath, extraEnv) {
 			status.Authenticated = true
-			status.Account = firstStatusLine(combined)
+			status.Account = "Logged in using ChatGPT"
 		}
 
 	case "google":
@@ -572,6 +591,15 @@ func probeSingleCLIWithShadow(ctx context.Context, runner CLIRunner, spec cliPro
 	return status
 }
 
+func codexSignedIn(ctx context.Context, runner CLIRunner, binPath string, extraEnv []string) bool {
+	pctx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	out, errOut, code, runErr := runCLIWithOptionalEnv(pctx, runner, binPath, []string{"login", "status"}, "", extraEnv)
+	cancel()
+	combined := string(out) + "\n" + string(errOut)
+	lower := strings.ToLower(stripANSI(combined))
+	return code == 0 && runErr == nil && strings.EqualFold(firstStatusLine(lower), "logged in using chatgpt")
+}
+
 func runParallelCLIProbe(ctx context.Context, runner CLIRunner) []HostCLIStatus {
 	results := make([]HostCLIStatus, len(supportedCLIProviders))
 	var wg sync.WaitGroup
@@ -588,7 +616,7 @@ func runParallelCLIProbe(ctx context.Context, runner CLIRunner) []HostCLIStatus 
 
 func fastInitialCLIStatuses(runner CLIRunner) []HostCLIStatus {
 	out := make([]HostCLIStatus, len(supportedCLIProviders))
-	canNPM := npmAvailable(runner)
+
 	for i, spec := range supportedCLIProviders {
 		transport := spec.Transport
 		if transport == "" {
@@ -613,7 +641,7 @@ func fastInitialCLIStatuses(runner CLIRunner) []HostCLIStatus {
 			st.Installed = true
 			st.BinaryPath = p
 		}
-		if !st.Installed && cliInstallNPMPackage(spec.Binary) != "" && canNPM {
+		if !st.Installed && canInstallCodex(spec.Binary) {
 			st.CanAutoInstall = true
 		}
 		out[i] = st
@@ -655,10 +683,16 @@ func (s *Connections) hostCLIStatusesLocked() []HostCLIStatus {
 }
 
 func (s *Connections) refreshHostCLICache(runner CLIRunner) {
+	started := time.Now()
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
 	results := runParallelCLIProbe(ctx, runner)
 	s.State.Mu.Lock()
+	if s.State.cliCacheAt.After(started) {
+		s.State.cliProbing = false
+		s.State.Mu.Unlock()
+		return
+	}
 	s.State.cliCache = results
 	s.State.cliCacheAt = time.Now()
 	s.State.cliProbing = false
@@ -738,7 +772,7 @@ func cliConfigEnvWithShadow(provider, binary, configDir, shadowHome string) []st
 func (OsCLIRunner) RunWithEnv(ctx context.Context, binary string, args []string, stdin string, extraEnv []string) ([]byte, []byte, int, error) {
 	cmd := exec.CommandContext(ctx, binary, args...)
 	configureSubprocessGroup(cmd)
-	cmd.Env = mergeCLIEnv(SanitizedCLIEnv(), extraEnv)
+	cmd.Env = managedCLIEnv(binary, mergeCLIEnv(SanitizedCLIEnv(), extraEnv))
 	if stdin != "" {
 		cmd.Stdin = strings.NewReader(stdin)
 	}
@@ -832,10 +866,33 @@ func (s *Connections) changeProviderCLI(ctx context.Context, c AIConnectionComma
 		return AIConnectionView{}, platform.Paused
 	}
 
+	if (c.Action == "cli-probe" || c.Action == "cli-connect") && c.Provider == "openai" {
+		for _, path := range []string{c.BinaryPath, c.ConfigDir, c.ShadowHome} {
+			if path != "" && !filepath.IsAbs(ExpandCLIUserPath(path)) {
+				return AIConnectionView{}, errors.New("use absolute paths for Codex setup")
+			}
+		}
+	}
 	switch c.Action {
 	case "cli-probe":
 		if !s.cliSubscriptionsAvailable() {
 			return AIConnectionView{}, errors.New("CLI subscriptions are held in this build")
+		}
+		if c.BinaryPath != "" || c.ConfigDir != "" {
+			if c.Provider != "openai" || c.Binary != "" && c.Binary != "codex" || c.ConfigDir != "" && !ValidCLIConfigDir(c.ConfigDir) || c.BinaryPath != "" && !ValidCustomCLIBinaryPathForVendor(c.BinaryPath, "codex") {
+				return AIConnectionView{}, errors.New("invalid Codex path or account directory")
+			}
+			_, st, _ := resolveCLIConnectTarget(ctx, s.cliRunner(), "openai", "codex", c.BinaryPath, c.ConfigDir)
+			if !st.Installed {
+				return AIConnectionView{}, errors.New("Codex was not found at this path")
+			}
+			view, err := s.AIConnection(c.Ref)
+			for i := range view.HostCLIs {
+				if view.HostCLIs[i].Binary == "codex" {
+					view.HostCLIs[i] = st
+				}
+			}
+			return view, err
 		}
 		s.probeHostCLIs(ctx, true)
 		return s.AIConnection(c.Ref)
@@ -850,9 +907,22 @@ func (s *Connections) changeProviderCLI(ctx context.Context, c AIConnectionComma
 		return s.cancelProviderCLIAuth(c)
 
 	case "cli-install":
-		return s.installCLIViaNPM(ctx, c)
+		return s.installCLI(ctx, c)
 
 	case "cli-connect":
+		if c.Provider == "anthropic" && !s.ProviderFixture() {
+			return AIConnectionView{}, errors.New("use an Anthropic API key for Fased Chat; Claude Code signs in separately")
+		}
+		if c.SignInID != "" {
+			s.State.Mu.Lock()
+			grant := s.cliAuthViewLocked()
+			if grant == nil || grant.ID != c.SignInID || grant.State != "authenticated" || grant.Provider != c.Provider || grant.Binary != c.Binary || grant.Ref != c.Ref || c.ConfigDir != "" || c.BinaryPath != "" || c.ShadowHome != "" || c.LaunchArgs != "" {
+				s.State.Mu.Unlock()
+				return AIConnectionView{}, platform.Conflict
+			}
+			c.ConfigDir = s.State.cliAuth.home
+			s.State.Mu.Unlock()
+		}
 		if !s.cliSubscriptionsAvailable() {
 			return AIConnectionView{}, errors.New("CLI subscriptions are held in this build")
 		}
@@ -895,21 +965,29 @@ func (s *Connections) changeProviderCLI(ctx context.Context, c AIConnectionComma
 		if !status.Installed {
 			return AIConnectionView{}, errors.New(spec.Label + " is not installed on this host")
 		}
+		if status.Problem != "" {
+			return AIConnectionView{}, errors.New(status.Problem)
+		}
 		if !status.Authenticated {
 			return AIConnectionView{}, errors.New("sign in to " + spec.Label + " first")
+		}
+		if status.Managed {
+			c.BinaryPath = status.BinaryPath
 		}
 		name := strings.TrimSpace(c.Name)
 		if name == "" {
 			name = spec.Label
 		}
-		v, err := s.persistCLIConnectionFull(ctx, spec.Provider, spec.Binary, c.BinaryPath, c.ConfigDir, c.ShadowHome, c.LaunchArgs, name, c.AccentColor, c.Ref, c.Passphrase)
+		v, err := s.persistCLIConnectionFull(ctx, spec.Provider, spec.Binary, c.BinaryPath, c.ConfigDir, c.ShadowHome, c.LaunchArgs, name, c.AccentColor, c.Ref, c.Passphrase, c.SignInID)
 		if err != nil {
 			return AIConnectionView{}, err
 		}
 		if c.Ref != "" {
 			EvictCodexAppServerSessions()
 		}
-
+		if _, ok := s.cliRunner().(interactiveCLIRunner); ok && (spec.Binary == "codex" || spec.Binary == "antigravity") && v.Ref != "" {
+			return s.RefreshProviderModels(ctx, v.Ref, nil)
+		}
 		return v, nil
 
 	default:
@@ -925,7 +1003,7 @@ func (s *Connections) cliSubscriptionsAvailable() bool {
 
 func (s *Connections) pilotBindingActive() bool { return false }
 
-func (s *Connections) persistCLIConnectionFull(ctx context.Context, provider, binary, binaryPath, configDir, shadowHome, launchArgs, name, accentColor, existingRef, passphrase string) (AIConnectionView, error) {
+func (s *Connections) persistCLIConnectionFull(ctx context.Context, provider, binary, binaryPath, configDir, shadowHome, launchArgs, name, accentColor, existingRef, passphrase, grantID string) (AIConnectionView, error) {
 	spec, ok := cliSpecForTarget(provider, binary)
 	if !ok {
 		return AIConnectionView{}, errors.New("unsupported CLI subscription provider")
@@ -939,6 +1017,26 @@ func (s *Connections) persistCLIConnectionFull(ctx context.Context, provider, bi
 	}
 	defer clear(plain)
 
+	var identity string
+	var bindings map[string]loginBinding
+	if spec.Binary == "codex" {
+		cred, ok := ParseCLIProviderCredential(plain)
+		if !ok {
+			return AIConnectionView{}, errIdentityUnknown
+		}
+		identity = s.codexIdentity(ctx, cred)
+		if identity != "" {
+			bindings = s.codexBindings(ctx, existingRef)
+			cred.Identity = identity
+			plain, _ = json.Marshal(cred)
+			defer clear(plain)
+			if len(plain) > 2048 {
+				return AIConnectionView{}, errIdentityUnknown
+			}
+		} else if grantID != "" {
+			return AIConnectionView{}, errIdentityUnknown
+		}
+	}
 	var preSeal PreDerivedKDF
 	defer preSeal.Clear()
 	if passphrase != "" && auth.ValidPassword(passphrase) {
@@ -958,11 +1056,85 @@ func (s *Connections) persistCLIConnectionFull(ctx context.Context, provider, bi
 
 	s.State.Mu.Lock()
 	defer s.State.Mu.Unlock()
+	if grantID != "" {
+		grant := s.cliAuthViewLocked()
+		if grant == nil || grant.ID != grantID || grant.State != "authenticated" || grant.Ref != existingRef || s.State.cliAuth.home != configDir {
+			return AIConnectionView{}, platform.Conflict
+		}
+		if existingRef != "" {
+			st := s.State.Accounts[existingRef]
+			if st == nil || st.Epoch != s.State.cliAuth.epoch || st.digest != s.State.cliAuth.digest {
+				return AIConnectionView{}, platform.Conflict
+			}
+		}
+	}
 	col, err := s.ReadAIVaultCollection()
 	if errors.Is(err, os.ErrNotExist) {
 		col = AiVaultCollection{Version: 3}
 	} else if err != nil {
 		return AIConnectionView{}, err
+	}
+	// Only reuse the exact unlocked runtime configuration. Labels and
+	// login status text do not identify a person or authorize a new binding.
+	if identity != "" {
+		match, err := s.matchCodex(col, bindings, identity, existingRef)
+		if err != nil {
+			return AIConnectionView{}, err
+		}
+		if match != "" {
+			if existingRef == "" {
+				v, err := s.aiConnectionLocked(match)
+				if err != nil {
+					return AIConnectionView{}, err
+				}
+				if grantID != "" {
+					s.cancelCLIAuthLocked()
+					v.CLIAuth = nil
+				}
+				return s.withCLIAccountsLocked(v, col), nil
+			}
+			prev, err := col.account(match)
+			if err != nil {
+				return AIConnectionView{}, err
+			}
+			name, accentColor = prev.Name, prev.AccentColor
+			if !prev.OSProtected {
+				old, err := s.OpenAIVaultWithContext(ctx, prev, passphrase)
+				clear(old)
+				if err != nil {
+					return AIConnectionView{}, err
+				}
+			} else if passphrase != "" {
+				return AIConnectionView{}, platform.Conflict
+			}
+		}
+	} else if (spec.Binary == "codex" || spec.Binary == "antigravity") && grantID == "" {
+		var match string
+		for _, a := range col.Accounts {
+			if a.Provider != spec.Provider || a.Mode != "cli" || (existingRef != "" && a.Ref != existingRef) {
+				continue
+			}
+			state := s.State.Accounts[a.Ref]
+			if state == nil || len(state.Key) == 0 || (!state.osProtected && state.Expires <= s.Now().Unix()) {
+				return AIConnectionView{}, errors.New("unlock saved accounts before connecting this runtime")
+			}
+			if bytes.Equal(state.Key, plain) {
+				if match != "" {
+					return AIConnectionView{}, errors.New("select the saved account to reconnect")
+				}
+				match = a.Ref
+			}
+		}
+		if match != "" {
+			v, err := s.aiConnectionLocked(match)
+			if err != nil || v.Locked || v.Disabled || v.PlanPaused {
+				return AIConnectionView{}, platform.Conflict
+			}
+			return s.withCLIAccountsLocked(v, col), nil
+		}
+		if existingRef != "" {
+			return AIConnectionView{}, errors.New("different runtime requires a separate connection")
+		}
 	}
 	if existingRef == "" && len(col.Accounts) >= aiMaxAccounts {
 		return AIConnectionView{}, errors.New("connection limit reached")
@@ -978,7 +1150,9 @@ func (s *Connections) persistCLIConnectionFull(ctx context.Context, provider, bi
 		Salt:        make([]byte, 16),
 		Nonce:       make([]byte, 12),
 	}
-	if env.Ref, err = auth.RandomToken(); err != nil {
+	if existingRef != "" && identity != "" {
+		env.Ref = existingRef
+	} else if env.Ref, err = auth.RandomToken(); err != nil {
 		return AIConnectionView{}, err
 	}
 	var key []byte
@@ -1008,6 +1182,9 @@ func (s *Connections) persistCLIConnectionFull(ctx context.Context, provider, bi
 	replaced := false
 	for i, a := range col.Accounts {
 		if existingRef != "" && a.Ref == existingRef {
+			if a.Mode != "cli" || a.Provider != spec.Provider {
+				return AIConnectionView{}, platform.Conflict
+			}
 			col.Accounts[i] = env
 			replaced = true
 		}
@@ -1026,7 +1203,9 @@ func (s *Connections) persistCLIConnectionFull(ctx context.Context, provider, bi
 	}
 	if existingRef != "" {
 		s.clearAIConnectionLocked(existingRef)
-		delete(s.State.Accounts, existingRef)
+		if existingRef != env.Ref {
+			delete(s.State.Accounts, existingRef)
+		}
 	}
 	state := s.CredentialLocked(env.Ref)
 	encoded, _ := json.Marshal(env)
@@ -1039,18 +1218,21 @@ func (s *Connections) persistCLIConnectionFull(ctx context.Context, provider, bi
 	} else {
 		state.Expires = s.Now().Add(15 * time.Minute).Unix()
 	}
-	if s.State.cliAuth != nil && s.State.cliAuth.view.Provider == spec.Provider {
+	if grantID != "" {
 		s.cancelCLIAuthLocked()
 	}
 	out, err := s.aiConnectionLocked(env.Ref)
 	if err != nil {
 		return AIConnectionView{}, err
 	}
+	return s.withCLIAccountsLocked(out, col), nil
+}
+func (s *Connections) withCLIAccountsLocked(out AIConnectionView, col AiVaultCollection) AIConnectionView {
 	for _, acc := range col.Accounts {
 		a, err := s.aiConnectionLocked(acc.Ref)
 		if err == nil {
 			out.Connections = append(out.Connections, a)
 		}
 	}
-	return out, nil
+	return out
 }

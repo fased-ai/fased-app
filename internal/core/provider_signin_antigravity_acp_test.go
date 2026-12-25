@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -133,6 +134,21 @@ func TestDiscoverAntigravityACP(t *testing.T) {
 	tempHome := t.TempDir()
 	t.Setenv("HOME", tempHome)
 	t.Setenv("FASED_ANTIGRAVITY_ACP_BIN", "")
+
+	bin := t.TempDir()
+	t.Setenv("PATH", bin)
+	wrapper := filepath.Join(bin, "antigravity")
+	if err := os.WriteFile(wrapper, []byte("#!/usr/bin/env bash\nexec \"/usr/share/antigravity/antigravity-app\" \"$@\"\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := providers.DiscoverAntigravityACP(providers.OsCLIRunner{}, ""); err == nil {
+		t.Errorf("IDE launcher reported as ACP: %s", got)
+	}
+	cli := filepath.Join(bin, "agy"+filepath.Ext(providers.AntigravityBinaryName()))
+	writeFakeExecFile(t, cli)
+	if got, err := providers.DiscoverAntigravityACP(providers.OsCLIRunner{}, ""); err != nil || got != cli {
+		t.Errorf("missed agy CLI: %s %v", got, err)
+	}
 
 	// Reject path traversal in custom overrides.
 	if _, err := providers.DiscoverAntigravityACP(providers.OsCLIRunner{}, "/tmp/../evil/antigravity"); err == nil {
@@ -361,10 +377,7 @@ func TestAntigravityACPProbeStreamPermissionCancelAndAuth(t *testing.T) {
 		},
 	}
 
-	s := fixtureStore(t)
-	s.AI.State.Mu.Lock()
-	s.AI.State.CliRunner = runner
-	s.AI.State.Mu.Unlock()
+	s := openLiveCLIStore(t, runner)
 
 	view, err := s.AI.ChangeAIConnection(t.Context(), AIConnectionCommand{Action: "cli-probe"})
 	if err != nil {
@@ -394,11 +407,16 @@ func TestAntigravityACPProbeStreamPermissionCancelAndAuth(t *testing.T) {
 	if err != nil {
 		t.Fatalf("cli-connect antigravity failed: %v", err)
 	}
+	again, err := s.AI.ChangeAIConnection(t.Context(), AIConnectionCommand{Action: "cli-connect", Provider: "google", Binary: "antigravity", Name: "Google", Passphrase: testPassword})
+	if err != nil || again.Ref != conn.Ref {
+		t.Fatalf("same Google runtime created another account: %v", err)
+	}
 	if conn.CLIVersion != "1.5.13" || conn.Binary != "antigravity" {
 		t.Fatalf("expected CLIVersion=1.5.13 and Binary=antigravity, got %+v", conn)
 	}
 
-	thread, err := s.History.CreateThread(t.Context(), "wen-operator", "Antigravity Thread", conn.Ref, "gemini-3.8-flash-high")
+	approvePrivacy(t, s, providers.Disclosure{Ref: conn.Ref, Model: "gemini-3.8-flash", Purpose: "chat", Mode: "redacted", Tools: true})
+	thread, err := s.History.CreateThread(t.Context(), "wen-operator", "Antigravity Thread", conn.Ref, "gemini-3.8-flash")
 	if err != nil {
 		t.Fatalf("CreateThread failed: %v", err)
 	}
@@ -437,7 +455,7 @@ func TestAntigravityACPProbeStreamPermissionCancelAndAuth(t *testing.T) {
 	mu.Lock()
 	authFailMode = true
 	mu.Unlock()
-	if _, err := s.Turns.Run(t.Context(), thread.ID, AgentV2PromptInput{Content: "Auth fail"}, nil); err == nil || !strings.Contains(err.Error(), "antigravity acp --login") {
+	if _, err := s.Turns.Run(t.Context(), thread.ID, AgentV2PromptInput{Content: "Auth fail"}, nil); err == nil || !strings.Contains(err.Error(), "agy acp --login") {
 		t.Fatalf("expected actionable Antigravity sign-in error, got %v", err)
 	}
 
@@ -481,8 +499,10 @@ func TestProviderCLIEnabledToggleConfigDirAndAccentColor(t *testing.T) {
 			return []byte(`{"loggedIn":true,"email":"work@example.com","authMethod":"claude.ai"}`), nil, 0, nil
 		},
 	}
-	s := openLiveCLIStore(t, runner)
-
+	// Exercise legacy configuration only in fixtures. Existing records must be held in production.
+	s := fixtureStore(t)
+	s.AI.State.CliRunner = runner
+	s.AI.State.ApiCredentials = true
 	conn, err := s.AI.ChangeAIConnection(t.Context(), AIConnectionCommand{
 		Action:      "cli-connect",
 		Provider:    "anthropic",
@@ -500,6 +520,7 @@ func TestProviderCLIEnabledToggleConfigDirAndAccentColor(t *testing.T) {
 		t.Fatalf("unexpected CLI connection metadata: %+v", conn)
 	}
 
+	approvePrivacy(t, s, providers.Disclosure{Ref: conn.Ref, Model: "claude-sonnet-4-6", Purpose: "chat", Mode: "redacted", Tools: true})
 	// Verify CLAUDE_CONFIG_DIR env is passed during probe and streaming turn.
 	thread, err := s.History.CreateThread(t.Context(), "wen-operator", "Claude Work", conn.Ref, "claude-sonnet-4-6")
 	if err != nil {
@@ -553,11 +574,18 @@ func TestProviderCLIEnabledToggleConfigDirAndAccentColor(t *testing.T) {
 	if _, err := providers.Resolve(t.Context(), s.AI, conn.Ref, "", "", "", "news-researcher"); err != nil {
 		t.Fatalf("expected re-enabled provider to resolve, got %v", err)
 	}
+	s.providerFixture = false
+	held, err := s.AI.AIConnection(conn.Ref)
+	if err != nil || held.Ref != conn.Ref || len(held.Catalog.Models) != 0 || held.Model != "" || held.MCPBridgeEnabled {
+		t.Fatal("legacy Claude record must be preserved without model or tool access")
+	}
+
 }
 
 func TestProviderCLIV2TurnDispatch(t *testing.T) {
 	t.Parallel()
 
+	var refuse atomic.Bool
 	runner := &fakeACPRunner{
 		paths: map[string]string{"antigravity": "/mock/bin/antigravity"},
 		acpServer: func(ctx context.Context, stdin io.Reader, stdout io.Writer, stderr io.Writer, args []string, env []string) {
@@ -594,8 +622,15 @@ func TestProviderCLIV2TurnDispatch(t *testing.T) {
 								},
 							})
 						case "session/set_config_option":
+							if refuse.Load() {
+								writeMsg(map[string]any{"jsonrpc": "2.0", "id": req.ID, "error": map[string]any{"code": -1, "message": "model removed"}})
+								continue
+							}
 							writeMsg(map[string]any{"jsonrpc": "2.0", "id": json.RawMessage(req.ID), "result": map[string]any{}})
 						case "session/prompt":
+							if refuse.Load() {
+								t.Error("sent prompt after model refusal")
+							}
 							writeMsg(map[string]any{
 								"jsonrpc": "2.0",
 								"method":  "session/update",
@@ -633,9 +668,17 @@ func TestProviderCLIV2TurnDispatch(t *testing.T) {
 	if err != nil {
 		t.Fatalf("cli-connect failed: %v", err)
 	}
+	if len(conn.Catalog.Models) != 1 || conn.Catalog.Models[0].ID != "gemini-4-neon" || conn.Catalog.Source != "acp:session/new" {
+		t.Fatal("ACP exposed models outside the connected account")
+	}
+	approvePrivacy(t, s, providers.Disclosure{Ref: conn.Ref, Model: "gemini-4-neon", Purpose: "chat", Mode: "redacted", Tools: true})
 	res, err := runV2TestTurn(t, s, conn.Ref, "gemini-4-neon", "Summarize status concisely.", nil)
 	if err != nil || res.LastMessage == nil || res.LastMessage.Content != "SOL watch clean" {
 		t.Fatalf("unexpected V2 ACP CLI turn result: err=%v msg=%+v", err, res.LastMessage)
+	}
+	refuse.Store(true)
+	if _, err := runV2TestTurn(t, s, conn.Ref, "gemini-4-neon", "Second request", nil); err == nil {
+		t.Fatal("model selection failure ignored")
 	}
 }
 

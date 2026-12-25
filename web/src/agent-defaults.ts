@@ -32,35 +32,37 @@ export function agentReplyDefaults(agent: AgentDefaults, access: Access) {
 // Never retain a model belonging to the previous provider.
 export function modelForProviderChange(
   provider: string,
-  admittedModel?: string,
+  account?: {
+    ref?: string;
+    provider?: string;
+    locked?: boolean;
+    disabled?: boolean;
+    planPaused?: boolean;
+    catalog?: {
+      models: {
+        connectionRef: string;
+        provider: string;
+        selectable: boolean;
+        recommended: boolean;
+        id: string;
+      }[];
+    };
+  } | null,
 ) {
-  if (provider === "local" && admittedModel?.startsWith("google/gemma-"))
-    return admittedModel;
-  const prefix =
-    provider === "openai"
-      ? "gpt-"
-      : provider === "anthropic"
-        ? "claude-"
-        : provider === "xai"
-          ? "grok-"
-          : provider === "ollama-cloud"
-            ? "ollama-cloud/"
-            : provider === "kimi-code"
-              ? "kimi-code/"
-              : provider === "moonshot-intl"
-                ? "moonshot-intl/kimi-"
-                : provider === "moonshot"
-                  ? "kimi-"
-                  : provider === "google"
-                    ? "gemini-"
-                    : provider === "openrouter"
-                      ? "google/"
-                      : provider === "qwen"
-                        ? "qwen"
-                        : provider === "opencode"
-                          ? "opencode/"
-                          : provider === "local"
-                            ? "gemma"
-                            : "";
-  return prefix && admittedModel?.startsWith(prefix) ? admittedModel : "";
+  if (
+    provider === "none" ||
+    !account?.ref ||
+    account.provider !== provider ||
+    account.locked ||
+    account.disabled ||
+    account.planPaused
+  )
+    return "";
+  const choices = account.catalog?.models.filter(
+    (m) =>
+      m.provider === provider &&
+      m.connectionRef === account.ref &&
+      m.selectable,
+  );
+  return choices?.find((m) => m.recommended)?.id ?? choices?.[0]?.id ?? "";
 }

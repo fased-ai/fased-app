@@ -726,3 +726,34 @@ func TestWorkflowTriggerPinsReviewedScript(t *testing.T) {
 		t.Fatal("fresh approval not pinned", err)
 	}
 }
+
+func TestAIRoleActivationRechecksPins(t *testing.T) {
+	ctx := t.Context()
+	s := fixtureStore(t)
+	a := saveTestConnection(t, s)
+	rt := httpsFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		admissionReply(w, modelRows("gpt-reviewed", "gpt-spare"))
+	})
+	if _, err := s.AI.RefreshProviderModels(ctx, a.Ref, rt); err != nil {
+		t.Fatal(err)
+	}
+	engine, err := s.tasksEngine()
+	if err != nil {
+		t.Fatal(err)
+	}
+	draft, err := engine.CreateTask(ctx, tasks.Task{Name: "AI review", GoalDomain: tasks.GoalResearch, ExecMode: tasks.ExecAI, Status: tasks.StatusDraft, ApprovalPolicy: tasks.ApprovalManual, Attachments: tasks.TaskAttachments{AIProvider: a.Ref, AIModel: "gpt-reviewed"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	review, _, err := engine.ReviewControl(ctx, tasks.Control{Action: "activate", TaskID: draft.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt = httpsFixture(t, func(w http.ResponseWriter, r *http.Request) { admissionReply(w, modelRows("gpt-spare")) })
+	if _, err = s.AI.RefreshProviderModels(ctx, a.Ref, rt); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = engine.ActivateReviewed(ctx, review); err == nil {
+		t.Fatal("activated after losing entitlement")
+	}
+}

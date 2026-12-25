@@ -15,6 +15,8 @@ import (
 
 // RunInput provides execution context to DomainRunner and AIGovernor.
 type RunInput struct {
+	intelClaim          func(string) bool
+	researchLease       func(context.Context) error
 	fillRunID           string
 	fillRevision        int
 	queuedPolicy        string
@@ -78,6 +80,9 @@ type ExposureReader func(context.Context, string) (PaperExposure, error)
 
 // Config configures an authoritative Universal Task Engine instance.
 type Config struct {
+	ResearchTarget ResearchTarget
+
+	CheckAI           func(context.Context, string, string) error
 	ScriptSource      func(context.Context, string) (string, error)
 	DataDir           string
 	Now               func() time.Time
@@ -95,6 +100,7 @@ type Engine struct {
 	attachedMS        atomic.Int64
 	store             *Store
 	now               func() time.Time
+	researchBusy      map[string]bool
 	domainRunner      DomainRunner
 	aiGovernor        AIGovernor
 	notifyHook        NotifyHook
@@ -180,10 +186,19 @@ func NewEngine(cfg Config) (*Engine, error) {
 		return nil, err
 	}
 	store.scriptSource = cfg.ScriptSource
+	store.checkAI = cfg.CheckAI
+	store.researchTarget = cfg.ResearchTarget
+
+	// An interrupted claim is evidence, never a reason to issue a second call.
+	if _, err = store.db.Exec("UPDATE tasks SET status='paused',last_error='Interrupted research. Review the uncertain run before resuming.' WHERE status='active' AND goal_domain='research' AND next_run_at=0 AND EXISTS (SELECT 1 FROM task_runs WHERE task_id=tasks.id AND action_taken='schedule_admitted' AND status='uncertain')"); err != nil {
+		store.Close()
+		return nil, err
+	}
 	baseCtx, baseCancel := context.WithCancel(context.Background())
 	eng := &Engine{
 		store:             store,
 		now:               cfg.Now,
+		researchBusy:      map[string]bool{},
 		domainRunner:      cfg.DomainRunner,
 		aiGovernor:        cfg.AIGovernor,
 		notifyHook:        cfg.NotifyHook,
@@ -974,7 +989,22 @@ func (e *Engine) RunTaskNow(ctx context.Context, id string, input RunInput) (Tas
 	if err != nil {
 		return TaskRun{}, err
 	}
+	research := t.ResearchGraph()
+	if research {
+		if err := t.CheckResearchGraph(); err != nil {
+			if input.TriggerSource == "scheduler" && t.Status == StatusActive {
+				e.pauseResearch(t, err)
+			}
+			return TaskRun{}, err
+		}
+		if e.domainRunner == nil {
+			return TaskRun{}, errors.New("research workflow runner unavailable")
+		}
+	}
 	if t.GoalDomain != GoalMining {
+		if research && ((input.TriggerSource != "manual" && input.TriggerSource != "scheduler") || input.ParentRunID != "" || input.Depth != 0 || input.EventPayloadJSON != "" || input.ParentOutputJSON != "") {
+			return TaskRun{}, errors.New("AI research requires a manual or scheduled run")
+		}
 		if (t.Status == StatusActive || t.Imported()) && t.runLimitReached() {
 			return TaskRun{}, errors.New("task run limit reached")
 		}
@@ -982,6 +1012,9 @@ func (e *Engine) RunTaskNow(ctx context.Context, id string, input RunInput) (Tas
 			return TaskRun{}, errors.New("live task requires an active grant")
 		}
 		if err := e.CheckDeployment(ctx, t); err != nil {
+			if research && t.Status == StatusActive && input.TriggerSource == "scheduler" && input.queuedPolicy == t.PolicyHash {
+				e.pauseResearch(t, err)
+			}
 			return TaskRun{}, err
 		}
 		if input.TriggerSource == "scheduler" || strings.HasPrefix(input.TriggerSource, "event:") || strings.HasPrefix(input.TriggerSource, "webhook:") {
@@ -1046,11 +1079,30 @@ func (e *Engine) RunTaskNow(ctx context.Context, id string, input RunInput) (Tas
 		input.TriggerSource = "manual"
 	}
 
+	scheduledResearch := research && input.TriggerSource == "scheduler"
+	if research {
+		if scheduledResearch {
+			if err := e.store.checkResearchGrant(t); err != nil {
+				e.pauseResearch(t, err)
+				return TaskRun{}, err
+			}
+		} else if t.Status != StatusDraft {
+			return TaskRun{}, errors.New("only a draft can run manually, review and activate a paused schedule")
+		}
+		release, err := e.reserveResearch(t)
+		if err != nil {
+			return TaskRun{}, err
+		}
+		defer release()
+	}
 	runID := input.fillRunID
 	if t.GoalDomain != GoalMining && input.TriggerSource == "scheduler" {
 
 		runID, err = e.store.admitTrigger(ctx, t, "schedule:"+input.queuedPolicy, input.queuedAt, "", true)
 		if err != nil {
+			if scheduledResearch && errors.Is(err, errResearchQuota) {
+				e.pauseResearch(t, err)
+			}
 			return TaskRun{}, err
 		}
 		if runID == "" {
@@ -1118,7 +1170,7 @@ func (e *Engine) RunTaskNow(ctx context.Context, id string, input RunInput) (Tas
 						Message: summary,
 					})
 					e.publish(TaskEvent{Event: "task.log", TaskID: t.ID, Log: &logEntry})
-					if !t.Imported() && e.notifyHook != nil {
+					if !research && !t.Imported() && e.notifyHook != nil {
 						e.notifyHook(context.Background(), t, run)
 					}
 					return run, nil
@@ -1128,7 +1180,25 @@ func (e *Engine) RunTaskNow(ctx context.Context, id string, input RunInput) (Tas
 	}
 
 	flightKey := t.ID + ":" + runID
-	runCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
+	duration := 45 * time.Second
+	if scheduledResearch {
+		duration = min(duration, time.Unix(t.Constraints.ExpiresAt, 0).Sub(e.now()))
+		if t.intelRead() {
+			var claimed atomic.Bool
+			input.intelClaim = func(id string) bool { return id == runID && claimed.CompareAndSwap(false, true) }
+		}
+		input.researchLease = func(c context.Context) error {
+			if err := c.Err(); err != nil {
+				return err
+			}
+			current, err := e.ActiveGrant(c, t.ID, t.PolicyHash)
+			if err != nil {
+				return err
+			}
+			return e.store.checkResearchGrant(current)
+		}
+	}
+	runCtx, cancel := context.WithTimeout(ctx, duration)
 	e.runMu.Lock()
 	e.inFlight[flightKey] = cancel
 	e.runMu.Unlock()
@@ -1171,8 +1241,11 @@ func (e *Engine) RunTaskNow(ctx context.Context, id string, input RunInput) (Tas
 	var runErr error
 	var updatedHybridAt int64
 
-	switch t.ExecMode {
-	case ExecStandalone:
+	// Research always runs through the graph, never the general AI governor.
+	switch {
+	case research:
+		out, runErr = e.domainRunner(runCtx, t, input)
+	case t.ExecMode == ExecStandalone:
 		// Strict guarantee: Standalone NEVER calls AIGovernor.
 		if e.domainRunner != nil {
 			out, runErr = e.domainRunner(runCtx, t, input)
@@ -1180,7 +1253,7 @@ func (e *Engine) RunTaskNow(ctx context.Context, id string, input RunInput) (Tas
 			out = RunOutput{Status: "completed", ActionTaken: "standalone_eval", DecisionSummary: "Deterministic task check completed"}
 		}
 
-	case ExecHybrid:
+	case t.ExecMode == ExecHybrid:
 		if e.domainRunner != nil {
 			out, runErr = e.domainRunner(runCtx, t, input)
 		}
@@ -1231,15 +1304,21 @@ func (e *Engine) RunTaskNow(ctx context.Context, id string, input RunInput) (Tas
 			}
 		}
 
-	case ExecAI:
+	case t.ExecMode == ExecAI:
 		if e.aiGovernor != nil {
 			personas, skills := e.resolveAttachments(ctx, t)
 			out, runErr = e.aiGovernor(runCtx, t, personas, skills, RunOutput{}, input)
 		} else {
-			out = RunOutput{Status: "completed", ActionTaken: "ai_noop", DecisionSummary: "AI governor unavailable"}
+			runErr = errors.New("AI governor unavailable")
 		}
 	}
 
+	if scheduledResearch {
+		if err := input.CheckResearchLease(runCtx); err != nil {
+			out = RunOutput{}
+			runErr = errors.New("research cancelled, expired or revoked")
+		}
+	}
 	finished := e.now()
 	runStatus := "completed"
 	errStr := ""
@@ -1281,6 +1360,9 @@ func (e *Engine) RunTaskNow(ctx context.Context, id string, input RunInput) (Tas
 	}
 
 	updatedTask, recErr := e.store.recordRun(context.Background(), run, updatedHybridAt, admitted, &t)
+	if scheduledResearch && recErr != nil {
+		run.Status, run.ResultJSON, run.DecisionSummary, run.Error = "failed", "", "", "unconfirmed or revoked research result"
+	}
 	if errors.Is(recErr, errRunReplaced) {
 		return run, recErr
 	}
@@ -1297,7 +1379,7 @@ func (e *Engine) RunTaskNow(ctx context.Context, id string, input RunInput) (Tas
 	if approvalID != "" {
 		e.publish(TaskEvent{Event: ApprovalCreated, TaskID: t.ID, ApprovalID: approvalID, Reason: run.DecisionSummary})
 	}
-	if !t.Imported() && e.notifyHook != nil && (approvalID != "" || len(updatedTask.ExecutionBinding.NotificationChannels) > 0 && (run.SignalEmitted || run.ThresholdHit || run.Status == "failed" || run.Status == "uncertain")) {
+	if !research && !t.Imported() && e.notifyHook != nil && (approvalID != "" || len(updatedTask.ExecutionBinding.NotificationChannels) > 0 && (run.SignalEmitted || run.ThresholdHit || run.Status == "failed" || run.Status == "uncertain")) {
 		taskSnap, runSnap := updatedTask, run
 		e.spawnTracked(func(parentCtx context.Context) {
 			nCtx, nCancel := context.WithTimeout(parentCtx, 10*time.Second)
@@ -1305,7 +1387,7 @@ func (e *Engine) RunTaskNow(ctx context.Context, id string, input RunInput) (Tas
 			e.notifyHook(nCtx, taskSnap, runSnap)
 		})
 	}
-	if !t.Imported() && e.reflectHook != nil && updatedTask.ReflectionPolicy.Enabled && run.Status == "completed" {
+	if !research && !t.Imported() && e.reflectHook != nil && updatedTask.ReflectionPolicy.Enabled && run.Status == "completed" {
 		cadence := int64(updatedTask.ReflectionPolicy.CadenceRuns)
 		if cadence < 3 {
 			cadence = 5
@@ -1350,7 +1432,7 @@ func (e *Engine) RunTaskNow(ctx context.Context, id string, input RunInput) (Tas
 	})
 	e.publish(TaskEvent{Event: "task.log", TaskID: t.ID, Log: &logEntry})
 
-	if run.Status != "uncertain" && run.Status != "pending_approval" && !t.Imported() && input.Depth < MaxDAGDepth {
+	if run.Status != "uncertain" && run.Status != "pending_approval" && !research && !t.Imported() && input.Depth < MaxDAGDepth {
 		e.dispatchChildren(ctx, t, run, out, input.Depth+1)
 	}
 	return run, runErr

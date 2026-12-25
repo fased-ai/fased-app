@@ -130,7 +130,16 @@ export function formatToolSummary(
     const fromSym =
       typeof parsed.fromSymbol === "string" ? parsed.fromSymbol : "";
     const toSym = typeof parsed.toSymbol === "string" ? parsed.toSymbol : "";
-    if (!inUi || !outUi) return "";
+    if (!inUi || !outUi) {
+      // A filtered quote can disclose a rate without disclosing position size.
+      const rate = parsed.effectivePrice;
+      return fromSym &&
+        toSym &&
+        typeof rate === "string" &&
+        /^\d+(?:\.\d+)?$/.test(rate)
+        ? `${fromSym}/${toSym} · ${rate}`
+        : "";
+    }
     const outNum = Number(outUi);
     const outDisplay =
       Number.isFinite(outNum) && outNum >= 1
@@ -521,6 +530,37 @@ export function formatApprovalFields(
     toolName === "draft_trade_order"
   ) {
     const fields: ApprovalField[] = [];
+    if (toolName === "draft_trade_order") {
+      const r = obj.review as Record<string, unknown> | undefined;
+      fields.push({
+        label: "Execution",
+        value: obj.reduceOnly
+          ? "Paper · reduce only"
+          : "Paper · simulated order",
+      });
+      if (r)
+        fields.push(
+          {
+            label: "Quote",
+            value:
+              String(r.quote) +
+              " · " +
+              new Date(Number(r.bar) * 1000).toUTCString(),
+          },
+          { label: "Current exposure", value: String(r.exposure) },
+          { label: "Order cap (USD)", value: String(r.maxOrder) },
+          {
+            label: "Maker / taker fees (bps)",
+            value: r.makerBps + " / " + r.takerBps,
+          },
+          { label: "Slippage (bps)", value: String(r.slippageBps) },
+          {
+            label: "Default margin",
+            value: r.defaultLeverage + "× " + r.margin,
+          },
+        );
+    }
+
     if (obj.accountId)
       fields.push({ label: "Account", value: String(obj.accountId) });
     if (obj.venue) fields.push({ label: "Venue", value: String(obj.venue) });

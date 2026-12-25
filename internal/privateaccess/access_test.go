@@ -513,3 +513,23 @@ func TestPrivateIngressTransitionRecoversLostWriteWithoutReplacingForeignPolicy(
 		})
 	}
 }
+
+func TestServerServeRouteOnly(t *testing.T) {
+	p := Plan{Mode: "tailscale", Origin: "https://node.owner.ts.net", Target: "unix:/var/lib/fased-app/tailscale.sock"}
+	cfg := map[string]any{}
+	m := Manager{GetConfig: func(context.Context) ([]byte, string, error) { b, _ := json.Marshal(cfg); return b, "etag", nil }}
+	check := func(want bool, bad bool) {
+		t.Helper()
+		owned, err := m.ServeRoute(context.Background(), p)
+		if owned != want || (err != nil) != bad {
+			t.Fatalf("owned %v error %v", owned, err)
+		}
+	}
+	check(false, false)
+	cfg = expected(p)
+	check(true, false)
+	cfg["AllowFunnel"] = map[string]bool{"node.owner.ts.net:443": true}
+	check(false, true)
+	cfg = expected(Plan{Mode: p.Mode, Origin: p.Origin, Target: "unix:/other/tailscale.sock"})
+	check(false, true)
+}

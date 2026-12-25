@@ -63,6 +63,7 @@ type Options struct {
 	// AllowTailscaleHosts permits Tailscale CGNAT/ULA peer IPs ONLY for *.ts.net hostnames
 	// while always blocking Alibaba Cloud IMDS (100.100.100.200).
 	AllowTailscaleHosts bool
+	TailscaleOnly       bool // Require every resolved address to be a peer.
 
 	DialTimeout            time.Duration
 	TLSHandshakeTimeout    time.Duration
@@ -175,6 +176,12 @@ func ipAllowedForHost(ip netip.Addr, host string, isLiteral bool, opts Options) 
 	}
 	if ip == alibabaIMDSIP {
 		return errors.New("SSRF blocked: cloud metadata IP denied")
+	}
+	if opts.TailscaleOnly {
+		if isLiteral || !IsTailscaleHostname(host) || !IsTailscalePeerIP(ip) {
+			return errors.New("Tailscale peer required")
+		}
+		return nil
 	}
 	if opts.LoopbackOnly {
 		if !ip.IsLoopback() || (!isLiteral && !IsLoopbackHostname(host)) {

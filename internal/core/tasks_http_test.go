@@ -44,6 +44,7 @@ func TestTaskCommandBoundaries(t *testing.T) {
 			t.Errorf("%s %s: want one JSON response with %d, got %d %s", method, path, status, resp.Code, resp.Body.String())
 		}
 	}
+	check(http.MethodPost, parent.ID+"/worker-setup", "{}", 404)
 	for _, action := range []string{"activate", "pause", "stop", "run", "reflect", "revisions/rev/approve", "edges/link"} {
 		check(http.MethodGet, parent.ID+"/"+action, "", 405)
 	}
@@ -390,6 +391,16 @@ func TestUniversalTaskEngineCoreRoutesWSKillAndAgentDraft(t *testing.T) {
 
 	// 7. Global kill switch halts active tasks cleanly.
 	actCreated := stage4Req(h, http.MethodPost, srv.URL, "/api/v1/tasks/"+created.ID+"/activate", `{}`, token, srv.URL, csrf)
+	if actCreated.Code != http.StatusBadRequest || !strings.Contains(actCreated.Body.String(), "specific AI account and model") {
+		t.Fatalf("unbound hybrid approval: %d %s", actCreated.Code, actCreated.Body.String())
+	}
+	// Exercise the kill switch on a separate deterministic draft without granting AI.
+	det := stage4Req(h, http.MethodPost, srv.URL, "/api/v1/tasks", `{"name":"Deterministic scan","goalDomain":"news","goalObjective":"Monitor","scheduleKind":"interval","scheduleSpec":{"intervalSec":120},"execMode":"standalone","approvalPolicy":"manual","status":"draft"}`, token, srv.URL, csrf)
+	var scan struct{ Task tasks.Task }
+	if det.Code != http.StatusCreated || json.Unmarshal(det.Body.Bytes(), &scan) != nil || scan.Task.ID == "" {
+		t.Fatal(det.Body.String())
+	}
+	actCreated = stage4Req(h, http.MethodPost, srv.URL, "/api/v1/tasks/"+scan.Task.ID+"/activate", `{}`, token, srv.URL, csrf)
 	if actCreated.Code != http.StatusOK {
 		t.Fatalf("activate created task failed (%d): %s", actCreated.Code, actCreated.Body.String())
 	}
@@ -398,7 +409,7 @@ func TestUniversalTaskEngineCoreRoutesWSKillAndAgentDraft(t *testing.T) {
 	if tErr != nil {
 		t.Fatalf("tasksEngine: %v", tErr)
 	}
-	gotAfterKill, _ := eng.Store().GetTask(t.Context(), created.ID)
+	gotAfterKill, _ := eng.Store().GetTask(t.Context(), scan.Task.ID)
 	if gotAfterKill.Status != tasks.StatusKilled {
 		t.Fatalf("expected task killed on global kill switch, got %s", gotAfterKill.Status)
 	}

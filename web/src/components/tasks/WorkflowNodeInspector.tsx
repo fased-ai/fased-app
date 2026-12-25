@@ -1,6 +1,12 @@
 import { useState } from "react";
+import { RouteFields } from "../../pages/AIRoles";
+import type { Pin } from "../../ai-routes";
 import { Trash2, X } from "../../icons";
-import { type WorkflowGraph, type WorkflowNode } from "../../tasks";
+import {
+  researchNode,
+  type WorkflowGraph,
+  type WorkflowNode,
+} from "../../tasks";
 import { useUI } from "../../ui-preferences";
 export function WorkflowNodeInspector({
   selectedNode,
@@ -16,6 +22,23 @@ export function WorkflowNodeInspector({
   close: () => void;
 }) {
   const { t } = useUI();
+  const research = researchNode(selectedNode);
+  const pin = {
+    connectionRef: String(selectedNode.config?.provider || "").replace(
+      /^auto$/,
+      "",
+    ),
+    model: String(selectedNode.config?.model || ""),
+  };
+  function selectRoute(p: Pin) {
+    updateSelectedNode({
+      config: {
+        ...selectedNode.config,
+        provider: p.connectionRef,
+        model: p.model,
+      },
+    });
+  }
   const [connectTargetId, setConnectTargetId] = useState("");
   function updateSelectedNode(patch: Partial<WorkflowNode>) {
     mutateGraph((prev) => ({
@@ -75,29 +98,47 @@ export function WorkflowNodeInspector({
           />
         </label>
 
-        {selectedNode.kind === "data" && (
-          <>
-            <label className="tsk-insp-field">
-              <span>{t("Venue")}</span>
-              <input
-                type="text"
-                value={String(selectedNode.config?.venue ?? "")}
-                onChange={(e) =>
-                  updateSelectedNodeConfig("venue", e.target.value)
-                }
-              />
-            </label>
-            <label className="tsk-insp-field">
-              <span>{t("Symbol")}</span>
-              <input
-                type="text"
-                value={String(selectedNode.config?.symbol ?? "")}
-                onChange={(e) =>
-                  updateSelectedNodeConfig("symbol", e.target.value)
-                }
-              />
-            </label>
-          </>
+        {selectedNode.kind === "data" &&
+        selectedNode.subtype === "world_intel" &&
+        graph.nodes.some(researchNode) ? (
+          <label className="tsk-insp-field">
+            <span>{t("Scheduled World Intel read via MCP")}</span>
+            <input
+              type="checkbox"
+              checked={selectedNode.config?.mcpRead === "get_world_intel"}
+              onChange={(e) =>
+                updateSelectedNodeConfig(
+                  "mcpRead",
+                  e.target.checked ? "get_world_intel" : "",
+                )
+              }
+            />
+          </label>
+        ) : (
+          selectedNode.kind === "data" && (
+            <>
+              <label className="tsk-insp-field">
+                <span>{t("Venue")}</span>
+                <input
+                  type="text"
+                  value={String(selectedNode.config?.venue ?? "")}
+                  onChange={(e) =>
+                    updateSelectedNodeConfig("venue", e.target.value)
+                  }
+                />
+              </label>
+              <label className="tsk-insp-field">
+                <span>{t("Symbol")}</span>
+                <input
+                  type="text"
+                  value={String(selectedNode.config?.symbol ?? "")}
+                  onChange={(e) =>
+                    updateSelectedNodeConfig("symbol", e.target.value)
+                  }
+                />
+              </label>
+            </>
+          )
         )}
 
         {selectedNode.kind === "condition" &&
@@ -556,35 +597,23 @@ export function WorkflowNodeInspector({
           )}
 
         {selectedNode.kind === "ai_governor" &&
-          selectedNode.subtype !== "news_thesis" && (
+          selectedNode.subtype !== "news_thesis" &&
+          (research && selectedNode.config?.isolatedRuntime ? (
+            <p className="field-note">
+              {t(
+                "This Task uses a retired connection method. Create a new Task and review its account and model.",
+              )}
+            </p>
+          ) : (
             <>
-              <label className="tsk-insp-field">
-                <span>{t("Provider")}</span>
-                <select
-                  value={String(selectedNode.config?.provider ?? "auto")}
-                  onChange={(e) =>
-                    updateSelectedNodeConfig("provider", e.target.value)
-                  }
-                >
-                  <option value="auto">{t("Auto")}</option>
-                  <option value="xai">xAI (Grok)</option>
-                  <option value="openai">OpenAI</option>
-                  <option value="anthropic">Anthropic</option>
-                  <option value="gemini">Gemini</option>
-                  <option value="openrouter">OpenRouter</option>
-                </select>
-              </label>
-              <label className="tsk-insp-field">
-                <span>{t("Model")}</span>
-                <input
-                  type="text"
-                  placeholder="grok-3"
-                  value={String(selectedNode.config?.model ?? "")}
-                  onChange={(e) =>
-                    updateSelectedNodeConfig("model", e.target.value)
-                  }
-                />
-              </label>
+              <RouteFields
+                pin={pin}
+                localOnly={research}
+                scheduled
+                onPick={selectRoute}
+                empty="Use Task model"
+              />
+
               <label className="tsk-insp-field">
                 <span>{t("Prompt")}</span>
                 <textarea
@@ -595,18 +624,20 @@ export function WorkflowNodeInspector({
                   }
                 />
               </label>
-              <label className="tsk-insp-field">
-                <span>{t("Fail closed")}</span>
-                <input
-                  type="checkbox"
-                  checked={selectedNode.config?.failClosed !== false}
-                  onChange={(e) =>
-                    updateSelectedNodeConfig("failClosed", e.target.checked)
-                  }
-                />
-              </label>
+              {!research && (
+                <label className="tsk-insp-field">
+                  <span>{t("Fail closed")}</span>
+                  <input
+                    type="checkbox"
+                    checked={selectedNode.config?.failClosed !== false}
+                    onChange={(e) =>
+                      updateSelectedNodeConfig("failClosed", e.target.checked)
+                    }
+                  />
+                </label>
+              )}
             </>
-          )}
+          ))}
 
         {selectedNode.kind === "action" &&
           selectedNode.subtype === "grid_ladder" && (

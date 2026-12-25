@@ -1855,3 +1855,22 @@
   background: var(--wt-danger-bg);
   color: var(--wt-danger);
 }
+
+.tsk-permissions {
+  flex: 1;
+  overflow: auto;
+  width: min(100%, 44rem);
+  margin-inline: auto;
+  padding: 1rem;
+  overflow-wrap: anywhere;
+}
+.tsk-options {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-block: 8px;
+}
+.tsk-options button[aria-pressed="true"] {
+  color: var(--shell-accent);
+  background: var(--wt-raised-2);
+}

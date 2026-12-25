@@ -21,8 +21,8 @@ type interactiveCLIRunner interface {
 	StartInteractive(ctx context.Context, binary string, args []string, env []string) (stdin io.WriteCloser, stdout io.ReadCloser, stderr io.ReadCloser, wait func() error, kill func(), err error)
 }
 
-const antigravityLoginCommand = "antigravity acp --login"
-const antigravityInstallHint = "Install Antigravity desktop or run antigravity acp"
+const antigravityLoginCommand = "agy acp --login"
+const antigravityInstallHint = "Install the Antigravity CLI (agy)"
 
 func AntigravityPlatformArch() string {
 	osName := runtime.GOOS
@@ -121,7 +121,7 @@ func DiscoverAntigravityACP(runner CLIRunner, customBinaryPath string) (string, 
 		}
 	}
 
-	for _, name := range []string{"antigravity-acp", "antigravity"} {
+	for _, name := range []string{"antigravity-acp", "agy", "antigravity"} {
 		if p, err := runner.LookPath(name); err == nil && p != "" && !IsElectronGUIAntigravity(p) {
 			return p, nil
 		}
@@ -418,25 +418,6 @@ func antigravityModelsFromSession(res acpSessionNewResult) ([]string, map[string
 	return models, configModelSet
 }
 
-func resolveAntigravityModelOption(targetModel string, configModelSet map[string]bool) string {
-	targetModel = strings.TrimSpace(targetModel)
-	if targetModel == "" {
-		return ""
-	}
-	if configModelSet[targetModel] {
-		return targetModel
-	}
-	for _, suffix := range []string{"-xhigh", "-high", "-medium", "-low"} {
-		if strings.HasSuffix(targetModel, suffix) {
-			trimmed := strings.TrimSuffix(targetModel, suffix)
-			if configModelSet[trimmed] {
-				return trimmed
-			}
-		}
-	}
-	return targetModel
-}
-
 func isAntigravityAuthError(errObj *AcpRPCError, stderrMsg string) bool {
 	if errObj != nil && errObj.Code == -32000 {
 		return true
@@ -461,7 +442,6 @@ func probeAntigravityACPWithConfig(ctx context.Context, runner CLIRunner, spec c
 		SupportsDevice: spec.SupportsDevice,
 		LoginCommand:   spec.LoginCommand,
 		InstallHint:    spec.InstallHint,
-		Models:         append([]string(nil), spec.Models...),
 	}
 	binPath, err := DiscoverAntigravityACP(runner, customBinaryPath)
 	if err != nil || binPath == "" {
@@ -478,11 +458,7 @@ func probeAntigravityACPWithConfig(ctx context.Context, runner CLIRunner, spec c
 		if code == 0 && runErr == nil {
 			status.Version = SanitizeDiagValue(firstStatusLine(string(out)), 32)
 		}
-		home, _ := os.UserHomeDir()
-		if home != "" && (runner.FileExistsNonEmpty(filepath.Join(home, ".gemini", "oauth_creds.json")) || runner.FileExistsNonEmpty(filepath.Join(home, ".config", "Antigravity", "app_storage.json"))) {
-			status.Authenticated = true
-			status.Account = "Google account"
-		}
+		// A credential file alone cannot establish a usable account.
 		return status
 	}
 
@@ -566,7 +542,7 @@ func probeAntigravityACPWithConfig(ctx context.Context, runner CLIRunner, spec c
 	}
 	if sessRes.Meta != nil && sessRes.Meta.Antigravity != nil && sessRes.Meta.Antigravity.Tier != nil {
 		tier := sessRes.Meta.Antigravity.Tier
-		if tier.Name != "" || tier.ID != "" {
+		if len(status.Models) > 0 && (tier.Name != "" || tier.ID != "") {
 			status.Authenticated = true
 			if tier.Name != "" {
 				status.Account = SanitizeDiagValue(tier.Name, 64)

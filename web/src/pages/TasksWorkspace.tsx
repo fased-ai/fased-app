@@ -1,3 +1,4 @@
+import { ReviewRoutes } from "./AIRoles";
 import { useTaskSession } from "./tasks/useTaskSession";
 import { useTaskData } from "./tasks/useTaskData";
 import { useTaskAuthoring } from "./tasks/useTaskAuthoring";
@@ -52,14 +53,64 @@ export function TasksWorkspace() {
       <h1 className="sr-only">{session.t("Tasks")}</h1>
 
       <TaskToolbar controls={controls} session={session} />
-      <TaskPanels
-        taskAuthoring={taskAuthoring}
-        taskApprovals={taskApprovals}
-        controls={controls}
-        session={session}
-        taskData={taskData}
-        profileId={profileId}
-      />
+      {taskApprovals.routeReview && (
+        <ReviewRoutes
+          task={taskApprovals.routeReview}
+          close={() => taskApprovals.setRouteReview(null)}
+          approve={() => {
+            const task = taskApprovals.routeReview;
+            taskApprovals.setRouteReview(null);
+            if (task) void taskApprovals.handleActivate(task, undefined, true);
+          }}
+        />
+      )}
+      {session.stepUpTarget && (
+        <StepUpModal
+          inline
+          mode="step_up"
+          summary={[
+            {
+              label: session.t("Task"),
+              value: session.stepUpTarget.task.name,
+            },
+            {
+              label: session.t("Action"),
+              value:
+                session.stepUpTarget.kind === "approve_revision"
+                  ? `${session.t("Approve revision")} v${session.stepUpTarget.revision.version}`
+                  : session.t("Confirm activation"),
+            },
+          ]}
+          error={session.stepUpError}
+          password={session.stepUpPassword}
+          confirmPassword=""
+          securityPosture={session.securityPosture}
+          busy={session.stepUpBusy}
+          t={session.t}
+          onPasswordChange={(val) => {
+            session.setStepUpPassword(val);
+            if (session.stepUpError) session.setStepUpError("");
+          }}
+          onConfirmPasswordChange={() => {}}
+          onSubmit={(e) => void taskApprovals.submitStepUpPassword(e)}
+          onSubmitPasskey={() => void taskApprovals.submitStepUpPasskey()}
+          onClose={() => {
+            session.setStepUpTarget(null);
+            session.setStepUpPassword("");
+            session.setStepUpError("");
+          }}
+        />
+      )}
+      {!taskApprovals.routeReview && !session.stepUpTarget && (
+        <TaskPanels
+          taskAuthoring={taskAuthoring}
+          taskApprovals={taskApprovals}
+          controls={controls}
+          session={session}
+          taskData={taskData}
+          profileId={profileId}
+        />
+      )}
       <WorkspaceTelemetry
         left={
           <>
@@ -235,43 +286,6 @@ export function TasksWorkspace() {
             </div>
           </div>
         </Dialog>
-      )}
-
-      {session.stepUpTarget && (
-        <StepUpModal
-          mode="step_up"
-          summary={[
-            {
-              label: session.t("Task"),
-              value: session.stepUpTarget.task.name,
-            },
-            {
-              label: session.t("Action"),
-              value:
-                session.stepUpTarget.kind === "approve_revision"
-                  ? `${session.t("Approve revision")} v${session.stepUpTarget.revision.version}`
-                  : session.t("Confirm activation"),
-            },
-          ]}
-          error={session.stepUpError}
-          password={session.stepUpPassword}
-          confirmPassword=""
-          securityPosture={session.securityPosture}
-          busy={session.stepUpBusy}
-          t={session.t}
-          onPasswordChange={(val) => {
-            session.setStepUpPassword(val);
-            if (session.stepUpError) session.setStepUpError("");
-          }}
-          onConfirmPasswordChange={() => {}}
-          onSubmit={(e) => void taskApprovals.submitStepUpPassword(e)}
-          onSubmitPasskey={() => void taskApprovals.submitStepUpPasskey()}
-          onClose={() => {
-            session.setStepUpTarget(null);
-            session.setStepUpPassword("");
-            session.setStepUpError("");
-          }}
-        />
       )}
     </section>
   );

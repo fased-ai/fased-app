@@ -323,7 +323,7 @@ function useWorkspaceState() {
         profileId: input.profileId,
         title: input.title,
         prompt: input.prompt,
-        draftOnly: input.draftOnly,
+        draftOnly: input.draftOnly ?? true,
       });
       navigate("chat");
     },

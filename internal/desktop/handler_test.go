@@ -240,6 +240,8 @@ func TestNativeAgentV2MCPAndAuthRoutesAllowlist(t *testing.T) {
 		{http.MethodGet, "/api/v1/agents/v2/profiles/news-researcher"},
 		{http.MethodPatch, "/api/v1/agents/v2/profiles/news-researcher"},
 		{http.MethodDelete, "/api/v1/agents/v2/profiles/custom-123"},
+		{http.MethodPut, "/api/v1/agents/v2/ai-roles"},
+		{http.MethodPut, "/api/v1/agents/v2/ai-privacy"},
 		{http.MethodGet, "/api/v1/agents/v2/model-manifest"},
 		{http.MethodPut, "/api/v1/agents/v2/model-manifest"},
 		{http.MethodDelete, "/api/v1/agents/v2/model-manifest"},
@@ -315,6 +317,10 @@ func TestNativeAgentV2MCPAndAuthRoutesAllowlist(t *testing.T) {
 	}
 
 	deniedCases := [][2]string{
+		{http.MethodPost, "/api/v1/agents/v2/ai-roles"},
+		{http.MethodPost, "/api/v1/agents/v2/ai-privacy"},
+		{http.MethodDelete, "/api/v1/agents/v2/ai-roles"},
+		{http.MethodDelete, "/api/v1/agents/v2/ai-privacy"},
 		{http.MethodPost, "/api/v1/auth/pair/issue"},
 		{http.MethodGet, "/api/v1/auth/pair/manage"},
 		{http.MethodPost, "/api/v1/auth/pair/manage"},
@@ -1443,4 +1449,33 @@ func TestPR6ADesktopProxyVenueRoutes(t *testing.T) {
 			t.Fatalf("PublicRequestAllowed(%s %s) = %v, want %v", tc.method, tc.url, got, tc.want)
 		}
 	}
+}
+
+func TestNativeMultiAccountProviderCatalog(t *testing.T) {
+	const route = "/api/v1/ai/connection"
+	// The installed three-account catalog with nine models per account exceeds 32 KiB.
+	if limit := responseLimit(route); limit < 36497 || limit > 4<<20 {
+		t.Fatalf("multi-account catalog response limit %d", limit)
+	}
+	if RequestBodyLimit(route) != 16<<10 || responseLimit("/api/v1/auth/state") != 32<<10 {
+		t.Fatal("unrelated bounds changed")
+	}
+}
+
+func TestNativeAITaskReviewHeader(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("If-Match") != `"reviewed"` {
+			t.Error("lost reviewed policy")
+		}
+		w.WriteHeader(204)
+	}))
+	defer server.Close()
+	client := &core.Client{Endpoint: core.Endpoint{URL: server.URL}, HTTP: server.Client()}
+	req := httptest.NewRequest("POST", "http://wails.localhost/api/v1/tasks/example/activate", nil)
+	req.Header.Set("If-Match", `"reviewed"`)
+	res, err := forward(t.Context(), client, req, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
 }

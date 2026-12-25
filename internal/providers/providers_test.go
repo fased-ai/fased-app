@@ -133,3 +133,18 @@ func TestNativeLocalProviderRouting(t *testing.T) {
 		t.Fatal("cloud transport dialed local listener")
 	}
 }
+
+func TestCodexAccountModelsReplaceStaticHints(t *testing.T) {
+	v := AIConnectionView{Ref: "example", Provider: "openai", AuthMethod: "cli", Binary: "codex", LiveCallsEnabled: true}
+	d := ModelDiscovery{State: "ready", FetchedAt: 100, ExpiresAt: 200, Models: []DiscoveredModel{{ID: "gpt-6.3-astra", Name: "Astra", OwnedBy: "openai"}}}
+	c := DiscoveredProviderCatalog(v, d, 101)
+	if len(c.Models) != 1 || c.Models[0].ID != "gpt-6.3-astra" || !c.Models[0].Selectable {
+		t.Fatalf("got %d choices instead of the CLI list", len(c.Models))
+	}
+	for _, m := range DiscoveredProviderCatalog(v, d, 201).Models {
+		if m.Selectable {
+			t.Error("stale CLI model remained selectable")
+			break
+		}
+	}
+}

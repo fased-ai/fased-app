@@ -9,6 +9,9 @@ import (
 )
 
 func PromptContent(raw string) (string, error) {
+	if UnsafeAIText(raw) {
+		return "", errors.New("remove credentials, recovery material and private URLs before sending")
+	}
 	content := strings.TrimSpace(raw)
 	if content == "" || len(content) > 32*1024 || !utf8.ValidString(content) {
 		return "", errors.New("prompt content must be non-empty UTF-8 within 32 KiB")
@@ -138,6 +141,7 @@ type AgentV2ImageAttachment struct {
 }
 
 type Prompt struct {
+	Purpose           string
 	Instructions      string
 	Messages          []AgentV2Message
 	Tools             []AgentToolSpec
@@ -195,7 +199,7 @@ func ValidateImages(raw []AgentV2ImageAttachment) ([]AgentV2ImageAttachment, err
 		out = append(out, AgentV2ImageAttachment{
 			MediaType: mimeType,
 			Data:      base64.StdEncoding.EncodeToString(decoded),
-			Label:     strings.TrimSpace(img.Label),
+			Label:     strings.TrimSpace(SafeAIText(img.Label)),
 		})
 	}
 	return out, nil

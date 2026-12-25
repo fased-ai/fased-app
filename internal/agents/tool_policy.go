@@ -134,6 +134,7 @@ func EncodeToolResultJSON(v any) string {
 	if err != nil {
 		return `{"error":"result encoding failed"}`
 	}
+	b = []byte((&FieldPolicy{Remote: true}).JSON(string(b)))
 	const maxBytes = 12 * 1024
 	if len(b) <= maxBytes {
 		return string(b)

@@ -1,7 +1,6 @@
 package core
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -14,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/fased-ai/fased-app/internal/agents"
+	"github.com/fased-ai/fased-app/internal/mcpclient"
 	"github.com/fased-ai/fased-app/internal/providers"
 	"github.com/fased-ai/fased-app/internal/tasks"
 )
@@ -120,6 +120,7 @@ func postCLIMCPRPC(t *testing.T, url, bearer, body string) (int, map[string]any)
 func TestCLIMCPBridgeEndToEnd(t *testing.T) {
 	t.Cleanup(providers.EvictCodexAppServerSessions)
 	s := fixtureStore(t)
+	s.AI.State.ApiCredentials = true // CLI process and model discovery use test runners only.
 
 	eng, err := s.tasksEngine()
 	if err != nil {
@@ -370,6 +371,15 @@ func TestCLIMCPBridgeEndToEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	allowChat := func(ref string) {
+		t.Helper()
+		route, err := providers.Resolve(t.Context(), s.AI, ref, "", "", "", "operator")
+		if err != nil {
+			t.Fatal(err)
+		}
+		approvePrivacy(t, s, providers.Disclosure{Ref: ref, Model: route.Model, Purpose: "chat", Mode: "redacted", Tools: true})
+	}
+	allowChat(claudeConn.Ref)
 	// 1. Claude CLI turn: read tasks_runs + draft_task_control pause -> pending approval on thread.
 	claudeThread, err := s.History.CreateThread(t.Context(), "operator", "Claude MCP", claudeConn.Ref, "")
 	if err != nil {
@@ -400,6 +410,8 @@ func TestCLIMCPBridgeEndToEnd(t *testing.T) {
 	}
 
 	// 2. Codex CLI turn (codex exec fallback when interactive runner unavailable): draft_kill_switch.
+	refreshCodexFixture(t, s, codexConn.Ref)
+	allowChat(codexConn.Ref)
 	codexThread, err := s.History.CreateThread(t.Context(), "operator", "Codex MCP", codexConn.Ref, "")
 	if err != nil {
 		t.Fatal(err)
@@ -419,6 +431,7 @@ func TestCLIMCPBridgeEndToEnd(t *testing.T) {
 	}
 
 	// 3. Gemini CLI turn: sees 80 tools via GEMINI_CLI_SYSTEM_SETTINGS_PATH + --allowed-mcp-server-names fased.
+	allowChat(geminiConn.Ref)
 	geminiThread, err := s.History.CreateThread(t.Context(), "operator", "Gemini MCP", geminiConn.Ref, "")
 	if err != nil {
 		t.Fatal(err)
@@ -450,95 +463,12 @@ func TestCLIMCPBridgeEndToEnd(t *testing.T) {
 func TestProviderCLIAutoInstallAndManagedPath(t *testing.T) {
 	s := fixtureStore(t)
 
-	var npmInstalledPkg string
-	var npmPrefix string
-	claudeInstalled := false
-
-	runner := &cliMCPTestRunner{
-		paths: map[string]string{
-			"npm": "/usr/bin/npm",
-		},
-		runHandler: func(binary string, args []string, _ string, _ []string) ([]byte, []byte, int, error) {
-			if binary == "/usr/bin/npm" && len(args) >= 4 && args[0] == "install" {
-				for i := 0; i < len(args)-1; i++ {
-					if args[i] == "--prefix" {
-						npmPrefix = args[i+1]
-					}
-				}
-				npmInstalledPkg = args[len(args)-1]
-				claudeInstalled = true
-				return []byte("added 1 package\n"), nil, 0, nil
-			}
-			if strings.Contains(binary, "claude") && len(args) >= 1 && args[0] == "--version" {
-				return []byte("2.1.329 (Claude Code)\n"), nil, 0, nil
-			}
-			if strings.Contains(binary, "claude") && len(args) >= 2 && args[0] == "auth" {
-				return []byte(`{"loggedIn":false}`), nil, 0, nil
-			}
-			return nil, nil, 1, errors.New("not found")
-		},
-	}
-	// Wrap LookPath dynamically when claudeInstalled flips true.
-	dynRunner := &dynamicLookPathRunner{
-		inner: runner,
-		extraLookup: func(bin string) (string, bool) {
-			if claudeInstalled && bin == "claude" {
-				return "/home/test/.fased/tools/cli-npm/node_modules/.bin/claude", true
-			}
-			return "", false
-		},
-	}
-
-	s.AI.State.Mu.Lock()
-	s.AI.State.CliRunner = dynRunner
-	s.AI.State.Mu.Unlock()
-
-	probe, err := s.AI.ChangeAIConnection(t.Context(), AIConnectionCommand{Action: "cli-probe"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	var claudeBefore HostCLIStatus
-	for _, h := range probe.HostCLIs {
-		if h.Binary == "claude" {
-			claudeBefore = h
-		}
-		if h.Binary == "antigravity" && h.CanAutoInstall {
-			t.Fatal("antigravity must not set CanAutoInstall=true")
+	s.AI.State.CliRunner = &fakeCLIRunner{paths: map[string]string{"npm": "/usr/bin/npm"}}
+	for provider, binary := range map[string]string{"anthropic": "claude", "google": "antigravity", "xai": "grok", "openai": "gemini"} {
+		if _, err := s.AI.ChangeAIConnection(t.Context(), AIConnectionCommand{Action: "cli-install", Provider: provider, Binary: binary}); err == nil {
+			t.Errorf("unexpected automatic install for %s", binary)
 		}
 	}
-	if claudeBefore.Installed || !claudeBefore.CanAutoInstall {
-		t.Fatalf("expected claude !Installed && CanAutoInstall, got %+v", claudeBefore)
-	}
-
-	if _, err := s.AI.ChangeAIConnection(t.Context(), AIConnectionCommand{
-		Action:   "cli-install",
-		Provider: "google",
-		Binary:   "antigravity",
-	}); err == nil {
-		t.Fatal("expected antigravity cli-install to be refused")
-	}
-
-	afterInstall, err := s.AI.ChangeAIConnection(t.Context(), AIConnectionCommand{
-		Action:   "cli-install",
-		Provider: "anthropic",
-		Binary:   "claude",
-	})
-	if err != nil {
-		t.Fatalf("cli-install failed: %v", err)
-	}
-	if npmInstalledPkg != "@anthropic-ai/claude-code" || !strings.HasSuffix(npmPrefix, filepath.Join(".fased", "tools", "cli-npm")) {
-		t.Fatalf("unexpected npm install pkg=%q prefix=%q", npmInstalledPkg, npmPrefix)
-	}
-	foundClaude := false
-	for _, h := range afterInstall.HostCLIs {
-		if h.Binary == "claude" && h.Installed && !h.CanAutoInstall {
-			foundClaude = true
-		}
-	}
-	if !foundClaude {
-		t.Fatalf("expected claude Installed=true CanAutoInstall=false after install: %+v", afterInstall.HostCLIs)
-	}
-
 	// Verify findCLIInManagedDirs discovers an executable in ~/.local/bin without needing PATH edits.
 	tmpHome := t.TempDir()
 	t.Setenv("HOME", tmpHome)
@@ -561,33 +491,66 @@ func TestProviderCLIAutoInstallAndManagedPath(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer os.RemoveAll(dir)
-	var b bytes.Buffer
-	_, _ = b.WriteString(cfgFile)
+
 	if info, err := os.Stat(cfgFile); err != nil || info.Mode().Perm() != 0o600 {
 		t.Fatalf("expected 0600 temp config file, got info=%v err=%v", info, err)
 	}
 }
 
-type dynamicLookPathRunner struct {
-	inner       *cliMCPTestRunner
-	extraLookup func(string) (string, bool)
-}
-
-func (d *dynamicLookPathRunner) LookPath(binary string) (string, error) {
-	if p, ok := d.extraLookup(binary); ok {
-		return p, nil
+func TestMCPClientRunAndTurnBoundaries(t *testing.T) {
+	s := fixtureStore(t)
+	b, err := s.ensureCLIMCPBridge()
+	if err != nil {
+		t.Fatal(err)
 	}
-	return d.inner.LookPath(binary)
-}
-
-func (d *dynamicLookPathRunner) Run(ctx context.Context, binary string, args []string, stdin string) ([]byte, []byte, int, error) {
-	return d.inner.Run(ctx, binary, args, stdin)
-}
-
-func (d *dynamicLookPathRunner) Start(ctx context.Context, binary string, args []string, stdin string) (io.ReadCloser, io.ReadCloser, func() error, func(), error) {
-	return d.inner.Start(ctx, binary, args, stdin)
-}
-
-func (d *dynamicLookPathRunner) FileExistsNonEmpty(path string) bool {
-	return d.inner.FileExistsNonEmpty(path)
+	ctx := t.Context()
+	turn := b.RegisterTurn(ctx, agents.Prompt{Purpose: "chat", Tools: []agents.AgentToolSpec{{Name: "draft_task", Tier: agents.ToolTierAction}, {Name: "tasks_list", Tier: agents.ToolTierRead}}}, agents.Callbacks{})
+	defer turn.Release()
+	call := func(l *agents.Lease, name, args string) (string, error) {
+		return mcpclient.CallLoopbackLease(ctx, l.TurnURL(), l.Token(), l.ID, name, json.RawMessage(args))
+	}
+	if _, err = call(turn, "tasks_list", "{}"); err != nil {
+		t.Fatal(err)
+	}
+	const args = `{"name":"Local approval test","description":"Review prices","intervalSeconds":300}`
+	result, err := call(turn, "draft_task", args)
+	var receipt struct {
+		ApprovalID string
+		Status     string
+		Executed   bool
+	}
+	if err != nil || json.Unmarshal([]byte(result), &receipt) != nil || receipt.Status != "awaiting_approval" || receipt.Executed {
+		t.Fatal("missing pending draft", err)
+	}
+	a, err := s.History.GetApproval(ctx, receipt.ApprovalID)
+	if err != nil || a.Status != "pending" || a.ToolName != "draft_task" {
+		t.Fatal("approval not pending", err)
+	}
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	run := b.RegisterRun(runCtx, "run-mcp", func(context.Context) error { return runCtx.Err() })
+	defer run.Release()
+	if _, err := call(run, "draft_task", args); err == nil {
+		t.Fatal("inherited chat draft")
+	}
+	if _, err := call(run, "tasks_list", "{}"); err == nil {
+		t.Fatal("inherited chat reads")
+	}
+	if _, err := mcpclient.CallLoopbackLease(ctx, run.TurnURL(), turn.Token(), run.ID, "get_world_intel", json.RawMessage(agents.RunIntelArgs)); err == nil {
+		t.Fatal("chat credential crossed sessions")
+	}
+	for _, method := range []string{"resources/list", "resources/read", "tools/call"} {
+		_, body := postCLIMCPRPC(t, run.TurnURL(), run.Token(), `{"jsonrpc":"2.0","id":1,"method":"`+method+`","params":{"uri":"fased://intel/events","name":"get_world_intel","arguments":`+agents.RunIntelArgs+`}}`)
+		if body["error"] == nil {
+			t.Fatal("unscoped method accepted", method)
+		}
+	}
+	cancel()
+	if _, err := call(run, "get_world_intel", agents.RunIntelArgs); err == nil {
+		t.Fatal("cancelled run still has access")
+	}
+	turn.Release()
+	if _, err := call(turn, "tasks_list", "{}"); err == nil {
+		t.Fatal("ended turn still has access")
+	}
 }

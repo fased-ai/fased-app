@@ -400,12 +400,19 @@ func installationHandoff(out io.Writer, m localinstall.Manifest, plan privateacc
 		for _, instruction := range plan.Instructions {
 			fmt.Fprintln(out, instruction)
 		}
-		fmt.Fprintln(out, "Open Fased and choose your password:")
+		fmt.Fprintln(out, "Open this private setup link. Do not share or bookmark it:")
 		fmt.Fprintln(out, readyURL)
+		if plan.Mode == "local" {
+			fmt.Fprintln(out, "Create and confirm a unique Owner Password (at least 6 characters) or skip for now. Optional passkey: Settings > Security.")
+		} else {
+			fmt.Fprintln(out, "Set and confirm a unique Owner Password (at least 8 characters). Manage devices in Settings > Security.")
+		}
 		fmt.Fprintln(out, "Already set up? Sign in with your existing owner password.")
+		fmt.Fprintln(out, "Return to:", plan.Origin)
 	}
 	fmt.Fprintln(out, "Check this instance:")
 	fmt.Fprintln(out, service("status"))
+	fmt.Fprintln(out, "Restart if needed:", service("restart"))
 }
 
 // Quote every argument for the platform's normal terminal; paths may contain

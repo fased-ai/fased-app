@@ -10,6 +10,7 @@ export type StepUpMode = "" | "password_setup" | "step_up" | "passkey_register";
 export type SummaryRow = { label: string; value: string; mono?: boolean };
 
 export function StepUpModal({
+  inline = false,
   mode,
   summary,
   technicalDetails,
@@ -30,6 +31,7 @@ export function StepUpModal({
   onSubmitPasskey,
   onClose,
 }: {
+  inline?: boolean;
   mode: StepUpMode;
   summary: SummaryRow[];
   technicalDetails?: SummaryRow[];
@@ -61,101 +63,119 @@ export function StepUpModal({
         : t("Owner Confirmation"));
   const canPasskey = passkeyEnabled ?? securityPosture?.passkeyEnabled ?? false;
 
-  return (
-    <Dialog title={title} onClose={onClose}>
-      <form className="wt-form-stack" onSubmit={onSubmit}>
-        {summary.length > 0 && (
+  const form = (
+    <form className="wt-form-stack" onSubmit={onSubmit}>
+      {summary.length > 0 && (
+        <div className="wt-review-box">
+          {summary.map((row) => (
+            <div key={row.label} className="wt-review-kv">
+              <span>{row.label}</span>
+              {row.mono ? (
+                <code className="f-mono wt-wbreak">{row.value}</code>
+              ) : (
+                <strong>{row.value}</strong>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
+
+      {technicalDetails && technicalDetails.length > 0 && (
+        <details className="trd-tech-details">
+          <summary>{technicalDetailsLabel ?? t("Technical details")}</summary>
           <div className="wt-review-box">
-            {summary.map((row) => (
+            {technicalDetails.map((row) => (
               <div key={row.label} className="wt-review-kv">
                 <span>{row.label}</span>
-                {row.mono ? (
-                  <code className="f-mono wt-wbreak">{row.value}</code>
-                ) : (
-                  <strong>{row.value}</strong>
-                )}
+                <code className="f-mono wt-wbreak">{row.value}</code>
               </div>
             ))}
           </div>
-        )}
+        </details>
+      )}
 
-        {technicalDetails && technicalDetails.length > 0 && (
-          <details className="trd-tech-details">
-            <summary>{technicalDetailsLabel ?? t("Technical details")}</summary>
-            <div className="wt-review-box">
-              {technicalDetails.map((row) => (
-                <div key={row.label} className="wt-review-kv">
-                  <span>{row.label}</span>
-                  <code className="f-mono wt-wbreak">{row.value}</code>
-                </div>
-              ))}
-            </div>
-          </details>
-        )}
+      {error && (
+        <div className="wt-notice-err" role="alert">
+          {error}
+        </div>
+      )}
 
-        {error && (
-          <div className="wt-notice-err" role="alert">
-            {error}
-          </div>
-        )}
+      <label className="wt-field">
+        <span>
+          {passwordLabelOverride ||
+            (mode === "password_setup"
+              ? t("Set Owner Password")
+              : t("Owner password"))}
+        </span>
+        <input
+          type="password"
+          minLength={6}
+          autoFocus
+          autoComplete={
+            mode === "password_setup" ? "new-password" : "current-password"
+          }
+          value={password}
+          onChange={(e) => onPasswordChange(e.target.value)}
+          required
+        />
+      </label>
 
+      {mode === "password_setup" && (
         <label className="wt-field">
-          <span>
-            {passwordLabelOverride ||
-              (mode === "password_setup"
-                ? t("Set Owner Password")
-                : t("Owner password"))}
-          </span>
+          <span>{t("Confirm Owner Password")}</span>
           <input
             type="password"
             minLength={6}
-            autoFocus
-            autoComplete={
-              mode === "password_setup" ? "new-password" : "current-password"
-            }
-            value={password}
-            onChange={(e) => onPasswordChange(e.target.value)}
+            autoComplete="new-password"
+            value={confirmPassword}
+            onChange={(e) => onConfirmPasswordChange(e.target.value)}
             required
           />
         </label>
+      )}
 
-        {mode === "password_setup" && (
-          <label className="wt-field">
-            <span>{t("Confirm Owner Password")}</span>
-            <input
-              type="password"
-              minLength={6}
-              autoComplete="new-password"
-              value={confirmPassword}
-              onChange={(e) => onConfirmPasswordChange(e.target.value)}
-              required
-            />
-          </label>
-        )}
+      <button type="submit" className="wt-btn-rose" disabled={busy}>
+        {submitLabelOverride ||
+          t(
+            mode === "password_setup"
+              ? "Save"
+              : mode === "passkey_register"
+                ? "Continue"
+                : "Confirm",
+          )}
+      </button>
 
-        <button type="submit" className="wt-btn-rose" disabled={busy}>
-          {submitLabelOverride ||
-            t(
-              mode === "password_setup"
-                ? "Save"
-                : mode === "passkey_register"
-                  ? "Continue"
-                  : "Confirm",
-            )}
+      {mode === "step_up" && canPasskey && isWebAuthnAvailable() && (
+        <button
+          type="button"
+          className="wt-btn-soft"
+          disabled={busy}
+          onClick={onSubmitPasskey}
+        >
+          {t("Confirm with Passkey")}
         </button>
-
-        {mode === "step_up" && canPasskey && isWebAuthnAvailable() && (
-          <button
-            type="button"
-            className="wt-btn-soft"
-            disabled={busy}
-            onClick={onSubmitPasskey}
-          >
-            {t("Confirm with Passkey")}
-          </button>
-        )}
-      </form>
-    </Dialog>
+      )}
+    </form>
+  );
+  if (!inline)
+    return (
+      <Dialog title={title} onClose={onClose}>
+        {form}
+      </Dialog>
+    );
+  return (
+    <section className="tsk-permissions" aria-label={title}>
+      <h2>{title}</h2>
+      {form}
+      <button
+        className="wt-btn-soft"
+        type="button"
+        disabled={busy}
+        onClick={onClose}
+      >
+        {t("Cancel")}
+      </button>
+    </section>
   );
 }
 

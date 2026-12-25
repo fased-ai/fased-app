@@ -1429,7 +1429,7 @@ func TestAgentV2MemoryUpdatePinnedPromptAndDraftFiltering(t *testing.T) {
 			ProfileID: "trading-analyst",
 			Scope:     scope,
 			Title:     "Draft: " + scope,
-			Content:   `{"secret":"SHOULD_NOT_APPEAR_IN_PROMPT_DRAFT_LEAK"}`,
+			Content:   `{"note":"SHOULD_NOT_APPEAR_IN_PROMPT_DRAFT_LEAK"}`,
 			Pinned:    true,
 			Source:    "agent",
 		}); err != nil {

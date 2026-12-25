@@ -371,6 +371,32 @@ func TestPersistentProviderModelCacheSurvivesRestart(t *testing.T) {
 		t.Fatalf("cached dynamic model did not survive restart: %+v", m)
 	}
 
+	// A replacement credential rotates the ref. Retire its previous cache entry.
+	replaced, err := reopened.AI.ChangeAIConnection(t.Context(), AIConnectionCommand{
+		Action: "save", Ref: acc.Ref, Provider: "anthropic", Name: "anthropic", CredentialMode: "anthropic", Key: disposableAPIInput, Passphrase: testVaultPassword,
+	})
+	if err != nil || replaced.Ref == "" || replaced.Ref == acc.Ref || modelChoice(replaced, "claude-sonnet-6-5").Selectable {
+		t.Fatalf("invalid replacement: %v", err)
+	}
+	if _, found := reopened.AI.LoadProviderModelCacheMap(t.Context())[acc.Ref]; found {
+		t.Fatal("replaced credential retained stale model cache")
+	}
+	acc = replaced
+	if _, err := reopened.AI.RefreshProviderModels(t.Context(), acc.Ref, rt); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := reopened.AI.SaveModelManifest(t.Context(), []byte(`{"version":1,"updatedAt":1700000000,"models":[{"provider":"anthropic","id":"claude-sonnet-6-5","status":"withdrawn"}]}`), "local"); err != nil {
+		t.Fatal(err)
+	}
+	if len(reopened.AI.LoadProviderModelCacheMap(t.Context())) != 0 {
+		t.Fatal("offline cache trusted across a policy revision")
+	}
+	offline, err := reopened.AI.AIConnection(acc.Ref)
+	if err != nil || modelChoice(offline, "claude-sonnet-6-5").Selectable {
+		t.Fatalf("withdrawn cached model after update: %v", err)
+	}
+
 	if _, err := reopened.AI.ChangeAIConnection(t.Context(), AIConnectionCommand{
 		Action:     "remove",
 		Ref:        acc.Ref,
@@ -455,5 +481,58 @@ func TestDynamicDiscoveryFiltersNonChatModelsAndRoutesGoogleSignIn(t *testing.T)
 	disc := providers.FetchProviderModelList(t.Context(), &http.Client{Transport: googleSignInRT}, "google", now, "sign-in")
 	if disc.State != "ready" || len(disc.Models) != 1 || disc.Models[0].ID != "gemini-4.0-pro" {
 		t.Fatalf("google sign-in model discovery routed incorrectly: %+v", disc)
+	}
+}
+
+func TestPlanCatalogAndTaskBoundary(t *testing.T) {
+	s := fixtureStore(t)
+	a := completeSignInFixture(t, s, true)
+	rt := nativeHTTPSFixture(t, "openai", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "GET" {
+			t.Error("unexpected inference")
+			w.WriteHeader(403)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"models":[{"slug":"gpt-6.3-astra","display_name":"Astra account","visibility":"list"},{"slug":"gpt-6.2-sol","display_name":"Sol account","visibility":"list"},{"slug":"gpt-6.1-terra","visibility":"hide"},{"slug":"unpublished"}]}`)
+	})
+	v, err := s.AI.RefreshProviderModels(t.Context(), a.Ref, rt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	models := v.Catalog.Models
+	if len(models) != 2 || models[0].ID != "gpt-6.3-astra" || !models[0].Selectable || !models[0].Recommended || models[1].Name != "Sol account" || models[1].Recommended || v.Model != models[0].ID {
+		t.Errorf("plan list must use visible account defaults, got %d choices, default %s", len(models), v.Model)
+	}
+	if _, err := providers.Resolve(t.Context(), s.AI, a.Ref, "", "gpt-6.1-terra", "", ""); err == nil {
+		t.Fatal("hidden model remained selectable by ID")
+	}
+	if err := s.AI.SaveRoles(t.Context(), providers.Roles{"fast": {Ref: a.Ref, Model: models[0].ID}, "chat": {Ask: true}, "deep": {Ask: true}}); err != nil {
+		t.Errorf("saving Fast should not need an unattended grant: %v", err)
+	}
+	if err := s.AI.CheckPin(t.Context(), providers.RolePin{Ref: a.Ref, Model: models[0].ID}, true); err == nil || !strings.Contains(err.Error(), "scheduled") || strings.Contains(err.Error(), "refresh") {
+		t.Errorf("wrong guidance for interactive account: %v", err)
+	}
+	if _, err = s.AI.EvaluateWorkflow(t.Context(), a.Ref, "gpt-6.3-astra", "test", "synthetic"); err == nil || !strings.Contains(err.Error(), "unattended") {
+		t.Errorf("interactive sign-in accepted for Tasks or wrong error: %v", err)
+	}
+}
+
+func TestWorkflowMustPinAPIAccountAndModel(t *testing.T) {
+	s := fixtureStore(t)
+	a := saveTestConnection(t, s)
+	for _, route := range [][2]string{{"openai", providers.AdmittedOpenAIModel}, {a.Ref, ""}, {a.Ref, "missing-model"}} {
+		if _, err := s.AI.EvaluateWorkflow(t.Context(), route[0], route[1], "test", "synthetic"); err == nil || !strings.Contains(err.Error(), "unattended") {
+			t.Errorf("unbound workflow was not denied before inference: %v", err)
+		}
+	}
+	rt := httpsFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		admissionReply(w, modelRows(providers.AdmittedOpenAIModel))
+	})
+	if _, err := s.AI.RefreshProviderModels(t.Context(), a.Ref, rt); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.AI.EvaluateWorkflow(t.Context(), a.Ref, providers.AdmittedOpenAIModel, "test", "synthetic"); err != nil {
+		t.Fatalf("pinned account and current model should work: %v", err)
 	}
 }

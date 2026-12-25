@@ -1,3 +1,7 @@
+import { SchedulePrompt } from "../chat/SchedulePrompt";
+import { Dialog } from "../shared";
+import { RouteFields } from "../../pages/AIRoles";
+import type { Pin } from "../../ai-routes";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useCore } from "../../core";
 import { useUI } from "../../ui-preferences";
@@ -47,10 +51,6 @@ const EMPTY_STARTERS = [
   {
     id: "explain-move",
     label: "Explain this price move",
-  },
-  {
-    id: "find-events",
-    label: "Find events behind this move",
   },
   {
     id: "analyze-technicals",
@@ -179,6 +179,7 @@ export function ChartCopilotPanel({
   const { t } = useUI();
   const core = useCore();
   const { view: aiView } = useAIConnection();
+  const [preview, setPreview] = useState(false);
   const [question, setQuestion] = useState("");
   const [messages, setMessages] = useState<AgentV2Message[]>([]);
   const [pendingApprovals, setPendingApprovals] = useState<AgentApproval[]>([]);
@@ -194,8 +195,34 @@ export function ChartCopilotPanel({
   const abortRef = useRef<AbortController | null>(null);
   const lastHandledQueryIdRef = useRef<string>("");
   const threadScrollRef = useRef<HTMLDivElement>(null);
-  const threadKey = `${(venue || "hyperliquid").toLowerCase()}:${(symbol || "BTC").toUpperCase()}`;
-
+  const [route, selectRoute] = useState<Pin>();
+  const chat = aiView?.roles?.chat;
+  const pin =
+    route ??
+    (chat && "model" in chat ? chat : { connectionRef: "", model: "" });
+  const [selection, select] = useState("");
+  const scope = JSON.stringify([
+    core.instanceId,
+    venue,
+    symbol,
+    interval,
+    aiRange,
+  ]);
+  const threadKey = JSON.stringify([
+    core.instanceId,
+    venue,
+    symbol,
+    interval,
+    pin.connectionRef,
+    pin.model,
+  ]);
+  useEffect(() => {
+    select("");
+    setAttachChart(false);
+    setLastChartLabel("");
+    setQuestion("");
+    abortRef.current?.abort();
+  }, [scope]);
   const derivedTelemetry = useMemo<ChartCopilotTelemetryPacket>(
     () =>
       activeContext ??
@@ -264,15 +291,17 @@ export function ChartCopilotPanel({
     ],
   );
 
-  const activeConnection = useMemo(() => {
-    const listed = (aiView?.connections ?? []).find(
-      (c) => !c.disabled && Boolean(c.ref),
-    );
-    if (listed) return listed;
-    if (aiView && !aiView.disabled && aiView.ref) return aiView;
-    return null;
-  }, [aiView]);
-
+  const activeConnection = aiView?.connections?.find(
+    (c) =>
+      !c.disabled &&
+      !c.locked &&
+      !c.planPaused &&
+      c.ref === pin.connectionRef &&
+      c.catalog?.models.some(
+        (m) =>
+          m.id === pin.model && m.selectable && m.availability === "available",
+      ),
+  );
   const refreshThreadDetail = useCallback(
     async (tid: string) => {
       if (core.mode !== "ready" || !tid) return;
@@ -327,6 +356,10 @@ export function ChartCopilotPanel({
   }, [messages.length, reply, optimisticQuestion]);
 
   function handleNewChat() {
+    select("");
+    setAttachChart(false);
+    setQuestion("");
+    setLastChartLabel("");
     abortRef.current?.abort();
     abortRef.current = null;
     saveCopilotThreadId(threadKey, "");
@@ -345,137 +378,134 @@ export function ChartCopilotPanel({
     window.dispatchEvent(new HashChangeEvent("hashchange"));
   }
 
-  const runCopilotAsk = useCallback(
-    async (
-      rawQuestion?: string,
-      overrideTelemetry?: ChartCopilotTelemetryPacket,
-      forceAttachChart?: boolean,
-    ) => {
-      if (streaming) return;
-      setStatusError("");
-      const q = (rawQuestion ?? question).trim();
-      if (!q) return;
-      if (core.mode !== "ready" || !activeConnection?.ref) {
-        setStatusError(t("Connect an AI provider in Data & APIs first"));
-        return;
-      }
-      const packet = overrideTelemetry ?? derivedTelemetry;
-      let images: AgentV2ImageAttachment[] | undefined;
-      if ((forceAttachChart || attachChart) && onCaptureChartImage) {
-        try {
-          const shot = await onCaptureChartImage();
-          if (shot) {
-            images = [shot];
-            setLastChartLabel(shot.label || `${symbol} ${interval}`);
-          }
-        } catch {
-          /* fallback to text-only */
-        }
-      }
+  const runCopilotAsk = useCallback(async () => {
+    if (streaming) return;
+    setStatusError("");
+    const q = question.trim();
+    if (!q) return;
+    if (core.mode !== "ready" || !activeConnection?.ref) {
+      setStatusError(t("Connect an AI provider in Data & APIs first"));
+      return;
+    }
 
-      const ctrl = new AbortController();
-      abortRef.current = ctrl;
-      setStreaming(true);
-      setOptimisticQuestion(q);
-      setReply("");
-      if (!rawQuestion) setQuestion("");
-
+    const ctrl = new AbortController();
+    abortRef.current = ctrl;
+    setStreaming(true);
+    let images: AgentV2ImageAttachment[] | undefined;
+    if (attachChart && onCaptureChartImage) {
       try {
-        let tid = threadIdRef.current;
-        if (!tid) {
-          const created = await createThreadV2(core, {
-            profileId: "trading-analyst",
-            title: `${symbol} ${interval} Copilot`,
-            connectionRef: activeConnection.ref,
-          });
-          tid = created.thread.id;
-          threadIdRef.current = tid;
-          saveCopilotThreadId(threadKey, tid);
+        const shot = await onCaptureChartImage();
+        if (ctrl.signal.aborted) return;
+        if (shot) {
+          images = [shot];
+          setLastChartLabel(shot.label || `${symbol} ${interval}`);
         }
-        await core.stream(
-          `agents/v2/threads/${encodeURIComponent(tid)}/messages`,
-          {
-            content: q,
-            hiddenContext: packet.hiddenContext,
-            connectionRef: activeConnection.ref,
-            toolsEnabled: true,
-            ...(images ? { images } : {}),
-          },
-          {
-            signal: ctrl.signal,
-            onEvent: (frame: SSEFrame) => {
-              try {
-                const ev = JSON.parse(frame.data) as {
-                  type?: string;
-                  delta?: string;
-                  error?: string;
-                  approval?: AgentApproval;
-                };
-                const kind = ev.type || frame.event;
-                if (kind === "error" && ev.error) {
-                  setStatusError(ev.error);
-                } else if (kind === "text_delta" && ev.delta) {
-                  setReply((prev) => prev + ev.delta);
-                } else if (kind === "approval_required" && ev.approval) {
-                  const nextAp = ev.approval;
-                  setPendingApprovals((prev) =>
-                    prev.some((a) => a.id === nextAp.id)
-                      ? prev
-                      : [...prev, nextAp],
-                  );
-                }
-              } catch {
-                /* ignore keepalive */
+      } catch {
+        /* fallback to text-only */
+      }
+    }
+
+    if (ctrl.signal.aborted) return;
+    setOptimisticQuestion(q);
+    setReply("");
+    setQuestion("");
+    select("");
+    setAttachChart(false);
+
+    try {
+      let tid = threadIdRef.current;
+      if (!tid) {
+        const created = await createThreadV2(core, {
+          profileId: "trading-analyst",
+          title: `${symbol} ${interval} Copilot`,
+          connectionRef: activeConnection.ref,
+        });
+        if (ctrl.signal.aborted) return;
+        tid = created.thread.id;
+        threadIdRef.current = tid;
+        saveCopilotThreadId(threadKey, tid);
+      }
+      await core.stream(
+        `agents/v2/threads/${encodeURIComponent(tid)}/messages`,
+        {
+          content: q,
+          hiddenContext: selection,
+          model: pin.model,
+          connectionRef: activeConnection.ref,
+          toolsEnabled: false,
+          ...(images ? { images } : {}),
+        },
+        {
+          signal: ctrl.signal,
+          onEvent: (frame: SSEFrame) => {
+            try {
+              const ev = JSON.parse(frame.data) as {
+                type?: string;
+                delta?: string;
+                error?: string;
+                approval?: AgentApproval;
+              };
+              const kind = ev.type || frame.event;
+              if (kind === "error" && ev.error) {
+                setStatusError(ev.error);
+              } else if (kind === "text_delta" && ev.delta) {
+                setReply((prev) => prev + ev.delta);
+              } else if (kind === "approval_required" && ev.approval) {
+                const nextAp = ev.approval;
+                setPendingApprovals((prev) =>
+                  prev.some((a) => a.id === nextAp.id)
+                    ? prev
+                    : [...prev, nextAp],
+                );
               }
-            },
+            } catch {
+              /* ignore keepalive */
+            }
           },
+        },
+      );
+      if (tid) {
+        await refreshThreadDetail(tid);
+        setReply("");
+        setOptimisticQuestion("");
+      }
+    } catch (err) {
+      if (!ctrl.signal.aborted) {
+        setStatusError(
+          err instanceof Error ? err.message : t("AI Copilot unavailable"),
         );
-        if (tid) {
-          await refreshThreadDetail(tid);
-          setReply("");
-          setOptimisticQuestion("");
-        }
-      } catch (err) {
-        if (!ctrl.signal.aborted) {
-          setStatusError(
-            err instanceof Error ? err.message : t("AI Copilot unavailable"),
-          );
-        }
-      } finally {
-        if (abortRef.current === ctrl) {
-          abortRef.current = null;
-        }
+      }
+    } finally {
+      if (abortRef.current === ctrl) {
+        abortRef.current = null;
         setStreaming(false);
       }
-    },
-    [
-      streaming,
-      question,
-      core,
-      activeConnection,
-      derivedTelemetry,
-      attachChart,
-      onCaptureChartImage,
-      symbol,
-      interval,
-      threadKey,
-      refreshThreadDetail,
-      t,
-    ],
-  );
+    }
+  }, [
+    streaming,
+    question,
+    core,
+    activeConnection,
+    selection,
+    pin.model,
+    attachChart,
+    onCaptureChartImage,
+    symbol,
+    interval,
+    threadKey,
+    refreshThreadDetail,
+    t,
+  ]);
 
-  // Auto-dispatch incoming Chart Range queries once per unique query ID
+  // Incoming range requests are editable drafts, never automatic sends.
   useEffect(() => {
-    if (!pendingQuery || !pendingQuery.id) return;
-    if (lastHandledQueryIdRef.current === pendingQuery.id) return;
+    if (!pendingQuery?.id || lastHandledQueryIdRef.current === pendingQuery.id)
+      return;
     lastHandledQueryIdRef.current = pendingQuery.id;
-    void runCopilotAsk(
-      pendingQuery.question,
-      pendingQuery.telemetry,
-      pendingQuery.attachChart,
-    );
-  }, [pendingQuery, runCopilotAsk]);
-
+    setQuestion(pendingQuery.question);
+    select(pendingQuery.telemetry?.chartOnly ?? "");
+    setAttachChart(false);
+  }, [pendingQuery]);
   async function handleDecideApproval(
     approvalId: string,
     decision: "approve" | "reject",
@@ -546,17 +576,6 @@ export function ChartCopilotPanel({
     [messages],
   );
 
-  const metaParts: string[] = [];
-  if (derivedTelemetry.indicatorCount > 0) {
-    metaParts.push(`${derivedTelemetry.indicatorCount} ind`);
-  }
-  if (derivedTelemetry.layerCount > 0) {
-    metaParts.push(`${derivedTelemetry.layerCount} layers`);
-  }
-  if (derivedTelemetry.eventCount > 0) {
-    metaParts.push(`${derivedTelemetry.eventCount} events`);
-  }
-
   return (
     <aside
       className={`trd-copilot-panel${floating ? " is-floating" : ""}`}
@@ -592,7 +611,9 @@ export function ChartCopilotPanel({
               onClick={() =>
                 onOpenInChat(
                   `${symbol} ${interval} Copilot`,
-                  question.trim() || t("Explain this price move"),
+                  [question.trim() || t("Explain this price move"), selection]
+                    .filter(Boolean)
+                    .join("\n\n"),
                 )
               }
             >
@@ -627,26 +648,28 @@ export function ChartCopilotPanel({
       <div
         className={`trd-copilot-context-chip${derivedTelemetry.hasRange ? " is-range" : ""}`}
         data-testid={`chart-copilot-context-${tileId}`}
-        title={t(
-          "Selected range, active indicators, layers, news & positions are injected automatically",
-        )}
       >
-        <Sparkles size={11} aria-hidden="true" />
-        <span className="mono trd-copilot-context-text">
-          {derivedTelemetry.badgeLabel}
-        </span>
-        {metaParts.length > 0 && (
-          <span className="subtle mono trd-copilot-context-meta">
-            {metaParts.join(" · ")}
-          </span>
-        )}
+        <label>
+          <input
+            type="checkbox"
+            checked={!!selection}
+            disabled={!derivedTelemetry.chartOnly || streaming}
+            onChange={(e) =>
+              select(e.target.checked ? (derivedTelemetry.chartOnly ?? "") : "")
+            }
+          />
+          {t("Include bars")} · {derivedTelemetry.badgeLabel}
+        </label>
         {derivedTelemetry.hasRange && onClearRange ? (
           <button
             type="button"
             className="trd-copilot-chip-action"
             aria-label={t("Clear range")}
             title={t("Clear range")}
-            onClick={onClearRange}
+            onClick={() => {
+              select("");
+              onClearRange();
+            }}
           >
             <X size={11} aria-hidden="true" />
           </button>
@@ -664,18 +687,14 @@ export function ChartCopilotPanel({
       </div>
 
       <div className="trd-copilot-body" ref={threadScrollRef}>
-        {!activeConnection ? (
+        {!aiView?.connections?.length ? (
           <div
             className="trd-copilot-connect"
             data-testid={`chart-copilot-connect-${tileId}`}
           >
             <Sparkles size={18} aria-hidden="true" />
             <strong>{t("Connect an AI provider")}</strong>
-            <p className="subtle">
-              {t(
-                "Link an AI provider in Data & APIs to analyze selected chart ranges, active indicators, strategies, and news catalysts.",
-              )}
-            </p>
+            <p className="subtle">{t("Choose reply model")}</p>
             <button
               type="button"
               className="trd-copilot-connect-btn"
@@ -692,9 +711,7 @@ export function ChartCopilotPanel({
             <p className="subtle">
               {derivedTelemetry.hasRange
                 ? t("Ask anything about the highlighted chart range:")
-                : t(
-                    "Highlight a range on the chart or ask about active indicators, layers, and news:",
-                  )}
+                : t("Select range")}
             </p>
             <div className="trd-copilot-starters">
               {EMPTY_STARTERS.map((st) => (
@@ -703,7 +720,7 @@ export function ChartCopilotPanel({
                   type="button"
                   className="trd-copilot-starter-btn"
                   disabled={streaming}
-                  onClick={() => void runCopilotAsk(t(st.label))}
+                  onClick={() => setQuestion(t(st.label))}
                 >
                   <Sparkles size={11} aria-hidden="true" />
                   <span>{t(st.label)}</span>
@@ -762,6 +779,50 @@ export function ChartCopilotPanel({
         )}
       </div>
 
+      <div style={{ maxHeight: "35%", overflow: "auto", padding: "4px 10px" }}>
+        <RouteFields
+          pin={pin}
+          onPick={selectRoute}
+          empty={t("Choose account")}
+        />
+        {selection && (
+          <>
+            <button type="button" onClick={() => setPreview(true)}>
+              {t("Preview selected chart data")}
+            </button>
+            {preview && (
+              <Dialog
+                title={t("Preview selected chart data")}
+                onClose={() => setPreview(false)}
+              >
+                <pre className="dialog-body" style={{ whiteSpace: "pre-wrap" }}>
+                  {selection}
+                </pre>
+              </Dialog>
+            )}
+          </>
+        )}
+        <button
+          type="button"
+          disabled={streaming}
+          onClick={() => {
+            select(derivedTelemetry.chartOnly ?? "");
+            setQuestion((q) =>
+              [
+                q,
+                t(
+                  "Challenge my trade. Cite opposing evidence from the selected bars, identify a price or condition that invalidates the thesis, and flag missing evidence. Do not place orders.",
+                ),
+              ]
+                .filter(Boolean)
+                .join("\n"),
+            );
+          }}
+        >
+          {t("Challenge my trade")}
+        </button>
+        <SchedulePrompt value={question} />
+      </div>
       {(attachChart || lastChartLabel) && (
         <div className="trd-copilot-vision-bar">
           <span className="subtle mono">
@@ -804,7 +865,7 @@ export function ChartCopilotPanel({
           className="icon-button trd-copilot-send"
           data-testid={`chart-copilot-ask-${tileId}`}
           aria-label={t("Send")}
-          disabled={streaming || !question.trim()}
+          disabled={streaming || !activeConnection || !question.trim()}
         >
           <ArrowUp size={13} aria-hidden="true" />
         </button>

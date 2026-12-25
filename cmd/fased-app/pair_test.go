@@ -32,7 +32,7 @@ func TestPairCLILiveIPCAndOfflineFallback(t *testing.T) {
 		t.Fatalf("offline pair failed: %v", err)
 	}
 	outStr := textOut.String()
-	if !strings.Contains(outStr, "#pair=") || !strings.Contains(outStr, "ssh -N -L 7331:127.0.0.1:7331") || !strings.Contains(outStr, "█") {
+	if !strings.Contains(outStr, "#pair=") || !strings.Contains(outStr, "ssh -N -L 127.0.0.1:7331:127.0.0.1:7331") || !strings.Contains(outStr, "█") {
 		t.Fatalf("unexpected pair text output:\n%s", outStr)
 	}
 
@@ -103,5 +103,13 @@ func TestPairCLILiveIPCAndOfflineFallback(t *testing.T) {
 	devicesAfter, _, err := srv.Store.ListPairedDevices(t.Context(), "")
 	if err != nil || len(devicesAfter) != 0 {
 		t.Fatalf("device not revoked: %+v %v", devicesAfter, err)
+	}
+}
+
+func TestSSHTunnelOwnerAndPort(t *testing.T) {
+	t.Setenv("SUDO_USER", "admin")
+	t.Setenv("SSH_CONNECTION", "192.0.2.2 44000 192.0.2.7 2222")
+	if got := sshTunnelCommand("http://127.0.0.1:8910"); got != "ssh -N -L 127.0.0.1:8910:127.0.0.1:8910 -o ExitOnForwardFailure=yes -p 2222 admin@192.0.2.7" {
+		t.Fatal(got)
 	}
 }

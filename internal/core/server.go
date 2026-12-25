@@ -263,9 +263,10 @@ func (s *Server) startAgentTasks() {
 	if !s.agentFixture {
 		launch("hl-markets-warmup", s.Store.hl.WarmHyperliquidMarketsCache)
 		launch("provider-model-refresh", func(ctx context.Context) {
-			if waitDelay(ctx, 5*time.Second) {
-				repeatWork(ctx, providers.ProviderModelCacheTTL, s.Store.AI.RefreshStaleProviderModels)
+			if !waitDelay(ctx, 5*time.Second) {
+				return
 			}
+			s.Store.AI.RunModelRefresh(ctx)
 		})
 		launch("automation-evaluator", func(ctx context.Context) {
 			var (

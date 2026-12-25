@@ -27,6 +27,7 @@ func NewOpenAITransport() *OpenAITransport {
 func NewNativeProviderTransport(provider string) *OpenAITransport {
 	return &OpenAITransport{provider: provider, Enabled: ActivationEnabled, Wire: netguard.NewSafeTransport(netguard.Options{
 		// Only the local connector maps a bound credential to a literal loopback endpoint.
+		TailscaleOnly:          provider == "private-gpu",
 		LoopbackOnly:           provider == "local",
 		DialTimeout:            10 * time.Second,
 		TLSHandshakeTimeout:    10 * time.Second,
@@ -79,7 +80,11 @@ func (t *OpenAITransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	if provider == "" {
 		provider = "openai"
 	}
-	if !ProviderRequestAllowed(provider, r) {
+	if endpointProvider(provider) {
+		if !endpointBound(r, provider) {
+			return nil, errors.New("endpoint origin refused")
+		}
+	} else if !ProviderRequestAllowed(provider, r) {
 		return nil, errors.New("provider origin refused")
 	}
 	header := "Authorization"
@@ -87,15 +92,18 @@ func (t *OpenAITransport) RoundTrip(r *http.Request) (*http.Response, error) {
 		header = "x-api-key"
 	}
 	auth := r.Header.Values(header)
-	if len(auth) != 1 || (provider != "anthropic" && !strings.HasPrefix(auth[0], "Bearer ")) || (provider == "anthropic" && r.Header.Get("anthropic-version") != "2026-10-21") {
-		return nil, errors.New("provider authentication required")
-	}
-	token := auth[0]
-	if provider != "anthropic" {
-		token = strings.TrimPrefix(token, "Bearer ")
-	}
-	if len(token) < 1 || len(token) > 8192 || strings.ContainsAny(token, " \t\r\n") {
-		return nil, errors.New("provider authentication required")
+	anonymous := provider == "compatible" && len(auth) == 0
+	if !anonymous {
+		if len(auth) != 1 || (provider != "anthropic" && !strings.HasPrefix(auth[0], "Bearer ")) || (provider == "anthropic" && r.Header.Get("anthropic-version") != "2026-10-21") {
+			return nil, errors.New("provider authentication required")
+		}
+		token := auth[0]
+		if provider != "anthropic" {
+			token = strings.TrimPrefix(token, "Bearer ")
+		}
+		if len(token) < 1 || len(token) > 8192 || strings.ContainsAny(token, " \t\r\n") {
+			return nil, errors.New("provider authentication required")
+		}
 	}
 	var ctx context.Context
 	var cancel context.CancelFunc
@@ -107,7 +115,9 @@ func (t *OpenAITransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	copy := r.Clone(ctx)
 	// Do not inherit cookies, routing headers, idempotency keys or ambient auth.
 	copy.Header = make(http.Header)
-	copy.Header.Set(header, auth[0])
+	if !anonymous {
+		copy.Header.Set(header, auth[0])
+	}
 	if provider == "google" && r.Context().Value(providerMethodContextKey{}) == "oauth" {
 		project := r.Header.Values("X-Goog-User-Project")
 		if len(project) != 1 || !validGoogleProject(project[0]) {

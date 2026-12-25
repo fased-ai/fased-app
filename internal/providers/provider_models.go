@@ -2,6 +2,7 @@ package providers
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	_ "embed"
 	"encoding/json"
@@ -99,12 +100,13 @@ type DiscoveredModel struct {
 	Shutdown *string `json:"shutdown_date"`
 }
 type ModelDiscovery struct {
-	State     string            `json:"state"`
-	FetchedAt int64             `json:"fetchedAt,omitempty"`
-	ExpiresAt int64             `json:"expiresAt,omitempty"`
-	SHA256    string            `json:"sha256,omitempty"`
-	Source    string            `json:"source,omitempty"`
-	Models    []DiscoveredModel `json:"-"`
+	RateWindows []CodexRateWindow `json:"rateWindows,omitempty"`
+	State       string            `json:"state"`
+	FetchedAt   int64             `json:"fetchedAt,omitempty"`
+	ExpiresAt   int64             `json:"expiresAt,omitempty"`
+	SHA256      string            `json:"sha256,omitempty"`
+	Source      string            `json:"source,omitempty"`
+	Models      []DiscoveredModel `json:"-"`
 }
 
 func (s *Connections) RefreshProviderModels(ctx context.Context, ref string, rt http.RoundTripper) (AIConnectionView, error) {
@@ -112,38 +114,67 @@ func (s *Connections) RefreshProviderModels(ctx context.Context, ref string, rt 
 	// the credential mutex. A later completion cannot overwrite a newer refresh.
 	s.State.Mu.Lock()
 	v, err := s.aiConnectionLocked(ref)
-	if err != nil || v.Ref != ref || v.Locked || v.AuthMethod == "sign-in" && !v.PlanUse {
+	if err != nil || v.Ref != ref || v.Locked || v.Disabled || v.PlanPaused || v.AuthMethod == "sign-in" && !v.PlanUse {
 		s.State.Mu.Unlock()
 		return v, errors.New("unlock this account before refreshing models")
 	}
 	state := s.CredentialLocked(ref)
+	if done := state.discovering; done != nil && state.discovery.State == "loading" {
+		epoch, generation := state.Epoch, state.modelRefresh
+		s.State.Mu.Unlock()
+		select {
+		case <-ctx.Done():
+			return AIConnectionView{}, ctx.Err()
+		case <-done:
+		}
+		s.State.Mu.Lock()
+		defer s.State.Mu.Unlock()
+		if s.State.Accounts[ref] != state || epoch != state.Epoch || generation != state.modelRefresh {
+			return AIConnectionView{}, platform.Conflict
+		}
+		return s.aiConnectionLocked(ref)
+	}
+	done := make(chan struct{})
+	state.discovering = done
+	defer close(done)
 	state.modelRefresh++
 	refresh, epoch, digest := state.modelRefresh, state.Epoch, state.digest
+	revision := s.catalogRevision(v.Provider)
 	state.discovery = ModelDiscovery{State: "loading"}
 	s.State.Mu.Unlock()
 
-	result := ModelDiscovery{State: "failed"}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	provider := v.Provider
-	client := http.Client{Transport: AuthenticatedAITransport{Store: s, Ref: ref, Next: rt, ModelsOnly: true}, CheckRedirect: func(*http.Request, []*http.Request) error { return errors.New("provider redirect refused") }}
-	result = FetchProviderModelList(ctx, &client, provider, s.Now(), v.AuthMethod)
-
+	result := s.discover(ctx, v, rt)
 	if ctx.Err() != nil {
 		result = ModelDiscovery{State: "failed"}
 	}
 	s.State.Mu.Lock()
 	current, err := s.aiConnectionLocked(ref)
 	state = s.State.Accounts[ref]
-	if err != nil || state == nil || current.Ref != ref || current.Locked || state.Epoch != epoch || state.digest != digest || state.modelRefresh != refresh {
+	if err != nil || state == nil || current.Ref != ref || current.Locked || current.Disabled || current.PlanPaused || state.Epoch != epoch || state.digest != digest || state.modelRefresh != refresh {
 		s.State.Mu.Unlock()
 		return current, platform.Conflict
 	}
 	state.discovery = result
+	state.cachedDiscovery = false
+	if result.State == "failed" {
+		// Allow one early retry, then resume the normal catalog interval.
+		delay := 5 * time.Minute
+		if state.retryDiscoveryAt != 0 {
+			delay = ProviderModelCacheTTL
+		}
+		state.retryDiscoveryAt = s.Now().Add(delay).Unix()
+		s.wakeModelsLocked()
+	} else {
+		state.retryDiscoveryAt = 0
+	}
 	out, viewErr := s.aiConnectionLocked(ref)
 	s.State.Mu.Unlock()
-	if viewErr == nil && !out.TestOnly && result.State == "ready" {
-		s.saveProviderModelCache(ctx, ref, out.Provider, result)
+	if viewErr == nil && v.AuthMethod != "cli" && !out.TestOnly && result.State == "ready" {
+		s.saveProviderModelCache(ctx, ref, out.Provider, result, revision, digest)
+	} else if result.State == "failed" && v.AuthMethod != "cli" && !v.TestOnly {
+		s.deleteProviderModelCache(context.WithoutCancel(ctx), ref)
 	}
 	return out, viewErr
 }
@@ -204,7 +235,7 @@ func FetchProviderModelList(ctx context.Context, client *http.Client, provider s
 		} else {
 			err = parseProviderModelList(provider, raw, &object, &records)
 		}
-		if err != nil || object != "list" || records == nil || len(rows)+len(records) > 2048 {
+		if err != nil || object != "list" || records == nil || len(seen)+len(records) > 2048 {
 			errText := ""
 			if err != nil {
 				errText = err.Error()
@@ -220,7 +251,13 @@ func FetchProviderModelList(ctx context.Context, client *http.Client, provider s
 				records[i].OwnedBy = provider
 			}
 			m := records[i]
-			if !ValidProviderModelID(m.ID) || seen[m.ID] || m.Object != "model" || (m.Created <= 0 && !CompatibleProvider(provider) && provider != "local" && method != "sign-in") || m.Created < 0 || m.Created > now.Unix()+300 || len(m.OwnedBy) < 1 || len(m.OwnedBy) > 128 {
+			// OpenRouter returns moving aliases alongside stable IDs. Validate and
+			// count them for pagination, but never bind them as model pins.
+			id := m.ID
+			if provider == "openrouter" || provider == "compatible" {
+				id = strings.TrimPrefix(id, "~")
+			}
+			if !ValidProviderModelID(id) || seen[m.ID] || m.Object != "model" || (m.Created <= 0 && !CompatibleProvider(provider) && provider != "local" && method != "sign-in") || m.Created < 0 || m.Created > now.Unix()+300 || len(m.OwnedBy) < 1 || len(m.OwnedBy) > 128 {
 				LogProviderDiag("models-fetch", map[string]any{
 					"provider": provider, "method": method, "endpoint": safeEndpointPath(ProviderOrigin(provider) + path),
 					"reason": "entry_invalid", "modelId": SanitizeDiagValue(m.ID, 64), "object": SanitizeDiagValue(m.Object, 24),
@@ -229,11 +266,13 @@ func FetchProviderModelList(ctx context.Context, client *http.Client, provider s
 				return failed
 			}
 			seen[m.ID] = true
+			if id == m.ID {
+				rows = append(rows, m)
+			}
 		}
-		rows = append(rows, records...)
 		hashes = append(hashes, news.Hash(raw))
 		if provider == "openrouter" && len(records) == 500 {
-			cursor = strconv.Itoa(len(rows))
+			cursor = strconv.Itoa(len(seen))
 		}
 		if cursor == "" {
 			hash := hashes[0]
@@ -266,30 +305,37 @@ func providerOwnsModel(provider, ownedBy string) bool {
 	return ownedBy == provider || ownedBy == "system" || (provider == "openai" && (strings.HasPrefix(ownedBy, "openai-") || ownedBy == "chatgpt"))
 }
 
+func (v AIConnectionView) usesAccountModels(d ModelDiscovery) bool {
+	return endpointProvider(v.Provider) || (v.AuthMethod == "sign-in" && d.State == "ready") || (v.AuthMethod == "cli" && (v.Binary == "codex" || v.Binary == "antigravity"))
+}
+
 func DiscoveredProviderCatalog(v AIConnectionView, d ModelDiscovery, now int64) ProviderCatalog {
 	provider := v.Provider
 	if provider == "" {
 		provider = "openai"
 	}
 	registry := RegistryForProvider(provider)
-	catalog := ProviderCatalog{Version: 1, Policy: "latest-only", State: d.State, FetchedAt: d.FetchedAt, ExpiresAt: d.ExpiresAt, ReviewStale: now >= registry.ExpiresAt, Source: d.Source, SHA256: d.SHA256, Providers: providerEntries(), Models: []ProviderModel{}}
+	catalog := ProviderCatalog{RateWindows: d.RateWindows, Version: 1, Policy: "latest-only", State: d.State, FetchedAt: d.FetchedAt, ExpiresAt: d.ExpiresAt, ReviewStale: registry.ExpiresAt > 0 && now >= registry.ExpiresAt, Source: d.Source, SHA256: d.SHA256, Providers: providerEntries(), Models: []ProviderModel{}}
 	records := map[string]DiscoveredModel{}
 	for _, r := range d.Models {
 		records[r.ID] = r
 	}
 	curated := map[string]bool{}
+	// A plan account defines its own visible models and their priority.
+	accountList := v.usesAccountModels(d)
+	if accountList {
+		registry.Models = nil
+	}
 	for _, entry := range registry.Models {
 		curated[entry.ID] = true
 		m := ProviderModel{ID: entry.ID, Name: entry.Name, Provider: provider, Method: "api-key", ConnectionRef: v.Ref, Recommended: true, Tier: entry.Tier, Policy: chatModelPolicy(entry.ID)}
-		if v.AuthMethod == "oauth" {
-			m.Method = "oauth"
+		if v.AuthMethod != "" {
+			m.Method = v.AuthMethod
 		}
 		if v.AuthMethod == "sign-in" {
-			m.Method = "sign-in"
 			m.Policy = chatModelPolicyForMethod(entry.ID, "sign-in")
 		}
 		if v.AuthMethod == "cli" {
-			m.Method = "cli"
 			m.Policy = DynamicModelPolicy(provider, entry.ID, "cli")
 		}
 		record, listed := records[entry.ID]
@@ -345,12 +391,14 @@ func DiscoveredProviderCatalog(v AIConnectionView, d ModelDiscovery, now int64) 
 		method = "api-key"
 	}
 	ids := []string{}
-	for id := range records {
-		if !curated[id] && !isNonChatDiscoveredModel(provider, id) {
-			ids = append(ids, id)
+	for _, record := range d.Models {
+		if !curated[record.ID] && !isNonChatDiscoveredModel(provider, record.ID) {
+			ids = append(ids, record.ID)
 		}
 	}
-	sort.Strings(ids)
+	if !accountList {
+		sort.Strings(ids)
+	}
 	for _, id := range ids {
 		rec := records[id]
 		name := rec.Name
@@ -358,6 +406,9 @@ func DiscoveredProviderCatalog(v AIConnectionView, d ModelDiscovery, now int64) 
 			name = id
 		}
 		pol := DynamicModelPolicy(provider, id, method)
+		if pol != nil && method == "cli" && accountList {
+			pol.ModelSource = d.Source
+		}
 		m := ProviderModel{ID: id, Name: name, Provider: provider, Method: method, ConnectionRef: v.Ref, Policy: pol}
 		switch {
 		case pol == nil:
@@ -392,7 +443,7 @@ func DiscoveredProviderCatalog(v AIConnectionView, d ModelDiscovery, now int64) 
 		}
 		catalog.Models = append(catalog.Models, m)
 	}
-	if v.AuthMethod == "cli" && v.Ref != "" && !v.Locked {
+	if v.AuthMethod == "cli" && !accountList && v.Ref != "" && !v.Locked {
 		avail := "available"
 		selectable := true
 		if v.Disabled {
@@ -537,6 +588,7 @@ func isNonChatDiscoveredModel(provider, id string) bool {
 }
 
 type cachedProviderModels struct {
+	Account   [32]byte
 	Provider  string
 	Discovery ModelDiscovery
 }
@@ -593,11 +645,33 @@ func (s *Connections) openProviderModelCacheDB(ctx context.Context, create bool)
 	return db, true, nil
 }
 
-func (s *Connections) saveProviderModelCache(ctx context.Context, ref, provider string, d ModelDiscovery) {
+// Bind descriptive disk evidence to the account and reviewed directory.
+// An upgrade, rollback or a different policy must recheck entitlements.
+type cachedModelList struct {
+	Account  [32]byte
+	Revision [32]byte
+	Models   []DiscoveredModel
+	Digest   [32]byte
+}
+
+func (s *Connections) catalogRevision(provider string) [32]byte {
+	rec, _ := loadDirManifestCached(s.Dir)
+	raw, _ := json.Marshal(RegistryForProvider(provider))
+	h := sha256.New()
+	h.Write(descriptorData)
+	h.Write(raw)
+	h.Write([]byte(rec.sha256))
+	return [32]byte(h.Sum(nil))
+}
+func modelListDigest(ref, provider string, d ModelDiscovery, revision, account [32]byte) [32]byte {
+	raw, _ := json.Marshal([]any{ref, provider, d.FetchedAt, d.ExpiresAt, d.Source, d.SHA256, d.Models, revision, account})
+	return sha256.Sum256(raw)
+}
+func (s *Connections) saveProviderModelCache(ctx context.Context, ref, provider string, d ModelDiscovery, revision, account [32]byte) {
 	if s == nil || s.Dir == "" || ref == "" || d.State != "ready" {
 		return
 	}
-	modelsJSON, err := json.Marshal(d.Models)
+	modelsJSON, err := json.Marshal(cachedModelList{Account: account, Revision: revision, Models: d.Models, Digest: modelListDigest(ref, provider, d, revision, account)})
 	if err != nil {
 		return
 	}
@@ -664,21 +738,15 @@ func (s *Connections) LoadProviderModelCacheMap(ctx context.Context) map[string]
 		if ref == "" || state != "ready" {
 			continue
 		}
-		var models []DiscoveredModel
-		if err := json.Unmarshal([]byte(modelsJSON), &models); err != nil {
+		var record cachedModelList
+		if json.Unmarshal([]byte(modelsJSON), &record) != nil || record.Revision != s.catalogRevision(provider) {
 			continue
 		}
-		out[ref] = cachedProviderModels{
-			Provider: provider,
-			Discovery: ModelDiscovery{
-				State:     state,
-				FetchedAt: fetchedAt,
-				ExpiresAt: expiresAt,
-				SHA256:    sha,
-				Source:    source,
-				Models:    models,
-			},
+		d := ModelDiscovery{State: state, FetchedAt: fetchedAt, ExpiresAt: expiresAt, SHA256: sha, Source: source, Models: record.Models}
+		if record.Digest != modelListDigest(ref, provider, d, record.Revision, record.Account) {
+			continue
 		}
+		out[ref] = cachedProviderModels{Provider: provider, Discovery: d, Account: record.Account}
 	}
 	return out
 }
@@ -691,65 +759,106 @@ func (s *Connections) applyCachedModelDiscoveryLocked(cached map[string]cachedPr
 	if len(refs) > 0 {
 		filter = refs[0]
 	}
-	col, err := s.ReadAIVaultCollection()
-	if err != nil {
-		return
-	}
-	providersByRef := make(map[string]string, len(col.Accounts))
-	for _, env := range col.Accounts {
-		providersByRef[env.Ref] = env.Provider
-	}
 	for ref, entry := range cached {
 		if filter != "" && ref != filter {
 			continue
 		}
-		provider, ok := providersByRef[ref]
-		if !ok || (provider != "" && entry.Provider != "" && provider != entry.Provider) {
-			continue
-		}
-		st := s.CredentialLocked(ref)
-		if st.discovery.State != "" {
+		st := s.State.Accounts[ref]
+		if st == nil || st.discovery.State != "" || st.digest == ([32]byte{}) || st.digest != entry.Account {
 			continue
 		}
 		st.discovery = entry.Discovery
+		st.cachedDiscovery = true
 	}
 }
 
-func (s *Connections) RefreshStaleProviderModels(ctx context.Context) {
+// RunModelRefresh runs in the host lifecycle. Restoration wakes the worker
+// without delaying login or spawning one background job per account.
+func (s *Connections) RunModelRefresh(ctx context.Context) {
+	restored := s.ModelRestores()
+	for ctx.Err() == nil {
+		delay := s.RefreshStaleProviderModels(ctx)
+		timer := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-restored:
+			timer.Stop()
+		case <-timer.C:
+		}
+	}
+}
+
+func (s *Connections) wakeModelsLocked() {
+	select {
+	case s.State.modelWake <- struct{}{}:
+	default:
+	}
+}
+
+// ModelRestores coalesces unlocks between sweeps. The initial sweep covers
+// vaults restored before the lifecycle worker starts.
+func (s *Connections) ModelRestores() <-chan struct{} {
+	s.State.Mu.Lock()
+	defer s.State.Mu.Unlock()
+	if s.State.modelWake == nil {
+		s.State.modelWake = make(chan struct{}, 1)
+	}
+	return s.State.modelWake
+}
+
+func (s *Connections) RefreshStaleProviderModels(ctx context.Context) time.Duration {
 	if s == nil || s.ProviderFixture() {
-		return
+		return ProviderModelCacheTTL
 	}
 	v, err := s.AIConnection()
 	if err != nil {
-		return
+		return ProviderModelCacheTTL
 	}
 	conns := v.Connections
 	if len(conns) == 0 && v.Ref != "" {
 		conns = []AIConnectionView{v}
 	}
-	now := s.Now().Unix()
+	next := s.Now().Add(ProviderModelCacheTTL).Unix()
 	for _, acc := range conns {
 		if ctx.Err() != nil {
-			return
+			return ProviderModelCacheTTL
 		}
-		if acc.Ref == "" || acc.Locked || acc.TestOnly {
+		if acc.Ref == "" || acc.Locked || acc.TestOnly || acc.Disabled || acc.PlanPaused || acc.Catalog.State == "loading" {
 			continue
 		}
 		if acc.AuthMethod == "sign-in" && !acc.PlanUse {
 			continue
 		}
-		if acc.AuthMethod == "cli" {
+		if acc.AuthMethod == "cli" && acc.Binary != "codex" && acc.Binary != "antigravity" {
 			continue
 		}
-		if acc.Catalog.State == "ready" && acc.Catalog.ExpiresAt > now {
+		s.State.Mu.Lock()
+		st := s.State.Accounts[acc.Ref]
+		var due int64
+		if st != nil && !st.cachedDiscovery {
+			due = st.retryDiscoveryAt
+			if st.discovery.State == "ready" && st.discovery.FetchedAt <= s.Now().Unix() {
+				due = st.discovery.ExpiresAt
+			}
+		}
+		s.State.Mu.Unlock()
+		if due > s.Now().Unix() {
+			next = min(next, due)
 			continue
 		}
-		rt := s.ProviderModelTransport(acc.Ref)
-		if rt == nil {
-			continue
+		// Recheck the host login instead of trusting persisted CLI authorization.
+		var rt http.RoundTripper
+		if acc.AuthMethod != "cli" {
+			rt = s.ProviderModelTransport(acc.Ref)
+			if rt == nil {
+				continue
+			}
 		}
 		reqCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 		_, _ = s.RefreshProviderModels(reqCtx, acc.Ref, rt)
 		cancel()
 	}
+	return max(time.Second, time.Unix(next, 0).Sub(s.Now()))
 }

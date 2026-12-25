@@ -1,0 +1,208 @@
+package core
+
+import (
+	"context"
+	"errors"
+	"github.com/fased-ai/fased-app/internal/agents"
+	"github.com/fased-ai/fased-app/internal/providers"
+	"io"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+)
+
+func approvePrivacy(t *testing.T, s *Store, d providers.Disclosure) providers.Review {
+	t.Helper()
+	r, err := s.AI.ReviewDisclosure(d)
+	if err != nil {
+		t.Fatal(d.Model, err)
+	}
+	got, err := s.AI.ReviewDisclosure(r.Disclosure)
+	if err != nil || got.Approved != (d.Mode != "local") {
+		t.Fatal(err)
+	}
+	return got
+}
+func TestAIPrivacyDispatch(t *testing.T) {
+	s := fixtureStore(t)
+	a := addNativeAccount(t, s, "anthropic", true)
+	d := providers.Disclosure{Ref: a.Ref, Model: a.Model, Purpose: "chat", Mode: "redacted"}
+	var body, host string
+	s.agentV2TransportOverride = aiTestTransport(func(r *http.Request) (*http.Response, error) {
+		b, _ := io.ReadAll(r.Body)
+		body = string(b)
+		host = r.URL.Host
+		return nil, errors.New("offline capture")
+	})
+	target := providers.Route{Ref: a.Ref, Provider: a.Provider, AuthMethod: a.AuthMethod, Model: a.Model}
+	dispatch := func(purpose string) error {
+		body = ""
+		_, err := providers.Stream(t.Context(), s.AI, target, agents.Prompt{Purpose: purpose, Instructions: "Use evidence only.", Messages: []agents.AgentV2Message{{Role: "user", Content: `{"wallet":"sensitive-id","balance":137,"portfolioValue":1000,"riskAmount":4,"riskBudget":2,"apiKey":"sensitive-key","title":"study"}`}}}, agents.Callbacks{})
+		return err
+	}
+	if dispatch("chat") == nil || body != "" {
+		t.Fatal("local only leaked")
+	}
+	r := approvePrivacy(t, s, d)
+	e := dispatch("chat")
+	if host != "api.anthropic.com" || !strings.Contains(body, "balancePercent") || !strings.Contains(body, "riskUnits") || strings.Contains(body, "sensitive-") || strings.Contains(body, "137") {
+		t.Fatalf("wrong filtered payload %s %.320s %v", host, body, e)
+	}
+	if dispatch("governor") == nil || body != "" {
+		t.Fatal("chat consent reused")
+	}
+	other := target
+	other.Model = "replaced-model"
+	if _, err := providers.Stream(t.Context(), s.AI, other, agents.Prompt{}, agents.Callbacks{}); err == nil || body != "" {
+		t.Fatal("changed model reused consent")
+	}
+	originalNow := s.AI.Now
+	s.AI.Now = func() time.Time { return r.Until }
+	if dispatch("chat") == nil || body != "" {
+		t.Fatal("expired approval sent data")
+	}
+	s.AI.Now = originalNow
+	r.Exact = true
+	r.Mode = "custom"
+	if _, err := s.AI.ReviewDisclosure(r.Disclosure); err == nil {
+		t.Fatal("consent expanded")
+	}
+	d.Mode = "custom"
+	d.Exact = true
+	approvePrivacy(t, s, d)
+	dispatch("chat")
+	if !strings.Contains(body, "137") || strings.Contains(body, "sensitive-") {
+		t.Fatal("custom policy")
+	}
+	d.Mode = "local"
+	d.Exact = false
+	approvePrivacy(t, s, d)
+	if dispatch("chat") == nil || body != "" {
+		t.Fatal("revocation")
+	}
+	d.Mode = "private"
+	if _, err := s.AI.ReviewDisclosure(d); err == nil {
+		t.Fatal("cloud relabelled private")
+	}
+}
+
+func TestAIPrivacyStorageAndPrivateInstance(t *testing.T) {
+	s := fixtureStore(t)
+	a := addLocalFixtureAccount(t, s)
+	d := providers.Disclosure{Ref: a.Ref, Model: "gemma4:e2b", Purpose: "chat", Mode: "private"}
+	r := approvePrivacy(t, s, d)
+	if r.Destination != "http://127.0.0.1:11434/v1" || r.Instance == "" {
+		t.Fatal("wrong server scope", r.Destination)
+	}
+	var body string
+	s.agentV2TransportOverride = aiTestTransport(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Host != "local.fased.invalid" {
+			t.Fatal("unexpected local destination", req.URL.Host)
+		}
+		data, _ := io.ReadAll(req.Body)
+		body = string(data)
+		return nil, errors.New("offline capture")
+	})
+	_, _ = providers.Stream(t.Context(), s.AI, providers.Route{Ref: a.Ref, Provider: a.Provider, AuthMethod: a.AuthMethod, Model: d.Model, Fixture: true}, agents.Prompt{Messages: []agents.AgentV2Message{{Role: "user", Content: "wallet: alice balance: 345"}}}, agents.Callbacks{})
+	if !strings.Contains(body, "private-") || strings.Contains(body, "alice") || strings.Contains(body, "345") {
+		t.Fatalf("private instance disclosure: %.250s", body)
+	}
+	thread, err := s.History.CreateThread(t.Context(), "trading-analyst", "privacy", a.Ref, d.Model)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const sensitive = "api_key=synthetic-secret-value"
+	if _, err = s.History.AppendMessage(t.Context(), agents.AgentV2Message{ThreadID: thread.ID, Role: "assistant", Content: sensitive, Reasoning: sensitive, ErrorText: sensitive}); err != nil {
+		t.Fatal(err)
+	}
+	detail, err := s.History.GetThread(t.Context(), thread.ID)
+	if err != nil || len(detail.Messages) != 1 {
+		t.Fatal(err)
+	}
+	db, err := s.History.Open(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stored string
+	if err := db.Reader().QueryRowContext(t.Context(), "SELECT content || reasoning || error_text FROM messages WHERE thread_id=?", thread.ID).Scan(&stored); err != nil || strings.Contains(stored, "synthetic-secret-value") {
+		t.Fatal("stored sensitive history", err)
+	}
+	m := detail.Messages[0]
+	if strings.Contains(m.Content+m.ErrorText+m.Reasoning+redactLogString(sensitive), "synthetic-secret-value") {
+		t.Fatal("unsafe retention")
+	}
+	if _, err = s.Memory.CreateMemory(t.Context(), MemoryInput{ProfileID: "trading-analyst", Scope: "task_draft", Content: `{"secret":"synthetic-secret-value"}`, Source: "agent"}); err == nil || !strings.Contains(err.Error(), "credential") {
+		t.Fatal("unsafe memory", err)
+	}
+}
+
+func TestAIPrivacyAccountToggle(t *testing.T) {
+	s := fixtureStore(t)
+	a := addNativeAccount(t, s, "anthropic", true)
+	d := providers.Disclosure{Ref: a.Ref, Model: a.Model, Purpose: "chat", Mode: "redacted"}
+	previous := approvePrivacy(t, s, d)
+	for _, disabled := range []bool{true, false} {
+		if _, err := s.AI.ChangeAIConnection(t.Context(), AIConnectionCommand{Action: "set-enabled", Ref: a.Ref, Disabled: &disabled}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.AI.ReviewDisclosure(previous.Disclosure); err == nil {
+		t.Fatal("earlier authorization restored after disabling the account")
+	}
+	approvePrivacy(t, s, d)
+}
+
+func TestAIPrivacyRevokedDuringAdmission(t *testing.T) {
+	s := fixtureStore(t)
+	a := addNativeAccount(t, s, "anthropic", true)
+	d := providers.Disclosure{Ref: a.Ref, Model: a.Model, Purpose: "chat", Mode: "redacted"}
+	approvePrivacy(t, s, d)
+	s.AI.CheckQuota = func(context.Context, string) error {
+		d.Mode = "local"
+		approvePrivacy(t, s, d)
+		return nil
+	}
+	called := false
+	s.agentV2TransportOverride = aiTestTransport(func(r *http.Request) (*http.Response, error) { called = true; return nil, errors.New("offline") })
+	_, err := providers.Stream(t.Context(), s.AI, providers.Route{Ref: a.Ref, Provider: a.Provider, AuthMethod: a.AuthMethod, Model: a.Model}, agents.Prompt{Purpose: "chat", Messages: []agents.AgentV2Message{{Role: "user", Content: "test"}}}, agents.Callbacks{})
+	if err == nil || called {
+		t.Fatal("dispatch after consent was revoked")
+	}
+}
+
+func TestAIPrivacyModelToggle(t *testing.T) {
+	s := fixtureStore(t)
+	a := addNativeAccount(t, s, "anthropic", true)
+	b := addNativeAccount(t, s, "anthropic", true)
+	d := providers.Disclosure{Ref: a.Ref, Model: a.Model, Purpose: "chat", Mode: "redacted"}
+	prev := approvePrivacy(t, s, d)
+	other := d
+	other.Ref = b.Ref
+	approvePrivacy(t, s, other)
+	var sibling providers.Disclosure
+	for _, m := range a.Catalog.Models {
+		if m.ID != a.Model && m.Selectable {
+			sibling = d
+			sibling.Model = m.ID
+			approvePrivacy(t, s, sibling)
+			break
+		}
+	}
+	if sibling.Model == "" {
+		t.Fatal("fixture requires two models")
+	}
+	for _, disabled := range []bool{true, false} {
+		if _, err := s.AI.ChangeAIConnection(t.Context(), AIConnectionCommand{Action: "set-model-enabled", Ref: a.Ref, ModelID: a.Model, Disabled: &disabled}); err != nil {
+			t.Fatal(err)
+		}
+		for _, unaffected := range []providers.Disclosure{sibling, other} {
+			if r, err := s.AI.ReviewDisclosure(unaffected); err != nil || !r.Approved {
+				t.Fatal("unrelated model approval lost", err)
+			}
+		}
+	}
+	if _, err := s.AI.ReviewDisclosure(prev.Disclosure); err == nil {
+		t.Fatal("old model review reused")
+	}
+}

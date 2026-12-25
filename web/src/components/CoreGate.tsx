@@ -1,3 +1,4 @@
+import { ownerPasswordError } from "../connection";
 import { ownerHandoff } from "../owner-handoff";
 import { useUI } from "../ui-preferences";
 import { InstanceSummary, RemoteConnection } from "./InstanceConnection";
@@ -432,6 +433,10 @@ export function CoreGate({ children }: { children: ReactNode }) {
     event.preventDefault();
     const enteredPassword = password;
     const wasUnclaimed = core.mode === "unclaimed";
+    if (wasUnclaimed) {
+      const error = ownerPasswordError(enteredPassword, 8);
+      if (error) return setClaimError(error);
+    }
     const instanceId = core.connection?.instanceId ?? "";
     const shouldCheckPasskey =
       wasUnclaimed &&
@@ -538,12 +543,9 @@ export function CoreGate({ children }: { children: ReactNode }) {
               setClaimError("");
               const enteredPassword = password;
               const minLen = needsRemotePasswordOnboarding ? 8 : 6;
-              if (enteredPassword.length < minLen) {
-                setClaimError(
-                  minLen >= 8
-                    ? "Use at least 8 characters for your Owner Password."
-                    : "Use at least 6 characters for your Owner Password.",
-                );
+              const error = ownerPasswordError(enteredPassword, minLen);
+              if (error) {
+                setClaimError(error);
                 return;
               }
               if (enteredPassword !== confirmPassword) {
@@ -796,6 +798,10 @@ export function CoreGate({ children }: { children: ReactNode }) {
                 setClaimError("");
                 const enteredPassword = password;
                 const creatingPassword = !core.signerPasswordConfigured;
+                if (creatingPassword) {
+                  const error = ownerPasswordError(enteredPassword, 6);
+                  if (error) return setClaimError(error);
+                }
                 if (creatingPassword && enteredPassword !== confirmPassword) {
                   setClaimError("Passwords do not match.");
                   return;

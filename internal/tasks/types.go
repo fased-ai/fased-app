@@ -519,7 +519,7 @@ func (t Task) HasLiveWalletBinding() bool {
 
 // NeedsOwnerStepUpToActivate reports whether activating this task requires owner step-up.
 func (t Task) NeedsOwnerStepUpToActivate() bool {
-	if t.Tainted {
+	if t.Tainted || t.ResearchGraph() {
 		return true
 	}
 	if t.ApprovalPolicy == ApprovalAuto && (t.HasLiveWalletBinding() || t.GoalDomain == GoalMining || t.GoalDomain == GoalTrading) {
@@ -726,6 +726,9 @@ func NormalizeAndValidate(t *Task) error {
 	if t.ExecMode == "" {
 		t.ExecMode = ExecStandalone
 	}
+	if err := t.CheckResearchGraph(); err != nil {
+		return err
+	}
 	if !ValidExecMode(t.ExecMode) {
 		return fmt.Errorf("invalid execMode %q", t.ExecMode)
 	}
@@ -871,7 +874,30 @@ func (t Task) scripts() map[string]string {
 	}
 	return ids
 }
-func (s *Store) issueGrant(ctx context.Context, t *Task) error {
+
+// These historical drafts requested reports, but a governor only returns a verdict.
+func (t Task) checkReportRoute() error {
+	if (t.TemplateID == "tpl-daily-briefing" || t.TemplateID == "tpl-research-swarm") && !t.ResearchGraph() {
+		return errors.New("add a research data source and an AI analysis or generation node before running this draft")
+	}
+	return nil
+}
+
+func (s *Store) issueGrant(ctx context.Context, t *Task, review *Control) error {
+	if err := t.checkReportRoute(); err != nil {
+		return err
+	}
+	suffix := ""
+	if t.ResearchGraph() {
+		if review == nil || !review.ownerPanel {
+			return errors.New("research requires owner activation review")
+		}
+		scope, err := s.researchScope(*t)
+		if err != nil {
+			return err
+		}
+		suffix = "." + scope
+	}
 	if t.GoalDomain == GoalMining {
 		return nil
 	}
@@ -881,7 +907,7 @@ func (s *Store) issueGrant(ctx context.Context, t *Task) error {
 	if err := s.pinScripts(ctx, t); err != nil {
 		return err
 	}
-	t.Attachments.GrantID = randomHexID("grant_")
+	t.Attachments.GrantID = randomHexID("grant_") + suffix
 	t.PolicyHash = ComputeTaskPolicyHash(*t)
 	return nil
 }
@@ -901,6 +927,9 @@ func (s *Store) pinScripts(ctx context.Context, t *Task) error {
 	return nil
 }
 func (e *Engine) CheckDeployment(ctx context.Context, t Task) error {
+	if err := t.checkReportRoute(); err != nil {
+		return err
+	}
 	if t.GoalDomain == GoalMining {
 		return nil
 	}

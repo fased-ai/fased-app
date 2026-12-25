@@ -44,15 +44,16 @@ type ScriptRecord struct {
 
 // ScriptInput creates or updates a custom FasedScript document cleanly.
 type ScriptInput struct {
-	CreateOnly       bool   `json:"-"` // Refuse a concurrent insert at the destination.
-	RequireHubOrigin bool   `json:"-"` // An automatic update must not replace a local edit.
-	ID               string `json:"id"`
-	Name             string `json:"name"`
-	Category         string `json:"category,omitempty"`
-	Description      string `json:"description,omitempty"`
-	Source           string `json:"source"`
-	Note             string `json:"note,omitempty"`
-	UntrustedHub     bool   `json:"untrustedHub,omitempty"`
+	ExpectedSource   *string `json:"-"`
+	CreateOnly       bool    `json:"-"` // Refuse a concurrent insert at the destination.
+	RequireHubOrigin bool    `json:"-"` // An automatic update must not replace a local edit.
+	ID               string  `json:"id"`
+	Name             string  `json:"name"`
+	Category         string  `json:"category,omitempty"`
+	Description      string  `json:"description,omitempty"`
+	Source           string  `json:"source"`
+	Note             string  `json:"note,omitempty"`
+	UntrustedHub     bool    `json:"untrustedHub,omitempty"`
 }
 
 // ScriptVersion captures a saved historical snapshot of a custom FasedScript.

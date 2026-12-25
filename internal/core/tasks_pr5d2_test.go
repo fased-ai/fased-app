@@ -14,6 +14,7 @@ import (
 
 	"github.com/fased-ai/fased-app/internal/agents"
 	"github.com/fased-ai/fased-app/internal/marketdata"
+	"github.com/fased-ai/fased-app/internal/providers"
 	"github.com/fased-ai/fased-app/internal/quantlab"
 	"github.com/fased-ai/fased-app/internal/tasks"
 	"github.com/fased-ai/fased-app/internal/telegram"
@@ -127,8 +128,8 @@ func TestPR5D2AIGovernorContextAndFailClosed(t *testing.T) {
 		},
 	}
 
-	outFail, _ := s.workflows().RunGraph(ctx, task, tasks.RunInput{TriggerSource: "scheduler"})
-	if !outFail.RecommendPause {
+	outFail, routeErr := s.workflows().RunGraph(ctx, task, tasks.RunInput{TriggerSource: "scheduler"})
+	if routeErr == nil || outFail.Status != "failed" || !outFail.RecommendPause {
 		t.Fatalf("expected failClosed AI governor without provider to set RecommendPause=true, got %+v", outFail)
 	}
 	if outFail.ActionTaken == "dca_order_routed" {
@@ -137,6 +138,11 @@ func TestPR5D2AIGovernorContextAndFailClosed(t *testing.T) {
 
 	// 2. With fixture provider active, AI governor approves and receives workflow context cleanly.
 	s.providerFixture = true
+	account := saveTestConnection(t, s)
+	if _, err := s.AI.RefreshProviderModels(ctx, account.Ref, providers.FixtureAITransport{}); err != nil {
+		t.Fatal(err)
+	}
+	task.Attachments.AIProvider, task.Attachments.AIModel = account.Ref, providers.AdmittedOpenAIModel
 	outOK, err := s.workflows().RunGraph(ctx, task, tasks.RunInput{TriggerSource: "manual"})
 	if err != nil {
 		t.Fatalf("fixture governor run failed: %v", err)

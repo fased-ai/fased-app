@@ -32,7 +32,12 @@ export function getModelManifestV2(core: Pick<AgentV2CoreClient, "request">) {
 
 export function saveModelManifestV2(
   core: Pick<AgentV2CoreClient, "request">,
-  payload: { url?: string; manifest?: unknown; source?: string },
+  payload: {
+    url?: string;
+    manifest?: unknown;
+    source?: string;
+    rollbackSHA256?: string;
+  },
 ) {
   return core.request<ModelManifestStatus>(
     "agents/v2/model-manifest",

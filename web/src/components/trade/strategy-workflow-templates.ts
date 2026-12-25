@@ -1,12 +1,17 @@
 import { isActiveTradeVenue } from "../../market-data";
-import type { ExecMode, ScheduleKind, WorkflowGraph } from "../../tasks";
+import {
+  researchLabels,
+  type ExecMode,
+  type ScheduleKind,
+  type WorkflowGraph,
+} from "../../tasks";
 import type { IntelEvent, PredictionMarket } from "../../news";
 
 export interface StrategyWorkflowTemplate {
   id: string;
   name: string;
   description: string;
-  category?: "trading" | "news";
+  category?: "trading" | "news" | "research";
   eventFilter?: string;
   scheduleKind: ScheduleKind;
   intervalSec: number;
@@ -56,13 +61,24 @@ export const STRATEGY_WORKFLOW_TEMPLATES: readonly StrategyWorkflowTemplate[] =
       execMode: "hybrid",
     },
     {
-      id: "wf-grok-breakout",
-      name: "Grok / LLM Sentiment Breakout",
+      id: "wf-news-briefing",
+      name: "Sourced news briefing",
       description:
-        "Evaluates WorldIntel & orderflow via Grok / LLM governor before routing execution.",
-      scheduleKind: "event",
+        "Review recent headlines and prepare a cited report. Select a local model and use Run now.",
+      category: "research",
+      scheduleKind: "interval",
       intervalSec: 300,
-      execMode: "hybrid",
+      execMode: "ai",
+    },
+    {
+      id: "wf-strategy-review",
+      name: "Strategy review",
+      description:
+        "Challenge a closed-bar FasedScript signal and draft a review. Select a local model and use Run now.",
+      category: "research",
+      scheduleKind: "interval",
+      intervalSec: 300,
+      execMode: "ai",
     },
     {
       id: "wf-tv-webhook",
@@ -387,66 +403,54 @@ export function buildStrategyWorkflowGraph(
         ],
       };
 
-    case "wf-grok-breakout":
+    case "wf-news-briefing":
+    case "wf-strategy-review": {
+      const news = id === "wf-news-briefing";
+      const source = news
+        ? { kind: "data" as const, subtype: "world_intel", label: "News" }
+        : {
+            kind: "condition" as const,
+            subtype: "fasedscript",
+            label: cleanScriptName,
+            config: {
+              scriptId: cleanScriptId,
+              venue: cleanVenue,
+              symbol: workflowSymbol(cleanVenue, opts.symbol),
+              interval: opts.interval || "15m",
+              evalMode: "bar_close",
+            },
+          };
+      const nodes: WorkflowGraph["nodes"] = [
+        { id: "read", x: 40, y: 80, ...source },
+        ...(["analysis", "classification", "generation"] as const).map(
+          (subtype, i) => ({
+            id: subtype,
+            kind: "ai_governor" as const,
+            subtype,
+            label: researchLabels[subtype],
+            x: 280 + i * 240,
+            y: 80,
+            config: {
+              provider: "auto",
+              prompt: news
+                ? "Explain the catalysts and cite the supplied news."
+                : "Challenge the strategy signal and explain invalidation.",
+            },
+          }),
+        ),
+      ];
       return {
         version: 1,
         viewport: { x: 0, y: 0, zoom: 1 },
-        nodes: [
-          {
-            id: "trig",
-            kind: "trigger",
-            subtype: "event",
-            label: "Catalyst Event",
-            x: 40,
-            y: 80,
-          },
-          {
-            id: "news",
-            kind: "data",
-            subtype: "world_intel",
-            label: "WorldIntel Feed",
-            x: 280,
-            y: 80,
-          },
-          {
-            id: "grok",
-            kind: "ai_governor",
-            subtype: "grok_sentiment",
-            label: "Grok / LLM Signal",
-            x: 520,
-            y: 80,
-            config: {
-              provider: "xai",
-              model: "grok-3",
-              failClosed: true,
-              prompt: `Assess ${cleanSym} breakout momentum, funding, and event risk.`,
-            },
-          },
-          {
-            id: "act",
-            kind: "action",
-            subtype: "trade_order",
-            label: "Route Signal",
-            x: 760,
-            y: 80,
-          },
-          {
-            id: "ref",
-            kind: "reflect",
-            subtype: "reflect_4gate",
-            label: "Self-Learn",
-            x: 1000,
-            y: 80,
-          },
-        ],
-        edges: [
-          { id: "e1", source: "trig", target: "news", condition: "always" },
-          { id: "e2", source: "news", target: "grok", condition: "on_success" },
-          { id: "e3", source: "grok", target: "act", condition: "on_signal" },
-          { id: "e4", source: "act", target: "ref", condition: "on_success" },
-        ],
+        nodes,
+        edges: nodes.slice(1).map((node, i) => ({
+          id: "e" + i,
+          source: nodes[i].id,
+          target: node.id,
+          condition: i === 0 ? "always" : "on_success",
+        })),
       };
-
+    }
     case "wf-tv-webhook":
       return {
         version: 1,

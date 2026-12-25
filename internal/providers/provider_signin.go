@@ -95,7 +95,7 @@ func LogProviderDiag(stage string, fields map[string]any) {
 	if err != nil {
 		return
 	}
-	log.Printf("fased provider diag: %s", encoded)
+	log.Printf("fased provider diag: %s", (&agents.FieldPolicy{Remote: true}).JSON(string(encoded)))
 }
 
 type ProviderSignInView struct {
@@ -607,12 +607,49 @@ func (s *Connections) saveProviderSignInLocked(ctx context.Context, c ProviderSi
 	}
 	return s.persistSignInCredentialLocked(ctx, raw, passphrase, ref, name, accentColor, "openai", "openai-signin", fixture, expected)
 }
+
+// Match only verified subjects within the same authorization context.
+// Different projects or clients may carry different grants.
+func sameSignInSubject(provider string, a, b []byte) bool {
+	if provider == "google" {
+		x, ok := ParseGoogleCredential(a)
+		y, valid := ParseGoogleCredential(b)
+		return ok && valid && x.Subject == y.Subject && x.ClientID == y.ClientID && x.Project == y.Project
+	}
+	x, ok := ParseProviderSignInCredential(a)
+	y, valid := ParseProviderSignInCredential(b)
+	return ok && valid && x.Subject == y.Subject && x.ClientID == y.ClientID
+}
+
 func (s *Connections) persistSignInCredentialLocked(ctx context.Context, raw []byte, passphrase, ref, name, accentColor, provider, mode string, fixture bool, expected [32]byte) (AIConnectionView, error) {
 	col, err := s.ReadAIVaultCollection()
 	if errors.Is(err, os.ErrNotExist) {
 		col = AiVaultCollection{Version: 3}
 	} else if err != nil {
 		return AIConnectionView{}, err
+	}
+	if ref == "" {
+		match := ""
+		for _, a := range col.Accounts {
+			if a.Provider != provider || a.Mode != mode || a.TestOnly != fixture {
+				continue
+			}
+			st := s.State.Accounts[a.Ref]
+			data, _ := json.Marshal(a)
+			if st == nil || len(st.Key) == 0 || st.digest != sha256.Sum256(data) || !st.osProtected && st.Expires <= s.Now().Unix() {
+				return AIConnectionView{}, errors.New("Unlock saved accounts before adding another.")
+			}
+			if !sameSignInSubject(provider, raw, st.Key) {
+				continue
+			}
+			if match != "" || a.Disabled || st.planPaused {
+				return AIConnectionView{}, errors.New("Select the saved account to reconnect.")
+			}
+			match = a.Ref
+		}
+		if match != "" {
+			return s.aiConnectionLocked(match)
+		}
 	}
 	if ref == "" && len(col.Accounts) >= aiMaxAccounts {
 		return AIConnectionView{}, errors.New("connection limit reached")
@@ -794,7 +831,7 @@ func ParseProviderSignInModels(raw []byte, fetchedAt int64) ([]DiscoveredModel, 
 			if len(model.Visibility) > 32 || (model.Visibility != "" && !ValidSignInValue(model.Visibility, 32)) {
 				return nil, errors.New("invalid ChatGPT model entry")
 			}
-			if model.Visibility != "" && model.Visibility != "list" {
+			if model.Visibility != "list" {
 				continue
 			}
 			if !ValidProviderModelID(model.Slug) {

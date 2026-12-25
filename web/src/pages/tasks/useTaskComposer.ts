@@ -1,3 +1,5 @@
+import { useAIConnection } from "../../ai-connection";
+import { pickRoute, type Pin } from "../../ai-routes";
 import { useEffect, useState, type FormEvent } from "react";
 import { useCore } from "../../core";
 import {
@@ -138,6 +140,21 @@ export function useTaskComposer({
       initialTask?.scheduleSpec?.eventFilter ?? initialDraft?.eventFilter,
     ),
   );
+  const { view: aiView } = useAIConnection();
+  const [aiPin, setAIPin] = useState<Pin | undefined>(
+    initialTask
+      ? {
+          connectionRef: initialTask.attachments?.aiProvider || "",
+          model: initialTask.attachments?.aiModel || "",
+        }
+      : undefined,
+  );
+  const preference = pickRoute(aiView?.roles, "fast");
+  const route =
+    aiPin ??
+    (preference && "model" in preference
+      ? preference
+      : { connectionRef: "", model: "" });
   const [execMode, setExecMode] = useState<ExecMode>(
     initialTask?.execMode ?? initialDraft?.execMode ?? "hybrid",
   );
@@ -204,6 +221,9 @@ export function useTaskComposer({
   }, [tradeTicket, core.mode, core.request]);
   const [symbol, setSymbol] = useState(
     initialTask?.executionBinding?.symbol ?? initialDraft?.symbol ?? "",
+  );
+  const [expiresAt, setExpiresAt] = useState(
+    initialTask?.constraints?.expiresAt ?? 0,
   );
   const [maxRuns, setMaxRuns] = useState(
     initialTask?.constraints?.maxRuns
@@ -440,6 +460,7 @@ export function useTaskComposer({
       const supportsMacroGuard =
         goalDomain === "trading" || goalDomain === "news";
       const constraints = {
+        ...(expiresAt > 0 ? { expiresAt } : {}),
         ...(Number(maxRuns) > 0 ? { maxRuns: Number(maxRuns) } : {}),
         ...(Number(maxSpendUsd) > 0
           ? { maxSpendUsd: Number(maxSpendUsd) }
@@ -473,6 +494,11 @@ export function useTaskComposer({
         stopOnReversal,
       };
       const attachments = {
+        ...(goalDomain !== "mining" &&
+        execMode !== "standalone" &&
+        route.connectionRef
+          ? { aiProvider: route.connectionRef, aiModel: route.model }
+          : {}),
         ...(personaId ? { personaId } : {}),
         ...(skillIds.length ? { skillIds } : {}),
         ...(strategyId.trim() ? { strategyId: strategyId.trim() } : {}),
@@ -594,6 +620,8 @@ export function useTaskComposer({
     eventFilter,
     setEventFilter,
     execMode,
+    route,
+    setAIPin,
     setExecMode,
     approvalPolicy,
     setApprovalPolicy,
@@ -613,6 +641,8 @@ export function useTaskComposer({
     setVenue,
     symbol,
     setSymbol,
+    expiresAt,
+    setExpiresAt,
     maxRuns,
     setMaxRuns,
     maxSpendUsd,

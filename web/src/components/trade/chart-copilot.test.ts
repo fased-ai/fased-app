@@ -169,3 +169,20 @@ describe("chart-copilot", () => {
     expect(packet.hiddenContext.length).toBeLessThanOrEqual(10_000);
   });
 });
+
+it("shares only reviewed chart bars and challenges the thesis", () => {
+  const packet = buildRangeChartContext({
+    venue: "hyperliquid",
+    symbol: "BTC",
+    interval: "1h",
+    candles: UPTREND_BARS,
+    aiRange: {
+      startTime: UPTREND_BARS[3].time,
+      endTime: UPTREND_BARS[10].time,
+    },
+    livePositionSummary: "PRIVATE",
+    activeIndicatorNames: ["PRIVATE"],
+  });
+  expect(packet.chartOnly).toContain("Sampled Bars");
+  expect(packet.chartOnly).not.toContain("PRIVATE");
+});

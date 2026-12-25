@@ -243,7 +243,7 @@ func WriteRPCError(w http.ResponseWriter, id any, code int, msg string) {
 		"id":      id,
 		"error": map[string]any{
 			"code":    code,
-			"message": msg,
+			"message": deliveryText(msg),
 		},
 	})
 }
@@ -291,6 +291,19 @@ func (h *BridgeHost) serve(w http.ResponseWriter, r *http.Request, lease *Lease)
 		return
 	}
 
+	if lease != nil && lease.runCheck != nil {
+		switch req.Method {
+		case "initialize", "notifications/initialized", "ping":
+		case "tools/list", "tools/call":
+			if r.Header.Get("Mcp-Session-Id") != lease.ID {
+				WriteRPCError(w, req.ID, -32001, "missing run session")
+				return
+			}
+		default:
+			WriteRPCError(w, req.ID, -32601, "method unavailable to scheduled research")
+			return
+		}
+	}
 	if (req.Method == "resources/read" || req.Method == "resources/list") && !HasScope(r.Context(), "read") {
 		WriteRPCError(w, req.ID, -32001, "MCP token lacks required 'read' scope")
 		return
@@ -321,12 +334,12 @@ func (h *BridgeHost) serve(w http.ResponseWriter, r *http.Request, lease *Lease)
 			name = CLIMCPServerName
 			w.Header().Set("Mcp-Session-Id", lease.ID)
 		}
+		caps := map[string]any{"tools": map[string]any{"listChanged": false}}
+		if lease == nil || lease.runCheck == nil {
+			caps["resources"] = map[string]any{"listChanged": false}
+		}
 		WriteRPCResult(w, req.ID, map[string]any{
-			"protocolVersion": proto,
-			"capabilities": map[string]any{
-				"tools":     map[string]any{"listChanged": false},
-				"resources": map[string]any{"listChanged": false},
-			},
+			"protocolVersion": proto, "capabilities": caps,
 			"serverInfo": map[string]any{
 				"name":    name,
 				"version": h.Version,
@@ -355,6 +368,10 @@ func (h *BridgeHost) serve(w http.ResponseWriter, r *http.Request, lease *Lease)
 			return
 		}
 		if lease == nil {
+			if !SafeArguments(string(params.Arguments)) {
+				WriteRPCError(w, req.ID, -32602, "unsafe tool arguments")
+				return
+			}
 			h.callScoped(w, r, req.ID, strings.TrimSpace(params.Name), params.Arguments)
 			return
 		}
@@ -395,7 +412,7 @@ func (h *BridgeHost) serve(w http.ResponseWriter, r *http.Request, lease *Lease)
 			WriteRPCError(w, req.ID, -32603, "resource encoding failed")
 			return
 		}
-		text := string(encoded)
+		text := (&FieldPolicy{Remote: true}).JSON(string(encoded))
 		if lease != nil && isUntrustedMCPResource(uri) {
 			lease.Tainted.Store(true)
 			if lease.threadID != "" {
@@ -423,6 +440,18 @@ func (h *BridgeHost) serve(w http.ResponseWriter, r *http.Request, lease *Lease)
 	}
 }
 
+// Random server references can resemble wallet addresses. Keep their exact
+// value only in this server-built receipt, never in arbitrary tool output.
+func mcpDraftResult(ap AgentApproval, threadID, name string) map[string]any {
+	receipt := map[string]any{"status": "awaiting_approval", "executed": false, "approvalId": ap.ID, "threadId": threadID, "toolName": name, "title": deliveryText(ap.Title), "summary": deliveryText(ap.Summary)}
+	raw, _ := json.Marshal(receipt)
+	if len(raw) > 12*1024 {
+		delete(receipt, "title")
+		delete(receipt, "summary")
+		raw, _ = json.Marshal(receipt)
+	}
+	return map[string]any{"isError": false, "content": []map[string]any{{"type": "text", "text": string(raw)}}}
+}
 func (h *BridgeHost) callScoped(w http.ResponseWriter, r *http.Request, id any, name string, args json.RawMessage) {
 	e, ok := h.available(r.Context(), name)
 	if !ok {
@@ -486,8 +515,8 @@ func (h *BridgeHost) callScoped(w http.ResponseWriter, r *http.Request, id any, 
 		return
 	}
 
-	h.Notify(ctx, ap.ID, "Approval required: "+ap.Title, ap.Summary, false)
-	WriteRPCResult(w, id, mcpToolSuccessResult(map[string]any{"status": "awaiting_approval", "executed": false, "approvalId": ap.ID, "threadId": thread.ID, "toolName": name, "title": ap.Title, "summary": ap.Summary}))
+	h.Notify(ctx, ap.ID, "Approval required: "+deliveryText(ap.Title), deliveryText(ap.Summary), false)
+	WriteRPCResult(w, id, mcpDraftResult(ap, thread.ID, name))
 }
 
 func (h *BridgeHost) available(ctx context.Context, name string) (ToolBinding, bool) {

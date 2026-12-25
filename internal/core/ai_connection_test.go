@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/fased-ai/fased-app/internal/providers"
+	"github.com/fased-ai/fased-app/internal/tasks"
 )
 
 const testAPIKey = "fased-test-disposable-openai-connection-key"
@@ -354,5 +355,44 @@ func TestAIConnectionActiveCancellation(t *testing.T) {
 	}
 	if !cancelled.Load() {
 		t.Fatal("HTTPS request did not observe cancellation")
+	}
+}
+
+func TestProviderAccessReview(t *testing.T) {
+	s := fixtureStore(t)
+	a := saveTestConnection(t, s)
+	ctx := t.Context()
+	if _, err := s.History.CreateThread(ctx, "wen-operator", "Bound conversation", a.Ref, a.Model); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.History.CreateThread(ctx, "wen-operator", "Unrelated conversation", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	e, err := s.tasksEngine()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = e.Store().CreateTask(ctx, tasks.Task{Name: "Research plan", GoalDomain: tasks.GoalNews, Attachments: tasks.TaskAttachments{AIProvider: a.Ref, AIModel: a.Model}}); err != nil {
+		t.Fatal(err)
+	}
+	srv, token, csrf := startV2HTTPTestServer(t, s)
+	review := func(ref string) *httptest.ResponseRecorder {
+		return stage4Req(srv.Config.Handler, "POST", srv.URL, "/api/v1/ai/connection", `{"action":"review-access","ref":"`+ref+`"}`, token, srv.URL, csrf)
+	}
+	if w := review(a.Ref); w.Code != 200 || !strings.Contains(w.Body.String(), "Bound conversation") || !strings.Contains(w.Body.String(), "Research plan") || strings.Contains(w.Body.String(), "Unrelated") || strings.Contains(w.Body.String(), testAPIKey) {
+		t.Fatal("missing or unscoped dependency review", w.Code)
+	}
+	if w := review("unknown"); w.Code == 200 {
+		t.Fatal("reviewed missing account")
+	}
+	if _, err := s.AI.ChangeAIConnection(ctx, AIConnectionCommand{Action: "remove", Ref: a.Ref, Passphrase: testVaultPassword}); err != nil {
+		t.Fatal(err)
+	}
+	if review(a.Ref).Code == 200 {
+		t.Fatal("removed connection still available")
+	}
+	threads, err := s.History.ListThreads(ctx, "", true)
+	if err != nil || len(threads) < 2 {
+		t.Fatal("lost chat history")
 	}
 }

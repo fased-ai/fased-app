@@ -22,7 +22,7 @@ import {
 
 installCoreFixture();
 
-test("ordinary mobile Providers scrolls all brands and its saved lower account without overlays", async ({
+test("ordinary mobile Providers scrolls all brands and returns to its saved account without overlays", async ({
   page,
   isMobile,
 }) => {
@@ -72,6 +72,7 @@ test("ordinary mobile Providers scrolls all brands and its saved lower account w
     exact: true,
   });
   const list = providers.locator(".providers-list");
+  await expect(list.locator("details")).toHaveCount(0);
   await expect(list).toHaveCSS("overflow-y", "auto");
   expect(await list.evaluate((el) => el.scrollHeight > el.clientHeight)).toBe(
     true,
@@ -85,19 +86,21 @@ test("ordinary mobile Providers scrolls all brands and its saved lower account w
   expect(brands).toContain("opencode");
   for (const id of brands) {
     const button = providers.locator(
-      `[data-provider="${id}"] > .provider-brand-button`,
+      id === saved.provider
+        ? `[data-account="${saved.ref}"]`
+        : `[data-provider="${id}"] > .provider-brand-button`,
     );
     await button.click();
     await expect(button).toHaveAttribute("aria-pressed", "true");
     await expect(providers.locator(".provider-editor")).toBeVisible();
   }
+  expect(await list.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
   const lower = providers.locator(
     `.provider-account[data-account="${saved.ref}"]`,
   );
   await lower.click();
   await expect(lower).toHaveAttribute("aria-pressed", "true");
   await expect(providers.locator(".connection-status")).toContainText("Locked");
-  expect(await list.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
   const bounds = await providers.evaluate((el) => {
     const list = el.querySelector(".providers-list")!.getBoundingClientRect();
     const editor = el
@@ -185,6 +188,7 @@ test("passwordless OS-protected providers work without a vault passphrase", asyn
     ...(savedAccount ?? {}),
     credentialModes: ["openai", "openrouter", "local"],
     osVaultAvailable: true,
+    hostClis: [],
     signInAvailable: true,
     liveCallsEnabled: true,
     persistentTaskAccessAvailable: true,
@@ -199,6 +203,15 @@ test("passwordless OS-protected providers work without a vault passphrase", asyn
     }
     const body = route.request().postDataJSON() as Record<string, any>;
     postedActions.push(body);
+    if (body.action === "review-access")
+      return route.fulfill({
+        json: {
+          roles: [],
+          profiles: [],
+          chats: ["Linked research"],
+          tasks: [],
+        },
+      });
     expect(body).not.toHaveProperty("passphrase");
     const now = Math.floor(Date.now() / 1000);
     if (body.action === "sign-in-start") {
@@ -250,9 +263,9 @@ test("passwordless OS-protected providers work without a vault passphrase", asyn
     .poll(() => postedActions.some((a) => a.action === "sign-in-complete"))
     .toBe(true);
 
-  // Switch to adding a passwordless API key account with catalog refresh in Models header and 1-click Remove.
+  // Switch to adding a passwordless API key account with catalog refresh in Models header and reviewed removal.
   const addAccountBtn = editor.getByRole("button", {
-    name: "Add account",
+    name: "Add another account",
     exact: true,
   });
   await expect(addAccountBtn).toBeVisible();
@@ -274,12 +287,10 @@ test("passwordless OS-protected providers work without a vault passphrase", asyn
     .poll(() => postedActions.some((a) => a.action === "models-refresh"))
     .toBe(true);
   await expect(refreshModels).toBeVisible();
-  await expect(editor.locator(".provider-models")).toContainText(
-    /Recommended|Ready/,
-  );
+  await expect(editor.locator(".provider-models")).toContainText("GPT-6.2 Sol");
 
-  // 1-click Remove requires no passphrase and Lock/Unlock are hidden for OS-protected vaults.
-  await editor.getByText("Edit", { exact: true }).click();
+  // Reviewed removal requires no passphrase and Lock/Unlock are hidden for OS-protected vaults.
+  await editor.getByRole("button", { name: "Edit", exact: true }).click();
   await expect(editor.getByLabel("Vault passphrase")).toHaveCount(0);
   await expect(
     editor.getByRole("button", { name: "Lock", exact: true }),
@@ -287,7 +298,15 @@ test("passwordless OS-protected providers work without a vault passphrase", asyn
   await expect(
     editor.getByRole("button", { name: "Unlock", exact: true }),
   ).toHaveCount(0);
-  await editor.getByRole("button", { name: "Remove", exact: true }).click();
+  const remove = editor.getByRole("button", { name: "Remove", exact: true });
+  await remove.click();
+  const review = editor.getByRole("dialog", { name: /^Remove ·/ });
+  await expect(review).toContainText("Linked research");
+  await review.getByRole("button", { name: "Cancel" }).click();
+  await expect(review).toHaveCount(0);
+  expect(postedActions.some((a) => a.action === "remove")).toBe(false);
+  await remove.click();
+  await review.getByRole("button", { name: "Remove", exact: true }).click();
   await expect
     .poll(() => postedActions.some((a) => a.action === "remove"))
     .toBe(true);
@@ -325,6 +344,7 @@ test("remote passwordless sign-in auto-completes from guided modal without detai
     ...(savedAccount ?? {}),
     credentialModes: ["openai", "openrouter", "local"],
     osVaultAvailable: true,
+    hostClis: [],
     signInAvailable: true,
     liveCallsEnabled: true,
     persistentTaskAccessAvailable: true,
@@ -339,6 +359,15 @@ test("remote passwordless sign-in auto-completes from guided modal without detai
     }
     const body = route.request().postDataJSON() as Record<string, any>;
     postedActions.push(body);
+    if (body.action === "review-access")
+      return route.fulfill({
+        json: {
+          roles: [],
+          profiles: [],
+          chats: ["Linked research"],
+          tasks: [],
+        },
+      });
     const now = Math.floor(Date.now() / 1000);
     if (body.action === "sign-in-start") {
       signIn = {
@@ -419,8 +448,10 @@ test("remote passwordless sign-in auto-completes from guided modal without detai
       "http://127.0.0.1:48123/auth/callback?code=cb_12345&state=mock-remote-1",
     );
   await expect(modal).toHaveCount(0);
-  await expect(editor.locator(".provider-editor details")).toHaveCount(0);
-  await expect(editor.locator("details")).toHaveCount(0);
+  await expect(editor.locator(".provider-editor details[open]")).toHaveCount(0);
+  await expect(
+    editor.getByRole("heading", { name: "Models (1)" }),
+  ).toContainText("Models");
   await expect(
     editor.getByRole("button", { name: "Edit", exact: true }),
   ).toBeVisible();
@@ -525,12 +556,22 @@ test("Host CLI subscription detection, connect, and device-code auth modal", asy
     }
     const body = route.request().postDataJSON() as Record<string, any>;
     postedActions.push(body);
+    if (body.action === "review-access")
+      return route.fulfill({
+        json: {
+          roles: [],
+          profiles: [],
+          chats: ["Linked research"],
+          tasks: [],
+        },
+      });
     const now = Math.floor(Date.now() / 1000);
     if (body.action === "cli-connect") {
       cliAuth = null;
       savedAccount = {
         ...baseConnection,
         ref: "acct-cli-openai-1",
+        binary: "codex",
         name: body.name || "Codex CLI",
         provider: body.provider || "openai",
         authMethod: "cli",
@@ -583,37 +624,40 @@ test("Host CLI subscription detection, connect, and device-code auth modal", asy
   const editor = page.getByRole("region", { name: "Providers", exact: true });
   await expect(editor).toBeVisible();
 
-  await editor.getByRole("button", { name: "CLI", exact: true }).click();
-  await expect(editor.locator(".cli-status-card")).toContainText("Codex CLI");
-  await expect(editor.locator(".cli-status-card")).toContainText("Connected");
-  await expect(editor.locator(".cli-status-card")).toContainText(
-    "Logged in using ChatGPT",
-  );
-  await editor
-    .getByRole("button", { name: "Connect CLI", exact: true })
-    .click();
-
+  await expect(
+    editor.getByRole("button", { name: "Sign in", exact: true }),
+  ).toHaveCount(1);
+  await expect(editor.locator(".cli-status-card")).toHaveCount(0);
+  await editor.getByRole("button", { name: "Connect", exact: true }).click();
   await expect
     .poll(() => postedActions.find((a) => a.action === "cli-connect"))
     .toEqual({ action: "cli-connect", provider: "openai" });
-  await expect(editor.getByRole("status")).toContainText("Unlocked");
+  await expect(editor.getByRole("status")).toContainText("Connected");
 
   await editor
-    .getByRole("button", { name: "Add account", exact: true })
+    .getByRole("button", { name: "Add another account", exact: true })
     .click();
-  await page.getByRole("button", { name: /^Anthropic$/ }).click();
-  await editor.getByRole("button", { name: "CLI", exact: true }).click();
-  await expect(editor.locator(".cli-status-card")).toContainText("Claude Code");
-  await expect(editor.locator(".cli-status-card")).toContainText(
-    "Sign in required",
+  await editor.locator('[data-provider="anthropic"] > button').click();
+  await expect(editor.getByText(/Anthropic API key/)).toBeVisible();
+  await expect(
+    editor.getByRole("button", { name: "Sign in", exact: true }),
+  ).toHaveCount(0);
+  hostClis[0].authenticated = false;
+  await editor
+    .getByRole("button", { name: "Refresh", exact: true })
+    .first()
+    .click();
+  await editor.locator('[data-account="acct-cli-openai-1"]').click();
+  await editor.getByRole("button", { name: "Edit", exact: true }).click();
+  const edit = editor.getByRole("dialog", { name: /Edit · ChatGPT/ });
+  await expect(edit).toBeVisible();
+  await expect(edit).not.toContainText(
+    /Codex CLI|Device approval|Binary path|Config directory|Login stays/,
   );
-  await editor
-    .getByRole("button", { name: "Sign in via CLI", exact: true })
-    .click();
-
+  await page.keyboard.press("Escape");
+  await editor.getByRole("button", { name: "Reconnect", exact: true }).click();
   const authDialog = editor.getByRole("dialog", {
-    name: "Claude Code",
-    exact: true,
+    name: /ChatGPT/,
   });
   await expect(authDialog).toBeVisible();
   await expect(
@@ -626,20 +670,14 @@ test("Host CLI subscription detection, connect, and device-code auth modal", asy
     .toBe(true);
   await expect(authDialog).toHaveCount(0);
 
-  await page.getByRole("button", { name: /^Google$/ }).click();
-  await editor.getByRole("button", { name: "CLI", exact: true }).click();
-  await expect(editor.locator(".cli-status-card")).toContainText(
-    "Antigravity ACP",
-  );
-  await expect(editor.locator(".cli-status-card")).toContainText("v1.5.13");
-  await expect(editor.locator(".cli-status-card")).toContainText(
-    "Sign in required",
-  );
-  await editor.getByRole("button", { name: "Gemini CLI", exact: true }).click();
-  await expect(editor.locator(".cli-status-card")).toContainText("Gemini CLI");
-  await expect(editor.locator(".cli-status-card")).toContainText(
-    "Not installed",
-  );
+  await editor.locator('[data-provider="google"] > button').click();
+  await expect(
+    editor.getByRole("button", { name: "Google account" }),
+  ).toBeVisible();
+  await expect(
+    editor.getByRole("link", { name: /Sign in to Antigravity/ }),
+  ).toBeVisible();
+  await expect(editor.getByText("Gemini CLI")).toHaveCount(0);
   await editor
     .getByRole("button", { name: "Check again", exact: true })
     .click();
@@ -653,7 +691,13 @@ test("Host CLI subscription detection, connect, and device-code auth modal", asy
     exact: true,
   });
   await expect(enabledSwitch).toBeChecked();
-  await enabledSwitch.uncheck();
+  await enabledSwitch.click();
+  const review = editor.getByRole("dialog", { name: /^Disable ·/ });
+  await review.getByRole("button", { name: "Cancel" }).click();
+  await expect(review).toHaveCount(0);
+  await expect(enabledSwitch).toBeChecked();
+  await enabledSwitch.click();
+  await review.getByRole("button", { name: "Disable", exact: true }).click();
   await expect
     .poll(() => postedActions.find((a) => a.action === "set-enabled"))
     .toEqual({
@@ -785,16 +829,18 @@ test("unified Settings Providers inline toggle and 3-step Add provider wizard wo
     .click();
   await wizard.getByRole("button", { name: "Next", exact: true }).click();
 
-  await expect(wizard.locator(".cli-status-card")).toContainText("v1.5.13");
-  await expect(wizard.locator(".cli-status-card")).toContainText(
-    "Google AI Ultra",
-  );
+  await expect(wizard.locator(".cli-status-card")).toHaveCount(0);
+  await wizard.getByRole("button", { name: "Advanced manual setup" }).click();
   await wizard.getByLabel("Binary path", { exact: true }).fill("/opt/ag/acp");
   await wizard
     .getByLabel("Config directory", { exact: true })
     .fill("~/.config/ag-ultra");
   await wizard
-    .getByRole("button", { name: "Add instance", exact: true })
+    .getByRole("dialog", { name: "Advanced manual setup" })
+    .getByRole("button", { name: "Check again" })
+    .click();
+  await wizard
+    .getByRole("button", { name: "Connect Google", exact: true })
     .click();
 
   await expect
@@ -812,15 +858,19 @@ test("unified Settings Providers inline toggle and 3-step Add provider wizard wo
   await expect(dataHub.locator(".settings-providers-list")).toContainText(
     "Ultra ACP",
   );
-  await expect(dataHub.locator(".settings-providers-detail")).toContainText(
+  await expect(dataHub.locator(".settings-providers-detail")).not.toContainText(
     "/opt/ag/acp",
   );
 
   const inlineSwitch = dataHub
-    .locator(".settings-provider-row")
-    .getByRole("checkbox", { name: "Enabled Ultra ACP", exact: true });
+    .locator(".settings-providers-detail")
+    .getByRole("checkbox", { name: "Enabled", exact: true });
   await expect(inlineSwitch).toBeChecked();
-  await inlineSwitch.uncheck();
+  await inlineSwitch.click();
+  await dataHub
+    .getByRole("dialog", { name: /^Disable ·/ })
+    .getByRole("button", { name: "Disable", exact: true })
+    .click();
   await expect
     .poll(() => postedActions.find((a) => a.action === "set-enabled"))
     .toEqual({ action: "set-enabled", ref: "acct-wiz-1", disabled: true });
@@ -937,22 +987,10 @@ test("Add provider wizard Step 3 renders Codex shadowHome and launchArgs and sho
   });
   await expect(wizard).toBeVisible();
 
-  // Verify non-Codex CLI shows Launch arguments but hides Shadow home path.
-  await wizard
-    .getByRole("group", { name: "Provider", exact: true })
-    .getByRole("button", { name: /Anthropic/ })
-    .click();
+  await wizard.getByRole("button", { name: /Anthropic/ }).click();
   await wizard.getByRole("button", { name: "Next", exact: true }).click();
-  await wizard.getByRole("button", { name: "Next", exact: true }).click();
-  await expect(
-    wizard.getByLabel("Launch arguments", { exact: true }),
-  ).toBeVisible();
-  await expect(
-    wizard.getByLabel("Shadow home path", { exact: true }),
-  ).toHaveCount(0);
-
-  // Switch back to Codex and configure Shadow home path + Launch arguments.
-  await wizard.getByRole("button", { name: "Back", exact: true }).click();
+  await expect(wizard.getByText(/Anthropic API key/)).toBeVisible();
+  await expect(wizard.getByLabel("Launch arguments")).toHaveCount(0);
   await wizard.getByRole("button", { name: "Back", exact: true }).click();
   await wizard
     .getByRole("group", { name: "Provider", exact: true })
@@ -964,6 +1002,7 @@ test("Add provider wizard Step 3 renders Codex shadowHome and launchArgs and sho
   await wizard.getByLabel("Label", { exact: true }).fill("Codex Work");
   await wizard.getByRole("button", { name: "Next", exact: true }).click();
 
+  await wizard.getByRole("button", { name: "Advanced manual setup" }).click();
   await wizard.getByLabel("Config directory", { exact: true }).fill("~/.codex");
   await wizard
     .getByLabel("Shadow home path", { exact: true })
@@ -972,8 +1011,10 @@ test("Add provider wizard Step 3 renders Codex shadowHome and launchArgs and sho
     .getByLabel("Launch arguments", { exact: true })
     .fill("--enable web_search_request");
   await wizard
-    .getByRole("button", { name: "Add instance", exact: true })
+    .getByRole("dialog", { name: "Advanced manual setup" })
+    .getByRole("button", { name: "Check again" })
     .click();
+  await wizard.getByRole("button", { name: "Connect", exact: true }).click();
 
   await expect
     .poll(() => postedActions.find((a) => a.action === "cli-connect"))
@@ -988,113 +1029,144 @@ test("Add provider wizard Step 3 renders Codex shadowHome and launchArgs and sho
     });
 
   const detail = dataHub.locator(".settings-providers-detail");
+  await expect(detail).not.toContainText("~/.codex-fased/work");
+  await detail.getByRole("button", { name: "Connection details" }).click();
   await expect(detail).toContainText("~/.codex-fased/work");
   await expect(detail).toContainText("--enable web_search_request");
 });
 
-test("AddProviderWizard sends remote:true and accentColor on Remote OAuth sign-in-start", async ({
-  page,
-  isMobile,
-}) => {
-  await page.route("**/api/v1/health", async (route) => {
-    const response = await route.fetch();
-    const body = await response.json();
-    body.connection = { location: "remote", transport: "loopback" };
-    await route.fulfill({ response, json: body });
-  });
-  await page.goto(url + "/#overview");
-  await openOwnerSetup(
-    page,
-    JSON.parse(await readFile(join(dir, "claim-code.json"), "utf8")).code,
-  );
-  await page.getByLabel("Create owner password").fill(fixturePassword);
-  await page
-    .getByRole("button", { name: "Claim workspace", exact: true })
-    .click();
-  await expect(
-    page.getByRole("button", { name: "Sign out", exact: true }),
-  ).toBeVisible();
-
-  const postedActions: Record<string, any>[] = [];
-  const baseConnection = await privateCLI(["ai-connection"]);
-  await page.route("**/api/v1/ai/connection", async (route) => {
-    if (route.request().method() === "GET") {
-      await route.fulfill({
-        json: {
-          ...baseConnection,
-          osVaultAvailable: true,
-          signInAvailable: true,
-          liveCallsEnabled: true,
-          hostClis: [],
-          connections: [],
-        },
+for (const device of [false, true]) {
+  test(
+    device
+      ? "Remote wizard prefers an installed Codex device login"
+      : "AddProviderWizard sends remote:true and accentColor on Remote OAuth sign-in-start",
+    async ({ page, isMobile }) => {
+      await page.route("**/api/v1/health", async (route) => {
+        const response = await route.fetch();
+        const body = await response.json();
+        body.connection = { location: "remote", transport: "loopback" };
+        await route.fulfill({ response, json: body });
       });
-      return;
-    }
-    const body = route.request().postDataJSON() as Record<string, any>;
-    postedActions.push(body);
-    await route.fulfill({
-      json: {
-        ...baseConnection,
-        osVaultAvailable: true,
-        signInAvailable: true,
-        liveCallsEnabled: true,
-        hostClis: [],
-        connections: [],
-        signIn: {
-          id: "si-wizard-remote-1",
-          provider: body.provider || "openai",
-          state: "waiting",
-          url: "https://auth.openai.com/api/accounts/authorize?state=wiz-remote-1",
-          expiresAt: Math.floor(Date.now() / 1000) + 600,
-          remote: !!body.remote,
-        },
-      },
-    });
-  });
+      await page.goto(url + "/#overview");
+      await openOwnerSetup(
+        page,
+        JSON.parse(await readFile(join(dir, "claim-code.json"), "utf8")).code,
+      );
+      await page.getByLabel("Create owner password").fill(fixturePassword);
+      await page
+        .getByRole("button", { name: "Claim workspace", exact: true })
+        .click();
+      await expect(
+        page.getByRole("button", { name: "Sign out", exact: true }),
+      ).toBeVisible();
 
-  await openProviders(page);
-  const dataHub = page.getByTestId("data-apis-hub");
-  await dataHub
-    .getByRole("button", { name: "Add provider", exact: true })
-    .click();
+      const postedActions: Record<string, any>[] = [];
+      const baseConnection = await privateCLI(["ai-connection"]);
+      await page.route("**/api/v1/ai/connection", async (route) => {
+        if (route.request().method() === "GET") {
+          await route.fulfill({
+            json: {
+              ...baseConnection,
+              osVaultAvailable: true,
+              signInAvailable: true,
+              liveCallsEnabled: true,
+              hostClis: device
+                ? [
+                    {
+                      provider: "openai",
+                      binary: "codex",
+                      installed: true,
+                      authenticated: false,
+                      supportsDevice: true,
+                      label: "Codex CLI",
+                      loginCommand: "codex login --device-auth",
+                    },
+                  ]
+                : [],
+              connections: [],
+            },
+          });
+          return;
+        }
+        const body = route.request().postDataJSON() as Record<string, any>;
+        postedActions.push(body);
+        await route.fulfill({
+          json: {
+            ...baseConnection,
+            osVaultAvailable: true,
+            signInAvailable: true,
+            liveCallsEnabled: true,
+            hostClis: [],
+            connections: [],
+            signIn: {
+              id: "si-wizard-remote-1",
+              provider: body.provider || "openai",
+              state: "waiting",
+              url: "https://auth.openai.com/api/accounts/authorize?state=wiz-remote-1",
+              expiresAt: Math.floor(Date.now() / 1000) + 600,
+              remote: !!body.remote,
+            },
+          },
+        });
+      });
 
-  const wizard = page.getByRole("dialog", {
-    name: "Add provider",
-    exact: true,
-  });
-  await expect(wizard).toBeVisible();
-  await wizard
-    .getByRole("group", { name: "Provider", exact: true })
-    .getByRole("button", { name: /OpenAI/ })
-    .click();
-  await wizard
-    .getByRole("button", { name: "Configure manually", exact: true })
-    .click();
+      await openProviders(page);
+      const dataHub = page.getByTestId("data-apis-hub");
+      await dataHub
+        .getByRole("button", { name: "Add provider", exact: true })
+        .click();
 
-  await wizard.getByLabel("Label", { exact: true }).fill("Remote ChatGPT");
-  await wizard
-    .getByRole("group", { name: "Accent color", exact: true })
-    .getByRole("button", { name: "#33a9b8", exact: true })
-    .click();
-  await wizard.getByRole("button", { name: "Next", exact: true }).click();
+      const wizard = page.getByRole("dialog", {
+        name: "Add provider",
+        exact: true,
+      });
+      await expect(wizard).toBeVisible();
+      await wizard
+        .getByRole("group", { name: "Provider", exact: true })
+        .getByRole("button", { name: /OpenAI/ })
+        .click();
+      await wizard
+        .getByRole("button", { name: "Configure manually", exact: true })
+        .click();
 
-  await wizard
-    .getByRole("button", { name: "Continue with ChatGPT", exact: true })
-    .click();
+      if (device) {
+        await expect(
+          wizard.getByRole("button", { name: "Sign in", exact: true }),
+        ).toHaveAttribute("aria-pressed", "true");
+        await expect(wizard.getByText("CLI", { exact: true })).toHaveCount(0);
+        await wizard.getByRole("button", { name: "Next", exact: true }).click();
+        await expect(
+          wizard.getByRole("button", { name: "Sign in with device code" }),
+        ).toBeVisible();
+        expect(postedActions.some((a) => a.action === "sign-in-start")).toBe(
+          false,
+        );
+        return;
+      }
+      await wizard.getByLabel("Label", { exact: true }).fill("Remote ChatGPT");
+      await wizard
+        .getByRole("group", { name: "Accent color", exact: true })
+        .getByRole("button", { name: "#33a9b8", exact: true })
+        .click();
+      await wizard.getByRole("button", { name: "Next", exact: true }).click();
 
-  await expect
-    .poll(() => postedActions.find((a) => a.action === "sign-in-start"))
-    .toEqual({
-      action: "sign-in-start",
-      provider: "openai",
-      remote: true,
-      name: "Remote ChatGPT",
-      accentColor: "#33a9b8",
-    });
-});
+      await wizard
+        .getByRole("button", { name: "Continue with ChatGPT", exact: true })
+        .click();
 
-test("CLI auto-install button posts cli-install and connected CLI account renders MCP Tools badge", async ({
+      await expect
+        .poll(() => postedActions.find((a) => a.action === "sign-in-start"))
+        .toEqual({
+          action: "sign-in-start",
+          provider: "openai",
+          remote: true,
+          name: "Remote ChatGPT",
+          accentColor: "#33a9b8",
+        });
+    },
+  );
+}
+test("Codex install and sign-in keep technical details collapsed", async ({
   page,
 }) => {
   await page.goto(url + "/#overview");
@@ -1119,51 +1191,56 @@ test("CLI auto-install button posts cli-install and connected CLI account render
   ).json();
 
   let installed = false;
+  let signedIn = false;
   let connectedCLI = false;
   const postedActions: Record<string, unknown>[] = [];
-  const claudeCLI = () => ({
-    provider: "anthropic",
-    binary: "claude",
-    label: "Claude Code",
+  const codexCLI = () => ({
+    provider: "openai",
+    binary: "codex",
+    label: "Codex CLI",
     transport: "cli",
     installed,
-    authenticated: installed,
+    authenticated: signedIn,
     canAutoInstall: !installed,
-    supportsDevice: false,
-    loginCommand: "claude auth login",
-    installHint: "npm install -g @anthropic-ai/claude-code",
-    version: installed ? "2.1.329" : undefined,
+    supportsDevice: true,
+    loginCommand: "codex login --device-auth",
+    installHint: "https://github.com/openai/codex",
+    version: installed ? "0.180.0" : undefined,
     account: installed ? "owner@example.com" : undefined,
-    models: ["claude-sonnet-4-6"],
+    models: ["gpt-5.4"],
   });
   const cliAccount = () => ({
     ...baseConnection,
+    testOnly: false,
     ref: "acct-cli-1",
-    name: "Claude Code",
-    provider: "anthropic",
+    name: "Codex CLI",
+    provider: "openai",
     authMethod: "cli",
     credentialMode: "cli",
-    binary: "claude",
-    cliVersion: "2.1.329",
+    binary: "codex",
+    cliVersion: "0.180.0",
     mcpBridgeEnabled: true,
     osVaultAvailable: true,
     osProtected: true,
     locked: false,
     liveCallsEnabled: true,
-    model: "claude-sonnet-4-6",
+    model: "gpt-5.4",
     catalog: {
       ...baseConnection.catalog,
       state: "ready",
+      source: "codex:model/list",
+      fetchedAt: Date.now() / 1000 - 10,
+      expiresAt: Date.now() / 1000 + 300,
       models: [
         {
-          id: "claude-sonnet-4-6",
-          name: "Claude Sonnet 4.6",
-          provider: "anthropic",
+          id: "gpt-5.4",
+          name: "GPT-5.4",
+          provider: "openai",
           method: "cli",
           connectionRef: "acct-cli-1",
           recommended: true,
           selectable: true,
-          availability: "ready",
+          availability: "available",
         },
       ],
     },
@@ -1173,7 +1250,7 @@ test("CLI auto-install button posts cli-install and connected CLI account render
     ...(connectedCLI ? cliAccount() : {}),
     osVaultAvailable: true,
     liveCallsEnabled: true,
-    hostClis: [claudeCLI()],
+    hostClis: [codexCLI()],
     connections: connectedCLI ? [cliAccount()] : [],
   });
 
@@ -1186,6 +1263,8 @@ test("CLI auto-install button posts cli-install and connected CLI account render
     postedActions.push(body);
     if (body.action === "cli-install") {
       installed = true;
+    } else if (body.action === "cli-auth-start") {
+      signedIn = true;
     } else if (body.action === "cli-connect") {
       connectedCLI = true;
     }
@@ -1195,18 +1274,130 @@ test("CLI auto-install button posts cli-install and connected CLI account render
   await openProviders(page);
   const editor = page.getByRole("region", { name: "Providers", exact: true });
   await editor
-    .locator('[data-provider="anthropic"] > .provider-brand-button')
+    .locator('[data-provider="openai"] > .provider-brand-button')
     .click();
-  await editor.getByRole("button", { name: "CLI", exact: true }).click();
+  await editor.getByRole("button", { name: "Sign in", exact: true }).click();
   const installBtn = editor.getByTestId("cli-install-btn");
-  await expect(installBtn).toBeVisible();
+  await expect(installBtn).toHaveText("Install and sign in");
+  await expect(
+    editor.getByRole("button", { name: "Advanced manual setup" }),
+  ).toBeVisible();
+  await expect(editor.getByText(/Device approval opens/)).toHaveCount(0);
+  await expect(editor.locator(".cli-status-card")).toHaveCount(0);
   await installBtn.click();
   await expect
     .poll(() => postedActions.some((a) => a.action === "cli-install"))
     .toBe(true);
   await expect(editor.getByTestId("cli-install-btn")).toHaveCount(0);
-  await editor
-    .getByRole("button", { name: "Connect CLI", exact: true })
+  await expect
+    .poll(() =>
+      postedActions
+        .map((a) => a.action)
+        .filter((a) => a === "cli-install" || a === "cli-auth-start"),
+    )
+    .toEqual(["cli-install", "cli-auth-start"]);
+  await editor.getByRole("button", { name: "Connect", exact: true }).click();
+  const diagnostics = editor.getByTestId("codex-diagnostics");
+  await expect(diagnostics.getByText(/Verified Chat models/)).toBeHidden();
+  await expect(editor.getByText("Models (1)", { exact: true })).toBeVisible();
+  await diagnostics.getByLabel("Diagnostics").click();
+  await expect(diagnostics.getByText(/Verified Chat models/)).toBeVisible();
+});
+
+test("registered provider appears in Settings and Add provider without a custom controller", async ({
+  page,
+}) => {
+  await page.goto(url + "/#overview");
+  await openOwnerSetup(
+    page,
+    JSON.parse(await readFile(join(dir, "claim-code.json"), "utf8")).code,
+  );
+  await page.getByLabel("Create owner password").fill(fixturePassword);
+  await page
+    .getByRole("button", { name: "Claim workspace", exact: true })
     .click();
-  await expect(editor.getByTestId("cli-mcp-badge")).toContainText("MCP Tools");
+  await expect(
+    page.getByRole("button", { name: "Sign out", exact: true }),
+  ).toBeVisible();
+  const base = await privateCLI(["ai-connection"]);
+  const provider = {
+    id: "sample",
+    name: "Sample AI",
+    methods: [{ id: "api-key", name: "API key" }],
+    capabilities: { version: 1, platform: "linux/amd64" },
+  };
+  const account = {
+    ...base,
+    ref: "acct-sample",
+    name: "Sample personal",
+    provider: provider.id,
+    authMethod: "api-key",
+    locked: false,
+    disabled: false,
+    capabilities: {
+      destination: "sample.test",
+      usage: "unreported",
+      pricing: "unknown",
+      taskReason: "Scheduled use needs separate approval",
+    },
+    catalog: {
+      ...base.catalog,
+      providers: [...base.catalog.providers, provider],
+      state: "ready",
+      models: [],
+    },
+  };
+  await page.route("**/api/v1/ai/connection", (route) =>
+    route.fulfill({ json: { ...account, connections: [account] } }),
+  );
+  await openProviders(page);
+  const hub = page.getByTestId("data-apis-hub");
+  await hub.locator('[data-account="acct-sample"]').click();
+  const details = hub.getByRole("dialog", { name: "Connection details" });
+  await expect(hub.getByText(/sample.test/)).toHaveCount(0);
+  await hub.getByRole("button", { name: "Connection details" }).click();
+  await expect(details.getByText(/sample.test/)).toBeVisible();
+  await expect(
+    details.getByText(/Scheduled use needs separate approval/),
+  ).toBeVisible();
+  await page.keyboard.press("Escape");
+  await hub.getByRole("button", { name: "Add provider", exact: true }).click();
+  const wizard = page.getByRole("dialog", {
+    name: "Add provider",
+    exact: true,
+  });
+  await wizard.getByRole("button", { name: "Show more" }).click();
+  await expect(wizard.getByRole("button", { name: /Sample AI/ })).toBeVisible();
+});
+
+test("Endpoint wizard separates unavailable providers and resets credentials on destination change", async ({
+  page,
+}) => {
+  await stop();
+  await start(true);
+  await page.goto(
+    (await exec(binary, ["setup-link", "--data-dir", dir])).stdout.trim(),
+  );
+  await expect(
+    page.getByRole("button", { name: "Sign out", exact: true }),
+  ).toBeVisible();
+  await openProviders(page);
+  await page
+    .getByTestId("data-apis-hub")
+    .getByRole("button", { name: "Add provider", exact: true })
+    .click();
+  const w = page.getByRole("dialog", { name: "Add provider", exact: true });
+  await w.getByRole("button", { name: "Show more" }).click();
+  await w.getByText("Unavailable", { exact: true }).click();
+  await expect(w.getByText(/Venice/)).toBeVisible();
+  await expect(w.getByRole("button", { name: /Private GPU/ })).toBeVisible();
+  await w.getByRole("button", { name: /OpenAI-compatible endpoint/ }).click();
+  for (let step = 0; step < 2; step++)
+    await w.getByRole("button", { name: "Next", exact: true }).click();
+  const base = w.getByPlaceholder("https://api.example.com/v1");
+  await base.fill("https://first.example/v1");
+  const key = w.getByLabel("API key (optional)", { exact: true });
+  await key.fill("fake-key");
+  await base.fill("https://second.example/v1");
+  await expect(key).toHaveValue("");
 });

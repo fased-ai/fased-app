@@ -1,12 +1,17 @@
 package main
 
 import (
+	"context"
 	"io"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/fased-ai/fased-app/internal/connection"
 )
 
 func TestParseTailscaleStatusJSONAndNftablesConf(t *testing.T) {
@@ -67,16 +72,31 @@ func TestParseTailscaleStatusJSONAndNftablesConf(t *testing.T) {
 		t.Fatalf("key-only host must not re-enable password auth on Tailscale:\n%s", sshKeyOnly)
 	}
 
-	validPair := parseIssuedPairURL([]byte(`{"url":"https://fased-vps.ts.net/?instance=id123#pair=abc"}`))
-	if validPair != "https://fased-vps.ts.net/?instance=id123#pair=abc" {
-		t.Fatalf("unexpected parseIssuedPairURL valid output: %q", validPair)
+	endpoint := connection.Result{URL: "https://fased-vps.ts.net", InstanceID: "1234567890abcdef"}
+	link, err := connection.OwnerPairURL(endpoint.URL, endpoint.InstanceID, strings.Repeat("a", 43))
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw = []byte(`{"url":"` + link + `"}`)
+	if parseIssuedPairURL(raw, endpoint) != link {
+		t.Fatal("expected same instance")
+	}
+	other := endpoint
+	other.InstanceID = "1234567890abcdeg"
+	if parseIssuedPairURL(raw, other) != "" {
+		t.Error("wrong instance")
+	}
+	other = endpoint
+	other.URL = "https://other.ts.net"
+	if parseIssuedPairURL(raw, other) != "" {
+		t.Error("wrong host")
 	}
 	for _, bad := range [][]byte{
 		[]byte(`{}`),
 		[]byte(`{"url":"http://127.0.0.1:7331/#pair=abc"}`),
 		[]byte(`{"url":"https://fased-vps.ts.net/#setup=abc"}`),
 	} {
-		if got := parseIssuedPairURL(bad); got != "" {
+		if got := parseIssuedPairURL(bad, endpoint); got != "" {
 			t.Fatalf("parseIssuedPairURL(%s) = %q, want empty", string(bad), got)
 		}
 	}
@@ -203,6 +223,7 @@ func TestBuildTailscaleServerDetails(t *testing.T) {
 		"https://box.tail40fcde.ts.net",
 		"ssh ubuntu@box.tail40fcde.ts.net",
 		"ssh ubuntu@100.64.10.25",
+		"fd7a:115c:a1e0::1",
 	} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("buildTailscaleServerDetails missing %q in:\n%s", want, joined)
@@ -213,4 +234,100 @@ func TestBuildTailscaleServerDetails(t *testing.T) {
 	if got := strings.Join(fallbackLines, "\n"); !strings.Contains(got, "ssh root@vps.tailnet.ts.net") {
 		t.Fatalf("expected root fallback in %q", got)
 	}
+}
+
+func TestTailscaleNextSteps(t *testing.T) {
+	fresh := strings.Join(tailscaleNextSteps(true), " ")
+	returning := strings.Join(tailscaleNextSteps(false), " ")
+	if !strings.Contains(fresh, "Owner Password") || !strings.Contains(fresh, "private") || !strings.Contains(fresh, "bookmark") || strings.Contains(returning, "Create") || !strings.Contains(returning, "Add device") {
+		t.Fatal(fresh, returning)
+	}
+}
+
+func TestTailscalePrivateDiagnostics(t *testing.T) {
+	sink := &installLogSink{}
+	for _, v := range []string{"safe status", "https://login.tailscale.com/a/private-test", "https://box.ts.net/#pair=private-test"} {
+		_, _ = sink.Write([]byte(v + "\n"))
+	}
+	var buf strings.Builder
+	sink.DumpTail(&buf)
+	if strings.Contains(buf.String(), "private-test") || !strings.Contains(buf.String(), "safe status") {
+		t.Fatal("setup links in diagnostics or lost safe status")
+	}
+	for _, v := range []string{"https://box.ts.net@other.example/#pair=x", "https://box.ts.net/#pair=", "https://other.example/#pair=x"} {
+		if parseIssuedPairURL([]byte(`{"url":"`+v+`"}`), connection.Result{URL: "https://box.ts.net", InstanceID: "1234567890abcdef"}) != "" {
+			t.Error("invalid enrollment destination")
+		}
+	}
+}
+
+func TestLockdownRequiresInteractiveConfirmation(t *testing.T) {
+	f, err := os.CreateTemp(t.TempDir(), "input")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if _, err = f.WriteString("LOCK\n"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = f.Seek(0, io.SeekStart); err != nil {
+		t.Fatal(err)
+	}
+	if confirmAccessChange(t.Context(), f, io.Discard) {
+		t.Fatal("redirected input must preserve SSH")
+	}
+}
+
+func TestTailscaleClientRequiresCompleteDownload(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("Linux installer")
+	}
+	dir := t.TempDir()
+	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+	t.Setenv("MARKER", filepath.Join(dir, "ran"))
+	for _, status := range []string{"18", "0"} {
+		script := "#!/bin/sh\necho 'echo installed > \"$MARKER\"'\nexit " + status + "\n"
+		if err := os.WriteFile(filepath.Join(dir, "curl"), []byte(script), 0700); err != nil {
+			t.Fatal(err)
+		}
+		err := installTailscaleClient(t.Context(), io.Discard)
+		_, stat := os.Stat(os.Getenv("MARKER"))
+		if status == "18" && (err == nil || !os.IsNotExist(stat)) {
+			t.Fatalf("partial download: err=%v marker=%v", err, stat)
+		}
+		if status == "0" && (err != nil || stat != nil) {
+			t.Fatalf("complete download: err=%v marker=%v", err, stat)
+		}
+	}
+}
+
+func TestTailscaleCertificateWarmup(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		_, ok := awaitPrivateHTTPS(t.Context(), "https://test.ts.net", func(context.Context, string, string) (connection.Result, error) {
+			if time.Since(start) < 35*time.Second {
+				return connection.Result{}, io.EOF
+			}
+			return connection.Result{Location: "remote", Transport: "private-https"}, nil
+		})
+		if !ok {
+			t.Fatalf("stopped after %v before first certificate was ready", time.Since(start))
+		}
+	})
+}
+
+func TestPrivateHTTPSRejectsUnverifiedAndStops(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		for _, limit := range []time.Duration{time.Second, 90 * time.Second} {
+			start := time.Now()
+			ctx, cancel := context.WithTimeout(t.Context(), limit*2)
+			_, ok := awaitPrivateHTTPS(ctx, "https://test.ts.net", func(context.Context, string, string) (connection.Result, error) {
+				return connection.Result{Location: "remote", Transport: "loopback"}, nil
+			})
+			cancel()
+			if ok || time.Since(start) != min(limit*2, 90*time.Second) {
+				t.Fatalf("verified=%v elapsed=%v", ok, time.Since(start))
+			}
+		}
+	})
 }

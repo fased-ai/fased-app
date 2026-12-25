@@ -2,7 +2,9 @@ package agents
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"strings"
 	"unicode/utf8"
@@ -21,6 +23,7 @@ func (s *History) CreateToolCall(ctx context.Context, tc AgentToolCall) (AgentTo
 func (s *History) insertToolCall(ctx context.Context, db interface {
 	ExecContext(context.Context, string, ...any) (sql.Result, error)
 }, tc AgentToolCall) (AgentToolCall, error) {
+	tc = safeToolRecord(tc)
 	if tc.ID == "" {
 		id, err := auth.RandomToken()
 		if err != nil {
@@ -43,6 +46,7 @@ func (s *History) insertToolCall(ctx context.Context, db interface {
 }
 
 func (s *History) UpdateToolCall(ctx context.Context, tc AgentToolCall) error {
+	tc = safeToolRecord(tc)
 	v2, err := s.Open(ctx)
 	if err != nil {
 		return err
@@ -88,6 +92,11 @@ func historyWrite[T any](ctx context.Context, db *Database, write func(*sql.Tx) 
 	return value, nil
 }
 
+func workflowBinding(payload string) string {
+	b, _ := json.Marshal(sha256.Sum256([]byte(payload)))
+	return string(b)
+}
+
 // QueueReview creates one standalone review. A failed call, approval or
 // provenance write must never leave an apparent pending action in the inbox.
 func (s *History) QueueReview(ctx context.Context, thread AgentThread, tool, args string, draft Draft, tainted bool) (AgentApproval, error) {
@@ -107,6 +116,11 @@ func (s *History) QueueReview(ctx context.Context, thread AgentThread, tool, arg
 			if tool != "workflow_trade_order" {
 				return AgentApproval{}, errors.New("invalid workflow review")
 			}
+			// Bind the owner-only payload without duplicating account IDs in tool history.
+			if args != draft.PayloadJSON {
+				return AgentApproval{}, s.Conflict
+			}
+			args = workflowBinding(args)
 		case "mcp":
 			prefix = "mcp_"
 			var n int
@@ -133,6 +147,7 @@ func (s *History) QueueReview(ctx context.Context, thread AgentThread, tool, arg
 }
 
 func (s *History) insertApproval(ctx context.Context, tx *sql.Tx, ap AgentApproval) (AgentApproval, error) {
+	ap.Title, ap.Summary = SafeAIText(ap.Title), SafeAIText(ap.Summary)
 	if ap.ID == "" {
 		id, err := auth.RandomToken()
 		if err != nil {
@@ -191,6 +206,7 @@ func (s *History) GetApproval(ctx context.Context, id string) (AgentApproval, er
 }
 
 func (s *History) DecideApproval(ctx context.Context, id, newStatus, note string) (AgentApproval, error) {
+	note = SafeAIText(note)
 	if newStatus != "approved" && newStatus != "rejected" {
 		return AgentApproval{}, errors.New("invalid approval status")
 	}
@@ -311,7 +327,7 @@ func (s *History) TelegramApprovals(ctx context.Context, limit int) ([]PendingAp
 	}
 	out := make([]PendingApprovalBrief, len(items))
 	for i, ap := range items {
-		out[i] = PendingApprovalBrief{ID: ap.ID, ToolName: ap.ToolName, Title: ap.Title, Summary: ap.Summary, AllowButtons: AllowTelegramButtonsForApproval(ap.ToolName, ap.PayloadJSON, ap.Tainted)}
+		out[i] = PendingApprovalBrief{ID: ap.ID, ToolName: ap.ToolName, Title: deliveryText(ap.Title), Summary: deliveryText(ap.Summary), AllowButtons: AllowTelegramButtonsForApproval(ap.ToolName, ap.PayloadJSON, ap.Tainted)}
 	}
 	return out, nil
 }

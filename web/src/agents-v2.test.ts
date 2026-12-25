@@ -86,6 +86,17 @@ describe("formatToolSummary", () => {
       formatToolSummary(
         "get_swap_quote",
         JSON.stringify({
+          fromSymbol: "SOL",
+          toSymbol: "USDC",
+          effectivePrice: "70.0000",
+        }),
+      ),
+    ).toBe("SOL/USDC · 70.0000");
+
+    expect(
+      formatToolSummary(
+        "get_swap_quote",
+        JSON.stringify({
           inUiAmount: "1",
           outUiAmount: "70.059912",
           fromSymbol: "SOL",

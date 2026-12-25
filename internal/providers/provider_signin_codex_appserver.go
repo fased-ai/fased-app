@@ -461,12 +461,19 @@ func (s *codexAppServerSession) call(ctx context.Context, method string, params 
 }
 
 func (s *codexAppServerSession) initialize(ctx context.Context) error {
-	initResp, err := s.call(ctx, "initialize", map[string]any{
+	return s.initializeCapabilities(ctx, false)
+}
+func (s *codexAppServerSession) initializeCapabilities(ctx context.Context, experimental bool) error {
+	params := map[string]any{
 		"clientInfo": map[string]any{
 			"name":    "fased",
 			"version": platform.Version,
 		},
-	}, nil)
+	}
+	if experimental {
+		params["capabilities"] = map[string]bool{"experimentalApi": true}
+	}
+	initResp, err := s.call(ctx, "initialize", params, nil)
 	if err != nil {
 		return err
 	}
@@ -477,6 +484,105 @@ func (s *codexAppServerSession) initialize(ctx context.Context) error {
 		"jsonrpc": "2.0",
 		"method":  "initialized",
 	})
+}
+
+// Ask the selected CLI for its own catalog without creating a turn or leasing tools.
+type CodexRateWindow struct {
+	UsedPercent *int  `json:"usedPercent"`
+	Minutes     int   `json:"windowDurationMins"`
+	ResetsAt    int64 `json:"resetsAt"`
+}
+
+// Keep only numeric usage windows. Quota failure must not invalidate model discovery.
+func (s *codexAppServerSession) rateWindows(ctx context.Context) []CodexRateWindow {
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	reply, err := s.call(ctx, "account/rateLimits/read", map[string]any{}, nil)
+	var result struct {
+		RateLimits struct{ Primary, Secondary CodexRateWindow }
+	}
+	if err != nil || reply.Error != nil || json.Unmarshal(reply.Result, &result) != nil {
+		return nil
+	}
+	var windows []CodexRateWindow
+	for _, w := range []CodexRateWindow{result.RateLimits.Primary, result.RateLimits.Secondary} {
+		if w.UsedPercent != nil && *w.UsedPercent >= 0 && *w.UsedPercent <= 100 && w.Minutes > 0 && w.ResetsAt > 0 {
+			windows = append(windows, w)
+		}
+	}
+	return windows
+}
+
+func codexModels(ctx context.Context, runner CLIRunner, v AIConnectionView, now time.Time) ModelDiscovery {
+	failed := ModelDiscovery{State: "failed"}
+	interactive, ok := runner.(interactiveCLIRunner)
+	if !ok || v.Binary != "codex" || v.Provider != "openai" || v.Disabled || v.Locked {
+		return failed
+	}
+	path, err := resolveCLIBinary(runner, cliProviderCredential{Binary: v.Binary, BinaryPath: v.BinaryPath})
+	if err != nil {
+		return failed
+	}
+	args, err := ParseSafeCLILaunchArgs(v.LaunchArgs)
+	if err != nil {
+		return failed
+	}
+	env := cliConfigEnvWithShadow(v.Provider, v.Binary, v.ConfigDir, v.ShadowHome)
+	// model/list can return built-in models even after the host session expires.
+	if !codexSignedIn(ctx, runner, path, env) {
+		return failed
+	}
+	session, err := spawnCodexAppServerSession(interactive, codexAppServerKey{binPath: path}, 0, args, env)
+	if err != nil {
+		return failed
+	}
+	defer session.close()
+	if session.initialize(ctx) != nil {
+		return failed
+	}
+	d := ModelDiscovery{State: "ready", Source: "codex:model/list", FetchedAt: now.Unix(), ExpiresAt: now.Add(ProviderModelCacheTTL).Unix()}
+	seen := map[string]bool{}
+	params := map[string]any{"limit": 100, "includeHidden": false}
+	for page := 0; page < 20; page++ {
+		response, err := session.call(ctx, "model/list", params, nil)
+		var list struct {
+			Data []struct {
+				ID, Model, DisplayName string
+				Hidden, IsDefault      bool
+			}
+			NextCursor string
+		}
+		if err != nil || response.Error != nil || json.Unmarshal(response.Result, &list) != nil || len(list.Data) > 100 {
+			return failed
+		}
+		for _, m := range list.Data {
+			if m.Hidden {
+				continue
+			}
+			id := m.Model
+			if id == "" {
+				id = m.ID
+			}
+			if !ValidProviderModelID(id) || seen[id] {
+				return failed
+			}
+			seen[id] = true
+			d.Models = append(d.Models, DiscoveredModel{ID: id, Name: sanitizeModelDisplayName(m.DisplayName), OwnedBy: "openai", Object: "model", Created: now.Unix()})
+			if m.IsDefault {
+				last := len(d.Models) - 1
+				d.Models[0], d.Models[last] = d.Models[last], d.Models[0]
+			}
+		}
+		if list.NextCursor == "" {
+			d.RateWindows = session.rateWindows(ctx)
+			return d
+		}
+		if len(list.NextCursor) > 1024 || params["cursor"] == list.NextCursor {
+			return failed
+		}
+		params["cursor"] = list.NextCursor
+	}
+	return failed
 }
 
 func runCodexAppServerTurn(ctx context.Context, runner CLIRunner, req codexAppServerTurnRequest) (codexAppServerTurnResult, bool, error) {
@@ -506,7 +612,12 @@ func runCodexAppServerTurn(ctx context.Context, runner CLIRunner, req codexAppSe
 		launchArgs: strings.Join(req.ExtraArgs, "\x00"),
 	}
 
-	sess, gen := defaultCodexAppServerPool.checkout(key)
+	_, isolated := runner.(*isolatedRunner)
+	var sess *codexAppServerSession
+	var gen uint64
+	if !isolated {
+		sess, gen = defaultCodexAppServerPool.checkout(key)
+	}
 	if sess == nil {
 		fresh, spawnErr := spawnCodexAppServerSession(interactive, key, gen, req.ExtraArgs, req.ExtraEnv)
 		if spawnErr != nil {
@@ -522,7 +633,7 @@ func runCodexAppServerTurn(ctx context.Context, runner CLIRunner, req codexAppSe
 			}
 			return codexAppServerTurnResult{}, false, initErr
 		}
-		if !defaultCodexAppServerPool.registerAndCheckout(fresh, gen) {
+		if !isolated && !defaultCodexAppServerPool.registerAndCheckout(fresh, gen) {
 			fresh.close()
 			return codexAppServerTurnResult{}, false, errors.New("codex app-server pool invalidated")
 		}
@@ -531,14 +642,24 @@ func runCodexAppServerTurn(ctx context.Context, runner CLIRunner, req codexAppSe
 
 	healthy := false
 	defer func() {
+		if isolated {
+			sess.close()
+			return
+		}
 		// Processes carrying a turn credential cannot enter the reusable pool.
 		defaultCodexAppServerPool.release(sess, healthy && req.MCPURL == "")
 	}()
 
+	if isolated && !sess.includedUsage(turnCtx) {
+		return codexAppServerTurnResult{}, true, errors.New("Codex included usage unavailable or additional credits enabled")
+	}
 	threadParams := map[string]any{
 		"approvalPolicy": "untrusted",
 		"sandbox":        "read-only",
 		"ephemeral":      true,
+	}
+	if isolated {
+		threadParams["cwd"] = "/work"
 	}
 	if req.Model != "" {
 		threadParams["model"] = req.Model
@@ -558,12 +679,16 @@ func runCodexAppServerTurn(ctx context.Context, runner CLIRunner, req codexAppSe
 		return codexAppServerTurnResult{}, false, errors.New(SanitizeDiagValue(threadResp.Error.Message, 180))
 	}
 	var threadRes struct {
+		Model  string `json:"model"`
 		Thread struct {
 			ID string `json:"id"`
 		} `json:"thread"`
 	}
 	if json.Unmarshal(threadResp.Result, &threadRes) != nil || threadRes.Thread.ID == "" {
 		return codexAppServerTurnResult{}, false, errors.New("codex app-server returned no thread id")
+	}
+	if isolated && threadRes.Model != req.Model {
+		return codexAppServerTurnResult{}, true, errWorker
 	}
 	threadID := threadRes.Thread.ID
 
@@ -577,7 +702,17 @@ func runCodexAppServerTurn(ctx context.Context, runner CLIRunner, req codexAppSe
 	lastErrMsg := ""
 	var turnID string
 
+	toolAttempt := false
 	handleNotification := func(env CodexRPCEnvelope) {
+		if isolated && (env.Method == "item/started" || env.Method == "item/completed") {
+			var x struct{ Item struct{ Type string } }
+			_ = json.Unmarshal(env.Params, &x)
+			switch x.Item.Type {
+			case "agentMessage", "userMessage", "reasoning", "message":
+			default:
+				toolAttempt = true
+			}
+		}
 		switch env.Method {
 		case "item/agentMessage/delta":
 			var p struct {
@@ -832,6 +967,9 @@ func runCodexAppServerTurn(ctx context.Context, runner CLIRunner, req codexAppSe
 
 	if ctx.Err() != nil {
 		return codexAppServerTurnResult{}, true, ctx.Err()
+	}
+	if isolated && (toolAttempt || turnStatus != "completed") {
+		return codexAppServerTurnResult{}, true, errWorker
 	}
 	if turnStatus == "interrupted" && strings.TrimSpace(fullText.String()) == "" {
 		return codexAppServerTurnResult{}, true, errors.New("codex turn was interrupted")

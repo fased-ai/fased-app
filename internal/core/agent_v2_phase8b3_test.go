@@ -1,8 +1,11 @@
 package core
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/fased-ai/fased-app/internal/marketdata"
+	"github.com/fased-ai/fased-app/internal/trade"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -692,5 +695,81 @@ func TestAgentV2GetThreadPaginationAndRemoteMCPBearer(t *testing.T) {
 	h.ServeHTTP(wb, browserReq)
 	if wb.Code != http.StatusUnauthorized && wb.Code != http.StatusForbidden {
 		t.Fatalf("expected browser-origin Bearer MCP without cookie/CSRF refused, got %d", wb.Code)
+	}
+}
+
+func TestCopilotStrategyReview(t *testing.T) {
+	s := fixtureStore(t)
+	ctx := t.Context()
+	q, err := s.quantLabService()
+	if err != nil {
+		t.Fatal(err)
+	}
+	args := json.RawMessage(`{"id":"review-ema","name":"EMA","source":"const a = ema(close, 9); plot(\"EMA9\", a, \"accent\", \"overlay\");"}`)
+	in, err := parseScript(args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	in.Source = strings.Replace(in.Source, "9", "8", 1)
+	if _, err = q.SaveScript(ctx, in); err != nil {
+		t.Fatal(err)
+	}
+	d, err := previewScript(ctx, s, "", args)
+	if err != nil || !strings.Contains(d.PayloadJSON, "close, 8") {
+		t.Fatalf("no prior strategy: %v %s", err, d.PayloadJSON)
+	}
+	in.Source = strings.Replace(in.Source, "8", "7", 1)
+	if _, err = q.SaveScript(ctx, in); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = executeScript(ctx, s, "", json.RawMessage(d.PayloadJSON)); err == nil {
+		t.Fatal("overwrote a revised strategy")
+	}
+	if _, err = previewScript(ctx, s, "", json.RawMessage(`{"id":"review-ema","name":"EMA","source":"invalid("}`)); err == nil {
+		t.Fatal("invalid script passed preview")
+	}
+}
+
+func TestCopilotOwnerConfirmation(t *testing.T) {
+	s := fixtureStore(t)
+	ctx := t.Context()
+	price := 100.0
+	barTime := s.now().Unix() - 60
+	svc, err := trade.NewService(trade.Config{DataDir: s.dir, Now: s.now, MarketReader: func(context.Context, string, string, string, int) ([]marketdata.Candle, error) {
+		return []marketdata.Candle{{Time: barTime, Open: price, High: price, Low: price, Close: price, Volume: 10}}, nil
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.tradeMu.Lock()
+	s.tradeSvc = svc
+	s.tradeMu.Unlock()
+	th, err := s.History.CreateThread(ctx, "operator", "Paper test", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ap := createPendingApprovalFixture(t, s, th.ID, "draft_trade_order", json.RawMessage(`{"venue":"hyperliquid","symbol":"BTC","interval":"1m","strategy":"market","side":"buy","quantity":1}`))
+	resolve := func(decision string) error {
+		_, err := s.Turns.ResolveApproval(ctx, ap.ID, decision, "", nil, false, nil)
+		return err
+	}
+	if resolve("") == nil {
+		t.Fatal("empty confirmation")
+	}
+	price = 101
+	if resolve("approve") == nil {
+		t.Fatal("changed proposal")
+	}
+	ps, err := svc.ListPaperPositions(ctx, "open", 10)
+	if err != nil || len(ps) != 0 {
+		t.Fatal(ps, err)
+	}
+	price = 100
+	if err = resolve("approve"); err != nil {
+		t.Fatal(err)
+	}
+	ps, err = svc.ListPaperPositions(ctx, "open", 10)
+	if err != nil || len(ps) != 1 || resolve("approve") == nil {
+		t.Fatal(ps, err)
 	}
 }

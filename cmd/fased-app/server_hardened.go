@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+
 	"strings"
 	"time"
 
@@ -678,6 +679,12 @@ func buildHardenedServerInitPlan(transport, domain, listen, appDataDir, signerDa
 	basePlan.SocketPath = hardenedAppSocket
 	basePlan.SignerServiceUnit = buildHardenedSignerUnit(spec)
 	basePlan.ServiceUnit = buildHardenedAppUnit(spec)
+	if basePlan.Transport == "ssh" {
+		basePlan.Commands = []string{"On the VPS, run in a private terminal: " + installationCommand("sudo", binPath, "pair", "--data-dir", basePlan.DataDir),
+			"On your computer, verify the login and server address, then leave this tunnel open:",
+			sshTunnelCommand("http://" + basePlan.Listen),
+			"Open the one-time link there and confirm your Owner Password. Bookmark only http://" + basePlan.Listen + "/"}
+	}
 	if basePlan.Transport == "domain" && basePlan.PublicOrigin != "" {
 		companionTarget := filepath.Join(basePlan.DataDir, "server", "Caddyfile")
 		basePlan.Commands = []string{

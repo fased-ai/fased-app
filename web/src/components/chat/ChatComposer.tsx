@@ -1,9 +1,9 @@
-import { useEffect, type FormEvent, type RefObject } from "react";
+import { SchedulePrompt } from "./SchedulePrompt";
+import { AIPrivacy } from "../../pages/AIPrivacy";
+
+import { type FormEvent } from "react";
 import { ArrowUp, Mic, MicOff, Plug, Square, Zap } from "../../icons";
-import {
-  AIModelPicker,
-  ConnectionPicker,
-} from "../../pages/AIConnectionPickers";
+import { ModelPicker } from "../../pages/AIConnectionPickers";
 import type { Connection } from "../../ai-connection";
 import { useUI } from "../../ui-preferences";
 import type { ChatModelDraft } from "../../workspace";
@@ -13,11 +13,10 @@ export function ChatComposer({
   loading,
   streaming,
   toolsEnabled,
-  modelMenuRef,
+
   modelSummaryLabel,
   activeConnectionRef,
   activeModel,
-  connection,
   voiceSupported,
   voiceListening,
   onChange,
@@ -32,7 +31,7 @@ export function ChatComposer({
   loading: boolean;
   streaming: boolean;
   toolsEnabled: boolean;
-  modelMenuRef: RefObject<HTMLDetailsElement | null>;
+
   modelSummaryLabel: string;
   activeConnectionRef: string;
   activeModel: string;
@@ -48,29 +47,6 @@ export function ChatComposer({
   onStopStreaming: () => void;
 }) {
   const { t } = useUI();
-
-  useEffect(() => {
-    const closeIfOutside = (e: PointerEvent) => {
-      const el = modelMenuRef.current;
-      if (el?.open && !el.contains(e.target as Node)) {
-        el.open = false;
-      }
-    };
-    const closeOnEscape = (e: KeyboardEvent) => {
-      const el = modelMenuRef.current;
-      if (e.key === "Escape" && el?.open) {
-        e.preventDefault();
-        el.open = false;
-        el.querySelector("summary")?.focus();
-      }
-    };
-    document.addEventListener("pointerdown", closeIfOutside);
-    document.addEventListener("keydown", closeOnEscape);
-    return () => {
-      document.removeEventListener("pointerdown", closeIfOutside);
-      document.removeEventListener("keydown", closeOnEscape);
-    };
-  }, [modelMenuRef]);
 
   return (
     <form className="cht-composer" onSubmit={onSubmit}>
@@ -100,76 +76,26 @@ export function ChatComposer({
       </label>
 
       <div className="cht-composer-toolbar">
-        <details ref={modelMenuRef} className="reply-model-menu cht-model-menu">
-          <summary aria-label={t("Reply model")} title={modelSummaryLabel}>
-            {modelSummaryLabel}
-          </summary>
-          <div className="reply-model-panel cht-model-panel">
-            <ConnectionPicker
-              value={activeConnectionRef}
-              onChange={(ref) => {
-                const account =
-                  connection?.connections?.find((a) => a.ref === ref) ??
-                  (connection?.ref === ref ? connection : null);
-                const nextModel =
-                  account?.catalog?.models.find(
-                    (item) =>
-                      item.connectionRef === ref &&
-                      item.selectable &&
-                      item.recommended,
-                  ) ??
-                  account?.catalog?.models.find(
-                    (item) => item.connectionRef === ref && item.selectable,
-                  );
-                onModelSelect({
-                  connectionRef: ref,
-                  model: ref ? (nextModel?.id ?? "") : "",
-                });
-              }}
-            />
-            <AIModelPicker
-              value={activeModel}
-              connectionRef={activeConnectionRef}
-              onChange={(next) =>
-                onModelSelect({
-                  connectionRef: activeConnectionRef,
-                  model: next,
-                })
-              }
-            />
-            <div className="cht-model-panel-actions">
-              <button
-                type="button"
-                className="cht-model-action"
-                onClick={() => {
-                  onModelSelect(undefined);
-                  if (modelMenuRef.current) modelMenuRef.current.open = false;
-                }}
-              >
-                {t("Use agent default")}
-              </button>
-              <button
-                type="button"
-                className="cht-model-action is-primary"
-                onClick={() => {
-                  if (modelMenuRef.current) modelMenuRef.current.open = false;
-                  onOpenProviders();
-                }}
-              >
-                {t("Manage providers")}
-              </button>
-            </div>
-          </div>
-        </details>
-
+        <SchedulePrompt value={value} />
+        <ModelPicker
+          reply={modelSummaryLabel}
+          pin={{ connectionRef: activeConnectionRef, model: activeModel }}
+          empty="No AI"
+          onPick={(pin) => onModelSelect(pin)}
+          onReset={() => onModelSelect(undefined)}
+        />
+        <AIPrivacy connectionRef={activeConnectionRef} model={activeModel} />
         <button
           type="button"
           className={`cht-tools-chip ${toolsEnabled ? "is-on" : ""}`}
           aria-pressed={toolsEnabled}
+          title={t("Tools")}
           onClick={onToggleTools}
         >
           <Zap size={13} aria-hidden="true" />
-          <span>{t("Tools")}</span>
+          <span>
+            {t("Tools")} · {t(toolsEnabled ? "Enabled" : "Disabled")}
+          </span>
         </button>
 
         <button

@@ -1,21 +1,24 @@
+import { ConnectionMethods } from "../components/CLISetup";
+import { useState } from "react";
+import { Settings2 } from "../icons";
+import { AccessReview } from "./ai-connection/AccessReview";
+import { connectionMethod } from "../provider-signin-ui";
+import { AIPrivacy } from "./AIPrivacy";
+import { RolePreferences } from "./AIRoles";
 import { ProviderList } from "./ai-connection/ProviderList";
 import { ProviderAuthDialogs } from "./ai-connection/ProviderAuthDialogs";
 import { useProviderSetup } from "./ai-connection/useProviderSetup";
 import { useCredentialForm } from "./ai-connection/useCredentialForm";
 import "./Providers.css";
 
-import { RefreshCw, Plus, ArrowLeft, Pencil, Shield } from "../icons";
+import { Plus, ArrowLeft, Pencil, Shield } from "../icons";
 import { Dialog, ToggleSwitch } from "../components/shared";
 import { AddProviderWizard } from "../components/AddProviderWizard";
-import {
-  defaultLocalEndpoint,
-  useAIConnection,
-  type Connection,
-} from "../ai-connection";
-import { ConnectionPicker, AIModelPicker } from "./AIConnectionPickers";
+import { useAIConnection, type Connection } from "../ai-connection";
+
 import { ProviderModelsPanel } from "./ProviderModelsPanel";
 import { ServiceQuotasSection } from "../components/ServiceQuotasSection";
-export { useAIConnection, type Connection, ConnectionPicker, AIModelPicker };
+export { useAIConnection, type Connection };
 
 export function AIConnectionSettings({
   startNew = false,
@@ -23,6 +26,7 @@ export function AIConnectionSettings({
 }: { startNew?: boolean; embedded?: boolean } = {}) {
   const providerSetup = useProviderSetup(startNew);
   const { root, view, signIn, cliAuth } = providerSetup;
+  const [details, setDetails] = useState("");
   const credentialForm = useCredentialForm(providerSetup);
   return (
     <section
@@ -46,81 +50,109 @@ export function AIConnectionSettings({
         </header>
       )}
       <div className="providers-layout">
-        <ProviderList providerSetup={providerSetup} embedded={embedded} />{" "}
+        <ProviderList
+          providerSetup={providerSetup}
+          embedded={embedded}
+          defaults={<RolePreferences key={providerSetup.core.instanceId} />}
+        />{" "}
         <section
           className={`panel ai-connection provider-editor ${embedded ? "settings-providers-detail" : ""}`}
           aria-label={providerSetup.uiText("Connection")}
         >
-          <div className="panel-heading">
-            <h3>{providerSetup.uiText(providerSetup.providerName)}</h3>
+          <div className="panel-heading provider-toolbar">
+            <h3>
+              {providerSetup.uiText(
+                view?.binary === "codex"
+                  ? "ChatGPT"
+                  : view?.binary === "antigravity"
+                    ? "Google AI"
+                    : providerSetup.providerName,
+              )}
+            </h3>
             {view?.authMethod === "oauth" && view.googleProject && (
               <span className="provider-route">{view.googleProject}</span>
             )}
-            {providerSetup.catalogProvider?.route && (
+            {!view?.ref && providerSetup.catalogProvider?.route && (
               <span className="provider-route">
                 {providerSetup.uiText(providerSetup.catalogProvider.route)}
               </span>
             )}
-            {view?.ref && view.authMethod === "cli" && (
-              <span
-                className="provider-model-pill"
-                data-testid="cli-mcp-badge"
-                title={providerSetup.uiText("Local data & Tasks")}
+            {view?.ref && (
+              <p
+                className="connection-status"
+                role={providerSetup.editOpen || signIn ? undefined : "status"}
               >
-                {providerSetup.uiText("MCP Tools")}
-              </span>
+                {providerSetup.statusText}
+              </p>
+            )}
+            {view?.ref && (
+              <div className="provider-action-bar">
+                <AIPrivacy connectionRef={view.ref} model={view.model || ""} />
+                {view.capabilities &&
+                  providerSetup.catalogProvider?.capabilities && (
+                    <button
+                      type="button"
+                      className="wt-icon-btn"
+                      title={providerSetup.uiText("Connection details")}
+                      aria-label={providerSetup.uiText("Connection details")}
+                      onClick={() => setDetails(view.ref || "")}
+                    >
+                      <Settings2 size={15} />
+                    </button>
+                  )}
+                {view.binary === "codex" &&
+                  !view.disabled &&
+                  !view.locked &&
+                  !view.planPaused && (
+                    <button
+                      className="provider-action-btn"
+                      type="button"
+                      disabled={providerSetup.busy}
+                      onClick={() =>
+                        void providerSetup.change("cli-auth-start")
+                      }
+                    >
+                      {providerSetup.uiText("Reconnect")}
+                    </button>
+                  )}
+                <button
+                  type="button"
+                  className="wt-icon-btn"
+                  title={providerSetup.uiText("Edit")}
+                  aria-label={providerSetup.uiText("Edit")}
+                  aria-expanded={providerSetup.editOpen}
+                  disabled={providerSetup.busy || !!signIn}
+                  onClick={() => providerSetup.setEditOpen(true)}
+                >
+                  <Pencil size={14} />
+                </button>
+                <ToggleSwitch
+                  checked={!view.disabled}
+                  disabled={providerSetup.busy || !!signIn}
+                  label={providerSetup.uiText("Enabled")}
+                  onChange={(checked) =>
+                    checked
+                      ? void providerSetup.toggleAccountEnabled(view.ref, false)
+                      : providerSetup.setReview("disable")
+                  }
+                />
+              </div>
             )}
             <div className="provider-heading-actions">
               {view?.ref && (
                 <button
                   className="shell-icon"
                   type="button"
-                  aria-label={providerSetup.uiText(
-                    embedded ? "Add account" : "Add provider",
-                  )}
-                  title={providerSetup.uiText(
-                    embedded ? "Add account" : "Add provider",
-                  )}
+                  aria-label={providerSetup.uiText("Add another account")}
+                  title={providerSetup.uiText("Add another account")}
                   disabled={providerSetup.busy || !!signIn}
-                  onClick={() => {
-                    providerSetup.methodChosen.current = false;
-                    providerSetup.setSelected("new");
-                    providerSetup.setNewProvider(providerSetup.provider);
-                    providerSetup.setCliName("");
-                    providerSetup.setCliBinary("");
-                    providerSetup.setCliBinaryPath("");
-                    providerSetup.setCliConfigDir("");
-                    providerSetup.setNewMethod(
-                      providerSetup.provider === "local"
-                        ? "local"
-                        : providerSetup.provider === "openai" &&
-                            root?.signInAvailable
-                          ? "sign-in"
-                          : "api-key",
-                    );
-                    providerSetup.setCallback("");
-                    providerSetup.setKey("");
-                    providerSetup.setServerPreset(defaultLocalEndpoint);
-                    providerSetup.setEndpoint(defaultLocalEndpoint);
-                    providerSetup.setPassphrase("");
-                  }}
+                  onClick={() =>
+                    providerSetup.chooseProvider(providerSetup.provider)
+                  }
                 >
                   <Plus size={16} />
                 </button>
               )}
-              <button
-                type="button"
-                className="shell-icon"
-                aria-label={providerSetup.uiText("Refresh models")}
-                title={providerSetup.uiText("Refresh models")}
-                disabled={providerSetup.busy || !view?.ref || view.locked}
-                onClick={() => void providerSetup.change("models-refresh")}
-              >
-                <RefreshCw
-                  size={16}
-                  className={providerSetup.busy ? "spin" : ""}
-                />
-              </button>
             </div>
           </div>
           <div className="agent-record-body">
@@ -143,84 +175,24 @@ export function AIConnectionSettings({
                 ))}
               </div>
             )}
-            {!view?.ref &&
-              (providerSetup.hasSignIn || !!providerSetup.cliStatus) &&
-              (providerSetup.provider !== "google" ||
-                providerSetup.signInAvailable ||
-                !!providerSetup.cliStatus) && (
-                <div
-                  className="segmented-control"
-                  role="group"
-                  aria-label={providerSetup.uiText("Connection")}
-                >
-                  {providerSetup.hasSignIn &&
-                    (providerSetup.provider !== "google" ||
-                      providerSetup.signInAvailable) && (
-                      <button
-                        type="button"
-                        aria-pressed={providerSetup.newMethod === "sign-in"}
-                        disabled={
-                          providerSetup.busy ||
-                          !!signIn ||
-                          !providerSetup.signInAvailable
-                        }
-                        onClick={() => {
-                          providerSetup.methodChosen.current = true;
-                          providerSetup.setNewMethod("sign-in");
-                          providerSetup.setKey("");
-                          providerSetup.setPassphrase("");
-                        }}
-                      >
-                        {providerSetup.uiText("Sign in")}
-                      </button>
-                    )}
-                  <button
-                    type="button"
-                    aria-pressed={providerSetup.newMethod === "api-key"}
-                    disabled={providerSetup.busy || !!signIn}
-                    onClick={() => {
-                      providerSetup.methodChosen.current = true;
-                      providerSetup.setNewMethod("api-key");
-                      providerSetup.setKey("");
-                      providerSetup.setPassphrase("");
-                      providerSetup.setCallback("");
-                    }}
-                  >
-                    {providerSetup.uiText("API key")}
-                  </button>
-                  {providerSetup.cliStatus && (
-                    <button
-                      type="button"
-                      aria-pressed={providerSetup.newMethod === "cli"}
-                      disabled={providerSetup.busy || !!signIn || !!cliAuth}
-                      onClick={() => {
-                        providerSetup.methodChosen.current = true;
-                        providerSetup.setNewMethod("cli");
-                        providerSetup.setKey("");
-                        providerSetup.setPassphrase("");
-                        providerSetup.setCallback("");
-                      }}
-                    >
-                      {providerSetup.providerClis.some(
-                        (c) => c.authenticated,
-                      ) && (
-                        <span
-                          className="cli-status-dot"
-                          data-state="ready"
-                          aria-hidden="true"
-                        />
-                      )}
-                      {providerSetup.uiText("CLI")}
-                    </button>
-                  )}
-                </div>
-              )}
-            <p
-              className="connection-status"
-              role={providerSetup.editOpen || signIn ? undefined : "status"}
-            >
-              {providerSetup.statusText}
-            </p>
+            {!view?.ref && !providerSetup.isLocal && (
+              <ConnectionMethods
+                provider={providerSetup.provider}
+                cli={providerSetup.cliStatus}
+                oauth={
+                  !!providerSetup.hasSignIn && providerSetup.signInAvailable
+                }
+                method={providerSetup.newMethod}
+                disabled={providerSetup.busy || !!signIn || !!cliAuth}
+                choose={(method) => {
+                  providerSetup.methodChosen.current = true;
+                  providerSetup.setNewMethod(method);
+                  providerSetup.setKey("");
+                  providerSetup.setPassphrase("");
+                  providerSetup.setCallback("");
+                }}
+              />
+            )}
             {view?.planPaused && (
               <p role="status">
                 {providerSetup.uiText(
@@ -229,9 +201,12 @@ export function AIConnectionSettings({
                 )}
               </p>
             )}
-            {providerSetup.error && !providerSetup.editOpen && !signIn && (
-              <p role="alert">{providerSetup.uiText(providerSetup.error)}</p>
-            )}
+            {providerSetup.error &&
+              !providerSetup.editOpen &&
+              !cliAuth &&
+              !signIn && (
+                <p role="alert">{providerSetup.uiText(providerSetup.error)}</p>
+              )}
             {root &&
               providerSetup.selected &&
               providerSetup.selected !== "new" &&
@@ -243,60 +218,6 @@ export function AIConnectionSettings({
             {view?.catalog?.state === "failed" && (
               <p role="alert">{providerSetup.uiText("Models unavailable")}</p>
             )}
-            {view?.ref && (
-              <div className="provider-action-bar">
-                <button
-                  type="button"
-                  className="provider-action-btn"
-                  aria-expanded={providerSetup.editOpen}
-                  disabled={providerSetup.busy || !!signIn}
-                  onClick={() => providerSetup.setEditOpen(true)}
-                >
-                  <Pencil size={14} />
-                  <span>{providerSetup.uiText("Edit")}</span>
-                </button>
-                <ToggleSwitch
-                  checked={!view.disabled}
-                  disabled={providerSetup.busy || !!signIn}
-                  label={providerSetup.uiText("Enabled")}
-                  onChange={(checked) =>
-                    void providerSetup.toggleAccountEnabled(view.ref, !checked)
-                  }
-                />
-              </div>
-            )}
-            {view?.ref &&
-              (view.binaryPath ||
-                view.configDir ||
-                view.shadowHome ||
-                view.launchArgs) && (
-                <dl className="settings-detail-kv">
-                  {view.binaryPath && (
-                    <div>
-                      <dt>{providerSetup.uiText("Binary path")}</dt>
-                      <dd>{view.binaryPath}</dd>
-                    </div>
-                  )}
-                  {view.configDir && (
-                    <div>
-                      <dt>{providerSetup.uiText("Config directory")}</dt>
-                      <dd>{view.configDir}</dd>
-                    </div>
-                  )}
-                  {view.shadowHome && (
-                    <div>
-                      <dt>{providerSetup.uiText("Shadow home path")}</dt>
-                      <dd>{view.shadowHome}</dd>
-                    </div>
-                  )}
-                  {view.launchArgs && (
-                    <div>
-                      <dt>{providerSetup.uiText("Launch arguments")}</dt>
-                      <dd>{view.launchArgs}</dd>
-                    </div>
-                  )}
-                </dl>
-              )}
             {view?.planFailure && !providerSetup.editOpen && !signIn && (
               <p role="alert">
                 {providerSetup.pausedFailure?.details || view.planFailure}
@@ -304,45 +225,137 @@ export function AIConnectionSettings({
             )}
             {!view?.ref && !signIn && credentialForm.renderCredentialForm()}
           </div>
-          {view?.ref && providerSetup.editOpen && !signIn && (
-            <Dialog
-              title={providerSetup.uiText("Edit")}
-              onClose={() => providerSetup.setEditOpen(false)}
-            >
-              <div className="dialog-body">
-                <p className="connection-status" role="status">
-                  {providerSetup.statusText}
-                </p>
-                {providerSetup.error && (
-                  <p role="alert">
-                    {providerSetup.uiText(providerSetup.error)}
-                  </p>
-                )}
-                {credentialForm.renderCredentialForm()}
-                {view.planFailure && (
-                  <p role="alert">
-                    {providerSetup.pausedFailure?.details || view.planFailure}
-                  </p>
-                )}
-              </div>
-            </Dialog>
+          {view?.ref && providerSetup.review && (
+            <AccessReview key={`review-${view.ref}`} setup={providerSetup} />
           )}
+          {view?.ref &&
+            !providerSetup.review &&
+            providerSetup.editOpen &&
+            !signIn && (
+              <Dialog
+                className="wt-modal-compact"
+                title={
+                  providerSetup.uiText("Edit") +
+                  " · " +
+                  (view.binary === "codex"
+                    ? "ChatGPT"
+                    : providerSetup.providerName)
+                }
+                onClose={() => providerSetup.setEditOpen(false)}
+              >
+                <div className="dialog-body">
+                  <p className="connection-status" role="status">
+                    {providerSetup.statusText}
+                  </p>
+                  {providerSetup.error && (
+                    <p role="alert">
+                      {providerSetup.uiText(providerSetup.error)}
+                    </p>
+                  )}
+                  {credentialForm.renderCredentialForm()}
+                  {view.planFailure && (
+                    <p role="alert">
+                      {providerSetup.pausedFailure?.details || view.planFailure}
+                    </p>
+                  )}
+                </div>
+              </Dialog>
+            )}
           <ProviderAuthDialogs providerSetup={providerSetup} />{" "}
           {view?.ref && (
             <ProviderModelsPanel
+              key={view.ref}
               view={view}
               provider={providerSetup.provider}
               busy={providerSetup.busy}
+              onUnlock={() =>
+                view.osProtected
+                  ? void providerSetup.change("unlock")
+                  : providerSetup.setEditOpen(true)
+              }
               onRefresh={() => void providerSetup.change("models-refresh")}
             />
           )}
-          {providerSetup.core.mode === "ready" &&
-            (providerSetup.provider === "openai" ||
-              providerSetup.provider === "anthropic" ||
-              providerSetup.provider === "google" ||
-              providerSetup.provider === "deepseek" ||
-              providerSetup.provider === "xai" ||
-              providerSetup.provider === "openrouter") && (
+          {view?.ref &&
+            view.capabilities &&
+            providerSetup.catalogProvider?.capabilities &&
+            details === view.ref && (
+              <Dialog
+                className="wt-modal-compact"
+                title={providerSetup.uiText("Connection details")}
+                onClose={() => setDetails("")}
+              >
+                <div className="dialog-body">
+                  <p>
+                    {providerSetup.uiText(connectionMethod(view))} ·{" "}
+                    {view.capabilities.destination}
+                  </p>
+                  {view?.ref &&
+                    (view.binaryPath ||
+                      view.configDir ||
+                      view.shadowHome ||
+                      view.launchArgs) && (
+                      <dl className="settings-detail-kv">
+                        {view.binaryPath && (
+                          <div>
+                            <dt>{providerSetup.uiText("Binary path")}</dt>
+                            <dd>{view.binaryPath}</dd>
+                          </div>
+                        )}
+                        {view.configDir && (
+                          <div>
+                            <dt>{providerSetup.uiText("Config directory")}</dt>
+                            <dd>{view.configDir}</dd>
+                          </div>
+                        )}
+                        {view.shadowHome && (
+                          <div>
+                            <dt>{providerSetup.uiText("Shadow home path")}</dt>
+                            <dd>{view.shadowHome}</dd>
+                          </div>
+                        )}
+                        {view.launchArgs && (
+                          <div>
+                            <dt>{providerSetup.uiText("Launch arguments")}</dt>
+                            <dd>{view.launchArgs}</dd>
+                          </div>
+                        )}
+                      </dl>
+                    )}
+                  <p>
+                    {providerSetup.uiText("Chat")} ·{" "}
+                    {providerSetup.uiText(
+                      view.capabilities.reason || "Available",
+                    )}
+                  </p>
+                  <p>
+                    {providerSetup.uiText("Tasks")} ·{" "}
+                    {providerSetup.uiText(
+                      view.capabilities.taskReason ||
+                        "Eligible for setup · requires a grant",
+                    )}
+                  </p>
+                  <p>
+                    {providerSetup.uiText("Usage")} ·{" "}
+                    {providerSetup.uiText(view.capabilities.usage)} ·{" "}
+                    {providerSetup.uiText("Pricing")} ·{" "}
+                    {providerSetup.uiText(view.capabilities.pricing)}
+                  </p>
+                  {view.catalog?.fetchedAt ? (
+                    <p>
+                      {providerSetup.uiText("Last checked")} ·{" "}
+                      {new Date(view.catalog.fetchedAt * 1000).toLocaleString(
+                        undefined,
+                        { dateStyle: "medium", timeStyle: "long" },
+                      )}
+                    </p>
+                  ) : null}
+                </div>
+              </Dialog>
+            )}
+          {view?.authMethod !== "cli" &&
+            providerSetup.core.mode === "ready" &&
+            providerSetup.catalogProvider?.capabilities?.spendLimits && (
               <div
                 className="provider-quota-inline"
                 data-testid="ai-provider-inline-quota"

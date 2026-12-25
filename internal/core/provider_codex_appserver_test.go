@@ -13,6 +13,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/fased-ai/fased-app/internal/providers"
 )
@@ -280,6 +281,10 @@ func TestCodexAppServerPersistentPoolAndFallback(t *testing.T) {
 							"platformOs":     "linux",
 						},
 					})
+				case "account/rateLimits/read":
+					writeMsg(map[string]any{"id": msg.ID, "result": map[string]any{"rateLimits": map[string]any{"primary": map[string]int{"usedPercent": 23, "windowDurationMins": 300, "resetsAt": 2000000000}, "secondary": map[string]int{"usedPercent": 120}}}})
+				case "model/list":
+					writeMsg(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{"data": []map[string]string{{"id": "gpt-5.4"}}}})
 				case "initialized":
 					sawInitialized.Store(true)
 				case "thread/start":
@@ -395,10 +400,7 @@ func TestCodexAppServerPersistentPoolAndFallback(t *testing.T) {
 		},
 	}
 
-	s := fixtureStore(t)
-	s.AI.State.Mu.Lock()
-	s.AI.State.CliRunner = runner
-	s.AI.State.Mu.Unlock()
+	s := openLiveCLIStore(t, runner)
 
 	conn, err := s.AI.ChangeAIConnection(t.Context(), AIConnectionCommand{
 		Action:     "cli-connect",
@@ -413,11 +415,27 @@ func TestCodexAppServerPersistentPoolAndFallback(t *testing.T) {
 		t.Fatalf("cli-connect codex failed: %v", err)
 	}
 
+	if startCount.Load() != 1 || conn.Catalog.Source != "codex:model/list" || conn.Model != "gpt-5.4" || conn.PersistentTaskAccessAvailable {
+		t.Fatal("connect did not verify the account model list separately")
+	}
+	snapshot, _ := json.Marshal(conn.Catalog)
+	if !strings.Contains(string(snapshot), `"usedPercent":23`) || strings.Contains(string(snapshot), `"usedPercent":120`) {
+		t.Fatal("missing verified rate window or invalid value retained")
+	}
+	startCount.Store(0)
+	sawInitialized.Store(false)
 	thread, err := s.History.CreateThread(t.Context(), "wen-operator", "Codex Pool Thread", conn.Ref, "gpt-5.4")
 	if err != nil {
 		t.Fatalf("CreateThread failed: %v", err)
 	}
 
+	s.AI.RecordServiceUsage = func(_ context.Context, _ string, spent float64, tokens int64) {
+		if spent != 0 || tokens <= 0 {
+			t.Errorf("subscription usage must record tokens without API spend, got %g and %d", spent, tokens)
+		}
+	}
+	disclosure := providers.Disclosure{Ref: conn.Ref, Model: conn.Model, Purpose: "chat", Mode: "redacted", Tools: true}
+	approvePrivacy(t, s, disclosure)
 	// Turn 1 starts warm session #1.
 	var deltas1 []string
 	res1, err := s.Turns.Run(t.Context(), thread.ID, AgentV2PromptInput{Content: "Turn 1"}, func(ev AgentStreamEvent) {
@@ -491,6 +509,7 @@ func TestCodexAppServerPersistentPoolAndFallback(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("set-enabled re-enable failed: %v", err)
 	}
+	approvePrivacy(t, s, disclosure)
 	if _, err := s.Turns.Run(t.Context(), thread.ID, AgentV2PromptInput{Content: "Turn 3", ToolsEnabled: &noTools}, nil); err != nil {
 		t.Fatalf("Turn 3 after re-enable failed: %v", err)
 	}
@@ -571,4 +590,101 @@ func (r *codexFallbackTestRunner) StartWithEnv(ctx context.Context, binary strin
 		_, _ = io.WriteString(outW, payload)
 	}()
 	return outR, errR, func() error { return nil }, func() {}, nil
+}
+
+// Exercise real discovery before switching back to the exec-only turn fixture.
+func refreshCodexFixture(t *testing.T, s *Store, ref string) {
+	t.Helper()
+	discoverCodexFixture(t, s, ref, false)
+}
+func discoverCodexFixture(t *testing.T, s *Store, ref string, startup bool) {
+	t.Helper()
+	r := &fakeACPRunner{paths: map[string]string{"codex": "/usr/local/bin/codex"}, runHandler: func(_ string, _ []string, _ string, _ []string) ([]byte, []byte, int, error) {
+		return []byte("Logged in using ChatGPT"), nil, 0, nil
+	}, acpServer: func(ctx context.Context, in io.Reader, out, stderr io.Writer, args, env []string) {
+		scan := bufio.NewScanner(in)
+		for scan.Scan() {
+			var m providers.CodexRPCEnvelope
+			if json.Unmarshal(scan.Bytes(), &m) != nil || len(m.ID) == 0 {
+				continue
+			}
+			result := map[string]any{}
+			if m.Method == "model/list" {
+				result["data"] = []map[string]string{{"id": "gpt-5.4"}}
+			}
+			if json.NewEncoder(out).Encode(map[string]any{"jsonrpc": "2.0", "id": m.ID, "result": result}) != nil {
+				return
+			}
+		}
+	}}
+	s.AI.State.Mu.Lock()
+	prev := s.AI.State.CliRunner
+	s.AI.State.CliRunner = r
+	s.AI.State.Mu.Unlock()
+	defer func() { s.AI.State.Mu.Lock(); s.AI.State.CliRunner = prev; s.AI.State.Mu.Unlock() }()
+	var v AIConnectionView
+	var err error
+	if startup {
+		s.AI.RefreshStaleProviderModels(t.Context())
+		v, err = s.AI.AIConnection(ref)
+	} else {
+		v, err = s.AI.ChangeAIConnection(t.Context(), AIConnectionCommand{Action: "models-refresh", Ref: ref})
+	}
+	if err != nil || v.Catalog.Source != "codex:model/list" || v.Model != "gpt-5.4" || v.PersistentTaskAccessAvailable {
+		t.Fatalf("account discovery or grants incorrect: %s %v", v.Catalog.State, err)
+	}
+}
+
+func TestCodexLogoutInvalidatesCatalog(t *testing.T) {
+	s := fixtureStore(t)
+	s.AI.State.ApiCredentials = true
+	s.AI.State.CliRunner = &fakeCLIRunner{paths: map[string]string{"codex": "/usr/bin/codex"}, runHandler: func(_ string, _ []string, _ string) ([]byte, []byte, int, error) {
+		return []byte("Logged in using ChatGPT"), nil, 0, nil
+	}}
+	v, err := s.AI.ChangeAIConnection(t.Context(), AIConnectionCommand{Action: "cli-connect", Provider: "openai", Binary: "codex", Passphrase: testPassword})
+	if err != nil {
+		t.Fatal(err)
+	}
+	refreshCodexFixture(t, s, v.Ref)
+	if _, err = s.AI.RunAITask(t.Context(), providers.AITaskRequest{Kind: providers.AITaskPrompt, AccountRef: v.Ref, Model: "gpt-5.4"}); err == nil || !strings.Contains(err.Error(), "unattended AI requires") {
+		t.Fatalf("incorrect background admission: %v", err)
+	}
+	s.AI.State.CliRunner = &fakeACPRunner{paths: map[string]string{"codex": "/usr/bin/codex"}, runHandler: func(_ string, _ []string, _ string, _ []string) ([]byte, []byte, int, error) {
+		return []byte("Not logged in"), nil, 1, nil
+	}, acpServer: func(context.Context, io.Reader, io.Writer, io.Writer, []string, []string) {
+		t.Error("model server started after sign-out")
+	}}
+	b, err := s.AI.ChangeAIConnection(t.Context(), AIConnectionCommand{Action: "models-refresh", Ref: v.Ref})
+	if err != nil || b.Catalog.State != "failed" || b.Model != "" {
+		t.Fatalf("stale catalog after logout: %s %v", b.Catalog.State, err)
+	}
+	if _, err = providers.Resolve(t.Context(), s.AI, b.Ref, "", "gpt-5.4", "", ""); err == nil {
+		t.Fatal("stale pinned model accepted")
+	}
+}
+func TestCodexStartupDiscovery(t *testing.T) {
+	s := fixtureStore(t)
+	s.AI.State.ApiCredentials = true
+	s.AI.State.CliRunner = &fakeCLIRunner{paths: map[string]string{"codex": "/usr/bin/codex"}, runHandler: func(_ string, _ []string, _ string) ([]byte, []byte, int, error) {
+		return []byte("Logged in using ChatGPT"), nil, 0, nil
+	}}
+	v, err := s.AI.ChangeAIConnection(t.Context(), AIConnectionCommand{Action: "cli-connect", Provider: "openai", Binary: "codex", Passphrase: testPassword})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.providerFixture = false
+	discoverCodexFixture(t, s, v.Ref, true)
+	ready, err := s.AI.AIConnection(v.Ref)
+	if err != nil || ready.Catalog.ExpiresAt == 0 {
+		t.Fatal("missing expiry")
+	}
+	// Keep the fixture vault open so the deadline being tested is catalog expiry.
+	s.AI.State.Mu.Lock()
+	s.AI.State.Accounts[v.Ref].Expires = ready.Catalog.ExpiresAt + 60
+	s.AI.State.Mu.Unlock()
+	s.AI.Now = func() time.Time { return time.Unix(ready.Catalog.ExpiresAt-17, 0) }
+	if wait := s.AI.RefreshStaleProviderModels(t.Context()); wait != 17*time.Second {
+		t.Fatalf("next model check in %s, want 17s", wait)
+	}
+
 }

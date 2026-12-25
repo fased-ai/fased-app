@@ -142,6 +142,40 @@ test("Tasks Command Center (#tasks): templates, create/edit/run/link/delete, wor
   const canvas = page.getByTestId("visual-flow-canvas");
   await expect(canvas).toBeVisible();
   await canvas.getByRole("button", { name: "Add Node", exact: true }).click();
+  await canvas.getByRole("menuitem", { name: "AI Governor" }).click();
+  const inspector = canvas.getByLabel("Node settings", { exact: true });
+  await expect(inspector.locator(".ai-model-trigger")).toContainText(
+    "Use Task model",
+  );
+  await expect(inspector.getByLabel("Prompt")).toBeVisible();
+  await inspector.getByRole("button", { name: "Remove node" }).click();
+  for (const name of ["AI analysis", "AI classification", "AI generation"]) {
+    await canvas.getByRole("button", { name: "Add Node", exact: true }).click();
+    await canvas.getByRole("menuitem", { name, exact: true }).click();
+    await expect(inspector.locator(".ai-model-trigger")).toBeVisible();
+    await expect(inspector.getByLabel("Fail closed")).toHaveCount(0);
+    if (name === "AI analysis") {
+      await canvas
+        .getByRole("button", { name: "Add Node", exact: true })
+        .click();
+      await canvas
+        .getByRole("menuitem", { name: "WorldIntel Feed", exact: true })
+        .click();
+      const box = inspector.getByRole("checkbox", {
+        name: /Scheduled World Intel read via MCP/,
+      });
+      await expect(box).not.toBeChecked();
+      await box.check();
+      await expect(box).toBeChecked();
+      await inspector.getByRole("button", { name: "Remove node" }).click();
+      await canvas
+        .getByRole("button", { name: /AI analysis/i })
+        .first()
+        .press("Enter");
+    }
+    await inspector.getByRole("button", { name: "Remove node" }).click();
+  }
+  await canvas.getByRole("button", { name: "Add Node", exact: true }).click();
   await canvas.getByRole("menuitem", { name: "Dispatch Alert" }).click();
   await expect(canvas).toContainText("Dispatch Alert");
   await canvas.getByRole("button", { name: "Save Graph", exact: true }).click();
@@ -453,4 +487,345 @@ test("Task detail read failure hides stale history and allows retry", async ({
   await expect(detail.getByRole("alert")).toHaveCount(0);
   await expect(detail).toContainText(name);
   await expect(runs).toBeVisible();
+});
+
+async function mockResearchAccount(page: Page) {
+  const ref = "a".repeat(43);
+  const account = {
+    ref,
+    provider: "local",
+    authMethod: "local",
+    name: "Local research",
+    capabilities: {
+      taskCandidate: true,
+      chat: true,
+      destination: "loopback",
+      pricing: "local resources",
+    },
+    catalog: {
+      version: 1,
+      providers: [],
+      state: "ready",
+      models: ["first", "second"].map((id) => ({
+        id,
+        name: id,
+        connectionRef: ref,
+        provider: "local",
+        method: "local",
+        availability: "available",
+        recommended: false,
+        selectable: true,
+      })),
+    },
+  };
+  await page.route("**/api/v1/ai/connection", (route) =>
+    route.fulfill({
+      json: {
+        ...account,
+        connections: [account],
+        roles: {
+          chat: { connectionRef: ref, model: "second" },
+          fast: { connectionRef: ref, model: "first" },
+          deep: { connectionRef: ref, model: "second" },
+        },
+      },
+    }),
+  );
+  return ref;
+}
+test("Schedule this prompt creates an editable inactive draft", async ({
+  page,
+}) => {
+  await stop();
+  await start(true, "127.0.0.1:0", "local", false);
+  const ref = await mockResearchAccount(page);
+  await page.goto(url + "/#chat");
+  await page
+    .locator(".cht-composer textarea")
+    .first()
+    .fill("Summarize recent catalysts");
+  await page.getByRole("button", { name: "Schedule this prompt" }).click();
+  const modal = page.getByRole("dialog", { name: "Schedule this prompt" });
+  await modal.locator(".ai-model-trigger").click();
+  await modal.getByRole("button", { name: "second", exact: true }).click();
+  await modal.getByRole("button", { name: "AI analysis" }).click();
+  await modal.getByRole("button", { name: "Add node" }).click();
+  await modal
+    .getByLabel("Research prompt")
+    .fill("Highlight conflicting headlines");
+  await modal.getByRole("button", { name: "Save inactive draft" }).click();
+  await expect(modal.getByRole("status")).toContainText("Inactive draft saved");
+  await modal.getByText("Open Tasks").click();
+  await expect(
+    page.getByText(/News research · Highlight/).first(),
+  ).toBeVisible();
+  const detail = page.getByRole("region", {
+    name: "Task details",
+    exact: true,
+  });
+  await detail.getByRole("button", { name: "Edit task", exact: true }).click();
+  const edit = page.getByRole("dialog", { name: "Edit Task", exact: true });
+  await expect(edit.getByLabel("Objective", { exact: true })).toHaveValue(
+    "Highlight conflicting headlines",
+  );
+  await edit
+    .getByLabel("Objective", { exact: true })
+    .fill("Compare local headlines");
+  const patch = page.waitForResponse(
+    (r) => r.request().method() === "PATCH" && r.url().includes("/tasks/"),
+  );
+  await edit.getByRole("button", { name: "Save changes", exact: true }).click();
+  const { task } = await (await patch).json();
+  expect(task.status).toBe("draft");
+  expect(task.goalObjective).toBe("Compare local headlines");
+  expect(
+    task.workflowGraph.nodes.map((n: { subtype: string }) => n.subtype),
+  ).toEqual(["world_intel", "analysis", "generation"]);
+  expect(task.workflowGraph.nodes[1].config.useTaskObjective).toBe(true);
+  expect(task.attachments.grantId).toBeFalsy();
+});
+test("Task AI preserves the reviewed role pin through draft editing", async ({
+  page,
+}) => {
+  await stop();
+  await start(true, "127.0.0.1:0", "local", false);
+  await mockResearchAccount(page);
+  await page.goto(url + "/#tasks");
+  await page.getByRole("button", { name: "New Task", exact: true }).click();
+  const modal = page.getByRole("dialog", { name: "New Task", exact: true });
+  await modal.getByLabel("Task name", { exact: true }).fill("Route review");
+  await modal
+    .getByRole("combobox", { name: "Category", exact: true })
+    .selectOption("research");
+  await modal
+    .getByRole("combobox", { name: "Mode", exact: true })
+    .selectOption("hybrid");
+  await modal
+    .getByLabel("Objective", { exact: true })
+    .fill("Analyze a test observation");
+  await expect(modal.locator(".ai-model-trigger")).toContainText("first");
+  await modal.locator(".ai-model-trigger").click();
+  await modal.getByRole("button", { name: /Deep Review/ }).click();
+  await expect(modal.locator(".ai-model-trigger")).toContainText("second");
+  const expiry = "2030-01-10T10:30";
+  await modal
+    .locator("summary")
+    .filter({ hasText: "Execution & Limits" })
+    .click();
+  await modal.locator('input[type="datetime-local"]').last().fill(expiry);
+  await modal.getByLabel("Max runs", { exact: true }).fill("4");
+  await modal.getByRole("button", { name: "Save Draft", exact: true }).click();
+  await expect(modal).toHaveCount(0);
+  const detail = page.getByRole("region", {
+    name: "Task details",
+    exact: true,
+  });
+  await detail.getByRole("button", { name: "Edit task", exact: true }).click();
+  const edit = page.getByRole("dialog", { name: "Edit Task", exact: true });
+  await expect(edit.locator(".ai-model-trigger")).toContainText("second");
+  await expect(edit.locator('input[type="datetime-local"]').last()).toHaveValue(
+    expiry,
+  );
+  await expect(edit.getByLabel("Max runs", { exact: true })).toHaveValue("4");
+});
+
+async function previewChart(page: Page, isMobile: boolean) {
+  await page.goto(url + "/#trade");
+  if (isMobile) await page.getByTestId("trade-mobile-tab-chart").click();
+  const tile = page.getByTestId("chart-tile-tile-1");
+  const overflow = tile.getByTestId("chart-tools-overflow-btn-tile-1");
+  await expect(tile).toBeVisible();
+  if (await overflow.isVisible()) await overflow.click();
+  await tile.getByTestId("chart-ai-range-btn-tile-1").click();
+  await tile.getByTestId("chart-ai-quick-explain-tile-1").click();
+  const panel = tile.getByTestId("chart-copilot-panel-tile-1");
+  await panel.getByText("Challenge my trade", { exact: true }).click();
+  await panel.getByText("Preview selected chart data").click();
+  const preview = page.getByRole("dialog", {
+    name: "Preview selected chart data",
+  });
+  await expect(preview.locator("pre")).toContainText("Sampled Bars");
+  const evidence = await preview.locator("pre").textContent();
+  await preview.getByRole("button", { name: "Close dialog" }).click();
+  await expect(preview).toBeHidden();
+  return { panel, evidence };
+}
+test("Copilot previews chart evidence before handing a challenge to Chat", async ({
+  page,
+  isMobile,
+}) => {
+  page.setDefaultTimeout(9000);
+  await stop();
+  await start(true, "127.0.0.1:0", "local", false);
+  await mockResearchAccount(page);
+  let sent = 0;
+  page.on("request", (r) => {
+    if (r.method() === "POST" && r.url().includes("/messages")) sent++;
+  });
+  const { panel } = await previewChart(page, isMobile);
+  await panel.getByTestId("chart-copilot-open-chat-tile-1").click();
+  const composer = page.locator(".cht-composer textarea").first();
+  await expect(composer).toHaveValue(
+    /opposing evidence.*invalidates[\s\S]*Sampled Bars/,
+  );
+  expect(sent).toBe(0);
+});
+
+test("Copilot sends only selected evidence and guards a revised strategy", async ({
+  page,
+  isMobile,
+}) => {
+  page.setDefaultTimeout(10000);
+  await stop();
+  await start(true, "127.0.0.1:0", "local", false);
+  const ref = await mockResearchAccount(page);
+  const thread = {
+    id: "challenge",
+    profileId: "trading-analyst",
+    connectionRef: ref,
+    model: "second",
+  };
+  await page.route("**/api/v1/agents/v2/threads", (route) =>
+    route.request().method() === "POST"
+      ? route.fulfill({ json: { thread } })
+      : route.continue(),
+  );
+  const answer =
+    "Opposing evidence: lower highs. A close above the range high invalidates the short.";
+  await page.route("**/api/v1/agents/v2/threads/challenge/messages", (route) =>
+    route.fulfill({
+      contentType: "text/event-stream",
+      body: 'event: done\ndata: {"type":"done"}\n\n',
+    }),
+  );
+  await page.route("**/api/v1/agents/v2/threads/challenge", (route) =>
+    route.fulfill({
+      json: {
+        thread,
+        messages: [{ id: "reply", role: "assistant", content: answer }],
+        pendingApprovals: [
+          {
+            id: "pending",
+            title: "EMA",
+            status: "pending",
+            toolName: "draft_lab_script",
+            payloadJson: JSON.stringify({
+              id: "ema",
+              before: "ema(close, 8)",
+              source: "ema(close, 9)",
+            }),
+          },
+        ],
+      },
+    }),
+  );
+  const { panel, evidence } = await previewChart(page, isMobile);
+  const request = page.waitForRequest((r) =>
+    r.url().endsWith("/challenge/messages"),
+  );
+  await panel.getByTestId("chart-copilot-ask-tile-1").click();
+  expect((await request).postDataJSON()).toMatchObject({
+    connectionRef: ref,
+    model: "second",
+    hiddenContext: evidence,
+    toolsEnabled: false,
+  });
+  await expect(panel.getByText(answer)).toBeVisible();
+  const diff = panel.locator("pre").first();
+  await expect(diff).toContainText("- ema(close, 8)");
+  await expect(diff).toContainText("+ ema(close, 9)");
+  await panel.getByLabel("Proposed FasedScript").fill("ema(close, 10)");
+  await expect(
+    panel.getByRole("button", { name: "Approve", exact: true }),
+  ).toBeDisabled();
+});
+
+test("Task permissions and owner confirmation stay inline without activating an unavailable provider", async ({
+  page,
+}) => {
+  const { openOwnerSetup } =
+    await import("../../scripts/fixture-owner-setup.mjs");
+  const { dir, fixturePassword } = await import("./helpers/core-fixture.ts");
+  const { readFile } = await import("node:fs/promises");
+  await start(false, "127.0.0.1:0", "local", true);
+  await page.goto(url);
+  const claim = JSON.parse(await readFile(dir + "/claim-code.json", "utf8"));
+  await openOwnerSetup(page, claim.code);
+  await page.getByLabel("Create owner password").fill(fixturePassword);
+  await page
+    .getByRole("button", { name: "Claim workspace", exact: true })
+    .click();
+  await expect(
+    page.getByRole("heading", { name: "Dashboard", exact: true }),
+  ).toBeVisible();
+  const skip = page.getByRole("button", { name: "Skip for now", exact: true });
+  if (await skip.isVisible()) await skip.click();
+  await page.evaluate(async () => {
+    const auth = {
+      Authorization:
+        "Bearer " + sessionStorage.getItem("fased.core.session.v1"),
+    };
+    const { csrfToken } = await (
+      await fetch("/api/v1/auth/state", { headers: auth })
+    ).json();
+    const headers = {
+      ...auth,
+      "X-CSRF-Token": csrfToken,
+      "Content-Type": "application/json",
+    };
+    const res = await fetch("/api/v1/tasks", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        name: "Isolated report",
+        goalDomain: "research",
+        goalObjective: "Review public headlines",
+        execMode: "ai",
+        scheduleKind: "interval",
+        scheduleSpec: { intervalSec: 300 },
+        constraints: {
+          maxRuns: 2,
+          expiresAt: Math.floor(Date.now() / 1000) + 3600,
+        },
+        attachments: { aiProvider: "missing-worker", aiModel: "test-model" },
+        workflowGraph: {
+          version: 1,
+          nodes: [
+            { id: "read", kind: "data", subtype: "world_intel" },
+            {
+              id: "draft",
+              kind: "ai_governor",
+              subtype: "generation",
+            },
+          ],
+          edges: [
+            {
+              id: "edge",
+              source: "read",
+              target: "draft",
+              condition: "on_success",
+            },
+          ],
+        },
+      }),
+    });
+    if (!res.ok) throw Error(await res.text());
+  });
+  await page.goto(url + "/#tasks");
+  await page.getByText("Isolated report", { exact: true }).first().click();
+  await page
+    .getByRole("button", { name: "Activate", exact: true })
+    .first()
+    .click();
+  const review = page.getByRole("region", { name: "Review Task AI" });
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(review.getByText(/Check route before activation/)).toBeVisible();
+  await review.getByRole("button", { name: "Confirm activation" }).click();
+  const prompt = page.getByRole("region", { name: "Owner Confirmation" });
+  await expect(prompt.getByLabel("Owner password")).toBeVisible();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await prompt.getByRole("button", { name: "Cancel" }).click();
+  await expect(
+    page.getByRole("button", { name: "Activate", exact: true }).first(),
+  ).toBeVisible();
 });

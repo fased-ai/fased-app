@@ -83,3 +83,16 @@ func TestWaveS1DataPluginHostStrictSuffixes(t *testing.T) {
 		t.Fatal("expected https://solana-mainnet.g.alchemy.com/ accepted")
 	}
 }
+
+func TestCopilotPaperExit(t *testing.T) {
+	for _, extra := range []string{"", `,"accountId":"unknown"`, `,"executionMode":"live"`} {
+		d, err := previewDraftTradeOrder(t.Context(), nil, "", json.RawMessage(`{"venue":"hyperliquid","symbol":"BTC-PERP","side":"sell","strategy":"limit","entryPrice":101,"quantity":0.1,"reduceOnly":true`+extra+"}"))
+		if extra == "" {
+			if err != nil || !strings.Contains(d.PayloadJSON, `"reduceOnly":true`) {
+				t.Fatalf("lost reduce-only exit: %+v %v", d, err)
+			}
+		} else if err == nil {
+			t.Fatal("accepted account override")
+		}
+	}
+}

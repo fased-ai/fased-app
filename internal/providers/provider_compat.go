@@ -14,36 +14,18 @@ import (
 )
 
 func CompatibleProvider(id string) bool {
-	switch id {
-	case "moonshot", "moonshot-intl", "kimi-code", "ollama-cloud", "google", "openrouter", "qwen", "opencode":
-		return true
-	}
-	return false
+	p, ok := ProviderDefinitionFor(id)
+	return ok && p.Protocol == "chat-completions"
 }
 func ProviderBasePath(id string) string {
-	switch id {
-	case "kimi-code":
-		return "/coding/v1"
-	case "google":
-		return "/v1beta/openai"
-	case "openrouter":
-		return "/api/v1"
-	case "qwen":
-		return "/compatible-mode/v1"
-	case "opencode":
-		return "/inference/openai/v1"
+	if p, ok := ProviderDefinitionFor(id); ok && p.BasePath != "" {
+		return p.BasePath
 	}
 	return "/v1"
 }
 func ProviderModelsPath(id string) string {
-	if id == "qwen" {
-		return "/api/v1/models"
-	}
-	if id == "openrouter" {
-		return ProviderBasePath(id) + "/models/user"
-	}
-	if id == "opencode" {
-		return "/inference/v1/models"
+	if p, ok := ProviderDefinitionFor(id); ok && p.ModelsPath != "" {
+		return p.ModelsPath
 	}
 	return ProviderBasePath(id) + "/models"
 }

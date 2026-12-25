@@ -449,3 +449,96 @@ func DefaultWorkflowGraphForTask(t Task) WorkflowGraph {
 		Viewport: WorkflowViewport{X: 0, Y: 0, Zoom: 1},
 	}
 }
+
+// AISelection uses only the reviewed node configuration. Incoming graph data
+// may supply context, but must never redirect an approved inference request.
+func (t Task) AISelection(n WorkflowNode) (string, string, error) {
+	ref, model := t.Attachments.AIProvider, t.Attachments.AIModel
+	if !t.Tainted {
+		p, pOK := n.Config["provider"].(string)
+		m, mOK := n.Config["model"].(string)
+		if (!pOK && n.Config["provider"] != nil) || (!mOK && n.Config["model"] != nil) {
+			return "", "", errors.New("invalid AI route")
+		}
+		if p != "" && p != "auto" {
+			ref, model = p, m
+		} else if m != "" {
+			return "", "", errors.New("choose the model's account")
+		}
+	}
+	if ref == "auto" {
+		ref = ""
+	}
+	if (ref == "") != (model == "") {
+		return "", "", errors.New("choose both AI account and model")
+	}
+	return ref, model, nil
+}
+
+// Research nodes share the editor's AI account picker but never return a governor verdict.
+func (n WorkflowNode) ResearchNode() bool {
+	return n.Kind == NodeKindAIGovernor && (n.Subtype == "analysis" || n.Subtype == "classification" || n.Subtype == "generation")
+}
+func (t Task) ResearchGraph() bool {
+	if t.WorkflowGraph != nil {
+		for _, n := range t.WorkflowGraph.Nodes {
+			if n.ResearchNode() {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// Check the whole graph before visiting even a disconnected action or sibling.
+func (t Task) CheckResearchGraph() error {
+	if !t.ResearchGraph() {
+		return nil
+	}
+	if t.ExecMode != ExecAI && t.ExecMode != ExecHybrid || t.Tainted || t.Imported() || t.HasLiveWalletBinding() || t.GoalDomain == GoalMining {
+		return errors.New("AI research requires an owner-created AI or hybrid Task without live wallet access")
+	}
+	calls := 0
+	read := false
+	for _, n := range t.WorkflowGraph.Nodes {
+		if _, legacy := n.Config["isolatedRuntime"]; legacy || n.Config["disclosure"] == "redacted-news-v1" {
+			return errors.New("legacy research route disabled, create a new Task for fresh review")
+		}
+		if name, ok := n.Config["mcpRead"]; ok && name != "" {
+			if read || n.Kind != NodeKindData || n.Subtype != "world_intel" || name != "get_world_intel" {
+				return errors.New("research permits only one World Intel MCP read on a data node")
+			}
+			read = true
+		}
+		switch {
+		case n.ResearchNode():
+			// Reject a malformed override before an earlier node consumes quota.
+			if _, _, err := t.AISelection(n); err != nil {
+				return err
+			}
+			if n.Config["useTaskObjective"] == true && len(t.GoalObjective) > 1024 {
+				return errors.New("scheduled prompt must fit 1024 bytes")
+			}
+			if p, ok := n.Config["prompt"]; ok {
+				if str, ok := p.(string); !ok || len(str) > 1024 {
+					return errors.New("research prompt must be text up to 1024 bytes")
+				}
+			}
+			calls++
+			if calls > 3 {
+				return errors.New("research is limited to three AI calls per run")
+			}
+		case n.Kind == NodeKindTrigger && (n.Subtype == "manual" || n.Subtype == "interval" || n.Subtype == "cron"):
+		case n.Kind == NodeKindData && n.Subtype == "world_intel":
+		case n.Kind == NodeKindCondition && n.Subtype == "fasedscript" && (n.Config["evalMode"] == nil || n.Config["evalMode"] == "bar_close"):
+		default:
+			return errors.New("AI research allows only triggers, News, closed-bar FasedScript and research nodes")
+		}
+	}
+	for _, e := range t.WorkflowGraph.Edges {
+		if len(e.PayloadMap) != 0 {
+			return errors.New("research uses typed evidence, not payload mappings")
+		}
+	}
+	return nil
+}

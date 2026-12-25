@@ -65,9 +65,14 @@ func (s *Store) openTasksEngine(in serviceInputs) (*tasks.Engine, error) {
 		IsKillActive:  s.isGlobalKillActive,
 		IsMacroWindow: wf.MacroWindow,
 		ScriptSource:  wf.ScriptSource,
-		DomainRunner:  wf.Run,
-		AIGovernor:    wf.Govern,
-		NotifyHook:    wf.Notify,
+		CheckAI: func(ctx context.Context, ref, model string) error {
+			return s.AI.CheckPin(ctx, providers.RolePin{Ref: ref, Model: model}, true)
+		},
+
+		ResearchTarget: s.AI.ResearchTarget,
+		DomainRunner:   wf.Run,
+		AIGovernor:     wf.Govern,
+		NotifyHook:     wf.Notify,
 		ReflectHook: func(rCtx context.Context, task tasks.Task, _ tasks.TaskRun) {
 			_, _ = wf.Reflect(rCtx, task.ID)
 		},
@@ -1095,6 +1100,14 @@ func (c taskHTTP) control(ctx context.Context, taskID, action string) {
 		review, cur, lookupErr := eng.ReviewControl(ctx, tasks.Control{TaskID: taskID, Action: action})
 		if lookupErr != nil {
 			writeTaskReadError(w, lookupErr)
+			return
+		}
+		if expected := r.Header.Get("If-Match"); (cur.ResearchGraph() || expected != "") && expected != strconv.Quote(cur.PolicyHash) {
+			writeError(w, 412, "Task changed, review the current AI routes")
+			return
+		}
+		if err := cur.CheckResearchGraph(); err != nil {
+			writeError(w, 412, err.Error())
 			return
 		}
 		if cur.Constraints.HasMiningLimits() {

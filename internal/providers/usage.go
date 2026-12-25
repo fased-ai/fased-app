@@ -19,7 +19,12 @@ func (s *Connections) EstimateCost(provider, modelID string, input, cached, outp
 			m, ok = s.ResolveManifestModel(p, id)
 		}
 		if !ok {
-			m, ok = CurrentProviderModel(id)
+			for _, candidate := range RegistryForProvider(p).Models {
+				if candidate.ID == id {
+					m, ok = candidate, true
+					break
+				}
+			}
 		}
 		if !ok {
 			return agents.ModelPricing{}, false

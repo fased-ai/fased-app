@@ -55,9 +55,44 @@ func (s *Connections) RunAITask(ctx context.Context, req AITaskRequest) (AITaskR
 	if explicitRef == "" {
 		explicitRef = strings.TrimSpace(req.Provider)
 	}
-	target, err := Resolve(ctx, s, explicitRef, "", strings.TrimSpace(req.Model), "", "")
+	if req.Kind == aiTaskGovernor && !s.ProviderFixture() {
+		if err := s.CheckPin(ctx, RolePin{Ref: explicitRef, Model: req.Model}, true); err != nil {
+			return AITaskResult{}, fmt.Errorf("unattended AI: %w", err)
+		}
+	}
+	if req.Kind != aiTaskGovernor && req.Kind != aiTaskProbe && explicitRef == "" && req.Model == "" {
+		roles, err := s.Roles()
+		if err != nil {
+			return AITaskResult{}, err
+		}
+		if pin, ok := roles["fast"]; ok {
+			if err := s.CheckPin(ctx, pin, true); err != nil {
+				return AITaskResult{}, err
+			}
+			// A preference alone cannot authorize remote background disclosure.
+			v, err := s.AIConnection(pin.Ref)
+			if err != nil || v.AuthMethod != "local" {
+				return AITaskResult{}, errors.New("remote background inference requires an explicit account and model")
+			}
+			explicitRef, req.Model = pin.Ref, pin.Model
+		}
+	}
+	target, err := resolve(ctx, s, explicitRef, "", strings.TrimSpace(req.Model), "", "", false)
 	if err != nil {
 		return AITaskResult{}, err
+	}
+	if _, research := ctx.Value(researchEndpointKey{}).(string); research && (target.Provider != "local" || target.Ref != explicitRef || target.Model != req.Model) {
+		return AITaskResult{}, errors.New("research route changed")
+	}
+	// A chat login or CLI session is not a grant for background inference.
+	if req.Kind != aiTaskProbe && target.AuthMethod != "fixture" && !taskModelAllowed(target.Provider, target.AuthMethod, target.Model) {
+		return AITaskResult{}, errors.New("unattended AI requires a local model or an authorized API key")
+	}
+	if req.Kind == aiTaskGovernor && target.AuthMethod == "api-key" {
+		// Never resolve a scheduled remote job by brand or substitute a default model.
+		if target.Ref != explicitRef || req.Model == "" || s.ValidateProfileRoute(agents.AgentProfile{Provider: target.Provider, ConnectionRef: target.Ref, Model: req.Model}) != nil {
+			return AITaskResult{}, errors.New("select an available account and model for unattended AI")
+		}
 	}
 	if target.Fixture && s.AgentV2TransportOverride() == nil && req.Kind != aiTaskGovernor {
 		if req.Kind == aiTaskProbe {
@@ -66,6 +101,7 @@ func (s *Connections) RunAITask(ctx context.Context, req AITaskRequest) (AITaskR
 		return AITaskResult{}, errors.New("fixture mode uses offline deterministic fallback")
 	}
 	turn, err := Stream(ctx, s, target, agents.Prompt{
+		Purpose:      string(req.Kind),
 		Instructions: req.SystemPrompt,
 		Messages: []agents.AgentV2Message{
 			{Role: "user", Content: req.UserPrompt},
@@ -74,6 +110,14 @@ func (s *Connections) RunAITask(ctx context.Context, req AITaskRequest) (AITaskR
 	}, agents.Callbacks{})
 	if err != nil {
 		return AITaskResult{}, err
+	}
+	if _, research := ctx.Value(researchEndpointKey{}).(string); research {
+		if err := ctx.Err(); err != nil {
+			return AITaskResult{}, err
+		}
+		if turn.ReportedModel != target.Model || (turn.FinishReason != "completed" && turn.FinishReason != "stop") || turn.CostMicroUSD != 0 || turn.InputTokens < 0 || turn.InputTokens > 16384 || turn.OutputTokens < 0 || turn.OutputTokens > 16384-turn.InputTokens || len(turn.Text) > 4096 || agents.UnsafeAIText(turn.Text) {
+			return AITaskResult{}, errors.New("unverified or out-of-budget research result")
+		}
 	}
 	if req.Kind == aiTaskProbe {
 		state := "ready"
@@ -139,25 +183,22 @@ func (s *Connections) ClassifyWithAI(ctx context.Context, req decision.EvaluateR
 	return decision.EvaluateFallback(req, start)
 }
 
-// firstUnlockedCloudAIProviderRef returns the first unlocked non-local #data/ai connection ref
-// for optional local-to-cloud escalation on high-materiality breaking news.
-func (s *Connections) FirstUnlockedCloudAIProviderRef() string {
-	if s == nil {
-		return ""
-	}
-	view, err := s.AIConnection()
+// CloudTriagePin is only used after explicit News escalation. Disclosure
+// for this account, model and news purpose is still required by Stream.
+func (s *Connections) CloudTriagePin(ctx context.Context) (RolePin, error) {
+	roles, err := s.Roles()
 	if err != nil {
-		return ""
+		return RolePin{}, err
 	}
-	for _, c := range view.Connections {
-		if c.Ref != "" && !c.Locked && !c.Disabled && !c.PlanPaused && c.Provider != "local" && c.AuthMethod != "local" {
-			return c.Ref
-		}
+	pin := roles["fast"]
+	if err = s.CheckPin(ctx, pin, true); err != nil {
+		return RolePin{}, err
 	}
-	if view.Ref != "" && !view.Locked && !view.Disabled && !view.PlanPaused && view.Provider != "local" && view.AuthMethod != "local" {
-		return view.Ref
+	v, err := s.AIConnection(pin.Ref)
+	if err != nil || v.AuthMethod != "api-key" {
+		return RolePin{}, errors.New("cloud escalation requires an eligible Fast API model")
 	}
-	return ""
+	return pin, nil
 }
 
 func (s *Connections) ClassifyForProfile(ctx context.Context, id string, req decision.EvaluateRequest) (decision.EvaluateResponse, error) {
@@ -174,6 +215,52 @@ func (s *Connections) ClassifyForProfile(ctx context.Context, id string, req dec
 		req.Model = strings.TrimSpace(p.Model)
 	}
 	return s.ClassifyWithAI(ctx, req)
+}
+
+type researchEndpointKey struct{}
+type researchSchemaKey struct{}
+
+// ResearchTarget keeps the existing local grant encoding. The reviewed policy
+// already pins each connection and model. A role default cannot retarget it.
+func (s *Connections) ResearchTarget(ref, model string) (string, error) {
+	endpoint, err := s.researchEndpoint(ref, model)
+	if err != nil {
+		return "", err
+	}
+	if s.InstanceID == nil || s.InstanceID() == "" {
+		return "", errors.New("missing research instance")
+	}
+	return s.InstanceID() + "\x00" + endpoint, nil
+}
+
+func (s *Connections) researchEndpoint(ref, model string) (string, error) {
+	v, err := s.AIConnection(ref)
+	if err != nil || v.Endpoint == "" || v.Provider != "local" || v.AuthMethod != "local" || !s.pinAvailable(v, RolePin{Ref: ref, Model: model}, true) {
+		return "", errors.New("choose an available local model for research")
+	}
+	return v.Endpoint, nil
+}
+func (s *Connections) EvaluateResearch(ctx context.Context, ref, model, instructions, data string, schema map[string]any) (AITaskResult, error) {
+	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
+	defer cancel()
+	if err := ctx.Err(); err != nil {
+		return AITaskResult{}, err
+	}
+	if s.CheckQuota == nil || s.RecordServiceUsage == nil {
+		return AITaskResult{}, errors.New("research quota unavailable")
+	}
+	endpoint, err := s.researchEndpoint(ref, model)
+	if err != nil {
+		return AITaskResult{}, err
+	}
+	if agents.UnsafeAIText(data) || agents.UnsafeAIText(instructions) {
+		return AITaskResult{}, errors.New("sensitive research input blocked")
+	}
+	ctx = context.WithValue(ctx, researchEndpointKey{}, endpoint)
+	if schema != nil {
+		ctx = context.WithValue(ctx, researchSchemaKey{}, schema)
+	}
+	return s.RunAITask(ctx, AITaskRequest{Kind: aiTaskGovernor, AccountRef: ref, Model: model, SystemPrompt: instructions, Untrusted: true, UserPrompt: agents.WrapUntrustedContextBlock("untrusted_workflow_data", data)})
 }
 
 func (s *Connections) EvaluateWorkflow(ctx context.Context, provider, model, instructions, raw string) (AITaskResult, error) {

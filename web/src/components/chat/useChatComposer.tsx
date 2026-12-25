@@ -1,3 +1,4 @@
+import { accountLabel } from "../../provider-signin-ui";
 import type { ChatSession } from "./useChatSession";
 import { useEffect, type FormEvent } from "react";
 import {
@@ -79,7 +80,7 @@ export function useChatComposer(
       forceNewThread: true,
       connectionRef: session.activeConnectionRef || undefined,
       model: session.activeModel || undefined,
-      toolsEnabled: true,
+      toolsEnabled: session.toolsEnabled,
     });
   }, [
     pendingChatPrompt,
@@ -94,6 +95,7 @@ export function useChatComposer(
     session.clearChatPrompt,
     session.activeConnectionRef,
     session.activeModel,
+    session.toolsEnabled,
   ]);
 
   useEffect(() => {
@@ -174,7 +176,6 @@ export function useChatComposer(
     e.preventDefault();
     session.voice.stop();
     if (session.v2.streaming || !session.composerValue.trim()) return;
-    if (session.modelMenuRef.current) session.modelMenuRef.current.open = false;
     const text = session.composerValue;
     const cmd = parseChatSlashCommand(text);
     if (cmd.kind === "compact") {
@@ -232,7 +233,7 @@ export function useChatComposer(
     session.activeModel === "OpenAI fixture"
       ? session.t("OpenAI test")
       : session.activeModel) ||
-    activeAccount?.name ||
+    (activeAccount && accountLabel(activeAccount)) ||
     activeProviderName ||
     session.t("Local only · choose a provider");
 

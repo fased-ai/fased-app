@@ -1,3 +1,4 @@
+import { useWorkspace } from "../../workspace";
 import { useState, type FormEvent } from "react";
 import { KeyRound, Shield, ShieldCheck } from "../../icons";
 import { useUI } from "../../ui-preferences";
@@ -28,6 +29,25 @@ function parseSecretCardPayload(raw: string): SecretCardPayload | null {
   }
 }
 
+function reviewedScript(ap: AgentApproval) {
+  if (ap.toolName !== "draft_lab_script") return;
+  try {
+    const value = JSON.parse(ap.payloadJson);
+    if (
+      typeof value?.source === "string" &&
+      (value.before === null || typeof value.before === "string")
+    )
+      return value as {
+        source: string;
+        before: string | null;
+        id: string;
+        name: string;
+      };
+  } catch {
+    return;
+  }
+}
+
 export function ChatApprovalCard({
   approval,
   busy,
@@ -46,7 +66,14 @@ export function ChatApprovalCard({
   const [note, setNote] = useState("");
   const [secretValue, setSecretValue] = useState("");
   const [passphrase, setPassphrase] = useState("");
-  const fields = formatApprovalFields(approval.toolName, approval.payloadJson);
+  const { launchChatPrompt, agents } = useWorkspace();
+  const script = reviewedScript(approval);
+  const [changes, revise] = useState<string>();
+  const source = changes ?? script?.source;
+  const edited = source !== script?.source;
+  const fields = script
+    ? []
+    : formatApprovalFields(approval.toolName, approval.payloadJson);
   const pending = approval.status === "pending";
   const isSecretRequest = approval.toolName === "request_secret";
   const secretPayload = isSecretRequest
@@ -102,6 +129,60 @@ export function ChatApprovalCard({
         </span>
       </div>
 
+      {script && (
+        <details open={pending}>
+          <summary>
+            {script.id} ·{" "}
+            {edited
+              ? t("Request a new compile check")
+              : t("Compiled · save only")}
+          </summary>
+          <pre style={{ whiteSpace: "pre-wrap" }}>
+            {[
+              (script.before ?? "")
+                .split("\n")
+                .map((x) => "- " + x)
+                .join("\n"),
+              source
+                ?.split("\n")
+                .map((x) => "+ " + x)
+                .join("\n"),
+            ].join("\n")}
+          </pre>
+          {pending && (
+            <>
+              <textarea
+                aria-label={t("Proposed FasedScript")}
+                value={source}
+                onChange={(e) => revise(e.target.value)}
+                disabled={busy}
+              />
+              {edited && (
+                <button
+                  type="button"
+                  disabled={busy || !source?.trim()}
+                  onClick={async () => {
+                    if (await onDecide(approval.id, "reject", ""))
+                      launchChatPrompt({
+                        profileId: agents.profileId || "trading-analyst",
+                        draftOnly: true,
+                        prompt: JSON.stringify({
+                          request:
+                            "Preview this revised FasedScript with draft_lab_script",
+                          id: script.id,
+                          name: script.name,
+                          source,
+                        }),
+                      });
+                  }}
+                >
+                  {t("Reject original and review edits in Chat")}
+                </button>
+              )}
+            </>
+          )}
+        </details>
+      )}
       {fields.length > 0 && (
         <dl className="cht-approval-grid">
           {fields.map((f) => (
@@ -196,7 +277,11 @@ export function ChatApprovalCard({
           <button
             type="button"
             className="wt-btn-rose-sm"
-            disabled={busy}
+            disabled={
+              busy ||
+              edited ||
+              (approval.toolName === "draft_lab_script" && !script)
+            }
             onClick={() => void onDecide(approval.id, "approve", note)}
           >
             {t("Approve")}

@@ -731,6 +731,11 @@ func toolGetKillSwitchStatus(ctx context.Context, s *Store, _ string, rawArgs js
 	}, nil
 }
 
+type reviewedPaper struct {
+	trade.OrderRequest
+	Review trade.PaperReview `json:"review"`
+}
+
 func previewDraftTradeOrder(ctx context.Context, s *Store, _ string, rawArgs json.RawMessage) (agents.Draft, error) {
 	norm, err := tradeexec.ParsePaperOrderDraft(rawArgs, decodeToolArgs)
 	if err != nil {
@@ -739,24 +744,31 @@ func previewDraftTradeOrder(ctx context.Context, s *Store, _ string, rawArgs jso
 	if err := s.tradeAccounts().Check(ctx, norm); err != nil {
 		return agents.Draft{}, err
 	}
-	payload, _ := json.Marshal(norm)
-	return agents.Draft{
-		Title:       fmt.Sprintf("Draft Trade Order (%s %s %.6g %s)", norm.Venue, norm.Strategy, norm.Quantity, norm.Symbol),
-		Summary:     fmt.Sprintf("%s %s (account=%s execution=%s mode=%s)", strings.ToUpper(norm.Side), norm.Symbol, norm.AccountID, norm.ExecutionMode, norm.Mode),
-		PayloadJSON: string(payload),
-	}, nil
+	proposal := reviewedPaper{OrderRequest: norm}
+	if s != nil {
+		svc, e := s.tradeService()
+		if e != nil {
+			return agents.Draft{}, e
+		}
+		proposal.Review, e = svc.ReviewPaper(ctx, norm)
+		if e != nil {
+			return agents.Draft{}, e
+		}
+	}
+	return agents.NewDraft(fmt.Sprintf("Draft Trade Order (%s %s %.6g %s)", norm.Venue, norm.Strategy, norm.Quantity, norm.Symbol),
+		fmt.Sprintf("%s %s (account=%s execution=%s mode=%s)", strings.ToUpper(norm.Side), norm.Symbol, norm.AccountID, norm.ExecutionMode, norm.Mode), proposal)
 }
 
 func executeDraftTradeOrder(ctx context.Context, s *Store, _ string, rawArgs json.RawMessage) (any, error) {
-	req, err := tradeexec.ParsePaperOrderDraft(rawArgs, decodeToolArgs)
-	if err != nil {
-		return nil, err
+	var proposal reviewedPaper
+	if err := decodeToolArgs(rawArgs, &proposal); err != nil || proposal.Review.Quote <= 0 {
+		return nil, errors.New("Paper review required")
 	}
 	svc, err := s.tradeService()
 	if err != nil {
 		return nil, err
 	}
-	return svc.SubmitOrder(ctx, req)
+	return svc.SubmitReviewedPaper(ctx, proposal.OrderRequest, proposal.Review)
 }
 
 // reviewVenueOrder keeps HTTP authentication here. The selected adapter builds

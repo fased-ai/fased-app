@@ -152,6 +152,10 @@ func (c *Client) DoWithHeaders(ctx context.Context, method, route string, header
 	}
 	if output != nil {
 		limit := int64(32 * 1024)
+		if route == "/api/v1/ai/connection" {
+			// Account responses include the model catalog for every connection.
+			limit = 1 << 20
+		}
 		if route == "/api/v1/agents" || strings.HasPrefix(route, "/api/v1/agents?") {
 			limit = agentDocumentLimit + 32*1024
 		}

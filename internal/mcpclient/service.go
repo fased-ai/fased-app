@@ -454,3 +454,31 @@ func (s *Service) callTool(ctx context.Context, serverID, toolName string, rawAr
 		Content:   rpcRes.Content,
 	}, nil
 }
+
+// CallLoopbackLease uses the MCP transport without saving the bearer, sharing
+// session caches or retrying a consumed capability after a transport error.
+func CallLoopbackLease(ctx context.Context, endpoint, bearer, id, name string, args json.RawMessage) (string, error) {
+	denied := errors.New("local MCP tool unavailable")
+	u, err := url.Parse(endpoint)
+	if err != nil || u.Scheme != "http" || u.Hostname() != "127.0.0.1" || u.Port() == "" || u.Path != "/mcp/"+id || id == "" || bearer == "" || u.RawQuery != "" || u.Fragment != "" {
+		return "", denied
+	}
+	cfg := ServerConfig{Endpoint: endpoint, AllowLocalhost: true, ID: id}
+	c := newHTTPClient(nil, true)
+	defer closeHTTPClient(c)
+	ephemeral := Service{sessions: map[string]string{}, initialized: map[string]bool{}}
+	session, err := ephemeral.initializeSession(ctx, c, cfg, bearer, true)
+	if err != nil || session != id {
+		return "", denied
+	}
+	raw, _, _, err := callRPC(ctx, c, cfg, bearer, session, 2, "tools/call", map[string]any{"name": name, "arguments": args}, false)
+	var out CallResult
+	if err != nil || json.Unmarshal(raw, &out) != nil || out.IsError || len(out.Content) != 1 || out.Content[0]["type"] != "text" {
+		return "", denied
+	}
+	text, _ := out.Content[0]["text"].(string)
+	if text == "" || len(text) > 12288 {
+		return "", denied
+	}
+	return text, nil
+}

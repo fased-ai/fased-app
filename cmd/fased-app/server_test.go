@@ -54,7 +54,7 @@ func TestServerInitAllTransportsAndValidation(t *testing.T) {
 			name:     "ssh",
 			args:     []string{"server", "init", "--transport", "ssh", "--listen", "127.0.0.1:7331", "--json"},
 			wantUnit: "--remote-transport ssh --listen 127.0.0.1:7331",
-			wantCmd:  "ssh -N -L 7331:127.0.0.1:7331",
+			wantCmd:  "ssh -N -L 127.0.0.1:7331:127.0.0.1:7331",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

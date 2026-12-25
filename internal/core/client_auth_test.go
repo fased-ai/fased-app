@@ -92,3 +92,23 @@ func TestRatePeerKeyExtractsRightmostIPFromMultiHopXFF(t *testing.T) {
 		t.Fatalf("expected rightmost multi-header IP normalized to /64 proxy:2001:db8::/64, got %q", got)
 	}
 }
+
+func TestClientModelCatalogLimit(t *testing.T) {
+	size := 40000
+	client := Client{Endpoint: Endpoint{URL: "http://localhost"}, HTTP: &http.Client{Transport: clientAuthTransport(func(*http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"model":"` + strings.Repeat("x", size) + `"}`))}, nil
+	})}}
+	var view AIConnectionView
+	for _, method := range []string{"GET", "POST"} {
+		if err := client.Do(t.Context(), method, "/api/v1/ai/connection", nil, &view); err != nil || len(view.Model) != size {
+			t.Fatal(method, err)
+		}
+	}
+	if client.Do(t.Context(), "GET", "/other", nil, &view) == nil {
+		t.Fatal("unrelated route unbounded")
+	}
+	size = 1 << 20
+	if client.Do(t.Context(), "GET", "/api/v1/ai/connection", nil, &view) == nil {
+		t.Fatal("provider catalog unbounded")
+	}
+}

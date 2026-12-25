@@ -118,7 +118,7 @@ test("Remote SSH pairing flow, device management, revocation, and logout stay cl
     await expect(page.locator('input[type="password"]')).toHaveCount(0);
     await expect(page.getByText("Remote", { exact: true })).toBeVisible();
 
-    // 2. CLI `pair --json` produces one-time #pair= URL -> mandatory 12-char Owner Password -> #overview (Dashboard).
+    // 2. CLI `pair --json` produces one-time #pair= URL -> mandatory Owner Password -> #overview (Dashboard).
     const { stdout: pairRaw } = await exec(binary, [
       "pair",
       "--data-dir",
@@ -137,7 +137,7 @@ test("Remote SSH pairing flow, device management, revocation, and logout stay cl
     };
     expect(issued.code).toHaveLength(43);
     expect(issued.url).toContain("#pair=");
-    expect(issued.sshCommand).toContain("ssh -N -L");
+    expect(issued.sshCommand).toContain("ssh -N -L 127.0.0.1:");
 
     await page.goto(issued.url);
     expect(page.url()).not.toContain("#pair=");
@@ -176,7 +176,12 @@ test("Remote SSH pairing flow, device management, revocation, and logout stay cl
       exact: true,
     });
     await expect(inviteInput).toBeVisible();
+    await expect(
+      page.getByText("Private one-time link", { exact: false }),
+    ).toBeVisible();
     const secondURL = await inviteInput.inputValue();
+    await page.getByRole("button", { name: "Hide link", exact: true }).click();
+    await expect(inviteInput).toHaveCount(0);
     expect(secondURL).toContain("#pair=");
 
     // 4. Second browser context pairs cleanly and can then be revoked from device 1.
@@ -263,9 +268,18 @@ test("Remote SSH pairing flow, device management, revocation, and logout stay cl
   }
 });
 
-test("Tailscale #pair= URL exchanges pairing code cleanly without racing /api/v1/auth/remote", async ({
-  page,
-}) => {
+for (const choice of ["Skip", "Add Passkey"] as const) {
+  test(`Tailscale pairing reaches Dashboard in the same tab via ${choice}`, async ({
+    page,
+  }) => {
+    await checkRemoteOnboarding(page, choice);
+  });
+}
+
+async function checkRemoteOnboarding(
+  page: import("@playwright/test").Page,
+  choice: "Skip" | "Add Passkey",
+) {
   const remoteDir = await mkdtemp(join(tmpdir(), "fased-ts-"));
   const signer = await startRemoteSigner(remoteDir);
   let daemonOut = "";
@@ -346,7 +360,12 @@ test("Tailscale #pair= URL exchanges pairing code cleanly without racing /api/v1
       "--json",
     ]);
     const issued = JSON.parse(pairRaw) as { url: string };
-    await page.goto(issued.url);
+    // Numeric loopback skips WebAuthn. localhost exercises the same optional
+    // step as private HTTPS with a real signer and simulated Tailscale state.
+    const link = new URL(issued.url);
+    link.hostname = "localhost";
+    await page.goto(link.href);
+    const firstDocument = await page.evaluateHandle(() => window.document);
     await expect(
       page.getByRole("heading", { name: "Create Owner Password", exact: true }),
     ).toBeVisible();
@@ -359,9 +378,43 @@ test("Tailscale #pair= URL exchanges pairing code cleanly without racing /api/v1
     await page
       .getByRole("button", { name: "Set password & continue", exact: true })
       .click();
+    const offer = page.getByTestId("passkey-onboarding-step");
+    await expect(offer).toBeVisible();
+    if (choice === "Add Passkey") {
+      const cdp = await page.context().newCDPSession(page);
+      await cdp.send("WebAuthn.enable");
+      await cdp.send("WebAuthn.addVirtualAuthenticator", {
+        options: {
+          protocol: "ctap2",
+          transport: "internal",
+          hasResidentKey: true,
+          hasUserVerification: true,
+          isUserVerified: true,
+          automaticPresenceSimulation: true,
+        },
+      });
+    }
+    let registrations = 0;
+    page.on("response", (response) => {
+      if (
+        response.ok() &&
+        new URL(response.url()).pathname ===
+          "/api/v1/auth/passkeys/register/finish"
+      )
+        registrations++;
+    });
+    await offer.getByRole("button", { name: choice, exact: true }).click();
+    await expect(
+      page.getByRole("heading", { name: "Dashboard", exact: true }),
+    ).toBeVisible();
     await expect(
       page.getByRole("button", { name: "Sign out", exact: true }),
     ).toBeVisible();
+    expect(
+      await firstDocument.evaluate((original) => original === window.document),
+    ).toBe(true);
+    expect(page.url()).not.toContain("#pair=");
+    expect(registrations).toBe(choice === "Add Passkey" ? 1 : 0);
     expect(remoteAuthCalls).toBe(0);
     await expect(
       page.getByText("Use an approved device or a setup link."),
@@ -375,4 +428,4 @@ test("Tailscale #pair= URL exchanges pairing code cleanly without racing /api/v1
     await signer.stop();
     await rm(remoteDir, { recursive: true, force: true });
   }
-});
+}

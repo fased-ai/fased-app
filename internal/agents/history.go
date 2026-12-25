@@ -385,7 +385,7 @@ func (s *History) GetThreadPage(ctx context.Context, id string, limit, beforeSeq
 			msgRows.Close()
 			return AgentThreadDetail{}, err
 		}
-		msgs = append(msgs, m)
+		msgs = append(msgs, safeMessage(m))
 	}
 	if err := msgRows.Err(); err != nil {
 		msgRows.Close()
@@ -563,6 +563,7 @@ func (s *History) AppendMessage(ctx context.Context, m AgentV2Message) (AgentV2M
 }
 
 func (s *History) appendMessage(ctx context.Context, tx *sql.Tx, m AgentV2Message) (AgentV2Message, error) {
+	m = safeMessage(m)
 	if m.ID == "" {
 		id, err := auth.RandomToken()
 		if err != nil {
@@ -603,6 +604,7 @@ func (s *History) appendMessage(ctx context.Context, tx *sql.Tx, m AgentV2Messag
 }
 
 func (s *History) UpdateMessage(ctx context.Context, m AgentV2Message) error {
+	m = safeMessage(m)
 	v2, err := s.Open(ctx)
 	if err != nil {
 		return err
@@ -805,3 +807,27 @@ func (s *History) ContextWindowForModel(ctx context.Context, detail AgentThreadD
 }
 
 // buildToolResultJSON encodes a tool response within the bounded output limit.
+
+// ProviderChats returns titles only, including archived and inherited profile routes.
+func (s *History) ProviderChats(ctx context.Context, ref string, profiles map[string]bool) ([]string, error) {
+	db, err := s.Open(ctx)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := db.Reader().QueryContext(ctx, "SELECT title,connection_ref,profile_id FROM threads WHERE connection_ref=? OR connection_ref='' ORDER BY updated_at DESC", ref)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var titles []string
+	for rows.Next() {
+		var title, account, profile string
+		if err := rows.Scan(&title, &account, &profile); err != nil {
+			return nil, err
+		}
+		if account == ref || profiles[profile] {
+			titles = append(titles, title)
+		}
+	}
+	return titles, rows.Err()
+}

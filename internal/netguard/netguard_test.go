@@ -235,3 +235,14 @@ func TestD7DownloadPolicy(t *testing.T) {
 		}
 	}
 }
+
+func TestPrivateGPUOnly(t *testing.T) {
+	for _, addr := range []string{"100.64.1.5", "100.100.100.200", "127.0.0.1", "10.0.0.1", "8.8.8.8"} {
+		for _, host := range []string{"gpu.example", "gpu.owner.ts.net"} {
+			ok := ipAllowedForHost(netip.MustParseAddr(addr), host, false, Options{TailscaleOnly: true}) == nil
+			if ok != (addr == "100.64.1.5" && host == "gpu.owner.ts.net") {
+				t.Fatal(host, addr)
+			}
+		}
+	}
+}

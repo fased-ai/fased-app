@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { isCompleteSignInCallback } from "./provider-signin-ui";
+import {
+  isCompleteSignInCallback,
+  preferDeviceLogin,
+} from "./provider-signin-ui";
 
 describe("isCompleteSignInCallback", () => {
   it("accepts complete OpenAI and Google loopback callback URLs", () => {
@@ -65,4 +68,125 @@ describe("isCompleteSignInCallback", () => {
       false,
     );
   });
+});
+
+it("offers device login on an installed or installable remote Codex host", () => {
+  const cli = { binary: "codex", installed: true, supportsDevice: true };
+  expect(preferDeviceLogin(true, "openai", cli)).toBe(true);
+  expect(preferDeviceLogin(false, "openai", cli)).toBe(true);
+  expect(preferDeviceLogin(true, "openai", { ...cli, installed: false })).toBe(
+    false,
+  );
+  expect(
+    preferDeviceLogin(true, "openai", { ...cli, supportsDevice: false }),
+  ).toBe(false);
+  expect(
+    preferDeviceLogin(true, "openai", {
+      ...cli,
+      installed: false,
+      canAutoInstall: true,
+    }),
+  ).toBe(true);
+  expect(preferDeviceLogin(true, "google", cli)).toBe(false);
+});
+
+it("counts only current, selectable models for the selected Codex account", async () => {
+  const { codexModelCount } = await import("./provider-signin-ui");
+  const model = {
+    provider: "openai",
+    method: "cli",
+    connectionRef: "a",
+    selectable: true,
+    availability: "available",
+  };
+  const account = {
+    ref: "a",
+    authMethod: "cli",
+    binary: "codex",
+    provider: "openai",
+    liveCallsEnabled: true,
+    catalog: {
+      state: "ready",
+      source: "codex:model/list",
+      fetchedAt: 10,
+      expiresAt: 20,
+      models: [
+        model,
+        { ...model, connectionRef: "b" },
+        { ...model, selectable: false },
+      ],
+    },
+  } as unknown as import("./ai-connection").Connection;
+  expect(codexModelCount(account, 11)).toBe(1);
+  for (const patch of [
+    { locked: true },
+    { disabled: true },
+    { planPaused: true },
+    { liveCallsEnabled: false },
+    { catalog: { ...account.catalog!, source: undefined } },
+  ])
+    expect(codexModelCount({ ...account, ...patch }, 11)).toBe(0);
+  expect(codexModelCount(account, 20)).toBe(0);
+});
+
+it("opens the selected or default saved account before offering a new connection", async () => {
+  const { primaryAccount } = await import("./provider-signin-ui");
+  const accounts = [{ ref: "one" }, { ref: "two" }];
+  expect(primaryAccount(accounts, "one", "two")).toBe(accounts[0]);
+  expect(primaryAccount(accounts, "other", "two")).toBe(accounts[1]);
+  expect(primaryAccount(accounts)).toBe(accounts[0]);
+  expect(primaryAccount([])).toBeUndefined();
+});
+
+it("hides generated runtime labels but preserves distinct account names", async () => {
+  const { accountLabel, connectionMethod } =
+    await import("./provider-signin-ui");
+  const a = {
+    binary: "codex",
+    provider: "openai",
+    authMethod: "cli",
+  } as import("./ai-connection").Connection;
+  expect(accountLabel({ ...a, name: "Codex Desktop 0.7.7" })).toBe("ChatGPT");
+  expect(accountLabel({ ...a, name: "Research team" })).toBe("Research team");
+  expect(
+    connectionMethod({ ...a, binary: "antigravity", provider: "google" }),
+  ).toBe("Google account");
+});
+
+it("offers Google account setup without retired or unsupported subscription routes", async () => {
+  const { setupRuntimes } = await import("./provider-signin-ui");
+  const all = [
+    { provider: "google", binary: "gemini" },
+    { provider: "google", binary: "antigravity" },
+    { provider: "anthropic", binary: "claude" },
+  ] as import("./ai-connection").HostCLIStatus[];
+  expect(setupRuntimes("google", all)).toEqual([all[1]]);
+  expect(setupRuntimes("anthropic", all)).toEqual([]);
+});
+
+it("tracks the first model expiration across accounts without polling locked or failed connections", async () => {
+  const { catalogCheckAt } = await import("./provider-signin-ui");
+  const make = (state: string, expiresAt = 0) =>
+    ({
+      ref: "g",
+      provider: "google",
+      binary: "antigravity",
+      authMethod: "cli",
+      catalog: { state, expiresAt },
+    }) as import("./ai-connection").Connection;
+  const ready = make("ready", 110);
+  expect(catalogCheckAt([make("ready", 120), ready], 100)).toBe(110);
+  expect(catalogCheckAt([ready], 111)).toBe(0);
+  expect(catalogCheckAt([make("loading")], 100)).toBe(0);
+  expect(catalogCheckAt([make("unverified")], 100)).toBe(0);
+  expect(
+    catalogCheckAt(
+      [
+        { ...ready, locked: true },
+        { ...ready, disabled: true },
+        make("failed"),
+      ],
+      100,
+    ),
+  ).toBe(Infinity);
 });

@@ -809,10 +809,20 @@ func TestPRS4HTTPBackupRestoreFreshnessAndOnboarding(t *testing.T) {
 	}
 
 	// 5. Backup status is now fresh; creating another wallet triggers staleWarning=new_wallets!
-	stResp2 := doV2JSONRequest(t, http.MethodGet, tsA.URL+"/api/v1/system/backup/status", tsA.URL, tokenA, "", "", "application/json")
+	// The client can receive the last byte before the handler records successful delivery.
 	var st2 BackupStatusView
-	_ = json.NewDecoder(stResp2.Body).Decode(&st2)
-	_ = stResp2.Body.Close()
+	for deadline := time.Now().Add(2 * time.Second); ; {
+		stResp2 := doV2JSONRequest(t, http.MethodGet, tsA.URL+"/api/v1/system/backup/status", tsA.URL, tokenA, "", "", "application/json")
+		err := json.NewDecoder(stResp2.Body).Decode(&st2)
+		stResp2.Body.Close()
+		if err != nil || stResp2.StatusCode != http.StatusOK {
+			t.Fatalf("backup status %d: %v", stResp2.StatusCode, err)
+		}
+		if st2.LastBackupAt > 0 || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 	if st2.StaleWarning || !st2.LastBackupCustody || st2.LastWalletCount != 1 {
 		t.Fatalf("expected fresh backup status after full backup, got %+v", st2)
 	}

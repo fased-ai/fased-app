@@ -64,7 +64,7 @@ export function useVenueSigning(
     setNotice,
     loadLighterNonce,
   }: {
-    setDesktopSignModal: (prompt: DesktopPrompt) => void;
+    setDesktopSignModal: (prompt: DesktopPrompt | null) => void;
     setBusy: (busy: boolean) => void;
     setError: (message: string) => void;
     setNotice: (message: string) => void;
@@ -78,6 +78,11 @@ export function useVenueSigning(
     action: DesktopSignAction,
   ) {
     const origin = await resolveDesktopBrowserOrigin();
+    if (!origin) {
+      setDesktopSignModal(null);
+      setError(t("Browser address unavailable"));
+      return;
+    }
     const url = `${origin}/#wallets/api?hlAction=${encodeURIComponent(action)}&accountId=${encodeURIComponent(acct.id)}`;
     setDesktopSignModal({ account: acct, action, url });
   }

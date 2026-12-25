@@ -205,6 +205,7 @@ func TestAnthropicWorkspaceControlledHTTPSChatTaskAndRestart(t *testing.T) {
 			}
 			a, _ = s.AI.AIConnection(a.Ref)
 			model := providers.RegistryForProvider(provider).Models[0].ID
+			approvePrivacy(t, s, providers.Disclosure{Ref: a.Ref, Model: model, Purpose: "chat", Mode: "redacted"})
 			res, err := runV2TestTurn(t, s, a.Ref, model, "Native HTTPS fixture", transport)
 			if err != nil || res.LastMessage == nil || calls < 2 {
 				t.Fatal("controlled native V2 completion failed", calls, err)

@@ -9,10 +9,10 @@ import {
   useWorkspaceDrafts,
   type AgentSettingsDraft,
 } from "../workspace";
-import { modelForProviderChange } from "../agent-defaults";
+
 import { useAIConnection } from "../ai-connection";
-import { AIModelPicker } from "./AIConnectionPickers";
-import { providerNames, type Provider } from "../state";
+import { ModelPicker } from "./AIConnectionPickers";
+import { isProvider, providerName, type Provider } from "../state";
 
 export function AgentProfileSettings({
   embedded = false,
@@ -79,7 +79,6 @@ export function AgentProfileSettings({
     connection?.connections?.some((a) => a.provider === provider) ||
     (connection?.provider === provider && !!connection?.ref)
   );
-  const showModel = provider === "none" || hasAccount || !!model;
 
   return (
     <div
@@ -167,150 +166,33 @@ export function AgentProfileSettings({
               />
             </label>
             <fieldset className="profile-defaults">
-              <legend className="sr-only">{uiText("Model")}</legend>
-              <label>
-                {uiText("Provider")}
-                <select
-                  disabled={agents.busy}
-                  value={provider}
-                  aria-label={uiText("Provider")}
-                  onChange={(e) => {
-                    const nextProvider = e.target.value as Provider;
-                    const a =
-                      connection?.connections?.find(
-                        (acc) => acc.provider === e.target.value,
-                      ) ??
-                      (connection?.provider === e.target.value
-                        ? connection
-                        : null);
+              <legend>{t("Model")}</legend>
+              <ModelPicker
+                disabled={agents.busy}
+                empty="No AI"
+                pin={{
+                  connectionRef:
+                    accountRef ||
+                    (connection?.provider === provider ? connection.ref : "") ||
+                    "",
+                  model,
+                }}
+                onPick={(pin, id) => {
+                  if (id === "none" || isProvider(id))
                     updateProfileDraft({
-                      provider: nextProvider,
-                      accountRef: a?.ref || "",
-                      model: modelForProviderChange(
-                        nextProvider,
-                        a?.catalog?.models.find((m) => m.recommended)?.id ||
-                          connection?.catalog?.models.find(
-                            (m) => m.provider === nextProvider && m.recommended,
-                          )?.id,
-                      ),
+                      provider: id,
+                      accountRef: pin.connectionRef,
+                      model: pin.model,
                     });
-                  }}
-                >
-                  <option value="none">{uiText("No AI")}</option>
-                  {(() => {
-                    const items = connection?.catalog?.providers ?? [];
-                    const isConnected = (id: string) =>
-                      connection?.connections?.some((a) => a.provider === id) ||
-                      (!!connection?.ref && connection?.provider === id);
-                    const connected = items.filter((item) =>
-                      isConnected(item.id),
-                    );
-                    const other = items.filter((item) => !isConnected(item.id));
-                    return (
-                      <>
-                        {connected.length > 0 && (
-                          <optgroup label={uiText("Connected")}>
-                            {connected.map((item) => (
-                              <option key={item.id} value={item.id}>
-                                {item.name}
-                              </option>
-                            ))}
-                          </optgroup>
-                        )}
-                        {other.length > 0 && (
-                          <optgroup label={uiText("Other")}>
-                            {other.map((item) => (
-                              <option key={item.id} value={item.id}>
-                                {item.name}
-                              </option>
-                            ))}
-                          </optgroup>
-                        )}
-                      </>
-                    );
-                  })()}
-                  {provider !== "none" &&
-                    !connection?.catalog?.providers.some(
-                      (item) => item.id === provider,
-                    ) && (
-                      <option value={provider} disabled>
-                        {providerNames[provider]}
-                      </option>
-                    )}
-                </select>
-              </label>
-              {provider !== "none" &&
-                ((connection?.connections?.filter(
-                  (a) => a.provider === provider,
-                ).length ?? 0) >= 2 ||
-                  (!!accountRef &&
-                    !connection?.connections?.some(
-                      (a) => a.ref === accountRef,
-                    ))) && (
-                  <label>
-                    {uiText("Account")}
-                    <select
-                      aria-label={uiText("Account")}
-                      value={accountRef}
-                      disabled={agents.busy}
-                      onChange={(e) =>
-                        updateProfileDraft({ accountRef: e.target.value })
-                      }
-                    >
-                      <option value="">
-                        {uiText(provider === "openai" ? "Default" : "Select")}
-                      </option>
-                      {connection?.connections
-                        ?.filter((a) => a.provider === provider)
-                        .map((a) => (
-                          <option key={a.ref} value={a.ref}>
-                            {a.name ||
-                              connection?.catalog?.providers.find(
-                                (p) => p.id === a.provider,
-                              )?.name ||
-                              a.provider ||
-                              uiText("Provider")}
-                          </option>
-                        ))}
-                      {accountRef &&
-                        !connection?.connections?.some(
-                          (a) => a.ref === accountRef,
-                        ) && (
-                          <option value={accountRef} disabled>
-                            {uiText("Unavailable")}
-                          </option>
-                        )}
-                    </select>
-                  </label>
-                )}
-              {showModel && (
-                <div hidden={provider === "none"}>
-                  <AIModelPicker
-                    value={model}
-                    onChange={(nextModel) =>
-                      updateProfileDraft({ model: nextModel })
-                    }
-                    connectionRef={
-                      provider !== "none"
-                        ? accountRef ||
-                          (connection?.provider === provider
-                            ? connection.ref
-                            : "") ||
-                          ""
-                        : ""
-                    }
-                    allowDemo={provider === "none"}
-                    disabled={agents.busy}
-                  />
-                </div>
-              )}
+                }}
+              />
               {provider !== "none" && !hasAccount && (
                 <button
                   type="button"
                   className="secondary"
                   onClick={() => openProvidersWith({ provider })}
                 >
-                  {`${uiText("Connect")} ${providerNames[provider] || provider}`}
+                  {`${uiText("Connect")} ${providerName(provider) || provider}`}
                 </button>
               )}
             </fieldset>
