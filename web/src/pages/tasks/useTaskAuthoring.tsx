@@ -6,6 +6,7 @@ import {
   installHubPackage,
   listHubPackages,
   syncHubCatalog,
+  hubSyncNotice,
   type HubPackage,
 } from "../../hub-library";
 import {
@@ -155,9 +156,7 @@ export function useTaskAuthoring(session: TaskSession, taskData: TaskData) {
     try {
       const res = await syncHubCatalog(session.reqCore);
       session.setHubPackages(res.packages ?? []);
-      session.setNotice(
-        `${session.t("Live Hub synced")}: ${res.synced} ${session.t("new")} · ${res.packages.length} ${session.t("total")}`,
-      );
+      return hubSyncNotice(res, session.t);
     } catch (err) {
       session.setError(
         err instanceof Error ? err.message : session.t("Live Hub sync failed"),

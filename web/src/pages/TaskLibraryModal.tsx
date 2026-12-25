@@ -46,12 +46,13 @@ export function TaskLibraryModal({
   onUseTemplate: (tpl: TaskTemplate) => Promise<void>;
   onInstallHubPackage?: (pkg: HubPackage) => Promise<void>;
   onForkHubPackage?: (pkg: HubPackage) => Promise<void>;
-  onSyncLiveHub?: () => Promise<void>;
+  onSyncLiveHub?: () => Promise<string | undefined>;
   onClose: () => void;
 }) {
   const { t } = useUI();
   const [tab, setTab] = useState<LibraryTab>("templates");
 
+  const [syncNotice, setSyncNotice] = useState("");
   const templates = libraries?.templates ?? [];
   const personas = libraries?.personas ?? [];
   const skills = libraries?.skills ?? [];
@@ -168,12 +169,16 @@ export function TaskLibraryModal({
                 <div className="f-row tsk-lib-row">
                   <div className="tsk-lib-main">
                     <strong>{t("Live Hub Catalog")}</strong>
+                    <span role="status">{syncNotice}</span>
                   </div>
                   <button
                     type="button"
                     className="wt-btn-soft tsk-lib-use"
                     disabled={syncingHub}
-                    onClick={() => void onSyncLiveHub()}
+                    onClick={async () => {
+                      setSyncNotice("");
+                      setSyncNotice((await onSyncLiveHub()) ?? "");
+                    }}
                   >
                     <RefreshCw size={12} aria-hidden="true" />
                     <span>{t("Sync Live Hub")}</span>

@@ -185,3 +185,36 @@ func TestFetchGitHubHubIndexVerifiesSignatures(t *testing.T) {
 		t.Fatal("expected tampered GitHub package signature to be rejected")
 	}
 }
+
+func TestOfficialCatalogFreshAndUpgrade(t *testing.T) {
+	const full = "https://raw.githubusercontent.com/fased-ai/fased-hub/main/catalog.json"
+	ctx := t.Context()
+	dir := t.TempDir()
+	open := func() *Service {
+		s, err := NewService(Config{DataDir: dir})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	s := open()
+	sources, err := s.ListSources(ctx)
+	if err != nil || len(sources) != 1 || !sources[0].Enabled || sources[0].IndexURL != full {
+		t.Errorf("fresh sources: %+v %v", sources, err)
+	}
+	if _, err = s.store.db.ExecContext(ctx, "UPDATE hub_sources SET enabled=0, index_url=?, last_count=250 WHERE built_in=1", "https://raw.githubusercontent.com/fased-ai/fased-hub/main/index.json"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.UpsertSource(ctx, "custom", "Catalog", full, true, false); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s = open()
+	defer s.Close()
+	sources, err = s.ListSources(ctx)
+	if err != nil || len(sources) != 2 || sources[0].IndexURL != full || sources[0].Enabled || sources[0].LastCount != 0 || !sources[1].Enabled || sources[1].ID != "custom" {
+		t.Fatalf("upgrade sources: %+v %v", sources, err)
+	}
+}

@@ -101,6 +101,7 @@ export type HubSource = {
 };
 
 export type HubSyncResult = {
+  added?: number;
   endpoint: string;
   mode: string;
   total: number;
@@ -161,6 +162,18 @@ export function deleteHubSource(
     `hub/sources?id=${encodeURIComponent(id)}`,
     "DELETE",
   );
+}
+
+export function hubSyncNotice(
+  result: Pick<HubSyncResult, "added" | "packages" | "mode">,
+  t: (key: string) => string,
+) {
+  const count = result.packages.length;
+  if (result.mode === "github_offline") return `${t("Hub cached")}: ${count}`;
+  const total = `${count} ${t("total")}`;
+  return result.added == null
+    ? total
+    : `${result.added} ${t("new")} · ${total}`;
 }
 
 export function syncHubCatalog(

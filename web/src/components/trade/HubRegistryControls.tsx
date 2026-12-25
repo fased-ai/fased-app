@@ -19,6 +19,7 @@ import {
   parseTaskFlowMeta,
   saveHubSource,
   syncHubCatalog,
+  hubSyncNotice,
 } from "../../hub-library";
 import { useUI } from "../../ui-preferences";
 import {
@@ -75,13 +76,7 @@ export function HubRegistryBar({
       const res = await syncHubCatalog(core, customUrl);
       onSyncComplete(res.packages ?? [], res.synced, res.warning);
       await onSourcesChanged();
-      if (res.warning && res.mode === "github_offline") {
-        onNotice(`${t("Hub cached")}: ${res.packages?.length ?? 0}`);
-      } else {
-        onNotice(
-          `${t("Sync Hub")}: ${res.synced > 0 ? res.synced : res.total}`,
-        );
-      }
+      onNotice(hubSyncNotice(res, t));
     } catch (err) {
       onError(err instanceof Error ? err.message : t("Hub sync failed"));
     } finally {

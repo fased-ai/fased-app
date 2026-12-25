@@ -274,7 +274,7 @@ plot("Lower Band", basis - mult * dev, "danger", "overlay");`,
 			return err
 		}
 		samples[i].TrustTier = TrustTierBuiltin
-		if err := s.store.savePackage(ctx, samples[i]); err != nil {
+		if _, err := s.store.savePackage(ctx, samples[i]); err != nil {
 			return err
 		}
 	}
@@ -352,7 +352,8 @@ func (s *Service) Publish(ctx context.Context, req PublishRequest) (Package, err
 			return Package{}, fmt.Errorf("%w (hub TOFU violation)", ErrAuthorMismatch)
 		}
 	}
-	if err := s.store.savePackage(ctx, pkg); err != nil {
+	added, err := s.store.savePackage(ctx, pkg)
+	if err != nil {
 		return Package{}, err
 	}
 	saved, err := s.store.getPackage(ctx, pkg.ID)
@@ -360,6 +361,7 @@ func (s *Service) Publish(ctx context.Context, req PublishRequest) (Package, err
 		return Package{}, err
 	}
 	s.applyDynamicTrust(&saved)
+	saved.Added = added
 	return saved, nil
 }
 
