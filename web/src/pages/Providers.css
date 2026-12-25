@@ -287,24 +287,6 @@
   font-size: 12px;
   color: var(--wt-muted);
 }
-.wt .cli-status-card {
-  display: grid;
-  gap: 6px;
-  padding: 10px 12px;
-  border-radius: var(--radius-sm);
-  background: var(--wt-raised);
-  border: 0;
-}
-.wt .cli-status-head {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-.wt .cli-status-head strong {
-  flex: 1;
-  min-width: 0;
-  font-size: 13px;
-}
 .wt .cli-status-dot {
   display: inline-block;
   width: 7px;
@@ -315,12 +297,6 @@
 }
 .wt .cli-status-dot[data-state="ready"] {
   background: var(--wt-ok-fill);
-}
-.wt .cli-status-account {
-  margin: 0;
-  font-size: 12px;
-  color: var(--wt-muted);
-  word-break: break-word;
 }
 .wt .cli-hint-row {
   display: flex;
@@ -355,9 +331,6 @@
   letter-spacing: 0.1em;
   color: var(--wt-cyan-text);
 }
-.wt .cli-version-pill {
-  font-variant-numeric: tabular-nums;
-}
 .wt .provider-action-bar .wt-switch {
   margin-left: auto;
 }
@@ -375,13 +348,9 @@
   width: 70px;
   vertical-align: middle;
 }
-.wt .provider-models summary,
 .wt summary.settings-runtimes-label {
   cursor: pointer;
   padding: 8px 0;
-}
-.wt .provider-models details {
-  overflow-wrap: anywhere;
 }
 
 .wt .provider-impact {
@@ -390,83 +359,81 @@
   overflow-wrap: anywhere;
   padding-inline-start: 20px;
 }
-.wt .providers-list > details > summary {
-  cursor: pointer;
-  padding: 10px 8px;
-  color: var(--wt-muted);
-}
-.wt .providers-list > h4 {
-  margin: 12px 10px 4px;
-  font-size: 11px;
-  font-weight: 600;
-  letter-spacing: 0.07em;
-  text-transform: uppercase;
-  color: var(--wt-muted);
-}
-.wt .providers-list > .provider-action-btn {
-  width: 100%;
-  justify-content: center;
-  min-height: 34px;
-  margin-bottom: 6px;
-}
 .wt .providers-list .provider-account {
-  padding: 10px 12px;
   border-radius: 6px;
   color: var(--wt-text);
 }
 .wt .providers-list .provider-account[aria-pressed="true"] {
-  box-shadow: inset 2px 0 var(--shell-accent);
+  box-shadow: none;
 }
 .wt .provider-account small {
   font-size: 12px;
   color: var(--wt-muted);
 }
-.wt .provider-editor > .agent-record-body .connection-status {
+.wt .provider-toolbar .connection-status {
   margin: 0;
   font-size: 13px;
   color: var(--wt-muted);
 }
-.wt .provider-editor > .provider-models,
-.wt .provider-editor > details {
+.wt .provider-editor > .provider-models {
   border-top: 1px solid var(--wt-border);
-  padding-block: 14px;
+  padding-block: 10px;
   margin: 0;
-}
-.wt .provider-editor details > summary {
-  cursor: pointer;
-  padding-block: 5px;
-}
-.wt .provider-editor > .provider-models > header {
-  margin-bottom: 10px;
-}
-.wt .provider-editor > .provider-models details {
-  font-size: 13px;
 }
 .wt .providers-list .providers-list-head {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: stretch;
-  gap: 6px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
   margin: 0;
 }
-.wt .providers-list-head > .provider-action-btn {
-  grid-column: 1/-1;
-  grid-row: 2;
-  justify-content: center;
+.wt .providers-list .providers-list-head button:last-child {
+  margin-left: auto;
+}
+.wt .providers-list .provider-account {
+  padding: 6px 10px;
+}
+.wt .provider-editor .provider-action-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.wt .provider-editor .provider-action-bar .wt-switch {
+  margin-left: auto;
+}
+.wt .provider-editor .agent-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.wt .provider-editor .agent-actions .agent-actions {
+  display: contents;
+}
+.wt .ai-permissions .dialog-body {
+  display: grid;
+  gap: 12px;
+}
+.wt .ai-permissions fieldset {
+  border: 0;
+  padding: 0;
+  display: flex;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+.wt .ai-permissions legend {
+  margin-bottom: 6px;
+  color: var(--wt-muted);
+}
+.wt .ai-permissions button[aria-pressed="true"] {
+  background: var(--wt-text);
+  color: var(--wt-bg);
 }
 @media (max-width: 768px) {
   .wt .providers-layout > .providers-list.settings-providers-list {
     gap: 4px;
     max-height: min(45dvh, 340px);
     align-content: start;
-  }
-  .wt .providers-list .providers-list-head {
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 32px;
-    gap: 3px;
-  }
-  .wt .providers-list-head > .provider-action-btn {
-    grid-column: auto;
-    grid-row: auto;
   }
   .wt .providers-list .providers-list-head button {
     padding: 4px;
@@ -484,5 +451,64 @@
   }
   .wt .providers-list .provider-account {
     padding: 6px 10px;
+  }
+}
+
+.wt .provider-editor > .provider-toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 10px 12px;
+  border-bottom: 0;
+}
+.wt .provider-toolbar h3 {
+  margin: 0;
+}
+.wt .provider-toolbar .provider-action-bar {
+  margin: 0 0 0 auto;
+}
+.wt .provider-toolbar .provider-heading-actions {
+  margin: 0;
+}
+.wt .provider-editor > .agent-record-body:empty {
+  display: none;
+}
+.wt .provider-models .provider-meter {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+}
+.wt .provider-models .provider-usage {
+  flex: 1;
+}
+.wt .provider-models > header h3 {
+  margin: 0;
+}
+.wt .provider-models li {
+  align-items: center;
+  overflow-wrap: anywhere;
+  padding: 6px 0;
+}
+.wt .provider-models li:last-child {
+  border-bottom: 0;
+}
+.wt .provider-editor .agent-actions:has(.agent-actions) {
+  gap: 6px;
+}
+@media (min-width: 769px) {
+  .wt .providers-list .provider-brand-button {
+    min-height: 32px;
+    padding: 4px 10px;
+  }
+  .wt .providers-list .provider-account-copy {
+    flex-direction: row;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .wt .providers-list .provider-account {
+    min-height: 34px;
   }
 }

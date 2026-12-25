@@ -73,7 +73,7 @@ describe("isCompleteSignInCallback", () => {
 it("offers device login on an installed or installable remote Codex host", () => {
   const cli = { binary: "codex", installed: true, supportsDevice: true };
   expect(preferDeviceLogin(true, "openai", cli)).toBe(true);
-  expect(preferDeviceLogin(false, "openai", cli)).toBe(false);
+  expect(preferDeviceLogin(false, "openai", cli)).toBe(true);
   expect(preferDeviceLogin(true, "openai", { ...cli, installed: false })).toBe(
     false,
   );

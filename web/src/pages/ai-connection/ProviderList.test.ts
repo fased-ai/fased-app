@@ -28,16 +28,15 @@ function list(search = "") {
     createElement(ProviderList, { embedded: true, providerSetup }),
   );
 }
-it("shows primary connections once and folds secondary options", () => {
+it("shows primary connections once and exposes the complete catalog without dropdowns", () => {
   const html = list();
-  expect(html).toContain("Other providers");
+  expect(html).not.toMatch(/<details|>Accounts<|>Add provider</);
+  expect(html).toContain('aria-label="Add provider"');
   expect(html).toContain("Personal");
   expect(html).toContain("Google AI");
   expect(html).toContain("Claude");
   expect(html).toContain("Local AI");
-  expect(html.replace(/<details>[\s\S]*?<\/details>/g, "")).not.toContain(
-    'data-provider="other"',
-  );
+  expect(html).toContain('data-provider="other"');
   expect(list("other")).toContain('data-provider="other"');
   expect(list("chatgpt")).toContain('data-account="one"');
 });

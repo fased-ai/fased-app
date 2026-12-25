@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/fased-ai/fased-app/internal/agents"
 	"github.com/fased-ai/fased-app/internal/mcpclient"
 )
 
@@ -65,7 +66,15 @@ func TestExternalMCPClientIntegrationAndRetiredJevRoutes(t *testing.T) {
 		_ = json.NewDecoder(mcpResResp.Body).Decode(&resRPC)
 		mcpResResp.Body.Close()
 		text := resRPC["result"].(map[string]any)["contents"].([]any)[0].(map[string]any)["text"].(string)
-		if err := json.Unmarshal([]byte(text), &resource); err != nil || !reflect.DeepEqual(listing, resource) {
+		encoded, err := json.Marshal(listing)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var projected map[string]any
+		if err := json.Unmarshal([]byte((&agents.FieldPolicy{Remote: true}).JSON(string(encoded))), &projected); err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal([]byte(text), &resource); err != nil || !reflect.DeepEqual(projected, resource) {
 			t.Fatal("HTTP and MCP client listings differ")
 		}
 		clients, ok := listing["clients"].([]any)

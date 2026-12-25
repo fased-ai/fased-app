@@ -219,13 +219,17 @@ test("Chat task_draft approval surfaces in Tasks panel and launches back in Chat
     .getByRole("button", { name: "Run in Chat", exact: true })
     .click();
   await expect(page).toHaveURL(/#chat$/, { timeout: 12000 });
+  await expect(page.locator("form.cht-composer textarea")).toHaveValue(
+    /Check live SOL price/,
+  );
+  const tools = page.getByRole("button", { name: /Tools · Enabled/ });
+  await tools.click();
   await expect(
-    page.getByRole("heading", { name: "SOL Volatility Watch" }),
-  ).toBeVisible({
-    timeout: 12000,
-  });
+    page.getByRole("button", { name: /Tools · Disabled/ }),
+  ).toHaveAttribute("aria-pressed", "false");
+  await page.getByRole("button", { name: "Send", exact: true }).click();
   await expect(page.locator(".cht-markdown").last()).toContainText(
-    "Fixture agent reviewed",
+    "Fixture response ready",
     { timeout: 12000 },
   );
 });
@@ -264,9 +268,12 @@ test("Non-OpenAI provider surfaces its own model in Chat composer without OpenAI
   await expect(replyModel).not.toContainText("openai");
 
   await replyModel.click();
-  await expect(composerForm.locator(".ai-model-trigger")).toContainText(
-    "Gemini 3.8 Flash",
-  );
+  await expect(
+    page
+      .getByRole("dialog", { name: "Choose model" })
+      .getByText("Gemini 3.8 Flash", { exact: true })
+      .first(),
+  ).toBeVisible();
 });
 
 test("Agent Settings Rules & Memory CRUD, Enter-to-reject feedback, and 5s Archive/Delete Undo work end-to-end", async ({
@@ -785,19 +792,25 @@ test("Model defaults persist and supply a Chat role shortcut", async ({
   await page.reload();
   const composer = page.locator("form.cht-composer");
   await composer.getByLabel("Reply model", { exact: true }).click();
-  await composer.locator(".ai-model-trigger").click();
+  await expect(
+    page.getByRole("dialog", { name: "Choose model" }),
+  ).toBeVisible();
   await page.getByRole("button", { name: /Chat \/ Code/ }).click();
   await expect(composer.locator(".ai-model-trigger")).toContainText(
-    "Gemini 3.8 Flash",
+    "google/gemini-3.8-flash",
   );
-  await composer.getByText("What leaves this instance?").click();
-  const privacy = composer.locator(".ai-disclosure");
-  await privacy.getByLabel("Privacy mode").selectOption("redacted");
+  await composer.getByRole("button", { name: "Privacy mode" }).click();
+  const privacy = page.locator(".ai-disclosure");
+  await privacy
+    .getByRole("button", { name: "Redacted cloud", exact: true })
+    .click();
   await privacy.getByRole("button", { name: "Review disclosure" }).click();
   await expect(privacy.getByRole("status")).toContainText("openrouter.ai");
   await privacy.getByRole("button", { name: "Approve for one hour" }).click();
   await expect(privacy.getByRole("status")).toContainText("Approved until");
-  await privacy.getByLabel("Privacy mode").selectOption("local");
+  await privacy
+    .getByRole("button", { name: "Local only", exact: true })
+    .click();
   await privacy.getByRole("button", { name: "Review disclosure" }).click();
   await privacy.getByRole("button", { name: "Confirm local only" }).click();
   await expect(privacy.getByRole("status")).toContainText(

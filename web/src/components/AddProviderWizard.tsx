@@ -1,4 +1,4 @@
-import { ClaudeSetup } from "./CLISetup";
+import { ConnectionMethods, ClaudeSetup } from "./CLISetup";
 import { CLISetup, cliProbe } from "./CLISetup";
 import "./settings-modal.css";
 import {
@@ -17,7 +17,7 @@ import {
   type Connection,
   type HostCLIStatus,
 } from "../ai-connection";
-import { Check, Copy, ExternalLink } from "../icons";
+import { Check, ExternalLink } from "../icons";
 import { useUI } from "../ui-preferences";
 import { useWorkspace } from "../workspace";
 import { Dialog } from "./shared";
@@ -75,7 +75,6 @@ export function AddProviderWizard({
   const [passphrase, setPassphrase] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const [copiedText, setCopiedText] = useState("");
 
   const catalogProviders = root?.catalog?.providers ?? [];
   const primaryCatalog = useMemo(() => {
@@ -182,16 +181,6 @@ export function AddProviderWizard({
     setEndpoint(customEndpoint(nextProvider) ? "" : defaultLocalEndpoint);
   }
 
-  async function copyText(text: string) {
-    try {
-      await navigator.clipboard?.writeText?.(text);
-      setCopiedText(text);
-      window.setTimeout(() => setCopiedText(""), 1500);
-    } catch {
-      // Clipboard write unavailable.
-    }
-  }
-
   async function submitAction(body: Record<string, unknown>) {
     setBusy(true);
     setError("");
@@ -235,7 +224,11 @@ export function AddProviderWizard({
   async function handleAddInstance() {
     const cleanName =
       label.trim() ||
-      (provider === "google" ? "Google" : cliStatus?.label) ||
+      (provider === "google"
+        ? "Google"
+        : provider === "openai"
+          ? "ChatGPT"
+          : undefined) ||
       activeCatalogProvider?.name ||
       "";
     if (method === "cli") {
@@ -383,14 +376,9 @@ export function AddProviderWizard({
               aria-label={t("Provider")}
             >
               {displayedProviders.map((p) => {
-                const clis = (root?.hostClis ?? []).filter(
-                  (c) => c.provider === p.id,
-                );
-                const readyCli = clis.find(
+                const readyCli = setupRuntimes(p.id, root?.hostClis).some(
                   (c) => c.installed && c.authenticated,
                 );
-                const installedCli = clis.find((c) => c.installed);
-                const cli = readyCli ?? installedCli;
                 return (
                   <button
                     key={p.id}
@@ -400,20 +388,16 @@ export function AddProviderWizard({
                     onClick={() => selectProvider(p.id)}
                   >
                     <span className="wizard-provider-card-main">
-                      {cli && (
+                      {readyCli && (
                         <span
                           className="cli-status-dot"
-                          data-state={readyCli ? "ready" : "installed"}
+                          data-state="ready"
                           aria-hidden="true"
                         />
                       )}
                       <span>{t(p.name)}</span>
                     </span>
-                    {cli?.version ? (
-                      <span className="provider-model-pill cli-version-pill">
-                        {`v${cli.version}`}
-                      </span>
-                    ) : familyId === p.id ? (
+                    {familyId === p.id ? (
                       <Check size={14} aria-hidden="true" />
                     ) : null}
                   </button>
@@ -448,11 +432,6 @@ export function AddProviderWizard({
                       ? t("Remote server")
                       : t("This computer")}{" "}
                     · ChatGPT
-                  </p>
-                  <p className="field-note">
-                    {t(
-                      "Device approval opens at auth.openai.com. Login stays in the execution account’s Codex home. Chat can send your prompt, selected context and tool results to OpenAI. No sample is sent during setup.",
-                    )}
                   </p>
                   <button
                     type="button"
@@ -505,7 +484,11 @@ export function AddProviderWizard({
                 maxLength={80}
                 autoComplete="off"
                 placeholder={
-                  (provider === "google" ? "Google" : cliStatus?.label) ||
+                  (provider === "google"
+                    ? "Google"
+                    : provider === "openai"
+                      ? "ChatGPT"
+                      : undefined) ||
                   activeCatalogProvider?.name ||
                   provider
                 }
@@ -515,68 +498,18 @@ export function AddProviderWizard({
 
             {provider === "anthropic" && <ClaudeSetup />}
             {!isLocal && provider !== "anthropic" && (
-              <div className="agent-field">
-                <span className="agent-field-label">{t("Method")}</span>
-                <div
-                  className="segmented-control"
-                  role="group"
-                  aria-label={t("Method")}
-                >
-                  {hasSignIn && (provider !== "google" || signInAvailable) && (
-                    <button
-                      type="button"
-                      aria-pressed={method === "sign-in"}
-                      disabled={!signInAvailable}
-                      onClick={() => {
-                        setMethodTouched(true);
-                        setMethod("sign-in");
-                      }}
-                    >
-                      {t(
-                        provider === "google"
-                          ? "Google Cloud project"
-                          : "Sign in",
-                      )}
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    aria-pressed={method === "api-key"}
-                    onClick={() => {
-                      setMethodTouched(true);
-                      setMethod("api-key");
-                    }}
-                  >
-                    {t("API key")}
-                  </button>
-                  {cliStatus && (
-                    <button
-                      type="button"
-                      aria-pressed={method === "cli"}
-                      onClick={() => {
-                        setMethodTouched(true);
-                        setMethod("cli");
-                      }}
-                    >
-                      {t(
-                        provider === "google"
-                          ? "Google account"
-                          : "Connected app",
-                      )}
-                    </button>
-                  )}
-                </div>
-              </div>
-            )}
-
-            {provider === "openai" && method !== "api-key" && (
-              <p className="field-note">
-                {t(
-                  deviceLogin && method === "cli" && !cliStatus?.authenticated
-                    ? "Sign in with a device code on this server. Open the verification link and enter the code. No callback URL is needed."
-                    : "Chat is available. Scheduled Tasks require separate eligibility and approval.",
-                )}
-              </p>
+              <ConnectionMethods
+                provider={provider}
+                cli={cliStatus}
+                oauth={hasSignIn && signInAvailable}
+                method={method}
+                disabled={busy}
+                choose={(next) => {
+                  setMethodTouched(true);
+                  setMethod(next);
+                  setKey("");
+                }}
+              />
             )}
             <div className="agent-field">
               <span className="agent-field-label">{t("Accent color")}</span>
@@ -634,72 +567,6 @@ export function AddProviderWizard({
                     ))}
                   </div>
                 )}
-                {provider !== "google" && (
-                  <>
-                    <div className="cli-status-card">
-                      <div className="cli-status-head">
-                        <strong>
-                          {cliStatus?.label || activeCatalogProvider?.name}
-                        </strong>
-                        {cliStatus?.version && (
-                          <span className="provider-model-pill cli-version-pill">
-                            {`v${cliStatus.version}`}
-                          </span>
-                        )}
-                        <span
-                          className="provider-model-pill"
-                          data-state={
-                            cliStatus?.authenticated ? "ready" : "stale"
-                          }
-                        >
-                          {t(
-                            cliStatus?.authenticated
-                              ? "Connected"
-                              : cliStatus?.installed
-                                ? "Sign in required"
-                                : "Not installed",
-                          )}
-                        </span>
-                      </div>
-                      {cliStatus?.account && (
-                        <p className="cli-status-account">
-                          {cliStatus.account}
-                        </p>
-                      )}
-                    </div>
-                    {cliStatus &&
-                      (!cliStatus.installed || !cliStatus.authenticated) && (
-                        <div className="cli-hint-row">
-                          <code>
-                            {cliStatus.installed
-                              ? cliStatus.loginCommand
-                              : cliStatus.installHint}
-                          </code>
-                          <button
-                            type="button"
-                            className="icon-button"
-                            aria-label={t(
-                              copiedText ===
-                                (cliStatus.installed
-                                  ? cliStatus.loginCommand
-                                  : cliStatus.installHint)
-                                ? "Copied"
-                                : "Copy",
-                            )}
-                            onClick={() =>
-                              void copyText(
-                                cliStatus.installed
-                                  ? cliStatus.loginCommand
-                                  : cliStatus.installHint,
-                              )
-                            }
-                          >
-                            <Copy size={14} />
-                          </button>
-                        </div>
-                      )}
-                  </>
-                )}
                 {cliStatus && (
                   <CLISetup
                     status={cliStatus}
@@ -716,64 +583,36 @@ export function AddProviderWizard({
                         cliProbe(cliStatus.binary, binaryPath, configDir),
                       )
                     }
-                  />
-                )}
-                {provider !== "google" &&
-                  cliStatus?.installed &&
-                  cliStatus.authenticated && (
-                    <>
-                      {cliStatus.binary !== "codex" && (
-                        <>
+                  >
+                    {provider !== "google" && cliStatus.authenticated && (
+                      <>
+                        {cliStatus.binary === "codex" && (
                           <label>
-                            {t("Binary path")}
+                            {t("Shadow home path")}
                             <input
-                              value={binaryPath}
+                              value={shadowHome}
                               maxLength={260}
                               autoComplete="off"
                               spellCheck={false}
-                              placeholder={
-                                cliStatus.binaryPath || cliStatus.binary
-                              }
-                              onChange={(e) => setBinaryPath(e.target.value)}
+                              placeholder="~/.codex-fased/personal"
+                              onChange={(e) => setShadowHome(e.target.value)}
                             />
                           </label>
-                          <label>
-                            {t("Config directory")}
-                            <input
-                              value={configDir}
-                              maxLength={260}
-                              autoComplete="off"
-                              spellCheck={false}
-                              onChange={(e) => setConfigDir(e.target.value)}
-                            />
-                          </label>
-                        </>
-                      )}
-                      {cliStatus.binary === "codex" && (
+                        )}
                         <label>
-                          {t("Shadow home path")}
+                          {t("Launch arguments")}
                           <input
-                            value={shadowHome}
-                            maxLength={260}
+                            value={launchArgs}
+                            maxLength={512}
                             autoComplete="off"
                             spellCheck={false}
-                            placeholder="~/.codex-fased/personal"
-                            onChange={(e) => setShadowHome(e.target.value)}
+                            onChange={(e) => setLaunchArgs(e.target.value)}
                           />
                         </label>
-                      )}
-                      <label>
-                        {t("Launch arguments")}
-                        <input
-                          value={launchArgs}
-                          maxLength={512}
-                          autoComplete="off"
-                          spellCheck={false}
-                          onChange={(e) => setLaunchArgs(e.target.value)}
-                        />
-                      </label>
-                    </>
-                  )}
+                      </>
+                    )}
+                  </CLISetup>
+                )}
               </>
             )}
 
@@ -936,15 +775,17 @@ export function AddProviderWizard({
             <button type="button" className="text-button" onClick={onClose}>
               {t("Cancel")}
             </button>
-            <button
-              type="button"
-              className="secondary"
-              disabled={busy}
-              onClick={() => setStep(2)}
-            >
-              {t("Configure manually")}
-            </button>
-            {provider === "openai" && signInAvailable ? (
+            {provider === "openai" && (deviceLogin || signInAvailable) && (
+              <button
+                type="button"
+                className="secondary"
+                disabled={busy}
+                onClick={() => setStep(2)}
+              >
+                {t("Configure manually")}
+              </button>
+            )}
+            {provider === "openai" && signInAvailable && !deviceLogin ? (
               <button
                 type="button"
                 className="primary"
@@ -953,7 +794,7 @@ export function AddProviderWizard({
               >
                 {t("Continue with ChatGPT")}
               </button>
-            ) : (
+            ) : deviceLogin ? null : (
               <button
                 type="button"
                 className="primary"

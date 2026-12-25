@@ -30,7 +30,7 @@ export function connectionMethod(account: Connection) {
 }
 
 export function preferDeviceLogin(
-  remote: boolean,
+  _remote: boolean,
   provider: string,
   cli?: Pick<
     HostCLIStatus,
@@ -38,7 +38,6 @@ export function preferDeviceLogin(
   > | null,
 ) {
   return (
-    remote &&
     provider === "openai" &&
     cli?.binary === "codex" &&
     (cli.installed || !!cli.canAutoInstall) &&

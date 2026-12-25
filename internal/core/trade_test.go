@@ -136,6 +136,9 @@ func TestUnifiedTradeEngineHTTPKillPropagationAndMCP(t *testing.T) {
 	s := fixtureStore(t)
 	s.providerFixture = true
 
+	// Keep the paper quote and order on the same fixture clock during slow race runs.
+	now := time.Now().UTC().Truncate(time.Hour)
+	s.now = func() time.Time { return now }
 	// Clean boot must not eagerly initialize trade.sqlite.
 	tradeDB := filepath.Join(s.dir, "trade", "trade.sqlite")
 	if _, err := os.Stat(tradeDB); !os.IsNotExist(err) {
@@ -294,7 +297,10 @@ func TestUnifiedTradeEngineHTTPKillPropagationAndMCP(t *testing.T) {
 	if err != nil || draft.Title == "" {
 		t.Fatalf("previewDraftTradeOrder failed: %+v err=%v", draft, err)
 	}
-	execRes, err := executeDraftTradeOrder(t.Context(), s, "", []byte(`{"venue":"hyperliquid","symbol":"BTC","strategy":"market","side":"buy","quantity":0.01}`))
+	if _, err := executeDraftTradeOrder(t.Context(), s, "", []byte(`{"venue":"hyperliquid","symbol":"BTC","strategy":"market","side":"buy","quantity":0.01}`)); err == nil {
+		t.Fatal("unreviewed paper order accepted")
+	}
+	execRes, err := executeDraftTradeOrder(t.Context(), s, "", []byte(draft.PayloadJSON))
 	if err != nil || execRes == nil {
 		t.Fatalf("executeDraftTradeOrder after unkill failed: %v", err)
 	}

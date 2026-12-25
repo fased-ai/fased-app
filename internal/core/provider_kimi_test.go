@@ -109,6 +109,7 @@ func TestKimiHTTPErrorFailsClosedAndPreservesVault(t *testing.T) {
 		w.Header().Set("Content-Type", res.Header.Get("Content-Type"))
 		io.Copy(w, res.Body)
 	})
+	approvePrivacy(t, s, providers.Disclosure{Ref: a.Ref, Model: "moonshot-intl/kimi-k3.1-pro", Purpose: "chat", Mode: "redacted"})
 	if _, err := runV2TestTurn(t, s, a.Ref, "moonshot-intl/kimi-k3.1-pro", "Synthetic interrupted receipt", rt); err == nil || posts != 1 {
 		t.Fatalf("expected HTTP 500 turn failure with 1 post, got posts=%d err=%v", posts, err)
 	}

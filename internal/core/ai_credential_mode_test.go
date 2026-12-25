@@ -154,6 +154,7 @@ func TestAPICredentialControlledHTTPSChat(t *testing.T) {
 		w.Header().Set("Content-Type", res.Header.Get("Content-Type"))
 		_, _ = io.Copy(w, res.Body)
 	}).(testOpenAITransport)
+	approvePrivacy(t, s, providers.Disclosure{Ref: connection.Ref, Model: providers.AdmittedOpenAIModel, Purpose: "chat", Mode: "redacted"})
 	res, err := runV2TestTurn(t, s, connection.Ref, providers.AdmittedOpenAIModel, "Review saved sources", fixture.next)
 	if err != nil || res.LastMessage == nil || calls < 1 {
 		t.Fatalf("API-mode HTTPS V2 turn failed: err=%v calls=%d", err, calls)

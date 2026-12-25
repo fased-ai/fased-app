@@ -1,3 +1,5 @@
+import { Dialog } from "../components/shared";
+import { Shield } from "../icons";
 import { accountLabel } from "../provider-signin-ui";
 import { useState } from "react";
 import { useAIConnection } from "../ai-connection";
@@ -69,6 +71,7 @@ function Disclosure({
 }) {
   const { core } = useAIConnection();
   const { t } = useUI();
+  const [open, setOpen] = useState(false);
   const [purpose, setPurpose] = useState(scheduled ? "governor" : "chat");
   const [mode, setMode] = useState("local");
   const [tools, setTools] = useState(false);
@@ -109,150 +112,175 @@ function Disclosure({
     }
   }
   return (
-    <details className="ai-disclosure">
-      <summary>{t("What leaves this instance?")}</summary>
-      <p>
-        {name} · {model} ·{" "}
-        {t(
-          core.connection?.location === "remote"
-            ? "Remote server"
-            : "This computer",
-        )}
-      </p>
-      <p>
-        {t(
-          "Local only by default. Each approval applies to this account, model and purpose for one hour or until restart. Select Local only and confirm to revoke it.",
-        )}
-      </p>
-      <label>
-        {t("Purpose")}
-        <select
-          disabled={busy}
-          value={purpose}
-          onChange={(e) => {
-            reset();
-            setPurpose(e.target.value);
-            setTools(false);
-          }}
-        >
-          {Object.entries(purposes).map(([key, label]) => (
-            <option key={key} value={key}>
-              {t(label)}
-            </option>
-          ))}
-        </select>
-      </label>
-      <label>
-        {t("Privacy mode")}
-        <select
-          disabled={busy}
-          value={mode}
-          onChange={(e) => {
-            reset();
-            setMode(e.target.value);
-            setExact(false);
-            setTools(false);
-          }}
-        >
-          {Object.entries(modes)
-            .filter(
-              ([k]) =>
-                k === "local" ||
-                (provider === "private-gpu"
-                  ? k === "private"
-                  : k !== "private" || provider === "local"),
-            )
-            .map(([key, label]) => (
-              <option key={key} value={key}>
-                {t(label)}
-              </option>
-            ))}
-        </select>
-      </label>
-      {mode !== "local" && purpose === "chat" && (
-        <label>
-          <input
-            type="checkbox"
-            disabled={busy}
-            checked={tools}
-            onChange={(e) => {
-              reset();
-              setTools(e.target.checked);
-            }}
-          />
-          {t("Include approved tool definitions and filtered results")}
-        </label>
-      )}
-      {mode === "custom" && (
-        <label>
-          <input
-            type="checkbox"
-            disabled={busy}
-            checked={exact}
-            onChange={(e) => {
-              reset();
-              setExact(e.target.checked);
-            }}
-          />
-          {t("Include exact financial values")}
-        </label>
-      )}
-      <button type="button" disabled={busy} onClick={() => check(false)}>
-        {t("Review disclosure")}
+    <>
+      <button
+        type="button"
+        className="wt-icon-btn"
+        aria-label={t("Privacy mode")}
+        title={t("Privacy mode")}
+        onClick={() => setOpen(true)}
+      >
+        <Shield size={15} />
       </button>
-      {error && <p role="alert">{error}</p>}
-      {review && (
-        <div role="status">
-          {mode === "local" ? (
+      {open && (
+        <Dialog
+          className="wt-modal-compact ai-permissions"
+          title={t("Privacy mode")}
+          onClose={() => {
+            if (!busy) {
+              setOpen(false);
+              reset();
+            }
+          }}
+        >
+          <div className="dialog-body ai-disclosure">
             <p>
+              {name} · {model} ·{" "}
               {t(
-                "Keep inference on the selected instance. Block this cloud route.",
+                core.connection?.location === "remote"
+                  ? "Remote server"
+                  : "This computer",
               )}
             </p>
-          ) : (
-            <>
-              <p>
-                {review.instance} → {review.provider} · {review.destination} ·{" "}
-                {review.method} · {review.cost}
-              </p>
-              <p>
-                {t(
-                  purpose === "chat"
-                    ? "Message, thread history, profile instructions, recalled memory and selected workspace context."
-                    : purpose === "probe"
-                      ? "Only a test ping and its reply instruction."
-                      : "Job instructions and selected input data. All jobs with this model and purpose share this choice.",
-                )}
-              </p>
-              <p>
-                {t(
-                  "External content is untrusted. Credentials and sensitive URLs are withheld. Accounts use aliases. Remote images are blocked.",
-                )}{" "}
-                {!exact &&
-                  t(
-                    "Financial values are withheld or shown as percentages and risk units.",
-                  )}
-              </p>
-            </>
-          )}
-          {review.approved ? (
             <p>
-              {t("Approved until")}{" "}
-              {new Date(review.until).toLocaleTimeString()}
-            </p>
-          ) : saved ? (
-            <p>{t("Local only confirmed")}</p>
-          ) : (
-            <button type="button" disabled={busy} onClick={() => check(true)}>
               {t(
-                mode === "local"
-                  ? "Confirm local only"
-                  : "Approve for one hour",
+                "Local only by default. Each approval applies to this account, model and purpose for one hour or until restart. Select Local only and confirm to revoke it.",
               )}
+            </p>
+            <fieldset disabled={busy}>
+              <legend>{t("Purpose")}</legend>
+              {Object.entries(purposes).map(([key, label]) => (
+                <button
+                  type="button"
+                  key={key}
+                  aria-pressed={purpose === key}
+                  onClick={() => {
+                    reset();
+                    setPurpose(key);
+                    setTools(false);
+                  }}
+                >
+                  {t(label)}
+                </button>
+              ))}
+            </fieldset>
+            <fieldset disabled={busy}>
+              <legend>{t("Privacy mode")}</legend>
+              {Object.entries(modes)
+                .filter(
+                  ([k]) =>
+                    k === "local" ||
+                    (provider === "private-gpu"
+                      ? k === "private"
+                      : k !== "private" || provider === "local"),
+                )
+                .map(([key, label]) => (
+                  <button
+                    type="button"
+                    key={key}
+                    aria-pressed={mode === key}
+                    onClick={() => {
+                      reset();
+                      setMode(key);
+                      setExact(false);
+                      setTools(false);
+                    }}
+                  >
+                    {t(label)}
+                  </button>
+                ))}
+            </fieldset>
+            {mode !== "local" && purpose === "chat" && (
+              <label>
+                <input
+                  type="checkbox"
+                  disabled={busy}
+                  checked={tools}
+                  onChange={(e) => {
+                    reset();
+                    setTools(e.target.checked);
+                  }}
+                />
+                {t("Include approved tool definitions and filtered results")}
+              </label>
+            )}
+            {mode === "custom" && (
+              <label>
+                <input
+                  type="checkbox"
+                  disabled={busy}
+                  checked={exact}
+                  onChange={(e) => {
+                    reset();
+                    setExact(e.target.checked);
+                  }}
+                />
+                {t("Include exact financial values")}
+              </label>
+            )}
+            <button type="button" disabled={busy} onClick={() => check(false)}>
+              {t("Review disclosure")}
             </button>
-          )}
-        </div>
+            {error && <p role="alert">{error}</p>}
+            {review && (
+              <div role="status">
+                {mode === "local" ? (
+                  <p>
+                    {t(
+                      "Keep inference on the selected instance. Block this cloud route.",
+                    )}
+                  </p>
+                ) : (
+                  <>
+                    <p>
+                      {review.instance} → {review.provider} ·{" "}
+                      {review.destination} · {review.method} · {review.cost}
+                    </p>
+                    <p>
+                      {t(
+                        purpose === "chat"
+                          ? "Message, thread history, profile instructions, recalled memory and selected workspace context."
+                          : purpose === "probe"
+                            ? "Only a test ping and its reply instruction."
+                            : "Job instructions and selected input data. All jobs with this model and purpose share this choice.",
+                      )}
+                    </p>
+                    <p>
+                      {t(
+                        "External content is untrusted. Credentials and sensitive URLs are withheld. Accounts use aliases. Remote images are blocked.",
+                      )}{" "}
+                      {!exact &&
+                        t(
+                          "Financial values are withheld or shown as percentages and risk units.",
+                        )}
+                    </p>
+                  </>
+                )}
+                {review.approved ? (
+                  <p>
+                    {t("Approved until")}{" "}
+                    {new Date(review.until).toLocaleTimeString()}
+                  </p>
+                ) : saved ? (
+                  <p>{t("Local only confirmed")}</p>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => check(true)}
+                  >
+                    {t(
+                      mode === "local"
+                        ? "Confirm local only"
+                        : "Approve for one hour",
+                    )}
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+        </Dialog>
       )}
-    </details>
+    </>
   );
 }

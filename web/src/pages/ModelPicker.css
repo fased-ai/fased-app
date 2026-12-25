@@ -108,3 +108,23 @@
   margin-bottom: 6px;
   font-weight: 600;
 }
+
+.wt .cht-composer-toolbar .ai-model-trigger {
+  width: auto;
+  min-width: 0;
+  max-width: min(44vw, 280px);
+  background: transparent;
+  padding: 4px 6px;
+  font-size: 12px;
+}
+.wt .cht-composer-toolbar .ai-model-trigger span {
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+.wt .cht-composer-toolbar {
+  flex-wrap: wrap;
+}
+.wt .cht-composer-toolbar .cht-tools-chip {
+  white-space: nowrap;
+}

@@ -455,7 +455,6 @@ function ChatWorkspaceInner({
               loading={session.v2.loading}
               streaming={session.v2.streaming}
               toolsEnabled={session.toolsEnabled}
-              modelMenuRef={session.modelMenuRef}
               modelSummaryLabel={chatComposer.modelSummaryLabel}
               activeConnectionRef={session.activeConnectionRef}
               activeModel={session.activeModel}

@@ -50,17 +50,21 @@ export function useProviderSetup(startNew: boolean) {
       setSelected(assignedAccount);
   }, [assignedAccount]);
   const [newProvider, setNewProvider] = useState("openai");
-  const openAIMethod = preferDeviceLogin(
-    core.connection?.location === "remote",
-    "openai",
-    root?.hostClis?.find(
-      (c) => c.provider === "openai" && c.binary === "codex",
-    ),
-  )
-    ? "cli"
-    : root?.signInAvailable
-      ? "sign-in"
-      : "api-key";
+  const openAIMethod =
+    root?.hostClis?.some(
+      (c) => c.binary === "codex" && c.installed && c.authenticated,
+    ) ||
+    preferDeviceLogin(
+      core.connection?.location === "remote",
+      "openai",
+      root?.hostClis?.find(
+        (c) => c.provider === "openai" && c.binary === "codex",
+      ),
+    )
+      ? "cli"
+      : root?.signInAvailable
+        ? "sign-in"
+        : "api-key";
   const googleMethod = setupRuntimes("google", root?.hostClis).length
     ? "cli"
     : root?.googleSignInAvailable

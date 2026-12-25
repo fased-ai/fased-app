@@ -1,3 +1,6 @@
+import { ConnectionMethods } from "../components/CLISetup";
+import { useState } from "react";
+import { Settings2 } from "../icons";
 import { AccessReview } from "./ai-connection/AccessReview";
 import { connectionMethod } from "../provider-signin-ui";
 import { AIPrivacy } from "./AIPrivacy";
@@ -23,6 +26,7 @@ export function AIConnectionSettings({
 }: { startNew?: boolean; embedded?: boolean } = {}) {
   const providerSetup = useProviderSetup(startNew);
   const { root, view, signIn, cliAuth } = providerSetup;
+  const [details, setDetails] = useState("");
   const credentialForm = useCredentialForm(providerSetup);
   return (
     <section
@@ -55,7 +59,7 @@ export function AIConnectionSettings({
           className={`panel ai-connection provider-editor ${embedded ? "settings-providers-detail" : ""}`}
           aria-label={providerSetup.uiText("Connection")}
         >
-          <div className="panel-heading">
+          <div className="panel-heading provider-toolbar">
             <h3>
               {providerSetup.uiText(
                 view?.binary === "codex"
@@ -72,6 +76,67 @@ export function AIConnectionSettings({
               <span className="provider-route">
                 {providerSetup.uiText(providerSetup.catalogProvider.route)}
               </span>
+            )}
+            {view?.ref && (
+              <p
+                className="connection-status"
+                role={providerSetup.editOpen || signIn ? undefined : "status"}
+              >
+                {providerSetup.statusText}
+              </p>
+            )}
+            {view?.ref && (
+              <div className="provider-action-bar">
+                <AIPrivacy connectionRef={view.ref} model={view.model || ""} />
+                {view.capabilities &&
+                  providerSetup.catalogProvider?.capabilities && (
+                    <button
+                      type="button"
+                      className="wt-icon-btn"
+                      title={providerSetup.uiText("Connection details")}
+                      aria-label={providerSetup.uiText("Connection details")}
+                      onClick={() => setDetails(view.ref || "")}
+                    >
+                      <Settings2 size={15} />
+                    </button>
+                  )}
+                {view.binary === "codex" &&
+                  !view.disabled &&
+                  !view.locked &&
+                  !view.planPaused && (
+                    <button
+                      className="provider-action-btn"
+                      type="button"
+                      disabled={providerSetup.busy}
+                      onClick={() =>
+                        void providerSetup.change("cli-auth-start")
+                      }
+                    >
+                      {providerSetup.uiText("Reconnect")}
+                    </button>
+                  )}
+                <button
+                  type="button"
+                  className="wt-icon-btn"
+                  title={providerSetup.uiText("Edit")}
+                  aria-label={providerSetup.uiText("Edit")}
+                  aria-expanded={providerSetup.editOpen}
+                  disabled={providerSetup.busy || !!signIn}
+                  onClick={() => providerSetup.setEditOpen(true)}
+                >
+                  <Pencil size={14} />
+                </button>
+                <ToggleSwitch
+                  checked={!view.disabled}
+                  disabled={providerSetup.busy || !!signIn}
+                  label={providerSetup.uiText("Enabled")}
+                  onChange={(checked) =>
+                    checked
+                      ? void providerSetup.toggleAccountEnabled(view.ref, false)
+                      : providerSetup.setReview("disable")
+                  }
+                />
+              </div>
             )}
             <div className="provider-heading-actions">
               {view?.ref && (
@@ -110,94 +175,24 @@ export function AIConnectionSettings({
                 ))}
               </div>
             )}
-            {!view?.ref &&
-              (providerSetup.hasSignIn || !!providerSetup.cliStatus) &&
-              (providerSetup.provider !== "google" ||
-                providerSetup.signInAvailable ||
-                !!providerSetup.cliStatus) && (
-                <div
-                  className="segmented-control"
-                  role="group"
-                  aria-label={providerSetup.uiText("Connection")}
-                >
-                  {providerSetup.hasSignIn &&
-                    (providerSetup.provider !== "google" ||
-                      providerSetup.signInAvailable) && (
-                      <button
-                        type="button"
-                        aria-pressed={providerSetup.newMethod === "sign-in"}
-                        disabled={
-                          providerSetup.busy ||
-                          !!signIn ||
-                          !providerSetup.signInAvailable
-                        }
-                        onClick={() => {
-                          providerSetup.methodChosen.current = true;
-                          providerSetup.setNewMethod("sign-in");
-                          providerSetup.setKey("");
-                          providerSetup.setPassphrase("");
-                        }}
-                      >
-                        {providerSetup.uiText(
-                          providerSetup.provider === "google"
-                            ? "Google Cloud project"
-                            : "Sign in",
-                        )}
-                      </button>
-                    )}
-                  <button
-                    type="button"
-                    aria-pressed={providerSetup.newMethod === "api-key"}
-                    disabled={providerSetup.busy || !!signIn}
-                    onClick={() => {
-                      providerSetup.methodChosen.current = true;
-                      providerSetup.setNewMethod("api-key");
-                      providerSetup.setKey("");
-                      providerSetup.setPassphrase("");
-                      providerSetup.setCallback("");
-                    }}
-                  >
-                    {providerSetup.uiText("API key")}
-                  </button>
-                  {providerSetup.cliStatus && (
-                    <button
-                      type="button"
-                      aria-pressed={providerSetup.newMethod === "cli"}
-                      disabled={providerSetup.busy || !!signIn || !!cliAuth}
-                      onClick={() => {
-                        providerSetup.methodChosen.current = true;
-                        providerSetup.setNewMethod("cli");
-                        providerSetup.setKey("");
-                        providerSetup.setPassphrase("");
-                        providerSetup.setCallback("");
-                      }}
-                    >
-                      {providerSetup.providerClis.some(
-                        (c) => c.authenticated,
-                      ) && (
-                        <span
-                          className="cli-status-dot"
-                          data-state="ready"
-                          aria-hidden="true"
-                        />
-                      )}
-                      {providerSetup.uiText(
-                        providerSetup.cliStatus.binary === "codex"
-                          ? "ChatGPT subscription"
-                          : providerSetup.cliStatus.binary === "antigravity"
-                            ? "Google account"
-                            : "Connected app",
-                      )}
-                    </button>
-                  )}
-                </div>
-              )}
-            <p
-              className="connection-status"
-              role={providerSetup.editOpen || signIn ? undefined : "status"}
-            >
-              {providerSetup.statusText}
-            </p>
+            {!view?.ref && !providerSetup.isLocal && (
+              <ConnectionMethods
+                provider={providerSetup.provider}
+                cli={providerSetup.cliStatus}
+                oauth={
+                  !!providerSetup.hasSignIn && providerSetup.signInAvailable
+                }
+                method={providerSetup.newMethod}
+                disabled={providerSetup.busy || !!signIn || !!cliAuth}
+                choose={(method) => {
+                  providerSetup.methodChosen.current = true;
+                  providerSetup.setNewMethod(method);
+                  providerSetup.setKey("");
+                  providerSetup.setPassphrase("");
+                  providerSetup.setCallback("");
+                }}
+              />
+            )}
             {view?.planPaused && (
               <p role="status">
                 {providerSetup.uiText(
@@ -223,45 +218,6 @@ export function AIConnectionSettings({
             {view?.catalog?.state === "failed" && (
               <p role="alert">{providerSetup.uiText("Models unavailable")}</p>
             )}
-            {view?.ref && (
-              <div className="provider-action-bar">
-                {view.binary === "codex" &&
-                  !view.disabled &&
-                  !view.locked &&
-                  !view.planPaused && (
-                    <button
-                      className="provider-action-btn"
-                      type="button"
-                      disabled={providerSetup.busy}
-                      onClick={() =>
-                        void providerSetup.change("cli-auth-start")
-                      }
-                    >
-                      {providerSetup.uiText("Reconnect")}
-                    </button>
-                  )}
-                <button
-                  type="button"
-                  className="provider-action-btn"
-                  aria-expanded={providerSetup.editOpen}
-                  disabled={providerSetup.busy || !!signIn}
-                  onClick={() => providerSetup.setEditOpen(true)}
-                >
-                  <Pencil size={14} />
-                  <span>{providerSetup.uiText("Edit")}</span>
-                </button>
-                <ToggleSwitch
-                  checked={!view.disabled}
-                  disabled={providerSetup.busy || !!signIn}
-                  label={providerSetup.uiText("Enabled")}
-                  onChange={(checked) =>
-                    checked
-                      ? void providerSetup.toggleAccountEnabled(view.ref, false)
-                      : providerSetup.setReview("disable")
-                  }
-                />
-              </div>
-            )}
             {view?.planFailure && !providerSetup.editOpen && !signIn && (
               <p role="alert">
                 {providerSetup.pausedFailure?.details || view.planFailure}
@@ -277,7 +233,14 @@ export function AIConnectionSettings({
             providerSetup.editOpen &&
             !signIn && (
               <Dialog
-                title={providerSetup.uiText("Edit")}
+                className="wt-modal-compact"
+                title={
+                  providerSetup.uiText("Edit") +
+                  " · " +
+                  (view.binary === "codex"
+                    ? "ChatGPT"
+                    : providerSetup.providerName)
+                }
                 onClose={() => providerSetup.setEditOpen(false)}
               >
                 <div className="dialog-body">
@@ -300,9 +263,6 @@ export function AIConnectionSettings({
             )}
           <ProviderAuthDialogs providerSetup={providerSetup} />{" "}
           {view?.ref && (
-            <AIPrivacy connectionRef={view.ref} model={view.model || ""} />
-          )}
-          {view?.ref && (
             <ProviderModelsPanel
               key={view.ref}
               view={view}
@@ -318,74 +278,80 @@ export function AIConnectionSettings({
           )}
           {view?.ref &&
             view.capabilities &&
-            providerSetup.catalogProvider?.capabilities && (
-              <details className="field-note">
-                <summary>{providerSetup.uiText("Advanced")}</summary>
-                <p>
-                  {providerSetup.uiText(connectionMethod(view))} ·{" "}
-                  {view.capabilities.destination}
-                </p>
-                {view?.ref &&
-                  (view.binaryPath ||
-                    view.configDir ||
-                    view.shadowHome ||
-                    view.launchArgs) && (
-                    <dl className="settings-detail-kv">
-                      {view.binaryPath && (
-                        <div>
-                          <dt>{providerSetup.uiText("Binary path")}</dt>
-                          <dd>{view.binaryPath}</dd>
-                        </div>
-                      )}
-                      {view.configDir && (
-                        <div>
-                          <dt>{providerSetup.uiText("Config directory")}</dt>
-                          <dd>{view.configDir}</dd>
-                        </div>
-                      )}
-                      {view.shadowHome && (
-                        <div>
-                          <dt>{providerSetup.uiText("Shadow home path")}</dt>
-                          <dd>{view.shadowHome}</dd>
-                        </div>
-                      )}
-                      {view.launchArgs && (
-                        <div>
-                          <dt>{providerSetup.uiText("Launch arguments")}</dt>
-                          <dd>{view.launchArgs}</dd>
-                        </div>
-                      )}
-                    </dl>
-                  )}
-                <p>
-                  {providerSetup.uiText("Chat")} ·{" "}
-                  {providerSetup.uiText(
-                    view.capabilities.reason || "Available",
-                  )}
-                </p>
-                <p>
-                  {providerSetup.uiText("Tasks")} ·{" "}
-                  {providerSetup.uiText(
-                    view.capabilities.taskReason ||
-                      "Eligible for setup · requires a grant",
-                  )}
-                </p>
-                <p>
-                  {providerSetup.uiText("Usage")} ·{" "}
-                  {providerSetup.uiText(view.capabilities.usage)} ·{" "}
-                  {providerSetup.uiText("Pricing")} ·{" "}
-                  {providerSetup.uiText(view.capabilities.pricing)}
-                </p>
-                {view.catalog?.fetchedAt ? (
+            providerSetup.catalogProvider?.capabilities &&
+            details === view.ref && (
+              <Dialog
+                className="wt-modal-compact"
+                title={providerSetup.uiText("Connection details")}
+                onClose={() => setDetails("")}
+              >
+                <div className="dialog-body">
                   <p>
-                    {providerSetup.uiText("Last checked")} ·{" "}
-                    {new Date(view.catalog.fetchedAt * 1000).toLocaleString(
-                      undefined,
-                      { dateStyle: "medium", timeStyle: "long" },
+                    {providerSetup.uiText(connectionMethod(view))} ·{" "}
+                    {view.capabilities.destination}
+                  </p>
+                  {view?.ref &&
+                    (view.binaryPath ||
+                      view.configDir ||
+                      view.shadowHome ||
+                      view.launchArgs) && (
+                      <dl className="settings-detail-kv">
+                        {view.binaryPath && (
+                          <div>
+                            <dt>{providerSetup.uiText("Binary path")}</dt>
+                            <dd>{view.binaryPath}</dd>
+                          </div>
+                        )}
+                        {view.configDir && (
+                          <div>
+                            <dt>{providerSetup.uiText("Config directory")}</dt>
+                            <dd>{view.configDir}</dd>
+                          </div>
+                        )}
+                        {view.shadowHome && (
+                          <div>
+                            <dt>{providerSetup.uiText("Shadow home path")}</dt>
+                            <dd>{view.shadowHome}</dd>
+                          </div>
+                        )}
+                        {view.launchArgs && (
+                          <div>
+                            <dt>{providerSetup.uiText("Launch arguments")}</dt>
+                            <dd>{view.launchArgs}</dd>
+                          </div>
+                        )}
+                      </dl>
+                    )}
+                  <p>
+                    {providerSetup.uiText("Chat")} ·{" "}
+                    {providerSetup.uiText(
+                      view.capabilities.reason || "Available",
                     )}
                   </p>
-                ) : null}
-              </details>
+                  <p>
+                    {providerSetup.uiText("Tasks")} ·{" "}
+                    {providerSetup.uiText(
+                      view.capabilities.taskReason ||
+                        "Eligible for setup · requires a grant",
+                    )}
+                  </p>
+                  <p>
+                    {providerSetup.uiText("Usage")} ·{" "}
+                    {providerSetup.uiText(view.capabilities.usage)} ·{" "}
+                    {providerSetup.uiText("Pricing")} ·{" "}
+                    {providerSetup.uiText(view.capabilities.pricing)}
+                  </p>
+                  {view.catalog?.fetchedAt ? (
+                    <p>
+                      {providerSetup.uiText("Last checked")} ·{" "}
+                      {new Date(view.catalog.fetchedAt * 1000).toLocaleString(
+                        undefined,
+                        { dateStyle: "medium", timeStyle: "long" },
+                      )}
+                    </p>
+                  ) : null}
+                </div>
+              </Dialog>
             )}
           {view?.authMethod !== "cli" &&
             providerSetup.core.mode === "ready" &&

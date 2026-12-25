@@ -1,5 +1,5 @@
 import { SchedulePrompt } from "../chat/SchedulePrompt";
-import { AIPrivacy } from "../../pages/AIPrivacy";
+import { Dialog } from "../shared";
 import { RouteFields } from "../../pages/AIRoles";
 import type { Pin } from "../../ai-routes";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -179,6 +179,7 @@ export function ChartCopilotPanel({
   const { t } = useUI();
   const core = useCore();
   const { view: aiView } = useAIConnection();
+  const [preview, setPreview] = useState(false);
   const [question, setQuestion] = useState("");
   const [messages, setMessages] = useState<AgentV2Message[]>([]);
   const [pendingApprovals, setPendingApprovals] = useState<AgentApproval[]>([]);
@@ -779,25 +780,28 @@ export function ChartCopilotPanel({
       </div>
 
       <div style={{ maxHeight: "35%", overflow: "auto", padding: "4px 10px" }}>
-        <details open={!activeConnection}>
-          <summary>
-            {activeConnection
-              ? activeConnection.name + " · " + pin.model
-              : t("Choose reply model")}
-          </summary>
-          <RouteFields
-            pin={pin}
-            onPick={selectRoute}
-            empty={t("Choose account")}
-          />
-        </details>
+        <RouteFields
+          pin={pin}
+          onPick={selectRoute}
+          empty={t("Choose account")}
+        />
         {selection && (
-          <details>
-            <summary>{t("Preview selected chart data")}</summary>
-            <pre style={{ whiteSpace: "pre-wrap" }}>{selection}</pre>
-          </details>
+          <>
+            <button type="button" onClick={() => setPreview(true)}>
+              {t("Preview selected chart data")}
+            </button>
+            {preview && (
+              <Dialog
+                title={t("Preview selected chart data")}
+                onClose={() => setPreview(false)}
+              >
+                <pre className="dialog-body" style={{ whiteSpace: "pre-wrap" }}>
+                  {selection}
+                </pre>
+              </Dialog>
+            )}
+          </>
         )}
-        <AIPrivacy {...pin} />
         <button
           type="button"
           disabled={streaming}

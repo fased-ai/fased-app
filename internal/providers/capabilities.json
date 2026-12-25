@@ -107,20 +107,20 @@
       "Name": "Local server",
       "Host": "local.fased.invalid",
       "Protocol": "loopback",
-      "Order": 12,
+      "Order": 14,
       "TaskMethod": "local"
     },
     "compatible": {
       "Name": "OpenAI-compatible endpoint",
       "Host": "compatible.fased.invalid",
       "Protocol": "chat-completions",
-      "Order": 13
+      "Order": 12
     },
     "private-gpu": {
       "Name": "Private GPU (Tailscale)",
       "Host": "gpu.fased.invalid",
       "Protocol": "chat-completions",
-      "Order": 14
+      "Order": 13
     }
   }
 }

@@ -1,4 +1,4 @@
-import { ToggleSwitch } from "../components/shared";
+import { Dialog, ToggleSwitch } from "../components/shared";
 import { useState, useEffect } from "react";
 import { useCore } from "../core";
 import { testIntelConnector } from "../news";
@@ -75,7 +75,10 @@ export function ProviderModelsPanel({
   return (
     <section className="provider-models" aria-label={uiText("Models")}>
       <header>
-        <h3>{uiText("Models")}</h3>
+        <h3>
+          {uiText("Models")}
+          {models.length ? " (" + models.length + ")" : ""}
+        </h3>
         <button
           type="button"
           className="icon-button"
@@ -106,18 +109,16 @@ export function ProviderModelsPanel({
         />
       ) : null}
       {models.length > 0 && (
-        <details>
-          <summary>
-            {uiText("Models")} ({models.length})
+        <>
+          <small>
             {expired
-              ? " · " + uiText("Stale")
+              ? uiText("Stale")
               : enabledCount < models.length
-                ? " · " +
-                  uiText("{count} of {total} enabled")
+                ? uiText("{count} of {total} enabled")
                     .replace("{count}", String(enabledCount))
                     .replace("{total}", String(models.length))
                 : ""}
-          </summary>
+          </small>
           {failed && (
             <p role="alert">
               {uiText(
@@ -166,7 +167,7 @@ export function ProviderModelsPanel({
               );
             })}
           </ul>
-        </details>
+        </>
       )}
     </section>
   );
@@ -186,6 +187,7 @@ function CodexDiagnostics({
   const core = useCore();
   const { t } = useUI();
   const [result, setResult] = useState("");
+  const [open, setOpen] = useState(false);
   const [testing, setTesting] = useState(false);
   const catalog = view.catalog;
   const windows =
@@ -219,7 +221,7 @@ function CodexDiagnostics({
     undefined,
   );
   return (
-    <div className="field-note" data-testid="codex-diagnostics">
+    <div className="provider-meter" data-testid="codex-diagnostics">
       <div className="provider-usage">
         <strong>{view.model}</strong>
         {usage && (
@@ -237,37 +239,51 @@ function CodexDiagnostics({
           </span>
         )}
       </div>
-      <details>
-        <summary aria-label={t("Diagnostics")} title={t("Diagnostics")}>
-          <span aria-hidden="true">ⓘ</span>
-        </summary>
-        <p>
-          Codex {view.cliVersion} · {t("Verified Chat models")} ({count})
-        </p>
-        <p>{t("Quota used and reset time")}</p>
-        {!windows.length && <p>{t("Unavailable")}</p>}
-        {windows.map((w, i) => (
-          <p key={i}>
-            {w.windowDurationMins / 60} h · {w.usedPercent}% ·{" "}
-            {new Date(w.resetsAt * 1000).toLocaleString(undefined, {
-              timeZoneName: "short",
-            })}
-          </p>
-        ))}
-
-        <button
-          type="button"
-          className="secondary"
-          title={t(
-            "No MCP tools granted for this test. Send only a ping to OpenAI.",
-          )}
-          disabled={busy || testing || limit}
-          onClick={() => void testChat()}
+      <button
+        type="button"
+        className="wt-icon-btn"
+        aria-label={t("Diagnostics")}
+        title={t("Diagnostics")}
+        onClick={() => setOpen(true)}
+      >
+        ⓘ
+      </button>
+      {open && (
+        <Dialog
+          className="wt-modal-compact"
+          title={t("Diagnostics")}
+          onClose={() => setOpen(false)}
         >
-          {t("Test Chat")} · {view.model}
-        </button>
-        {result && <p role="status">{result}</p>}
-      </details>
+          <div className="dialog-body">
+            <p>
+              Codex {view.cliVersion} · {t("Verified Chat models")} ({count})
+            </p>
+            <p>{t("Quota used and reset time")}</p>
+            {!windows.length && <p>{t("Unavailable")}</p>}
+            {windows.map((w, i) => (
+              <p key={i}>
+                {w.windowDurationMins / 60} h · {w.usedPercent}% ·{" "}
+                {new Date(w.resetsAt * 1000).toLocaleString(undefined, {
+                  timeZoneName: "short",
+                })}
+              </p>
+            ))}
+
+            <button
+              type="button"
+              className="secondary"
+              title={t(
+                "No MCP tools granted for this test. Send only a ping to OpenAI.",
+              )}
+              disabled={busy || testing || limit}
+              onClick={() => void testChat()}
+            >
+              {t("Test Chat")} · {view.model}
+            </button>
+            {result && <p role="status">{result}</p>}
+          </div>
+        </Dialog>
+      )}
     </div>
   );
 }

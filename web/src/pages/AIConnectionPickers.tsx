@@ -20,6 +20,8 @@ type Props = {
   localOnly?: boolean;
   disabled?: boolean;
   defaults?: boolean;
+  reply?: string;
+  onReset?: () => void;
 };
 function choices(a: Connection, restricted = false) {
   return a.catalog?.version === 1
@@ -33,6 +35,17 @@ function choices(a: Connection, restricted = false) {
           !m.disabled,
       )
     : [];
+}
+function usable(
+  a: Connection,
+  model: ReturnType<typeof choices>[number],
+  scheduled?: boolean,
+) {
+  return (
+    model.selectable &&
+    (model.availability === "available" ||
+      (!scheduled && a.testOnly && model.availability === "fixture"))
+  );
 }
 function label(a: Connection) {
   return accountLabel(a) || a.provider || "";
@@ -60,6 +73,7 @@ export function ModelChoices({
   scheduled,
   localOnly,
   defaults,
+  onReset,
   close,
 }: Props & { close: () => void }) {
   const { t } = useUI();
@@ -100,7 +114,7 @@ export function ModelChoices({
           )}
           {models.map((m) => {
             const selected = pin.connectionRef === a.ref && pin.model === m.id;
-            const unavailable = !m.selectable || m.availability !== "available";
+            const unavailable = !usable(a, m, scheduled);
             return (
               <button
                 type="button"
@@ -180,6 +194,17 @@ export function ModelChoices({
             {t(empty)}
           </button>
         )}
+        {!query && onReset && (
+          <button
+            type="button"
+            onClick={() => {
+              onReset();
+              close();
+            }}
+          >
+            {t("Use agent default")}
+          </button>
+        )}
         {!defaults &&
           !query &&
           (Object.keys(roleNames) as Role[]).map((role) => {
@@ -190,10 +215,7 @@ export function ModelChoices({
               a &&
               !reason(a, localOnly) &&
               choices(a, scheduled || localOnly).some(
-                (m) =>
-                  m.id === p.model &&
-                  m.selectable &&
-                  m.availability === "available",
+                (m) => m.id === p.model && usable(a, m, scheduled),
               );
             return (
               <button
@@ -260,16 +282,21 @@ export function ModelPicker(props: Props) {
         type="button"
         className="ai-model-trigger"
         ref={trigger}
+        aria-label={props.reply ? t("Reply model") : undefined}
+        title={props.reply}
         disabled={props.disabled}
         aria-haspopup="dialog"
         aria-expanded={open}
         onClick={() => setOpen(true)}
       >
-        <span>{value}</span>
+        <span>{props.reply || value}</span>
         <ChevronDown size={15} />
       </button>
       {!!props.pin.connectionRef &&
-        (!a || !m || !m.selectable || reason(a, props.localOnly)) && (
+        (!a ||
+          !m ||
+          !usable(a, m, props.scheduled) ||
+          reason(a, props.localOnly)) && (
           <small>{t("Previous selection unavailable")}</small>
         )}
       {open &&

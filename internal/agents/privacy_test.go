@@ -61,3 +61,15 @@ func TestAIPrivacyBridgeCredential(t *testing.T) {
 		t.Error("temporary MCP credential retained or forwarded")
 	}
 }
+
+func TestMCPSeriesLengthOnly(t *testing.T) {
+	f := FieldPolicy{Remote: true}
+	if got := f.JSON(`{"equityPointsCount":42,"equity":123,"equityPoints":[123],"equityPointsCountUsd":123}`); got != `{"equityPointsCount":42}` {
+		t.Fatal(got)
+	}
+	for _, raw := range []string{`"secret"`, `{"n":1}`, "-2", "4.3"} {
+		if got := f.JSON(`{"equityPointsCount":` + raw + `}`); got != "{}" {
+			t.Fatal(got)
+		}
+	}
+}

@@ -84,7 +84,14 @@ func localProviderJoinedJourney(t *testing.T, server, model string) {
 		return (providers.FixtureAITransport{}).RoundTrip(r)
 	})
 	res, err := runV2TestTurn(t, s, account.Ref, model, "Summarize this fictional market note.", transport)
-	if err != nil || res.LastMessage == nil || strings.TrimSpace(res.LastMessage.Content) == "" {
+	if strings.HasSuffix(model, ":cloud") {
+		if err == nil || len(paths) != 0 {
+			t.Fatal("local account relayed to cloud", err, paths)
+		}
+		if _, e := s.AI.ReviewDisclosure(providers.Disclosure{Ref: account.Ref, Model: model, Purpose: "chat", Mode: "redacted"}); e == nil {
+			t.Fatal("cloud relay admitted as local")
+		}
+	} else if err != nil || res.LastMessage == nil || strings.TrimSpace(res.LastMessage.Content) == "" {
 		t.Fatal("local V2 Chat incomplete", err, res.LastMessage)
 	}
 	for _, p := range paths {

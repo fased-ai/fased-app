@@ -121,6 +121,13 @@ func (f *FieldPolicy) walk(v any, depth int) any {
 				if s, ok := w.(string); ok && s != "" {
 					out[k] = f.alias(s)
 				}
+			case k == "equityPointsCount" && f.Remote && !f.Exact:
+				// QuantLab exposes the series length, never equity values or arbitrary strings.
+				if n, ok := w.(json.Number); ok {
+					if count, err := n.Int64(); err == nil && count >= 0 {
+						out[k] = count
+					}
+				}
 			case f.Remote && !f.Exact && valueField.MatchString(key) && key != "balancepercent" && key != "positionvaluepercent":
 				if (key == "balance" || key == "positionvalue") && total > 0 {
 					out[k+"Percent"] = 100 * number(w) / total

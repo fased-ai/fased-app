@@ -240,7 +240,6 @@ export function useChatSession(profile: AgentProfileV2) {
   }, [undoToast]);
 
   const scrollEndRef = useRef<HTMLDivElement>(null);
-  const modelMenuRef = useRef<HTMLDetailsElement>(null);
 
   const hasConnectedProvider = !!(
     connection?.ref || connection?.connections?.length
@@ -337,7 +336,6 @@ export function useChatSession(profile: AgentProfileV2) {
     welcomeDismissed,
     setWelcomeDismissed,
     scrollEndRef,
-    modelMenuRef,
     hasConnectedProvider,
     threadDraftKey,
     composerValue,

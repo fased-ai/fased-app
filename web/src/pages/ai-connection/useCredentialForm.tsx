@@ -1,7 +1,7 @@
 import { endpointHint } from "../../ai-connection";
 import { CLISetup, ClaudeSetup } from "../../components/CLISetup";
 import type { ProviderSetup } from "./useProviderSetup";
-import { Copy, TerminalSquare } from "../../icons";
+
 import { PROVIDER_API_KEY_URLS } from "../../ai-connection";
 export function useCredentialForm(providerSetup: ProviderSetup) {
   function renderCredentialForm() {
@@ -79,98 +79,6 @@ export function useCredentialForm(providerSetup: ProviderSetup) {
                         {c.label}
                       </button>
                     ))}
-                  </div>
-                )}
-              <div className="cli-status-card">
-                <div className="cli-status-head">
-                  <TerminalSquare size={15} />
-                  <strong>
-                    {providerSetup.cliStatus?.label ||
-                      providerSetup.providerName}
-                  </strong>
-                  {providerSetup.cliStatus?.version && (
-                    <span className="provider-model-pill cli-version-pill">
-                      {`v${providerSetup.cliStatus.version}`}
-                    </span>
-                  )}
-                  <span
-                    className="provider-model-pill"
-                    data-state={
-                      providerSetup.cliStatus?.authenticated ? "ready" : "stale"
-                    }
-                  >
-                    {providerSetup.uiText(
-                      providerSetup.cliStatus?.authenticated
-                        ? "Connected"
-                        : providerSetup.cliStatus?.installed
-                          ? "Sign in required"
-                          : "Not installed",
-                    )}
-                  </span>
-                </div>
-                {providerSetup.cliStatus?.account && (
-                  <p className="cli-status-account">
-                    {providerSetup.cliStatus.account}
-                  </p>
-                )}
-              </div>
-              {providerSetup.cliStatus &&
-                !providerSetup.cliStatus.installed && (
-                  <div className="cli-hint-row">
-                    <code>{providerSetup.cliStatus.installHint}</code>
-                    <button
-                      type="button"
-                      className="icon-button"
-                      aria-label={
-                        providerSetup.copiedText ===
-                        providerSetup.cliStatus.installHint
-                          ? providerSetup.uiText("Copied")
-                          : providerSetup.uiText("Copy")
-                      }
-                      title={
-                        providerSetup.copiedText ===
-                        providerSetup.cliStatus.installHint
-                          ? providerSetup.uiText("Copied")
-                          : providerSetup.uiText("Copy")
-                      }
-                      onClick={() =>
-                        void providerSetup.copyText(
-                          providerSetup.cliStatus.installHint,
-                        )
-                      }
-                    >
-                      <Copy size={14} />
-                    </button>
-                  </div>
-                )}
-              {providerSetup.cliStatus &&
-                providerSetup.cliStatus.installed &&
-                !providerSetup.cliStatus.authenticated && (
-                  <div className="cli-hint-row">
-                    <code>{providerSetup.cliStatus.loginCommand}</code>
-                    <button
-                      type="button"
-                      className="icon-button"
-                      aria-label={
-                        providerSetup.copiedText ===
-                        providerSetup.cliStatus.loginCommand
-                          ? providerSetup.uiText("Copied")
-                          : providerSetup.uiText("Copy")
-                      }
-                      title={
-                        providerSetup.copiedText ===
-                        providerSetup.cliStatus.loginCommand
-                          ? providerSetup.uiText("Copied")
-                          : providerSetup.uiText("Copy")
-                      }
-                      onClick={() =>
-                        void providerSetup.copyText(
-                          providerSetup.cliStatus.loginCommand,
-                        )
-                      }
-                    >
-                      <Copy size={14} />
-                    </button>
                   </div>
                 )}
               {providerSetup.cliStatus?.installed &&

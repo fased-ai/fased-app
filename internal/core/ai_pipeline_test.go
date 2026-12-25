@@ -580,10 +580,11 @@ func TestG5ActionBounds(t *testing.T) {
 	script := func(description string) json.RawMessage {
 		return json.RawMessage(`{"id":"bounded","name":"Bounded","source":"plot(\"p\", close);","description":"` + description + `"}`)
 	}
-	if d, err := e.preview(t.Context(), nil, "", script("<")); err != nil || !json.Valid([]byte(d.PayloadJSON)) {
+	s := fixtureStore(t)
+	if d, err := e.preview(t.Context(), s, "", script("<")); err != nil || !json.Valid([]byte(d.PayloadJSON)) {
 		t.Fatal("valid script", err)
 	}
-	if d, err := e.preview(t.Context(), nil, "", script(strings.Repeat("<", 6000))); err == nil || d.PayloadJSON != "" {
+	if d, err := e.preview(t.Context(), s, "", script(strings.Repeat("<", 6000))); err == nil || d.PayloadJSON != "" {
 		t.Fatalf("oversized normalized preview returned %d bytes, %v", len(d.PayloadJSON), err)
 	}
 }

@@ -1,3 +1,4 @@
+import { SlidersHorizontal } from "../icons";
 import { accountLabel } from "../provider-signin-ui";
 
 import { researchNode } from "../tasks";
@@ -72,7 +73,9 @@ export function RolePreferences() {
   return (
     <>
       <button
-        className="provider-action-btn"
+        className="f-icon-btn"
+        title={t("Model defaults")}
+        aria-label={t("Model defaults")}
         type="button"
         onClick={() => {
           setError("");
@@ -84,7 +87,7 @@ export function RolePreferences() {
           });
         }}
       >
-        {t("Model defaults")}
+        <SlidersHorizontal size={15} />
       </button>
       {draft && (
         <Dialog

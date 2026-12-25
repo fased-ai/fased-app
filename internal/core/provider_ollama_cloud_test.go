@@ -104,7 +104,7 @@ func TestOllamaCloudAccountChatTasksMemoryAndRestart(t *testing.T) {
 	}
 }
 
-func TestOllamaServerCloudReusesLocalEngine(t *testing.T) {
+func TestOllamaServerCloudRefusesLocalRoute(t *testing.T) {
 	t.Parallel()
 	localProviderJoinedJourney(t, "ollama", "gemma4:cloud")
 	p := providers.LocalModelPolicy("gemma4:cloud")

@@ -11,6 +11,7 @@ import (
 	"github.com/fased-ai/fased-app/internal/agents"
 	"github.com/fased-ai/fased-app/internal/automation"
 	"github.com/fased-ai/fased-app/internal/desk"
+	"github.com/fased-ai/fased-app/internal/mcpclient"
 	"github.com/fased-ai/fased-app/internal/quantlab"
 	"github.com/fased-ai/fased-app/internal/tasks"
 	"github.com/fased-ai/fased-app/internal/worldintel"
@@ -546,6 +547,29 @@ func saveLesson(ctx context.Context, ds *desk.Service, in desk.LessonInput) (any
 		"rule":     rec.Rule,
 		"active":   rec.Active,
 	})
+}
+
+// Fased owns the short-lived loopback client. No lease credential is sent
+// to an inference runtime or copied from an interactive conversation.
+func (s *Store) scheduledIntel(ctx context.Context, in tasks.RunInput) ([]worldintel.IntelEvent, error) {
+	if err := in.ClaimIntelRead(ctx); err != nil {
+		return nil, err
+	}
+	b, err := s.ensureCLIMCPBridge()
+	if err != nil {
+		return nil, err
+	}
+	l := b.RegisterRun(ctx, in.RunID, in.CheckResearchLease)
+	if l == nil {
+		return nil, errors.New("run revoked")
+	}
+	defer l.Release()
+	raw, err := mcpclient.CallLoopbackLease(ctx, l.TurnURL(), l.Token(), l.ID, "get_world_intel", json.RawMessage(agents.RunIntelArgs))
+	var events []worldintel.IntelEvent
+	if err != nil || json.Unmarshal([]byte(raw), &events) != nil || in.CheckResearchLease(ctx) != nil {
+		return nil, errors.New("scheduled read unavailable")
+	}
+	return events, nil
 }
 
 func describeSync(a worldintel.SyncRequest) (string, string) {

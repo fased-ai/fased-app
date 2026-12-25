@@ -131,7 +131,7 @@ func (s *Connections) privacyFor(t Route, purpose string) (agents.FieldPolicy, b
 			return agents.FieldPolicy{Remote: true, Exact: r.Exact}, r.Tools, nil
 		}
 	}
-	return agents.FieldPolicy{}, false, errors.New("local only or approval expired. Open What leaves this instance? for this model and purpose before sending")
+	return agents.FieldPolicy{}, false, errors.New("local only or approval expired. Review Privacy mode for this model and purpose before sending")
 }
 
 func Stream(ctx context.Context, s *Connections, t Route, p agents.Prompt, cb agents.Callbacks) (Result, error) {

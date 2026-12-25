@@ -1,9 +1,5 @@
-import {
-  primaryAccount,
-  accountLabel,
-  connectionMethod,
-} from "../../provider-signin-ui";
-import { useState } from "react";
+import { accountLabel, connectionMethod } from "../../provider-signin-ui";
+
 import { RefreshCw, Plus, Search, LockKeyhole } from "../../icons";
 
 import type { ProviderSetup } from "./useProviderSetup";
@@ -23,7 +19,6 @@ export function ProviderList({
   defaults?: React.ReactNode;
 }) {
   const { root, view, signIn } = providerSetup;
-  const [expanded, setExpanded] = useState<string[]>([]);
   function selectAccount(ref: string) {
     providerSetup.selectionChosen.current = true;
     providerSetup.setSelected(ref);
@@ -61,14 +56,6 @@ export function ProviderList({
       if (local) return local;
       return Number(b.accounts.length > 0) - Number(a.accounts.length > 0);
     });
-  const featured = matches.filter(
-    ({ provider, accounts }) =>
-      query ||
-      brands[provider.id] ||
-      accounts.length ||
-      provider.id === providerSetup.providerFamily,
-  );
-  const more = matches.filter((row) => !featured.includes(row));
   const renderProvider = ({
     provider: p,
     accounts,
@@ -81,13 +68,11 @@ export function ProviderList({
           aria-pressed={providerSetup.providerFamily === p.id && !view?.ref}
           disabled={providerSetup.busy || !!signIn}
           onClick={() => {
-            const saved = primaryAccount(accounts, view?.ref, root?.ref);
-            if (saved?.ref) selectAccount(saved.ref);
-            else providerSetup.chooseProvider(p.id);
+            providerSetup.chooseProvider(p.id);
           }}
         >
           <span>{providerSetup.uiText(brands[p.id] ?? p.name)}</span>
-          {!accounts.length && <Plus size={14} />}
+          <Plus size={14} />
         </button>
       )}
       {p.id === "local" &&
@@ -123,27 +108,7 @@ export function ProviderList({
               <span>{s.name}</span>
             </button>
           ))}
-      {accounts.length > 1 && !query && (
-        <button
-          type="button"
-          className="text-button"
-          aria-expanded={expanded.includes(p.id)}
-          onClick={() =>
-            setExpanded((prev) =>
-              prev.includes(p.id)
-                ? prev.filter((id) => id !== p.id)
-                : [...prev, p.id],
-            )
-          }
-        >
-          {providerSetup.uiText("Accounts")} ({accounts.length}){" "}
-          {expanded.includes(p.id) ? "▴" : "▾"}
-        </button>
-      )}
-      {(query || expanded.includes(p.id) || accounts.length < 2
-        ? accounts
-        : [primaryAccount(accounts, view?.ref, root?.ref)!]
-      ).map((a) => {
+      {accounts.map((a) => {
         const accountButton = (
           <button
             key={a.ref}
@@ -194,12 +159,13 @@ export function ProviderList({
         <div className="providers-list-head">
           <button
             type="button"
-            className="wt-btn-rose-sm"
+            className="f-icon-btn"
+            aria-label={providerSetup.uiText("Add provider")}
+            title={providerSetup.uiText("Add provider")}
             disabled={providerSetup.busy || !!signIn}
             onClick={() => providerSetup.setWizardOpen(true)}
           >
             <Plus size={14} aria-hidden="true" />
-            <span>{providerSetup.uiText("Add provider")}</span>
           </button>
           {defaults}
           <button
@@ -242,23 +208,7 @@ export function ProviderList({
           )}
         </div>
       )}
-      {!query && featured.some((row) => row.accounts.length > 0) && (
-        <h4>{providerSetup.uiText("Accounts")}</h4>
-      )}
-      {featured.filter((row) => row.accounts.length > 0).map(renderProvider)}
-      {!query && featured.some((row) => !row.accounts.length) && (
-        <h4>{providerSetup.uiText("Available")}</h4>
-      )}
-      {featured.filter((row) => !row.accounts.length).map(renderProvider)}
-      {query && !featured.length && (
-        <p>{providerSetup.uiText("No matching providers")}</p>
-      )}
-      {more.length > 0 && (
-        <details>
-          <summary>{providerSetup.uiText("Other providers")}</summary>
-          {more.map(renderProvider)}
-        </details>
-      )}
+      {matches.map(renderProvider)}
       {matches.length === 0 && root && (
         <p>{providerSetup.uiText("No matching providers")}</p>
       )}
