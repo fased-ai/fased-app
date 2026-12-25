@@ -119,11 +119,17 @@ CREATE INDEX IF NOT EXISTS idx_hub_pkg_versions_created ON hub_package_versions(
 	} {
 		_, _ = db.ExecContext(ctx, stmt)
 	}
-	// Seed canonical official GitHub Hub registry if not yet present.
-	_, _ = db.ExecContext(ctx, `
-INSERT OR IGNORE INTO hub_sources(id, name, repo, index_url, enabled, built_in)
+	// Upgrade only the former built-in feed. Retain the owner's enabled setting.
+	if _, err := db.ExecContext(ctx, `
+INSERT INTO hub_sources(id, name, repo, index_url, enabled, built_in)
 VALUES(?, ?, ?, ?, 1, 1)
-`, DefaultGitHubHubSourceID, DefaultGitHubHubName, DefaultGitHubHubRepo, DefaultGitHubHubURL)
+ON CONFLICT(id) DO UPDATE SET index_url=excluded.index_url, last_synced_at=0, last_status='', last_count=0
+WHERE built_in=1 AND index_url='https://raw.githubusercontent.com/fased-ai/fased-hub/main/index.json'
+`, DefaultGitHubHubSourceID, DefaultGitHubHubName, DefaultGitHubHubRepo, DefaultGitHubHubURL); err != nil {
+		sqliteutil.UnregisterDB(db)
+		_ = db.Close()
+		return nil, err
+	}
 	return &store{dir: dir, db: db, now: nowFn}, nil
 }
 
@@ -135,15 +141,15 @@ func (s *store) close() error {
 	return nil
 }
 
-func (s *store) savePackage(ctx context.Context, pkg Package) error {
+func (s *store) savePackage(ctx context.Context, pkg Package) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if _, err := ParseSemver(pkg.Version); err != nil {
-		return err
+		return false, err
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer func() { _ = tx.Rollback() }()
 
@@ -153,32 +159,33 @@ func (s *store) savePackage(ctx context.Context, pkg Package) error {
 SELECT author_pubkey_hex, version, payload_sha256, trust_tier, source_id, maintainer_pubkey_hex, maintainer_signature_hex, installed
 FROM hub_packages WHERE id = ?
 `, pkg.ID).Scan(&existingAuthor, &existingVersion, &existingHash, &existingTier, &existingSourceID, &existingMaintPub, &existingMaintSig, &existingInst)
+	added := errors.Is(err, sql.ErrNoRows)
 	manifestJSON := string(CanonicalManifestBytes(pkg))
 	if err == nil {
 		if existingTier == TrustTierBuiltin {
-			return ErrBuiltinImmutable
+			return false, ErrBuiltinImmutable
 		}
 		if existingSourceID == DefaultGitHubHubSourceID && pkg.SourceID != "" && pkg.SourceID != DefaultGitHubHubSourceID {
-			return ErrOfficialSourceProtected
+			return false, ErrOfficialSourceProtected
 		}
 		if !strings.EqualFold(strings.TrimSpace(existingAuthor), strings.TrimSpace(pkg.AuthorPubKeyHex)) {
-			return ErrAuthorMismatch
+			return false, ErrAuthorMismatch
 		}
 		cmp, cmpErr := CompareSemver(pkg.Version, existingVersion)
 		if cmpErr != nil {
-			return cmpErr
+			return false, cmpErr
 		}
 		if cmp < 0 {
-			return ErrVersionDowngrade
+			return false, ErrVersionDowngrade
 		}
 		if cmp == 0 {
 			if !strings.EqualFold(strings.TrimSpace(existingHash), strings.TrimSpace(pkg.PayloadSHA256)) {
-				return ErrVersionConflict
+				return false, ErrVersionConflict
 			}
 			var existingManifest string
 			if mErr := tx.QueryRowContext(ctx, `SELECT manifest_json FROM hub_package_versions WHERE package_id = ? AND version = ?`, pkg.ID, pkg.Version).Scan(&existingManifest); mErr == nil && strings.TrimSpace(existingManifest) != "" {
 				if HashPayload(existingManifest) != HashPayload(manifestJSON) {
-					return ErrVersionConflict
+					return false, ErrVersionConflict
 				}
 			}
 			// Never strip an existing verified maintainer countersignature on same-semver re-publish.
@@ -197,7 +204,7 @@ FROM hub_packages WHERE id = ?
 			pkg.SourceID = existingSourceID
 		}
 	} else if !errors.Is(err, sql.ErrNoRows) {
-		return err
+		return false, err
 	}
 
 	ver, inst, v4g := 0, 0, 0
@@ -243,7 +250,7 @@ ON CONFLICT(id) DO UPDATE SET
 	installed = MAX(hub_packages.installed, excluded.installed)
 `, pkg.ID, pkg.Name, pkg.Kind, pkg.Version, pkg.AuthorPubKeyHex, pkg.AuthorName, pkg.MaintainerPubKeyHex, pkg.MaintainerSignatureHex, pkg.Description, pkg.Category, pkg.PriceMonthlyUSD, pkg.PriceMonthlyFCOD, pkg.PlatformFeePct, v4g, trustTier, pkg.SourceID, pkg.Payload, pkg.PayloadSHA256, pkg.SignatureHex, pkg.SATBond.AmountSAT, pkg.SATBond.Status, ver, inst, pkg.CreatedAt)
 	if err != nil {
-		return err
+		return false, err
 	}
 
 	_, err = tx.ExecContext(ctx, `
@@ -257,9 +264,9 @@ ON CONFLICT(package_id, version) DO UPDATE SET
 	manifest_json = excluded.manifest_json
 `, pkg.ID, pkg.Version, pkg.AuthorPubKeyHex, pkg.MaintainerPubKeyHex, pkg.MaintainerSignatureHex, trustTier, pkg.Description, manifestJSON, pkg.Payload, pkg.PayloadSHA256, pkg.SignatureHex, pkg.CreatedAt)
 	if err != nil {
-		return err
+		return false, err
 	}
-	return tx.Commit()
+	return added, tx.Commit()
 }
 
 func (s *store) listPackages(ctx context.Context) ([]Package, error) {

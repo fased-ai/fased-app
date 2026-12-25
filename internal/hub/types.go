@@ -59,6 +59,7 @@ type SATBondMetadata struct {
 
 // Package describes an Ed25519-signed community artifact verified before installation.
 type Package struct {
+	Added                  bool            `json:"-"` // Only set on the Publish result for a newly committed package ID.
 	ID                     string          `json:"id"`
 	Name                   string          `json:"name"`
 	Kind                   string          `json:"kind"`

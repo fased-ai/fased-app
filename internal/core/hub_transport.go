@@ -14,6 +14,7 @@ import (
 )
 
 type HubSyncResult struct {
+	Added    int           `json:"added"`
 	Endpoint string        `json:"endpoint"`
 	Mode     string        `json:"mode"` // remote | github | github_offline | local_fixture
 	Total    int           `json:"total"`
@@ -25,15 +26,18 @@ type HubSyncResult struct {
 	Packages []hub.Package `json:"packages"`
 }
 
-func (s *Store) importHubRequests(ctx context.Context, rt *hub.Service, sourceID string, reqs []hub.PublishRequest) (synced, skipped, rejected int) {
+func (s *Store) importHubRequests(ctx context.Context, rt *hub.Service, sourceID string, reqs []hub.PublishRequest) (synced, added, skipped, rejected int) {
 	cleanSource := strings.ToLower(strings.TrimSpace(sourceID))
 	for _, rp := range reqs {
 		if cleanSource != "" {
 			rp.SourceID = cleanSource
 		}
-		_, pubErr := rt.Publish(ctx, rp)
+		saved, pubErr := rt.Publish(ctx, rp)
 		if pubErr == nil {
 			synced++
+			if saved.Added {
+				added++
+			}
 		} else if errors.Is(pubErr, hub.ErrAuthorMismatch) || errors.Is(pubErr, hub.ErrOfficialSourceProtected) || errors.Is(pubErr, hub.ErrBuiltinImmutable) {
 			// Respect local TOFU author-key pinning & official/built-in protection without failing the sync batch.
 			skipped++
@@ -41,7 +45,7 @@ func (s *Store) importHubRequests(ctx context.Context, rt *hub.Service, sourceID
 			rejected++
 		}
 	}
-	return synced, skipped, rejected
+	return synced, added, skipped, rejected
 }
 
 func (s *Store) syncRemoteHubCatalog(ctx context.Context, customSourceURL string) (HubSyncResult, error) {
@@ -62,7 +66,7 @@ func (s *Store) syncRemoteHubCatalog(ctx context.Context, customSourceURL string
 		if fetchErr != nil {
 			return HubSyncResult{}, fetchErr
 		}
-		synced, skipped, rejected := s.importHubRequests(ctx, rt, "custom-sync", pkgs)
+		synced, added, skipped, rejected := s.importHubRequests(ctx, rt, "custom-sync", pkgs)
 		if repo != "" {
 			if savedSrc, uErr := rt.UpsertSource(ctx, "", repo, cleanCustom, true, allowLoopback); uErr == nil {
 				rt.RecordSourceSync(ctx, savedSrc.ID, "ok", synced)
@@ -78,6 +82,7 @@ func (s *Store) syncRemoteHubCatalog(ctx context.Context, customSourceURL string
 			Mode:     "github",
 			Total:    len(pkgs),
 			Synced:   synced,
+			Added:    added,
 			Skipped:  skipped,
 			Rejected: rejected,
 			Sources:  sources,
@@ -86,9 +91,13 @@ func (s *Store) syncRemoteHubCatalog(ctx context.Context, customSourceURL string
 	}
 
 	// Sync configured GitHub/HTTPS signed registries (starting with built-in fased-ai/fased-hub first).
-	sources, _ := rt.ListSources(ctx)
+	sources, err := rt.ListSources(ctx)
+	if err != nil {
+		return HubSyncResult{}, err
+	}
 	var (
 		totalFetched int
+		added        int
 		synced       int
 		skipped      int
 		rejected     int
@@ -96,10 +105,13 @@ func (s *Store) syncRemoteHubCatalog(ctx context.Context, customSourceURL string
 		warnings     []string
 		lastEndpoint = hub.DefaultGitHubHubURL
 	)
+	// A user may already have saved the full catalog before it became the default.
+	seen := make(map[string]bool)
 	for _, src := range sources {
-		if !src.Enabled {
+		if !src.Enabled || seen[src.IndexURL] {
 			continue
 		}
+		seen[src.IndexURL] = true
 		lastEndpoint = src.IndexURL
 		pkgs, fErr := hub.FetchGitHubHubIndex(ctx, httpClient, src.IndexURL)
 		if fErr != nil {
@@ -109,8 +121,9 @@ func (s *Store) syncRemoteHubCatalog(ctx context.Context, customSourceURL string
 		}
 		okSources++
 		totalFetched += len(pkgs)
-		sy, sk, rj := s.importHubRequests(ctx, rt, src.ID, pkgs)
+		sy, ad, sk, rj := s.importHubRequests(ctx, rt, src.ID, pkgs)
 		synced += sy
+		added += ad
 		skipped += sk
 		rejected += rj
 		rt.RecordSourceSync(ctx, src.ID, "ok", sy)
@@ -132,6 +145,7 @@ func (s *Store) syncRemoteHubCatalog(ctx context.Context, customSourceURL string
 		Endpoint: lastEndpoint,
 		Mode:     mode,
 		Total:    totalFetched,
+		Added:    added,
 		Synced:   synced,
 		Skipped:  skipped,
 		Rejected: rejected,

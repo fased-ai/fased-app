@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  hubSyncNotice,
   buildGitHubHubSubmissionUrl,
   buildPlotPolyline,
   buildStrategyTaskDraft,
@@ -315,4 +316,15 @@ it("includes desk blueprints only in the strategy Hub alongside flows and strate
   for (const kind of ["watchlist_pack", "wen_curve", "skill"] as const) {
     expect(isStrategyHubPackage({ ...desk, kind })).toBe(false);
   }
+});
+
+it("distinguishes new packages from refreshed and cached Hub entries", () => {
+  const t = (key: string) => key;
+  const res = { mode: "github", added: 0, packages: Array(508) };
+  expect(hubSyncNotice(res, t)).toBe("0 new · 508 total");
+  expect(hubSyncNotice({ ...res, added: 258 }, t)).toBe("258 new · 508 total");
+  expect(hubSyncNotice({ ...res, mode: "github_offline" }, t)).toBe(
+    "Hub cached: 508",
+  );
+  expect(hubSyncNotice({ ...res, added: undefined }, t)).toBe("508 total");
 });

@@ -314,6 +314,19 @@ strategy({ long: close > h, stopLossPct: 2.0 });`,
 	if !strings.Contains(syncGH.Body.String(), "gh-breakout-wf") {
 		t.Fatalf("expected gh-breakout-wf in synced packages: %s", syncGH.Body.String())
 	}
+	for want := 1; want >= 0; want-- {
+		if want == 0 {
+			syncGH = stage4Req(h, http.MethodPost, srv.URL, "/api/v1/hub/sync", `{"sourceUrl":"`+ghSrv.URL+`/index.json"}`, token, srv.URL, csrf)
+		}
+		var counts struct {
+			Added  *int
+			Synced int
+		}
+		if err := json.Unmarshal(syncGH.Body.Bytes(), &counts); err != nil || counts.Added == nil || *counts.Added != want || counts.Synced != 1 {
+			t.Errorf("expected %d added and one accepted, got %+v err=%v", want, counts, err)
+		}
+	}
+
 }
 
 func TestEligibilityWorkflowMissingAccount(t *testing.T) {
