@@ -817,6 +817,7 @@ test("Wallets workspace creates Mining & Trading wallets with step-up, updates R
 
     await dataHub.getByTestId("data-hub-tab-ai").click();
     await expect(dataHub).not.toContainText("API Quotas & Spend Limits");
+    await dataHub.getByRole("button", { name: "API key", exact: true }).click();
     await expect(dataHub.getByTestId("ai-provider-inline-quota")).toBeVisible();
 
     await dataHub.getByTestId("data-hub-tab-macro").click();

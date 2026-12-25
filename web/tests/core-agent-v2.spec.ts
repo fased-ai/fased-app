@@ -165,7 +165,9 @@ test("Tier-1 market price and swap quote read tools stream inline summaries with
   await page.getByRole("button", { name: "Send", exact: true }).click();
   const quoteRow = page.locator("details.cht-tool-call summary").last();
   await expect(quoteRow).toContainText("Swap quote", { timeout: 12000 });
-  await expect(quoteRow).toContainText("1 SOL -> 70 USDC", { timeout: 12000 });
+  await expect(quoteRow).toContainText("SOL/USDC · 70.0000", {
+    timeout: 12000,
+  });
   await expect(quoteRow).toContainText("Done", { timeout: 12000 });
   expect(external).toEqual([]);
 });
@@ -406,6 +408,10 @@ test("News Ask in Chat launches V2 chat with headline context", async ({
     .click();
 
   await expect(page).toHaveURL(/#chat$/, { timeout: 12000 });
+  const composer = page.getByLabel("Message", { exact: true });
+  await expect(composer).toHaveValue(/Urgent Strait of Hormuz tanker advisory/);
+  await expect(page.locator(".cht-user-bubble")).toHaveCount(0);
+  await page.getByRole("button", { name: "Send", exact: true }).click();
   await expect(page.locator(".cht-user-bubble").last()).toContainText(
     "Urgent Strait of Hormuz tanker advisory",
     { timeout: 12000 },

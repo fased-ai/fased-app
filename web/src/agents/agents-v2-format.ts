@@ -130,7 +130,16 @@ export function formatToolSummary(
     const fromSym =
       typeof parsed.fromSymbol === "string" ? parsed.fromSymbol : "";
     const toSym = typeof parsed.toSymbol === "string" ? parsed.toSymbol : "";
-    if (!inUi || !outUi) return "";
+    if (!inUi || !outUi) {
+      // A filtered quote can disclose a rate without disclosing position size.
+      const rate = parsed.effectivePrice;
+      return fromSym &&
+        toSym &&
+        typeof rate === "string" &&
+        /^\d+(?:\.\d+)?$/.test(rate)
+        ? `${fromSym}/${toSym} · ${rate}`
+        : "";
+    }
     const outNum = Number(outUi);
     const outDisplay =
       Number.isFinite(outNum) && outNum >= 1

@@ -641,8 +641,14 @@ async function previewChart(page: Page, isMobile: boolean) {
   const panel = tile.getByTestId("chart-copilot-panel-tile-1");
   await panel.getByText("Challenge my trade", { exact: true }).click();
   await panel.getByText("Preview selected chart data").click();
-  await expect(panel.locator("pre").last()).toContainText("Sampled Bars");
-  return panel;
+  const preview = page.getByRole("dialog", {
+    name: "Preview selected chart data",
+  });
+  await expect(preview.locator("pre")).toContainText("Sampled Bars");
+  const evidence = await preview.locator("pre").textContent();
+  await preview.getByRole("button", { name: "Close dialog" }).click();
+  await expect(preview).toBeHidden();
+  return { panel, evidence };
 }
 test("Copilot previews chart evidence before handing a challenge to Chat", async ({
   page,
@@ -656,7 +662,7 @@ test("Copilot previews chart evidence before handing a challenge to Chat", async
   page.on("request", (r) => {
     if (r.method() === "POST" && r.url().includes("/messages")) sent++;
   });
-  const panel = await previewChart(page, isMobile);
+  const { panel } = await previewChart(page, isMobile);
   await panel.getByTestId("chart-copilot-open-chat-tile-1").click();
   const composer = page.locator(".cht-composer textarea").first();
   await expect(composer).toHaveValue(
@@ -713,8 +719,7 @@ test("Copilot sends only selected evidence and guards a revised strategy", async
       },
     }),
   );
-  const panel = await previewChart(page, isMobile);
-  const evidence = await panel.locator("pre").last().textContent();
+  const { panel, evidence } = await previewChart(page, isMobile);
   const request = page.waitForRequest((r) =>
     r.url().endsWith("/challenge/messages"),
   );
