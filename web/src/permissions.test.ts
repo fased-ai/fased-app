@@ -257,20 +257,18 @@ it("exposes channel policies with DND respected and mining excluded", async () =
   expect(rows.map((r) => [r.name, r.status])).toEqual([["news", "Off"]]);
 });
 it("labels an installed local Chat mask separately from cloud access", async () => {
-  const request = vi
-    .fn()
-    .mockResolvedValue([
-      {
-        provider: "local",
-        method: "local",
-        purpose: "chat",
-        accountName: "Ollama",
-        model: "qwen",
-        approved: true,
-        until: "2099-01-01T00:00:00Z",
-        classes: { financial: "off" },
-      },
-    ]);
+  const request = vi.fn().mockResolvedValue([
+    {
+      provider: "local",
+      method: "local",
+      purpose: "chat",
+      accountName: "Ollama",
+      model: "qwen",
+      approved: true,
+      until: "2099-01-01T00:00:00Z",
+      classes: { financial: "off" },
+    },
+  ]);
   const rows = await permissionRows(
     { mode: "ready", instanceId: "local", stream: vi.fn(), request },
     "Data",

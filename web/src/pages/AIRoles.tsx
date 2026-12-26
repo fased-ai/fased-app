@@ -2,7 +2,10 @@ import { SlidersHorizontal } from "../icons";
 import { accountLabel } from "../provider-signin-ui";
 
 import { formatTaskSchedule, researchNode, manualExample } from "../tasks";
-import { DataAccessLink, type ConversationContext } from "../components/DataPermissions";
+import {
+  DataAccessLink,
+  type ConversationContext,
+} from "../components/DataPermissions";
 import { useState } from "react";
 import { useAIConnection } from "../ai-connection";
 import { roleNames, type Role, type Roles, type Pin } from "../ai-routes";

@@ -1392,9 +1392,7 @@ export const OrderExecutionWidget = memo(function OrderExecutionWidget({
               className="icon-button"
               data-testid="ticket-hl-fund-btn"
               aria-label={t("Owner funding")}
-              title={
-                hlFunds?.transfer ? t("Perp ↔ Spot") : t("Owner funding")
-              }
+              title={hlFunds?.transfer ? t("Perp ↔ Spot") : t("Owner funding")}
               onClick={() =>
                 onOpenHlFunding(hlFunds?.transfer ? "transfer" : "deposit")
               }
