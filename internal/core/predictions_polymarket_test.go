@@ -68,7 +68,7 @@ func TestPR6A4PolymarketPaperLiveCustodyAndSkepticVeto(t *testing.T) {
 	}
 
 	origCode := onchain.FasedPolymarketBuilderCode
-	onchain.FasedPolymarketBuilderCode = "0x0000000000000000000000000000000000000000000000000000000000fased1"
+	onchain.FasedPolymarketBuilderCode = "0x0000000000000000000000000000000000000000000000000000000000fa5ed1"
 	t.Cleanup(func() { onchain.FasedPolymarketBuilderCode = origCode })
 
 	liveRec, err := s.predictionExecution().Execute(ctx, predictions.OrderRequest{

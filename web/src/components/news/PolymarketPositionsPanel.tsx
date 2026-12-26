@@ -64,26 +64,52 @@ export function PolymarketPositionsPanel({
     setError("");
     setNotice("");
     try {
-      const atoms = String(Math.max(1, Math.round(pos.currentSize * 1e6)));
-      const isNo = pos.outcomeIndex === 1 || pos.outcome.toUpperCase() === "NO";
-      await stepUp.runWithStepUp("polymarket-redeem", walletId, async (tok) => {
-        const res = await redeemPolymarketPosition(
-          core,
+      const position = pos.conditionId.length === 64;
+      const units = Math.round(pos.currentSize * 1e6);
+      if (
+        position &&
+        (!Number.isSafeInteger(units) ||
+          units <= 0 ||
+          units / 1e6 !== pos.currentSize ||
+          ![0, 1].includes(pos.outcomeIndex))
+      )
+        throw new Error(t("Invalid amount"));
+      const atoms = String(units);
+      const isNo = pos.outcomeIndex === 1;
+      await stepUp.runWithStepUp(
+        "polymarket-redeem",
+        walletId,
+        async (tok) => {
+          const res = await redeemPolymarketPosition(
+            core,
+            {
+              walletId,
+              network: "polygon",
+              conditionId: pos.conditionId,
+              negRisk: pos.negRisk,
+              yesAmountAtoms: position && !isNo ? atoms : undefined,
+              noAmountAtoms: position && isNo ? atoms : undefined,
+            },
+            tok,
+          );
+          setSummary(res.summary ?? null);
+          setNotice(
+            res.redeem.state === "confirmed"
+              ? t("Position redeemed")
+              : res.redeem.state,
+          );
+        },
+        undefined,
+        undefined,
+        [
           {
-            walletId,
-            network: "polygon",
-            conditionId: pos.conditionId,
-            negRisk: pos.negRisk,
-            yesAmountAtoms: pos.negRisk && !isNo ? atoms : undefined,
-            noAmountAtoms: pos.negRisk && isNo ? atoms : undefined,
+            label: pos.conditionId,
+            value: position
+              ? pos.outcome + " × " + pos.currentSize
+              : "YES + NO · 100%",
           },
-          tok,
-        );
-        setSummary(res.summary ?? null);
-        setNotice(
-          `${t("Position redeemed")}: ${pos.outcome} (${res.redeem.state})`,
-        );
-      });
+        ],
+      );
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {

@@ -460,6 +460,13 @@ func (b *Book) SetAgent(target Record, address string) (VenueAccountPublic, erro
 		}
 		if target.SealedAgentKey == nil {
 			r.AgentApproved = false
+			// Preserve the previous named approval slot for accounts created before agentName was stored.
+			if r.AgentName == "" && len(r.AgentAddress) == 42 {
+				r.AgentName = r.Name
+				if len(r.Name) > 16 {
+					r.AgentName = "Fased-" + r.AgentAddress[32:]
+				}
+			}
 		}
 		r.AgentAddress = address
 		r.SealedAgentKey = nil

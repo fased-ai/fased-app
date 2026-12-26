@@ -2,7 +2,11 @@ import { Dialog, ToggleSwitch } from "../components/shared";
 import { useState, useEffect } from "react";
 import { useCore } from "../core";
 import { testIntelConnector } from "../news";
-import { catalogExpired, codexModelCount } from "../provider-signin-ui";
+import {
+  catalogExpired,
+  chatProbeStatus,
+  codexModelCount,
+} from "../provider-signin-ui";
 import { useUI } from "../ui-preferences";
 import { useAIConnection, type Connection } from "../ai-connection";
 import { RefreshCw } from "../icons";
@@ -90,7 +94,12 @@ export function ProviderModelsPanel({
           <RefreshCw size={15} className={busy ? "spin" : ""} />
         </button>
       </header>
-      {!models.length && (
+      {view.researchModels?.length ? (
+        <span>
+          {uiText("Tasks")} · {view.researchModels.length}
+        </span>
+      ) : null}
+      {!models.length && !view.researchModels?.length && (
         <p className="field-note">
           {uiText(
             view.catalog?.state === "loading"
@@ -196,6 +205,7 @@ function CodexDiagnostics({
     ) ?? [];
   const limit = windows.some((w) => w.usedPercent >= 100);
   async function testChat() {
+    setResult("");
     setTesting(true);
     try {
       const r = await testIntelConnector(core, {
@@ -204,10 +214,11 @@ function CodexDiagnostics({
         provider: "openai",
         model: view.model,
       });
+      const status = chatProbeStatus(r);
       setResult(
-        r.ok && r.detail?.endsWith("ready (cloud)")
-          ? t("Chat verified") + " · " + r.latencyMs + " ms"
-          : t("Chat test failed"),
+        status === "Chat verified"
+          ? t(status) + " · " + r.latencyMs + " ms"
+          : t(status),
       );
     } catch {
       setResult(t("Chat test failed"));
@@ -256,7 +267,7 @@ function CodexDiagnostics({
         >
           <div className="dialog-body">
             <p>
-              Codex {view.cliVersion} · {t("Verified Chat models")} ({count})
+              {t("Verified Chat models")} ({count})
             </p>
             <p>{t("Quota used and reset time")}</p>
             {!windows.length && <p>{t("Unavailable")}</p>}
@@ -272,15 +283,18 @@ function CodexDiagnostics({
             <button
               type="button"
               className="secondary"
+              aria-label={t("Test Chat") + " · " + view.model}
               title={t(
                 "No MCP tools granted for this test. Send only a ping to OpenAI.",
               )}
               disabled={busy || testing || limit}
               onClick={() => void testChat()}
             >
-              {t("Test Chat")} · {view.model}
+              {t("Test")}
             </button>
-            {result && <p role="status">{result}</p>}
+            {(testing || result) && (
+              <p role="status">{testing ? t("Testing…") : result}</p>
+            )}
           </div>
         </Dialog>
       )}

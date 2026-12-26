@@ -154,8 +154,25 @@ func TestPR5D4_ToolRegistryAndSecurityInvariants(t *testing.T) {
 	eligibilityFeed(t, s, true)
 	eligibilityVenue(t, s, true)
 	enableFixtureAgent(t, s)
-	if _, err := liveEntry.preview(t.Context(), s, "", json.RawMessage(`{"venue":"hyperliquid","accountId":"venue:hl-main","symbol":"BTC","side":"buy","quantity":0.01,"entryPrice":65000}`)); err != nil {
-		t.Fatalf("draft_live_trade_order preview failed: %v", err)
+	args := json.RawMessage(`{"venue":"hyperliquid","accountId":"venue:hl-main","symbol":"BTC","side":"buy","quantity":0.01,"entryPrice":65000}`)
+	if _, err := liveEntry.preview(t.Context(), s, "", args); err == nil {
+		t.Fatal("unnamed agent admitted")
+	}
+	draft, err := liveEntry.preview(t.Context(), s, "review-agent", args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var reviewed reviewedAgentOrder
+	if err := decodeToolArgs(json.RawMessage(draft.PayloadJSON), &reviewed); err != nil || reviewed.AgentID != "review-agent" || reviewed.AccountPolicy == "" {
+		t.Fatal("missing reviewed actor or policy", err)
+	}
+	if _, err := liveEntry.execute(t.Context(), s, "different-agent", json.RawMessage(draft.PayloadJSON)); err == nil {
+		t.Fatal("another agent reused approval")
+	}
+	reviewed.AccountPolicy = "changed"
+	changed, _ := json.Marshal(reviewed)
+	if _, err := liveEntry.execute(t.Context(), s, "review-agent", changed); err == nil {
+		t.Fatal("changed policy accepted")
 	}
 
 	// Open a paper position and close it via draft_position_close.

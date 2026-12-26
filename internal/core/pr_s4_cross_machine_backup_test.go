@@ -1057,3 +1057,54 @@ func TestD2FailedVerificationCleanup(t *testing.T) {
 		t.Fatal("staging cleanup", left, err)
 	}
 }
+
+func TestPass3ExclusiveRestore(t *testing.T) {
+	s := fixtureStore(t)
+	entered, release := make(chan struct{}), make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		_, err := s.ApplyEncryptedBackupRestore(t.Context(), &blockedArchive{entered: entered, release: release}, "test", "fixture")
+		done <- err
+	}()
+	select {
+	case <-entered:
+	case err := <-done:
+		t.Fatal(err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("restore did not start")
+	}
+	h := &HTTPHandler{store: s, hosts: map[string]bool{"localhost": true}}
+	health := func() int {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest("GET", "http://localhost/api/v1/health", nil))
+		return w.Code
+	}
+	status := health()
+	walErr := s.CheckpointWAL(t.Context())
+	_, parallel := s.ApplyEncryptedBackupRestore(t.Context(), strings.NewReader("bad"), "test", "fixture")
+	close(release)
+	if err := <-done; err == nil {
+		t.Fatal("accepted corrupt input")
+	}
+	if status != 503 || walErr == nil || parallel == nil || !strings.Contains(parallel.Error(), "maintenance") {
+		t.Fatalf("during restore: HTTP %d WAL %v second restore %v", status, walErr, parallel)
+	}
+	if status = health(); status != 200 {
+		t.Errorf("health after refusal %d", status)
+	}
+	if err := s.CheckpointWAL(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+type blockedArchive struct{ entered, release chan struct{} }
+
+func (b *blockedArchive) Read([]byte) (int, error) {
+	select {
+	case <-b.entered:
+	default:
+		close(b.entered)
+	}
+	<-b.release
+	return 0, io.ErrUnexpectedEOF
+}

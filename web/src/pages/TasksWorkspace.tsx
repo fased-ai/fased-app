@@ -56,6 +56,17 @@ export function TasksWorkspace() {
       {taskApprovals.routeReview && (
         <ReviewRoutes
           task={taskApprovals.routeReview}
+          preapprove={
+            taskApprovals.strict
+              ? undefined
+              : () => {
+                  const task = taskApprovals.routeReview;
+                  if (!task) return;
+                  taskApprovals.setRouteReview(null);
+                  session.setStepUpError("");
+                  session.setStepUpTarget({ kind: "preapprove", task });
+                }
+          }
           close={() => taskApprovals.setRouteReview(null)}
           approve={() => {
             const task = taskApprovals.routeReview;
@@ -78,7 +89,9 @@ export function TasksWorkspace() {
               value:
                 session.stepUpTarget.kind === "approve_revision"
                   ? `${session.t("Approve revision")} v${session.stepUpTarget.revision.version}`
-                  : session.t("Confirm activation"),
+                  : session.stepUpTarget.kind === "preapprove"
+                    ? session.t("Approve one start · up to 1 hour")
+                    : session.t("Confirm activation"),
             },
           ]}
           error={session.stepUpError}
@@ -168,7 +181,14 @@ export function TasksWorkspace() {
           venueAccounts={session.venueAccounts}
           walletBalances={taskData.walletBalances}
           onClose={() => session.setComposerState(null)}
-          onCreateTask={taskAuthoring.handleCreateTask}
+          onCreateTask={async (input) => {
+            const review =
+              input.status === "active" && input.goalDomain !== "mining";
+            const saved = await taskAuthoring.handleCreateTask(
+              review ? { ...input, status: "draft" } : input,
+            );
+            if (review) await taskApprovals.handleActivate(saved);
+          }}
           onUpdateTask={taskAuthoring.handleUpdateTask}
           onCreateWorkflow={taskAuthoring.handleCreateWorkflow}
         />

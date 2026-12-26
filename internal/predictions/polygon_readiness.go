@@ -20,7 +20,7 @@ import (
 
 const (
 	// Canonical Polygon Mainnet (137) Polymarket collateral & conditional token contracts.
-	PolygonUSDCE          = "0x2791Bca1f2de4661ED88A30C99A7a9449Aa84174" // 6 decimals (Polymarket CLOB V2 collateral)
+	PolygonPUSD           = "0xC011a7E12a19f7B1f670d46F03B03f3342E82DFB" // 6 decimals (Polymarket CLOB V2 collateral)
 	PolygonNativeUSDC     = "0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359" // 6 decimals (informational only; not CLOB collateral)
 	PolygonCTF            = "0x4D97DCd97eC945f40cF65F87097ACe5EA0476045" // Conditional Tokens Framework (ERC-1155)
 	MainnetNegRiskAdapter = "0xd91E80cF2E7be2e162c6513ceD06f1dD0dA35296"
@@ -35,12 +35,14 @@ const (
 
 	readinessCacheTTL = 15 * time.Second
 	minGasPOL         = 0.01
-	minAllowanceUSD   = 100.0
 )
 
-// PolygonReadiness reports an EVM wallet's live Polygon balances (POL, USDC.e, Native USDC)
+// PolygonReadiness reports an EVM wallet's live Polygon balances (POL, collateral, Native USDC)
 // and Polymarket CLOB V2 on-chain allowance status across CTF Exchange, NegRisk Exchange, and NegRisk Adapter.
 type PolygonReadiness struct {
+	PositionAllowance float64 `json:"positionAllowance"`
+	PositionApproved  bool    `json:"positionApproved"`
+
 	WalletID               string  `json:"walletId"`
 	Address                string  `json:"address"`
 	FunderAddress          string  `json:"funderAddress,omitempty"`
@@ -48,8 +50,8 @@ type PolygonReadiness struct {
 	ChainID                uint64  `json:"chainId"`
 	POLBalance             float64 `json:"polBalance"`
 	POLWei                 string  `json:"polWei"`
-	USDCEBalance           float64 `json:"usdceBalance"`
-	USDCERaw               string  `json:"usdceRaw"`
+	CollateralBalance      float64 `json:"collateralBalance"`
+	CollateralRaw          string  `json:"collateralRaw"`
 	NativeUSDCBalance      float64 `json:"nativeUsdcBalance,omitempty"`
 	HasGas                 bool    `json:"hasGas"`
 	AllowanceCTF           float64 `json:"allowanceCtf"`
@@ -77,7 +79,7 @@ type polygonContractSet struct {
 	network         string
 	chainID         uint64
 	defaultRPC      string
-	usdcE           string
+	token           string
 	nativeUSDC      string
 	ctf             string
 	ctfExchange     string
@@ -92,11 +94,11 @@ func contractsForPolygonNetwork(network string) (polygonContractSet, error) {
 			network:         "polygon",
 			chainID:         PolygonMainnetChainID,
 			defaultRPC:      PolygonDefaultPublicRPC,
-			usdcE:           PolygonUSDCE,
+			token:           PolygonPUSD,
 			nativeUSDC:      PolygonNativeUSDC,
 			ctf:             PolygonCTF,
-			ctfExchange:     MainnetCTFExchange,
-			negRiskExchange: MainnetNegRiskCTFExchange,
+			ctfExchange:     "0xE111180000d2663C0091e4f400237545B87B996B",
+			negRiskExchange: "0xe2222d279d744050d28e00520010520000310F59",
 			negRiskAdapter:  MainnetNegRiskAdapter,
 		}, nil
 	case "amoy", "testnet":
@@ -104,7 +106,7 @@ func contractsForPolygonNetwork(network string) (polygonContractSet, error) {
 			network:         "amoy",
 			chainID:         PolygonAmoyChainID,
 			defaultRPC:      AmoyDefaultPublicRPC,
-			usdcE:           AmoyUSDC,
+			token:           AmoyUSDC,
 			nativeUSDC:      "",
 			ctf:             AmoyCTF,
 			ctfExchange:     AmoyCTFExchange,
@@ -128,13 +130,13 @@ func (c *PolymarketClient) InvalidateReadinessCache(address string) {
 	}
 }
 
-// CheckPolygonReadiness queries Polygon balances (POL, USDC.e, Native USDC) and Polymarket
-// USDC.e + CTF Exchange/NegRisk allowances in a single batched JSON-RPC round trip.
+// CheckPolygonReadiness queries Polygon balances (POL, collateral, Native USDC) and Polymarket
+// collateral + CTF Exchange/NegRisk allowances in a single batched JSON-RPC round trip.
 func (c *PolymarketClient) CheckPolygonReadiness(ctx context.Context, walletID, address, network, rpcURL string, negRisk bool, force bool) (PolygonReadiness, error) {
 	return c.CheckPolygonReadinessWithFunder(ctx, walletID, address, "", network, rpcURL, negRisk, force)
 }
 
-// CheckPolygonReadinessWithFunder checks POL gas on the EOA signer address and USDC.e/CTF balances &
+// CheckPolygonReadinessWithFunder checks POL gas on the EOA signer address and collateral/CTF balances &
 // allowances on funderAddr (falling back to the EOA signer address when funderAddr is empty).
 func (c *PolymarketClient) CheckPolygonReadinessWithFunder(ctx context.Context, walletID, address, funderAddr, network, rpcURL string, negRisk bool, force bool) (PolygonReadiness, error) {
 	canonAddr, err := venuecrypto.ValidateEthereumAddress(address)
@@ -177,8 +179,8 @@ func (c *PolymarketClient) CheckPolygonReadinessWithFunder(ctx context.Context, 
 			ChainID:                cs.chainID,
 			POLBalance:             1.25,
 			POLWei:                 "1250000000000000000",
-			USDCEBalance:           250.00,
-			USDCERaw:               "250000000",
+			CollateralBalance:      250.00,
+			CollateralRaw:          "250000000",
 			HasGas:                 true,
 			AllowanceCTF:           0,
 			AllowanceNegRisk:       0,
@@ -221,17 +223,18 @@ func (c *PolymarketClient) CheckPolygonReadinessWithFunder(ctx context.Context, 
 
 	balOfData := encodeBalanceOfCalldata(collateralAddr)
 	batch := []rpcReq{
+		{JSONRPC: "2.0", ID: 10, Method: "eth_chainId", Params: []any{}},
 		{JSONRPC: "2.0", ID: 1, Method: "eth_getBalance", Params: []any{canonAddr, "latest"}},
-		ethCall(2, cs.usdcE, balOfData),
-		ethCall(4, cs.usdcE, encodeAllowanceCalldata(collateralAddr, cs.ctfExchange)),
-		ethCall(5, cs.usdcE, encodeAllowanceCalldata(collateralAddr, cs.negRiskExchange)),
-		ethCall(6, cs.usdcE, encodeAllowanceCalldata(collateralAddr, cs.negRiskAdapter)),
+		ethCall(2, cs.token, balOfData),
+		ethCall(4, cs.token, encodeAllowanceCalldata(collateralAddr, cs.ctfExchange)),
+		ethCall(5, cs.token, encodeAllowanceCalldata(collateralAddr, cs.negRiskExchange)),
+		ethCall(6, cs.token, encodeAllowanceCalldata(collateralAddr, cs.negRiskAdapter)),
 		ethCall(7, cs.ctf, encodeIsApprovedForAllCalldata(collateralAddr, cs.ctfExchange)),
 		ethCall(8, cs.ctf, encodeIsApprovedForAllCalldata(collateralAddr, cs.negRiskExchange)),
 		ethCall(9, cs.ctf, encodeIsApprovedForAllCalldata(collateralAddr, cs.negRiskAdapter)),
 	}
 	if cs.nativeUSDC != "" {
-		batch = append(batch, ethCall(3, cs.nativeUSDC, balOfData))
+		batch = append(batch, ethCall(3, cs.nativeUSDC, balOfData), ethCall(11, cs.token, encodeAllowanceCalldata(collateralAddr, venuecrypto.PositionExchange)), ethCall(12, venuecrypto.PositionManager, encodeIsApprovedForAllCalldata(collateralAddr, venuecrypto.PositionExchange)))
 	}
 
 	results, err := c.doEVMBatchRPC(ctx, endpoint, batch)
@@ -239,8 +242,11 @@ func (c *PolymarketClient) CheckPolygonReadinessWithFunder(ctx context.Context, 
 		return PolygonReadiness{}, err
 	}
 
+	if parseHexBigUint(results[10]).Cmp(new(big.Int).SetUint64(cs.chainID)) != 0 {
+		return PolygonReadiness{}, fmt.Errorf("Polygon RPC chain mismatch")
+	}
 	polWei := parseHexBigUint(results[1])
-	usdceRaw := parseHexBigUint(results[2])
+	collateralRaw := parseHexBigUint(results[2])
 	nativeUsdcRaw := parseHexBigUint(results[3])
 	allowCTF := parseHexBigUint(results[4])
 	allowNeg := parseHexBigUint(results[5])
@@ -250,15 +256,15 @@ func (c *PolymarketClient) CheckPolygonReadinessWithFunder(ctx context.Context, 
 	negAdpOK := parseHexBool(results[9])
 
 	polBal := bigUnitsToFloat(polWei, 18)
-	usdceBal := bigUnitsToFloat(usdceRaw, 6)
+	collateralBal := bigUnitsToFloat(collateralRaw, 6)
 	nativeUsdcBal := bigUnitsToFloat(nativeUsdcRaw, 6)
 	allowCTFF := bigUnitsToFloatCapped(allowCTF, 6)
 	allowNegF := bigUnitsToFloatCapped(allowNeg, 6)
 	allowAdpF := bigUnitsToFloatCapped(allowAdp, 6)
 
-	usdcCTFOK := allowCTFF >= minAllowanceUSD
-	usdcNegOK := allowNegF >= minAllowanceUSD
-	usdcAdpOK := allowAdpF >= minAllowanceUSD
+	usdcCTFOK := allowCTFF > 0
+	usdcNegOK := allowNegF > 0
+	usdcAdpOK := allowAdpF > 0
 
 	missing := 0
 	for _, ok := range []bool{usdcCTFOK, usdcNegOK, usdcAdpOK, ctfExOK, negExOK, negAdpOK} {
@@ -284,13 +290,15 @@ func (c *PolymarketClient) CheckPolygonReadinessWithFunder(ctx context.Context, 
 		ChainID:                cs.chainID,
 		POLBalance:             round4(polBal),
 		POLWei:                 polWei.String(),
-		USDCEBalance:           round2(usdceBal),
-		USDCERaw:               usdceRaw.String(),
+		CollateralBalance:      collateralBal,
+		CollateralRaw:          collateralRaw.String(),
 		NativeUSDCBalance:      round2(nativeUsdcBal),
 		HasGas:                 hasGas,
-		AllowanceCTF:           round2(allowCTFF),
-		AllowanceNegRisk:       round2(allowNegF),
-		AllowanceAdapter:       round2(allowAdpF),
+		PositionAllowance:      bigUnitsToFloat(parseHexBigUint(results[11]), 6),
+		PositionApproved:       parseHexBool(results[12]),
+		AllowanceCTF:           allowCTFF,
+		AllowanceNegRisk:       allowNegF,
+		AllowanceAdapter:       allowAdpF,
 		USDCApproved:           usdcApproved,
 		CTFApproved:            ctfApproved,
 		CTFExchangeApproved:    ctfExOK,
@@ -413,7 +421,7 @@ func parseHexBigUint(raw string) *big.Int {
 }
 
 func parseHexBool(raw string) bool {
-	return parseHexBigUint(raw).Sign() > 0
+	return parseHexBigUint(raw).Cmp(big.NewInt(1)) == 0
 }
 
 func bigUnitsToFloat(v *big.Int, decimals int) float64 {

@@ -608,7 +608,7 @@ export function WorkflowNodeInspector({
             <>
               <RouteFields
                 pin={pin}
-                localOnly={research}
+                research={research}
                 scheduled
                 onPick={selectRoute}
                 empty="Use Task model"

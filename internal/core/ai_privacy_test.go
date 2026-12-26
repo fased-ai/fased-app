@@ -2,8 +2,10 @@ package core
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"github.com/fased-ai/fased-app/internal/agents"
+	"github.com/fased-ai/fased-app/internal/permissions"
 	"github.com/fased-ai/fased-app/internal/providers"
 	"io"
 	"net/http"
@@ -44,7 +46,14 @@ func TestAIPrivacyDispatch(t *testing.T) {
 	if dispatch("chat") == nil || body != "" {
 		t.Fatal("local only leaked")
 	}
+	preview, err := s.AI.ReviewDisclosure(d)
+	if err != nil || preview.Approved || preview.Classes != permissions.Classify(permissions.External, false) {
+		t.Fatal("masked preview", err)
+	}
 	r := approvePrivacy(t, s, d)
+	if r.Classes != preview.Classes {
+		t.Fatal("review changed")
+	}
 	e := dispatch("chat")
 	if host != "api.anthropic.com" || !strings.Contains(body, "balancePercent") || !strings.Contains(body, "riskUnits") || strings.Contains(body, "sensitive-") || strings.Contains(body, "137") {
 		t.Fatalf("wrong filtered payload %s %.320s %v", host, body, e)
@@ -92,6 +101,9 @@ func TestAIPrivacyStorageAndPrivateInstance(t *testing.T) {
 	a := addLocalFixtureAccount(t, s)
 	d := providers.Disclosure{Ref: a.Ref, Model: "gemma4:e2b", Purpose: "chat", Mode: "private"}
 	r := approvePrivacy(t, s, d)
+	if r.Classes != permissions.Classify(permissions.Private, false) {
+		t.Fatal("private preview")
+	}
 	if r.Destination != "http://127.0.0.1:11434/v1" || r.Instance == "" {
 		t.Fatal("wrong server scope", r.Destination)
 	}
@@ -204,5 +216,75 @@ func TestAIPrivacyModelToggle(t *testing.T) {
 	}
 	if _, err := s.AI.ReviewDisclosure(prev.Disclosure); err == nil {
 		t.Fatal("old model review reused")
+	}
+}
+
+func TestPermissionsManageSharing(t *testing.T) {
+	s := fixtureStore(t)
+	a := addNativeAccount(t, s, "anthropic", true)
+	d := providers.Disclosure{Ref: a.Ref, Model: a.Model, Purpose: "chat", Mode: "custom", Exact: true, Tools: true}
+	old := approvePrivacy(t, s, d)
+	s.AI.Now = func() time.Time { return old.Until.Add(-time.Hour + time.Second) }
+	current := approvePrivacy(t, s, d)
+	if len(s.AI.Sharing()) != 1 {
+		t.Fatal("missing approval")
+	}
+	if s.AI.RestrictSharing(old.Review, old.Until, "revoke") == nil || s.AI.RestrictSharing(current.Review, current.Until, "full") == nil {
+		t.Fatal("stale or widening edit")
+	}
+	if err := s.AI.RestrictSharing(current.Review, current.Until, "mask"); err != nil {
+		t.Fatal(err)
+	}
+	rows := s.AI.Sharing()
+	if len(rows) != 1 || rows[0].Exact || rows[0].Tools || rows[0].Classes.Financial != permissions.Masked || !rows[0].Until.Equal(current.Until) {
+		t.Fatal("narrowing changed scope or expiry")
+	}
+	if err := s.AI.RestrictSharing(rows[0].Review, rows[0].Until, "revoke"); err != nil || len(s.AI.Sharing()) != 0 {
+		t.Fatal("revoke failed")
+	}
+	approvePrivacy(t, s, d)
+	s.AI.Now = func() time.Time { return current.Until }
+	if len(s.AI.Sharing()) != 0 {
+		t.Fatal("expired approval")
+	}
+}
+
+func TestPermissionsCategoryDispatch(t *testing.T) {
+	s := fixtureStore(t)
+	a := addNativeAccount(t, s, "anthropic", true)
+	d := providers.Disclosure{Ref: a.Ref, Model: a.Model, Purpose: "chat", Mode: "redacted"}
+	before, err := s.AI.ReviewDisclosure(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = json.Unmarshal([]byte(`{"exclude":{"identity":true,"financial":true,"orders":true,"context":true,"files":true,"journal":true,"strategies":true}}`), &d); err != nil {
+		t.Fatal(err)
+	}
+	d.Review = before.Review
+	if _, err = s.AI.ReviewDisclosure(d); err == nil {
+		t.Fatal("category change reused old confirmation")
+	}
+	d.Review = ""
+	review := approvePrivacy(t, s, d)
+	want := permissions.Classify(0, false)
+	want.Public = permissions.Full
+	if review.Classes != want {
+		t.Fatal(review.Classes)
+	}
+	var body string
+	s.agentV2TransportOverride = aiTestTransport(func(r *http.Request) (*http.Response, error) {
+		b, _ := io.ReadAll(r.Body)
+		body = string(b)
+		return nil, errors.New("offline capture")
+	})
+	target := providers.Route{Ref: a.Ref, Provider: a.Provider, AuthMethod: a.AuthMethod, Model: a.Model}
+	_, _ = providers.Stream(t.Context(), s.AI, target, agents.Prompt{Instructions: "hidden-memory", Messages: []agents.AgentV2Message{{Role: "user", Content: "old-history"}, {Role: "user", Content: `{"title":"current-only","nested":{"accountId":"private-user","orders":[{"side":"sell"}],"balance":137,"portfolioValue":1000,"riskUnits":4,"journal":"private-entry"}}`}}}, agents.Callbacks{})
+	if !strings.Contains(body, "current-only") {
+		t.Fatal("selected message missing")
+	}
+	for _, k := range []string{"hidden-memory", "old-history", "private-", "balancePercent", "riskUnits", "accountId", "orders"} {
+		if strings.Contains(body, k) {
+			t.Fatal("excluded field sent", k)
+		}
 	}
 }

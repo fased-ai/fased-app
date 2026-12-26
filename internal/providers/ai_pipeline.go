@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/fased-ai/fased-app/internal/agents"
@@ -37,12 +38,13 @@ type AITaskRequest struct {
 
 // AITaskResult captures normalized completion text and token/cost provenance from any #data/ai provider.
 type AITaskResult struct {
-	Text         string
-	Provider     string
-	Model        string
-	InputTokens  int
-	OutputTokens int
-	CostMicroUSD int64
+	IncludedAccount string `json:"-"`
+	Text            string
+	Provider        string
+	Model           string
+	InputTokens     int
+	OutputTokens    int
+	CostMicroUSD    int64
 }
 
 // RunAITask routes any structured engine job (news triage, headline translation, signal classification,
@@ -223,7 +225,7 @@ type researchSchemaKey struct{}
 // ResearchTarget keeps the existing local grant encoding. The reviewed policy
 // already pins each connection and model. A role default cannot retarget it.
 func (s *Connections) ResearchTarget(ref, model string) (string, error) {
-	endpoint, err := s.researchEndpoint(ref, model)
+	endpoint, err := s.researchEndpoint(ref, model, nil)
 	if err != nil {
 		return "", err
 	}
@@ -233,9 +235,37 @@ func (s *Connections) ResearchTarget(ref, model string) (string, error) {
 	return s.InstanceID() + "\x00" + endpoint, nil
 }
 
-func (s *Connections) researchEndpoint(ref, model string) (string, error) {
+func researchConnection(v AIConnectionView) bool {
+	return v.Endpoint != "" && v.Provider == "local" && v.AuthMethod == "local"
+}
+
+func (s *Connections) researchPolicy(v AIConnectionView, model string) (agents.FieldPolicy, error) {
+	f, tools, e := s.privacyFor(Route{Provider: v.Provider, Ref: v.Ref, AuthMethod: v.AuthMethod, Model: model}, "governor")
+	if e != nil || tools || !f.Remote || f.Exact || f.Exclude.Public || f.Exclude.Context {
+		return agents.FieldPolicy{}, errWorker
+	}
+	return f, nil
+}
+
+func (s *Connections) researchEndpoint(ref, model string, example *exampleScope) (string, error) {
 	v, err := s.AIConnection(ref)
-	if err != nil || v.Endpoint == "" || v.Provider != "local" || v.AuthMethod != "local" || !s.pinAvailable(v, RolePin{Ref: ref, Model: model}, true) {
+	if err == nil && v.Capabilities.ResearchCandidate && v.Provider == "google" && v.Ref == ref && v.researchModel(model) {
+		key := googleBinding(s.Dir, v)
+		if example != nil {
+			if ref != example.ref || model != example.model || key == "" || key != example.identity {
+				return "", errWorker
+			}
+			return googleTarget + key, nil
+		}
+		if key == "" {
+			return "", errWorker
+		}
+		if _, e := s.researchPolicy(v, model); e != nil {
+			return "", e
+		}
+		return googleTarget + key, nil
+	}
+	if err != nil || !researchConnection(v) || !s.pinAvailable(v, RolePin{Ref: ref, Model: model}, true) {
 		return "", errors.New("choose an available local model for research")
 	}
 	return v.Endpoint, nil
@@ -249,12 +279,67 @@ func (s *Connections) EvaluateResearch(ctx context.Context, ref, model, instruct
 	if s.CheckQuota == nil || s.RecordServiceUsage == nil {
 		return AITaskResult{}, errors.New("research quota unavailable")
 	}
-	endpoint, err := s.researchEndpoint(ref, model)
+	example, _ := ctx.Value(exampleScopeKey{}).(*exampleScope)
+	endpoint, err := s.researchEndpoint(ref, model, example)
 	if err != nil {
 		return AITaskResult{}, err
 	}
 	if agents.UnsafeAIText(data) || agents.UnsafeAIText(instructions) {
 		return AITaskResult{}, errors.New("sensitive research input blocked")
+	}
+	if strings.HasPrefix(endpoint, googleTarget) {
+		// The isolated runner bypasses Stream. Apply the reviewed categories here
+		// and recheck them immediately before the runner sends anything.
+		currentPolicy := func() (agents.FieldPolicy, error) {
+			if example != nil {
+				return agents.FieldPolicy{Remote: true}, nil
+			}
+			v, e := s.AIConnection(ref)
+			if e != nil {
+				return agents.FieldPolicy{}, errWorker
+			}
+			return s.researchPolicy(v, model)
+		}
+		policy, e := currentPolicy()
+		if e != nil {
+			return AITaskResult{}, e
+		}
+		data = policy.JSON(data)
+		if data == `{"error":"withheld"}` {
+			return AITaskResult{}, errWorker
+		}
+		instructions = policy.Content(instructions)
+		verify := func() error {
+			if e := ctx.Err(); e != nil {
+				return e
+			}
+			if e := s.CheckQuota(ctx, "google"); e != nil {
+				return e
+			}
+			if latest, e := currentPolicy(); e != nil || latest.Exclude != policy.Exclude {
+				return errWorker
+			}
+			if now, e := s.researchEndpoint(ref, model, example); e != nil || now != endpoint {
+				return errWorker
+			}
+			return nil
+		}
+		if err := verify(); err != nil {
+			return AITaskResult{}, err
+		}
+		if example != nil && !example.used.CompareAndSwap(false, true) {
+			return AITaskResult{}, errWorker
+		}
+		r, e := googleTurn(ctx, s.Dir, strings.TrimPrefix(endpoint, googleTarget), model, instructions, data, verify)
+		if e != nil {
+			return AITaskResult{}, errWorker
+		}
+		s.RecordServiceUsage(ctx, "google", 0, r.InputTokens+r.OutputTokens)
+		current, e := s.researchEndpoint(ref, model, example)
+		if e != nil || current != endpoint || ctx.Err() != nil || r.CostMicroUSD != 0 || r.InputTokens <= 0 || r.OutputTokens <= 0 || r.InputTokens > 16384 || r.OutputTokens > 16384-r.InputTokens || len(r.Text) > 4096 || agents.UnsafeAIText(r.Text) {
+			return AITaskResult{}, errWorker
+		}
+		return AITaskResult{Provider: "google", Model: model, IncludedAccount: ref, InputTokens: int(r.InputTokens), OutputTokens: int(r.OutputTokens), Text: r.Text}, nil
 	}
 	ctx = context.WithValue(ctx, researchEndpointKey{}, endpoint)
 	if schema != nil {
@@ -276,4 +361,25 @@ func (s *Connections) Probe(ctx context.Context, ref, provider, model string) (s
 		return "", err
 	}
 	return fmt.Sprintf("%s · %s %s", r.Provider, r.Model, r.Text), nil
+}
+
+type exampleScopeKey struct{}
+type exampleScope struct {
+	ref, model, identity string
+	used                 atomic.Bool
+}
+
+// WithResearchExample is scoped to one synchronous owner request. No consent
+// is stored. The engine checks the reviewed draft hash and excludes live feeds.
+func (s *Connections) WithResearchExample(ctx context.Context, ref, model string) (context.Context, func(string, string) (string, error), error) {
+	v, err := s.AIConnection(ref)
+	if err != nil || v.Ref != ref || !v.researchModel(model) {
+		return ctx, nil, errWorker
+	}
+	scope := &exampleScope{ref: ref, model: model, identity: googleBinding(s.Dir, v)}
+	target := func(r, m string) (string, error) { return s.researchEndpoint(r, m, scope) }
+	if _, err := target(ref, model); err != nil {
+		return ctx, nil, err
+	}
+	return context.WithValue(ctx, exampleScopeKey{}, scope), target, nil
 }

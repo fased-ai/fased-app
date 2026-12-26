@@ -151,6 +151,27 @@ func TestHyperliquidPR5B2EndpointsAndTestnetParity(t *testing.T) {
 		t.Fatalf("create HL 50x account failed: status=%d lev=%d", cResp.StatusCode, created.Account.Policy.MaxLeverage)
 	}
 	acctID := created.Account.ID
+	for _, agent := range []string{"0x2222222222222222222222222222222222222222", "0x4444444444444444444444444444444444444444"} {
+		r := doV2JSONRequest(t, http.MethodPost, ts.URL+"/api/v1/wallets/venues/"+acctID+"/approve-agent", ts.URL, token, csrf, `{"agentAddress":"`+agent+`"}`, "application/json")
+		r.Body.Close()
+		if r.StatusCode != 400 {
+			t.Errorf("approval target outside registered agent accepted: %d", r.StatusCode)
+		}
+	}
+	for _, owner := range []string{"", "0x3333333333333333333333333333333333333333"} {
+		var request tradeexec.CreateVenueAccountRequest
+		if err := json.Unmarshal(createBody, &request); err != nil {
+			t.Fatal(err)
+		}
+		request.Name = "Invalid owner " + owner
+		request.MainAddress = owner
+		body, _ := json.Marshal(request)
+		r := doV2JSONRequest(t, http.MethodPost, ts.URL+"/api/v1/wallets/venues", ts.URL, token, csrf, string(body), "application/json")
+		r.Body.Close()
+		if r.StatusCode != 400 {
+			t.Errorf("missing or identical owner accepted: %d", r.StatusCode)
+		}
+	}
 
 	// 3. Subscribe/unsubscribe hl_user stream in fixture mode cleanly without dialing upstream.
 	ch, unsub, sErr := st.hl.SubscribeHyperliquidUserStream(t.Context(), acctID, "")

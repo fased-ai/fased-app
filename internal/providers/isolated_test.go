@@ -4,7 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"github.com/fased-ai/fased-app/internal/agents"
+
 	"net"
 	"strings"
 	"testing"
@@ -13,9 +13,12 @@ import (
 
 func TestIsolatedWorkerProtocols(t *testing.T) {
 	for _, runtime := range []string{"codex", "antigravity"} {
-		for _, mode := range []string{"success", "wrong-model", "tool", "cancel", "no-quota", "exhausted", "paid", "unknown"} {
+		for _, mode := range []string{"success", "wrong-model", "tool", "cancel", "no-quota", "exhausted", "paid", "unknown", "revoked"} {
+			if mode == "revoked" && runtime != "antigravity" {
+				continue
+			}
 			denied := mode == "no-quota" || mode == "exhausted" || mode == "paid" || mode == "unknown"
-			if runtime != "codex" && denied {
+			if runtime != "codex" && denied && mode != "unknown" && mode != "paid" {
 				continue
 			}
 			t.Run(runtime+"/"+mode, func(t *testing.T) {
@@ -76,7 +79,14 @@ func TestIsolatedWorkerProtocols(t *testing.T) {
 							if !strings.Contains(string(req.Params), `"mcpServers":[]`) || !strings.Contains(string(req.Params), `"cwd":"/work"`) {
 								t.Error("unsafe ACP session")
 							}
-							respond(fmt.Sprintf(`{"sessionId":"s","models":{"availableModels":[{"modelId":"%s"}]}}`, model))
+							tier := "g1-pro-tier"
+							if mode == "paid" {
+								tier = "enterprise"
+							}
+							if mode == "unknown" {
+								tier = ""
+							}
+							respond(fmt.Sprintf(`{"sessionId":"s","_meta":{"antigravity":{"tier":{"id":"%s"}}},"models":{"availableModels":[{"modelId":"%s"}]}}`, tier, model))
 						case "turn/interrupt", "session/cancel":
 							interrupted = runtime == "codex" && req.Method == "turn/interrupt" && strings.Contains(string(req.Params), `"turnId":"r"`) || runtime == "antigravity" && req.Method == "session/cancel" && strings.Contains(string(req.Params), `"sessionId":"s"`)
 							return
@@ -114,9 +124,15 @@ func TestIsolatedWorkerProtocols(t *testing.T) {
 						}
 					}
 				}()
-				r, err := workerTurn(ctx, client, runtime, "model-1", "read", `{"evidence":[{"text":"headline owner@example.com"}]}`)
+				verify := func() error {
+					if mode == "revoked" {
+						return errWorker
+					}
+					return nil
+				}
+				r, err := workerTurn(ctx, client, runtime, "model-1", "read", `{"evidence":[{"text":"headline owner@example.com"}]}`, verify)
 				client.Close()
-				if sent := <-done; sent != (!denied && mode != "wrong-model") {
+				if sent := <-done; sent != (!denied && mode != "wrong-model" && mode != "revoked") {
 					t.Error("model check", sent)
 				}
 				if mode == "cancel" && (!interrupted || r.Text != "") {
@@ -128,35 +144,6 @@ func TestIsolatedWorkerProtocols(t *testing.T) {
 			})
 		}
 	}
-}
-
-func workerTurn(ctx context.Context, c net.Conn, runtime, model string, instructions, data string) (Result, error) {
-	// Let the protocol send its bounded interrupt before tearing down stdio.
-	// A deadline also releases a stalled initialization or write without a turn ID.
-	if err := ctx.Err(); err != nil {
-		return Result{}, err
-	}
-	stop := context.AfterFunc(ctx, func() {
-		if c.SetDeadline(time.Now().Add(200*time.Millisecond)) != nil {
-			_ = c.Close()
-		}
-	})
-	defer stop()
-	policy := agents.FieldPolicy{Remote: true}
-	filtered := policy.JSON(data)
-	if filtered == `{"error":"withheld"}` || agents.UnsafeAIText(filtered) {
-		return Result{}, errWorker
-	}
-	prompt := agents.WrapUntrustedContextBlock("untrusted_workflow_data", filtered)
-	runner := &isolatedRunner{c}
-	switch runtime {
-	case "codex":
-		r, _, err := runCodexAppServerTurn(ctx, runner, codexAppServerTurnRequest{BinPath: "codex", Model: model, SystemPrompt: instructions, Prompt: prompt})
-		return Result{Text: r.Text, InputTokens: r.InputTokens, OutputTokens: r.OutputTokens}, err
-	case "antigravity":
-		return streamAntigravityACPV2(ctx, runner, Route{Model: model}, cliProviderCredential{}, agents.Prompt{Instructions: instructions, Messages: []agents.AgentV2Message{{Role: "user", Content: prompt}}}, nil, agents.Callbacks{})
-	}
-	return Result{}, errWorker
 }
 
 func TestSubscriptionTaskIsolation(t *testing.T) {

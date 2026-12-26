@@ -339,6 +339,43 @@ func (e *Engine) ListLibraries(ctx context.Context) (TaskLibraries, error) {
 // Agent reports are bounded independently of the owner's paged workspace.
 const AgentPageSize = 50
 
+// TaskPermission omits prompts, workflow data, bindings and run history.
+type TaskPermission struct {
+	StartUntil     int64          `json:"startUntil,omitempty"`
+	ID             string         `json:"id"`
+	Name           string         `json:"name"`
+	Status         TaskStatus     `json:"status"`
+	ApprovalPolicy ApprovalPolicy `json:"approvalPolicy"`
+	ExpiresAt      int64          `json:"expiresAt,omitempty"`
+}
+
+// ReadPermissions keeps older schedules reachable independently of the workspace page.
+func (e *Engine) ReadPermissions(ctx context.Context) ([]TaskPermission, error) {
+	return taskWork(e, ctx, func(ctx context.Context) ([]TaskPermission, error) {
+		s := e.store
+		s.mu.RLock()
+		defer s.mu.RUnlock()
+		rows, err := s.db.QueryContext(ctx, `SELECT id,name,status,approval_policy,COALESCE(json_extract(constraints_json,'$.expiresAt'),0)
+  FROM tasks WHERE goal_domain <> ? ORDER BY (status=?) DESC,updated_at DESC,id`, GoalMining, StatusActive)
+		if err != nil {
+			return nil, err
+		}
+		defer rows.Close()
+		out := []TaskPermission{}
+		for rows.Next() {
+			var row TaskPermission
+			if err := rows.Scan(&row.ID, &row.Name, &row.Status, &row.ApprovalPolicy, &row.ExpiresAt); err != nil {
+				return nil, err
+			}
+			if permit, ok := s.permits[row.ID]; ok && row.Status == StatusDraft && permit.until > s.now().Unix() {
+				row.StartUntil = permit.until
+			}
+			out = append(out, row)
+		}
+		return out, rows.Err()
+	})
+}
+
 func (e *Engine) ReadList(ctx context.Context, f TaskFilter) (map[string]any, error) {
 	f.GoalDomain = GoalDomain(strings.TrimSpace(string(f.GoalDomain)))
 	f.Status = TaskStatus(strings.TrimSpace(string(f.Status)))

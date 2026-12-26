@@ -577,6 +577,15 @@ func (s *Store) reopenRestoreDB(ctx context.Context) error {
 		_ = newDB.Close()
 		return err
 	}
+	var schema int
+	if err := newDB.QueryRowContext(ctx, "PRAGMA user_version").Scan(&schema); err != nil || schema > RemoteOwnerStateSchema {
+		newDB.Close()
+		return errors.New("incompatible restored Core schema")
+	}
+	if err := sqliteQuickCheck(ctx, newDB, "core.sqlite"); err != nil {
+		newDB.Close()
+		return err
+	}
 	if err := ensureInstanceKDFColumns(ctx, newDB); err != nil {
 		_ = newDB.Close()
 		return err
@@ -606,12 +615,51 @@ func (s *Store) reopenRestoreDB(ctx context.Context) error {
 	return nil
 }
 
+var errRestoreBusy = errors.New("restore maintenance busy")
+
+// Stop new readers, drain admitted work and reject overlapping restore attempts.
+// The owner request exchanges its read lease only after authentication.
+func (s *Store) beginRestore(ctx context.Context, h *HTTPHandler) (func(), error) {
+	if !s.restorePending.CompareAndSwap(false, true) {
+		return nil, errRestoreBusy
+	}
+	if release, ok := ctx.Value(restoreReaderKey{}).(func()); ok {
+		release()
+	}
+	if h != nil {
+		h.closeSessionStreams(func(string) bool { return true })
+	}
+	deadline := time.NewTimer(3 * time.Second)
+	defer deadline.Stop()
+	for !s.maintenance.TryLock() {
+		select {
+		case <-ctx.Done():
+			s.restorePending.Store(false)
+			return nil, ctx.Err()
+		case <-deadline.C:
+			s.restorePending.Store(false)
+			return nil, errRestoreBusy
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	return func() { s.maintenance.Unlock(); s.restorePending.Store(false) }, nil
+}
+
 // ApplyEncryptedBackupRestore keeps the prior app files until the replacement
 // database reopens and the signer accepts any included vault.
 func (s *Store) ApplyEncryptedBackupRestore(ctx context.Context, src io.Reader, passphrase, actor string) (BackupRestoreResult, error) {
 	if s == nil || strings.TrimSpace(s.dir) == "" {
 		return BackupRestoreResult{}, errors.New("state directory unavailable")
 	}
+	release, err := s.beginRestore(ctx, nil)
+	if err != nil {
+		return BackupRestoreResult{}, err
+	}
+	defer release()
+	return s.restoreExclusive(ctx, src, passphrase, actor)
+}
+
+func (s *Store) restoreExclusive(ctx context.Context, src io.Reader, passphrase, actor string) (BackupRestoreResult, error) {
 	stageDir, cleanup, err := backup.NewStage(s.dir)
 	if err != nil {
 		return BackupRestoreResult{}, err
@@ -664,6 +712,13 @@ func (s *Store) ApplyEncryptedBackupRestore(ctx context.Context, src io.Reader, 
 		restoredCount++
 	}
 	plan.Remove(filepath.Join(s.dir, "claim-code.json"))
+	if err := ctx.Err(); err != nil {
+		return BackupRestoreResult{}, err
+	}
+	if s.pauseForRestore != nil {
+		resume := s.pauseForRestore()
+		defer resume()
+	}
 	s.closeNonCustodyEnginesLocked()
 	s.closeRestoreDB()
 	err = plan.Apply(ctx, func() error {

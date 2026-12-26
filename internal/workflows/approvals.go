@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/fased-ai/fased-app/internal/permissions"
 	"github.com/fased-ai/fased-app/internal/tasks"
 	"github.com/fased-ai/fased-app/internal/trade"
 )
@@ -41,6 +42,11 @@ type workflowOrderApprovalPayload struct {
 }
 
 func (s Runtime) QueueOrder(ctx context.Context, task tasks.Task, runID, nodeID string, req trade.OrderRequest) (string, error) {
+	if req.BotID != "" && req.BotID != task.ID || req.AgentID != "" {
+		return "", errors.New("workflow actor changed")
+	}
+	req.BotID = task.ID
+	req.ExpectedNetwork = task.ExecutionBinding.Cluster
 	policy, err := s.Review(ctx, req)
 	if err != nil {
 		return "", err
@@ -107,8 +113,14 @@ func (s Runtime) ReviewOrder(ctx context.Context, ap Approval, raw json.RawMessa
 	if err != nil || t.ExecutionBinding.OrderAccount() != p.AccountID || ap.ID == "" {
 		return p, t, errors.New("workflow task or account binding changed; request fresh approval")
 	}
-	policy, err := s.Review(ctx, trade.OrderRequest{Mode: trade.ModeBot, AccountID: p.AccountID, ExecutionMode: trade.ExecutionModeLive, Venue: p.Venue, Symbol: p.Symbol, Quantity: p.Quantity, EntryPrice: p.EntryPrice, ReduceOnly: p.ReduceOnly})
-	if err != nil || policy != p.AccountPolicy {
+	policy, err := s.Review(ctx, trade.OrderRequest{Mode: trade.ModeBot, BotID: p.TaskID,
+		ExpectedNetwork: t.ExecutionBinding.Cluster, AccountID: p.AccountID, ExecutionMode: trade.ExecutionModeLive, Venue: p.Venue, Symbol: p.Symbol, Quantity: p.Quantity, EntryPrice: p.EntryPrice, ReduceOnly: p.ReduceOnly})
+	if permissions.Evaluate(permissions.WorkflowOrder, permissions.Evidence{
+		permissions.Grant:    permissions.Check(p.TaskPolicy != "" && p.TaskID == t.ID),
+		permissions.Account:  permissions.Check(p.AccountID != "" && t.ExecutionBinding.OrderAccount() == p.AccountID),
+		permissions.Policy:   permissions.Check(err == nil && policy != "" && policy == p.AccountPolicy),
+		permissions.Activity: permissions.Check(ctx.Err() == nil && t.Status == tasks.StatusActive),
+	}).Effect != permissions.Allow {
 		return p, t, errors.New("workflow account unavailable or policy changed; request fresh approval")
 	}
 	if err = eng.CheckPendingOrder(ctx, t, p.RunID, ap.ID, ap.CreatedAt); err != nil {
@@ -160,6 +172,9 @@ func (s Runtime) ExecuteApproval(ctx context.Context, approvalID string, rawArgs
 		Interval:        nonEmpty(p.Interval, "15m"),
 		ExecutionMode:   trade.ExecutionModeLive,
 		ExpectedPolicy:  p.AccountPolicy,
+		ExpectedNetwork: t.ExecutionBinding.Cluster,
+		TaskMaxUSD:      t.Constraints.MaxSpendUSD,
+		TaskLossUSD:     t.Constraints.DailyLossCapUSD,
 		AccountID:       p.AccountID,
 		Strategy:        p.Strategy,
 		Side:            p.Side,
@@ -220,6 +235,9 @@ func (s Runtime) RouteOrder(ctx context.Context, task tasks.Task, runID, nodeID 
 		return nil, "", false, err
 	}
 	if scale := macroSizeScaleFromCtx(ctx); scale > 0 && scale < 1 && !req.ReduceOnly && req.Quantity > 0 {
+		if task.ExecutionBinding.OrderAccount() != trade.ExecutionModePaper {
+			return nil, "", false, errors.New("live sizing changed, review the order again")
+		}
 		req.Quantity = math.Round(req.Quantity*scale*1e8) / 1e8
 	}
 	if task.Constraints.ExpiresAt > 0 && s.Now().Unix() >= task.Constraints.ExpiresAt {
@@ -233,6 +251,16 @@ func (s Runtime) RouteOrder(ctx context.Context, task tasks.Task, runID, nodeID 
 	}
 	if (binding.AccountID != "" && binding.WalletHandle != "") || (req.AccountID != "" && req.AccountID != id) || (req.ExecutionMode != "" && req.ExecutionMode != mode) || (mode == trade.ExecutionModeLive && binding.Venue != "" && !strings.EqualFold(binding.Venue, req.Venue)) {
 		return nil, "", false, errors.New("workflow execution account changed; select and review again")
+	}
+	if mode == trade.ExecutionModeLive {
+		if task.ID == "" || req.AgentID != "" || req.BotID != "" && req.BotID != task.ID || binding.Symbol != "" && !strings.EqualFold(binding.Symbol, req.Symbol) || req.ExpectedNetwork != "" && req.ExpectedNetwork != binding.Cluster {
+			return nil, "", false, errors.New("workflow wallet scope changed")
+		}
+		req.ExpectedNetwork = binding.Cluster
+		req.TaskMaxUSD, req.TaskLossUSD = task.Constraints.MaxSpendUSD, task.Constraints.DailyLossCapUSD
+		if !req.ReduceOnly && req.TaskMaxUSD != 0 && (!(req.TaskMaxUSD > 0) || math.IsInf(req.TaskMaxUSD, 0) || !(req.Quantity*req.EntryPrice > 0 && req.Quantity*req.EntryPrice <= req.TaskMaxUSD)) {
+			return nil, "", false, errors.New("order outside task spend limit")
+		}
 	}
 	req.Mode = trade.ModeBot
 	req.Source = trade.SourceBot
@@ -249,10 +277,15 @@ func (s Runtime) RouteOrder(ctx context.Context, task tasks.Task, runID, nodeID 
 		}
 		return nil, ap, false, nil
 	}
-	if err := s.Check(ctx, req); err != nil {
+	policy, err := s.Review(ctx, req)
+	if err != nil {
 		return nil, "", false, err
 	}
 	if mode == trade.ExecutionModeLive {
+		if policy == "" {
+			return nil, "", false, errors.New("missing wallet policy")
+		}
+		req.ExpectedPolicy = policy
 		if err := s.requireGrant(ctx, task); err != nil {
 			return nil, "", false, err
 		}

@@ -27,6 +27,9 @@ func (w WalletPublic) CheckPolicyRole(role string) error {
 // Lifecycle changes bind the reviewed revision even when tightening. Other
 // tightening (including emergency freeze) does not require confirmation.
 func (s *Service) UpdatePolicy(ctx context.Context, walletID string, rawNext WalletPolicy, confirmLoosen bool, expectedPolicyHash, actor string) (WalletPublic, error) {
+	if _, err := policyMicros(rawNext); err != nil {
+		return WalletPublic{}, err
+	}
 	s.mu.Lock()
 	locked := true
 	defer func() {

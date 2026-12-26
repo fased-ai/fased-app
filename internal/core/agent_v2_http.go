@@ -194,6 +194,29 @@ func (h *HTTPHandler) agentsV2API(w http.ResponseWriter, r *http.Request, token 
 			writeError(w, 405, "method not allowed")
 		}
 
+	case rel == "/ai-privacy/sharing":
+		if r.Method == http.MethodGet {
+			writeJSON(w, 200, h.store.AI.Sharing())
+			return
+		}
+		if r.Method != http.MethodPut {
+			writeError(w, 405, "method not allowed")
+			return
+		}
+		var edit struct {
+			Review string
+			Until  time.Time
+			Action string
+		}
+		if !h.decodeMutation(w, r, token, true, 4096, &edit) {
+			return
+		}
+		if err := h.store.AI.RestrictSharing(edit.Review, edit.Until, edit.Action); err != nil {
+			writeError(w, 409, err.Error())
+			return
+		}
+		h.store.RecordSecurityAudit(ctx, "permissions.data."+edit.Action, "owner", "sharing", "ok", "")
+		writeJSON(w, 200, map[string]bool{"updated": true})
 	case rel == "/ai-privacy":
 		if r.Method != http.MethodPut {
 			writeError(w, 405, "method not allowed")
@@ -204,6 +227,13 @@ func (h *HTTPHandler) agentsV2API(w http.ResponseWriter, r *http.Request, token 
 			return
 		}
 		review, err := h.store.AI.ReviewDisclosure(request)
+		if err == nil && request.Review != "" {
+			event := "permissions.data.revoke"
+			if review.Approved {
+				event = "permissions.data.approve"
+			}
+			h.store.RecordSecurityAudit(ctx, event, "owner", "sharing", "ok", "")
+		}
 		agentReply(w, 200, review, err, "")
 	case rel == "/ai-roles":
 		if r.Method != http.MethodPut {

@@ -58,7 +58,7 @@ func TestWalletP0BatchDisperseAndHyperliquidBridge(t *testing.T) {
 	}
 
 	// 2. Bridge deposit prepare succeeds for dynamic solver deposit address without pre-allowlisting Destinations or USDC TokenCaps.
-	req := walletsvc.HyperliquidBridgePrepareRequest{
+	req := walletsvc.HyperliquidBridgePrepareRequest{Network: "mainnet",
 		SourceWalletID:     hot1.ID,
 		SourceAsset:        "USDC",
 		AmountHuman:        "25",

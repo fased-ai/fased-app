@@ -196,6 +196,10 @@ func (s *Store) checkpointWALMode(ctx context.Context, forceTruncate bool) error
 	if s == nil {
 		return nil
 	}
+	if s.restorePending.Load() || !s.maintenance.TryRLock() {
+		return errRestoreBusy
+	}
+	defer s.maintenance.RUnlock()
 	var first error
 	run := func(db *sql.DB, rel string) {
 		path := ""

@@ -129,6 +129,9 @@ func decodeFinding(kind, raw string, count int) (finding, error) {
 		}
 		used[i] = true
 	}
+	if schemas[kind] == "" || utf8.RuneCountInString(v.Text) > 512 || utf8.RuneCountInString(v.Alternative) > 512 || utf8.RuneCountInString(v.Uncertainty) > 512 {
+		return finding{}, invalid
+	}
 	if *v.Abstain && len(seen) == 3 {
 		return v, nil
 	}
@@ -183,7 +186,7 @@ func (s Runtime) research(ctx context.Context, t tasks.Task, n tasks.WorkflowNod
 			rec.Expires = min(rec.Expires, item.Observed+researchEvidenceLifetimeSeconds)
 		}
 		if previous, ok := records[edge.Source]; ok {
-			if previous.Expires <= now || *previous.Result.Abstain {
+			if previous.Expires <= now || previous.Result.Abstain == nil || *previous.Result.Abstain {
 				return rec, errors.New("prior analysis expired or abstained")
 			}
 			rec.Expires = min(rec.Expires, previous.Expires)
@@ -192,6 +195,9 @@ func (s Runtime) research(ctx context.Context, t tasks.Task, n tasks.WorkflowNod
 			previousAnswer := previous.Result
 			previousAnswer.Sources = nil
 			for _, index := range previous.Result.Sources {
+				if index < 1 || index > len(previous.Evidence) {
+					return rec, errors.New("invalid prior citation")
+				}
 				cited := previous.Evidence[index-1]
 				for pos, item := range rec.Evidence {
 					if item == cited {
@@ -199,6 +205,9 @@ func (s Runtime) research(ctx context.Context, t tasks.Task, n tasks.WorkflowNod
 						break
 					}
 				}
+			}
+			if len(previousAnswer.Sources) == 0 || len(previousAnswer.Sources) != len(previous.Result.Sources) {
+				return rec, errors.New("missing prior evidence")
 			}
 			prior[edge.Source] = previousAnswer
 		}
@@ -250,7 +259,8 @@ func (s Runtime) research(ctx context.Context, t tasks.Task, n tasks.WorkflowNod
 	rec.Input, rec.Output = a.InputTokens, a.OutputTokens
 	out.TokensIn += rec.Input
 	out.TokensOut += rec.Output
-	if a.Provider != "local" || a.Model != model || a.CostMicroUSD != 0 || out.TokensIn+out.TokensOut > 16384 || s.Now().Unix() >= rec.Expires {
+	included := a.Provider == "google" && a.IncludedAccount == ref && a.InputTokens > 0 && a.OutputTokens > 0
+	if (!included && a.Provider != "local") || a.Model != model || a.CostMicroUSD != 0 || out.TokensIn+out.TokensOut > 16384 || s.Now().Unix() >= rec.Expires {
 		return rec, errors.New("research route, budget or freshness check failed")
 	}
 	rec.Result, err = decodeFinding(n.Subtype, a.Text, len(rec.Evidence))

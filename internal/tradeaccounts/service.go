@@ -13,6 +13,7 @@ import (
 
 	"github.com/fased-ai/fased-app/internal/custody"
 	"github.com/fased-ai/fased-app/internal/marketdata"
+	"github.com/fased-ai/fased-app/internal/permissions"
 	"github.com/fased-ai/fased-app/internal/trade"
 )
 
@@ -109,7 +110,7 @@ func (s Service) Bind(ctx context.Context, req trade.OrderRequest) (Binding, err
 		return Binding{}, errors.New("unknown execution actor")
 	}
 	if req.AccountID == trade.ExecutionModePaper && req.ExecutionMode == trade.ExecutionModePaper {
-		return Binding{PolicyID: "paper"}, nil
+		return checkedBinding(req, Binding{PolicyID: "paper"})
 	}
 	if req.ExecutionMode != trade.ExecutionModeLive || req.AccountID == "" || req.AccountID == "paper" || req.Venue == "" {
 		return Binding{}, errors.New("execution account and mode do not match")
@@ -122,17 +123,31 @@ func (s Service) Bind(ctx context.Context, req trade.OrderRequest) (Binding, err
 			return Binding{}, errors.New("live trading requires an authorized API wallet, not a data plugin")
 		}
 	}
+	if !req.ValidWalletActor() || (req.Mode == trade.ModeBot || req.Mode == trade.ModeAIAgent) && strings.TrimSpace(req.Symbol) == "" {
+		return Binding{}, custody.ErrRoleDenied
+	}
 	_, binding := s.eligible(ctx, req)
 	if err := ctx.Err(); err != nil {
 		return Binding{}, err
 	}
-	if req.ExpectedPolicy != "" && binding.PolicyID != req.ExpectedPolicy {
+	return checkedBinding(req, binding)
+}
+
+func checkedBinding(req trade.OrderRequest, binding Binding) (Binding, error) {
+	if binding.PolicyID != "" && req.ExecutionMode == trade.ExecutionModeLive && (req.Mode == trade.ModeBot || req.Mode == trade.ModeAIAgent) {
+		binding.PolicyID = tradeAccountDigest(binding.PolicyID, req.Mode, req.BotID, req.AgentID, strings.ToUpper(strings.TrimSpace(req.Symbol)))
+	}
+	d := permissions.Evaluate(permissions.AccountBinding, permissions.Evidence{
+		permissions.Account: permissions.Check(binding.PolicyID != ""),
+		permissions.Policy:  permissions.Check(req.ExpectedPolicy == "" || binding.PolicyID == req.ExpectedPolicy),
+	})
+	if d.Effect == permissions.Allow {
+		return binding, nil
+	}
+	if d.Reason == permissions.Policy {
 		return Binding{}, errors.New("account policy changed during preparation")
 	}
-	if binding.PolicyID == "" {
-		return Binding{}, fmt.Errorf("execution account %q unavailable for %s; select and review again", req.AccountID, req.Venue)
-	}
-	return binding, nil
+	return Binding{}, fmt.Errorf("execution account %q unavailable for %s; select and review again", req.AccountID, req.Venue)
 }
 
 // An empty selector lists manual choices. A nonempty one checks only the
@@ -224,7 +239,7 @@ func (s Service) eligible(ctx context.Context, req trade.OrderRequest) (discover
 		if v.Network == "mainnet" && (s.LiveCustody == nil || !s.LiveCustody()) {
 			continue
 		}
-		if auto && (v.WithdrawalsEnabled || v.Policy.ApprovalMode != custody.ApprovalBoundedAuto || (req.Mode == trade.ModeBot && !v.Policy.AllowTasks) || (req.Mode == trade.ModeAIAgent && !v.Policy.AllowAgents) || (!req.ReduceOnly && (v.Policy.MaxOrderUSD <= 0 || v.Policy.MaxDailyVolumeUSD <= 0))) {
+		if auto && !v.automatic(req) {
 			continue
 		}
 		if !listing && req.Quantity > 0 && req.EntryPrice > 0 && v.ValidateOrder(req, req.Quantity*req.EntryPrice) != nil {
@@ -314,7 +329,8 @@ func (s Service) wallets(ctx context.Context, cs PublicCustody, req trade.OrderR
 			continue
 		}
 		if auto {
-			if !w.Connections.AllowTradeBots || w.Policy.ApprovalMode == custody.ApprovalManualReview {
+			limit := swapLimit(w, req)
+			if !(limit > 0) || req.EntryPrice > 0 && !(req.Quantity*req.EntryPrice <= limit) {
 				continue
 			}
 		} else if !w.Connections.AllowTradeManual {
@@ -322,8 +338,8 @@ func (s Service) wallets(ctx context.Context, cs PublicCustody, req trade.OrderR
 		}
 		if !listing {
 			resolved, e := cs.ResolveWallet(ctx, custody.WalletSelector{WalletHandle: w.Handle, AgentID: req.AgentID, IsAutonomous: auto, Venue: req.Venue})
-			digest := walletDigest(w)
-			if e != nil || digest == "" || walletDigest(resolved) != digest {
+			digest := WalletDigest(w)
+			if e != nil || digest == "" || WalletDigest(resolved) != digest {
 				return Binding{}
 			}
 			return Binding{PolicyID: digest, Wallet: resolved}
@@ -333,7 +349,8 @@ func (s Service) wallets(ctx context.Context, cs PublicCustody, req trade.OrderR
 	return Binding{}
 }
 
-func walletDigest(w custody.WalletPublic) string {
+// WalletDigest binds the public source, network and authorizations, excluding balances.
+func WalletDigest(w custody.WalletPublic) string {
 	return tradeAccountDigest(w.ID, w.Handle, w.PublicKey, w.Role, w.Custody, w.RPC.Cluster, w.RPC.GenesisHash, w.Policy, w.Connections)
 }
 
@@ -360,7 +377,11 @@ func (s Service) OrderScope(ctx context.Context, req trade.OrderRequest) (trade.
 	if err != nil {
 		return trade.AccountScope{}, err
 	}
-	return trade.AccountScope{Network: b.Network(), PolicyID: b.PolicyID, MaxDailyVolumeUSD: b.Account.Policy.MaxDailyVolumeUSD, MaxDailyLossUSD: b.Account.Policy.MaxDailyLossUSD}, nil
+	limit := b.Account.Policy.MaxOrderUSD
+	if b.Wallet.ID != "" && (req.Mode == trade.ModeBot || req.Mode == trade.ModeAIAgent) {
+		limit = swapLimit(b.Wallet, req)
+	}
+	return trade.AccountScope{MaxOrderUSD: limit, Network: b.Network(), PolicyID: b.PolicyID, MaxDailyVolumeUSD: b.Account.Policy.MaxDailyVolumeUSD, MaxDailyLossUSD: b.Account.Policy.MaxDailyLossUSD}, nil
 }
 
 // Only absence is evidence of deletion. A duplicate ID, even a frozen

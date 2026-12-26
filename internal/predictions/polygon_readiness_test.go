@@ -25,17 +25,19 @@ func TestCheckPolygonReadinessBatchedRPCAndNegRisk(t *testing.T) {
 		for _, q := range reqs {
 			var res string
 			switch q.ID {
+			case 10:
+				res = "0x89"
 			case 1: // 1.5 POL
 				res = "0x14d1120d7b160000"
-			case 2: // 125.50 USDC.e (125_500_000 = 0x77b01d0)
+			case 2: // 125.501904 pUSD (125_501_904 = 0x77b01d0)
 				res = "0x00000000000000000000000000000000000000000000000000000000077b01d0"
 			case 3: // 50.00 Native USDC (50_000_000 = 0x2faf080)
 				res = "0x0000000000000000000000000000000000000000000000000000000002faf080"
-			case 4: // CTFExchange USDC.e allowance = MaxUint256
+			case 4: // CTFExchange pUSD allowance = MaxUint256
 				res = "0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
-			case 5: // NegRiskExchange USDC.e allowance = 0
+			case 5: // NegRiskExchange pUSD allowance = 0
 				res = "0x0"
-			case 6: // NegRiskAdapter USDC.e allowance = 0
+			case 6: // NegRiskAdapter pUSD allowance = 0
 				res = "0x0"
 			case 7: // CTF isApprovedForAll(CTFExchange) = true
 				res = "0x0000000000000000000000000000000000000000000000000000000000000001"
@@ -64,7 +66,7 @@ func TestCheckPolygonReadinessBatchedRPCAndNegRisk(t *testing.T) {
 	if !r1.Ready || !r1.HasGas || !r1.USDCApproved || !r1.CTFApproved || r1.NegRiskReady {
 		t.Fatalf("unexpected std readiness: %+v", r1)
 	}
-	if r1.POLBalance != 1.5 || r1.USDCEBalance != 125.5 || r1.NativeUSDCBalance != 50 || r1.MissingApprovals != 4 {
+	if r1.POLBalance != 1.5 || r1.CollateralBalance != 125.501904 || r1.NativeUSDCBalance != 50 || r1.MissingApprovals != 4 {
 		t.Fatalf("unexpected balances/missing: %+v", r1)
 	}
 
@@ -92,5 +94,8 @@ func TestCheckPolygonReadinessBatchedRPCAndNegRisk(t *testing.T) {
 	}
 	if batchCalls != 3 {
 		t.Fatalf("expected 3 total batch calls after invalidate, got %d", batchCalls)
+	}
+	if _, err := cli.CheckPolygonReadiness(t.Context(), "evm-1", addr, "amoy", srv.URL, false, true); err == nil {
+		t.Fatal("Polygon RPC accepted for Amoy")
 	}
 }

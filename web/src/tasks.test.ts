@@ -328,3 +328,194 @@ it("chains independently pinned research nodes from closed bars without inheriti
   ).toThrow();
   expect(draft.status).toBe("draft");
 });
+
+it("keeps a manual example separate from news and scheduled feeds", async () => {
+  const { promptDraft, manualExample } = await import("./tasks");
+  const plan = { steps: [{ kind: "generation" as const }], sample: "Example" };
+  const draft = promptDraft(
+    "Summarize",
+    { connectionRef: "one", model: "a" },
+    300,
+    plan,
+  );
+  expect(manualExample(draft.workflowGraph)).toBe(true);
+  expect(
+    manualExample(
+      promptDraft("Summarize", { connectionRef: "one", model: "a" }, 300)
+        .workflowGraph,
+    ),
+  ).toBe(false);
+  expect(draft.workflowGraph.nodes[0]).toMatchObject({
+    subtype: "sample",
+    config: { headline: "Example" },
+  });
+  expect(() =>
+    promptDraft("Summarize", { connectionRef: "one", model: "a" }, 300, {
+      ...plan,
+      sample: " ",
+    }),
+  ).toThrow();
+});
+
+it("requires owner confirmation for automatic venue accounts", () => {
+  expect(
+    needsStepUpToActivate({
+      approvalPolicy: "auto",
+      executionBinding: { accountId: "venue:desk" },
+    }),
+  ).toBe(true);
+});
+
+it("asks Core before starting a reviewed Task and preserves the explicit review response", async () => {
+  const { quickStartTask } = await import("./tasks");
+  let request = vi.fn().mockResolvedValue({ review: true });
+  const core = {
+    request,
+    mode: "ready" as const,
+    instanceId: "local",
+    stream: vi.fn(),
+  };
+  expect(await quickStartTask(core, "a/b", "pin")).toBe(false);
+  expect(request).toHaveBeenCalledWith(
+    "tasks/a%2Fb/activate?quick=1",
+    "POST",
+    {},
+    undefined,
+    { "If-Match": '"pin"' },
+  );
+  request.mockResolvedValue({ task: { id: "a/b", status: "active" } });
+  expect(await quickStartTask(core, "a/b", "pin")).toBe(true);
+});
+
+it("shows a deferred first interval in the schedule review", () => {
+  expect(
+    formatTaskSchedule({
+      scheduleKind: "interval",
+      scheduleSpec: { intervalSec: 60, waitFirstInterval: true },
+    }),
+  ).toBe("Every 1m · First run after 1m");
+});
+
+vi.mock("./ui-preferences", () => ({ useUI: () => ({ t: (s: string) => s }) }));
+it("keeps version and model instructions out of the Task heading", async () => {
+  const { createElement } = await import("react");
+  const { renderToStaticMarkup } = await import("react-dom/server");
+  const { TaskRunInspector } = await import("./pages/TaskRunInspector");
+  const html = renderToStaticMarkup(
+    createElement(TaskRunInspector, {
+      task: {
+        id: "test",
+        name: "Weather",
+        status: "completed",
+        goalDomain: "research",
+        activeRevision: 3,
+        goalObjective: "Return only JSON",
+        scheduleKind: "interval",
+        execMode: "ai_agent",
+        approvalPolicy: "manual",
+      },
+      allTasks: [],
+      wallets: [],
+      personas: [],
+      runningIds: [],
+      detail: {
+        runs: [
+          {
+            status: "completed",
+            decisionSummary: "Graph (3 nodes): debug",
+            durationMs: 21447,
+          },
+        ],
+      },
+    } as unknown as Parameters<typeof TaskRunInspector>[0]),
+  );
+  expect(html.split("</header>")[0]).not.toContain("Return only JSON");
+  expect(html).not.toContain(">v3<");
+  expect(html).not.toContain("Graph (3 nodes)");
+  expect(html).toContain("Return only JSON");
+  expect(html).not.toContain("No connected workflow steps.");
+});
+
+vi.mock("./ai-connection", () => ({
+  useAIConnection: () => ({
+    view: {
+      connections: [
+        {
+          ref: "local1",
+          provider: "local",
+          name: "Ollama",
+          authMethod: "local",
+          capabilities: {
+            researchCandidate: true,
+            destination: "http://127.0.0.1:11434/v1",
+            pricing: "local resources",
+          },
+          researchModels: [
+            {
+              connectionRef: "local1",
+              method: "local",
+              provider: "local",
+              id: "qwen",
+              selectable: true,
+              availability: "available",
+            },
+          ],
+        },
+      ],
+    },
+  }),
+}));
+it("keeps the activation decision visible and technical instructions in Details", async () => {
+  const { createElement } = await import("react");
+  const { renderToStaticMarkup } = await import("react-dom/server");
+  const { ReviewRoutes } = await import("./pages/AIRoles");
+  const html = renderToStaticMarkup(
+    createElement(ReviewRoutes, {
+      task: {
+        name: "Weather",
+        goalDomain: "research",
+        goalObjective: "Return only JSON",
+        policyHash: "pin",
+        approvalPolicy: "manual",
+        execMode: "ai_agent",
+        scheduleKind: "interval",
+        scheduleSpec: { intervalSec: 60, waitFirstInterval: true },
+        attachments: { aiProvider: "local1", aiModel: "qwen" },
+        constraints: {
+          maxRuns: 4,
+          expiresAt: Math.floor(Date.now() / 1000) + 3600,
+        },
+        runCount: 3,
+        workflowGraph: {
+          nodes: [
+            { id: "read", kind: "data", subtype: "world_intel" },
+            {
+              id: "write",
+              kind: "ai_governor",
+              subtype: "generation",
+              label: "AI generation",
+            },
+          ],
+          edges: [{ source: "read", target: "write" }],
+        },
+      },
+      close: vi.fn(),
+      approve: vi.fn(),
+    } as unknown as Parameters<typeof ReviewRoutes>[0]),
+  );
+  const visible = html.replace(/<details[\s\S]*?<\/details>/g, "");
+  expect(visible).not.toMatch(
+    /Return only JSON|127\.0\.0\.1|1 runs left|AI generation|plan terms|local resources/,
+  );
+  for (const s of [
+    "qwen",
+    "Ollama",
+    "No trades or paid fallback",
+    "First run after 1m",
+    "Expires",
+    "Activate",
+  ])
+    expect(visible).toContain(s);
+  expect(html).toContain("Return only JSON");
+  expect(html).toContain("127.0.0.1");
+});

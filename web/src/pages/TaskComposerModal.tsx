@@ -290,6 +290,16 @@ export function TaskComposerModal(props: TaskComposerProps) {
           )}
         </div>
 
+        {form.goalDomain === "research" && form.scheduleKind === "interval" && (
+          <label className="tsk-options">
+            <input
+              type="checkbox"
+              checked={form.waitFirstInterval}
+              onChange={(e) => form.setWaitFirstInterval(e.target.checked)}
+            />
+            {t("Wait one interval before starting")}
+          </label>
+        )}
         <ComposerExecution form={form} />
         {form.composerMode === "workflow" && !form.isEdit && (
           <div className="tsk-wf-builder">
@@ -368,7 +378,13 @@ export function TaskComposerModal(props: TaskComposerProps) {
               checked={form.activateNow}
               onChange={(e) => form.setActivateNow(e.target.checked)}
             />
-            <span>{t("Activate immediately")}</span>
+            <span>
+              {t(
+                form.goalDomain === "mining"
+                  ? "Activate immediately"
+                  : "Review after saving",
+              )}
+            </span>
           </label>
         )}
 
@@ -394,7 +410,11 @@ export function TaskComposerModal(props: TaskComposerProps) {
                 : form.composerMode === "workflow"
                   ? t("Create Workflow")
                   : form.activateNow
-                    ? t("Create & Activate")
+                    ? t(
+                        form.goalDomain === "mining"
+                          ? "Create & Activate"
+                          : "Save & review",
+                      )
                     : t("Save Draft")}
           </button>
         </div>

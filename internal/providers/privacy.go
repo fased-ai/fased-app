@@ -10,37 +10,45 @@ import (
 	"time"
 
 	"github.com/fased-ai/fased-app/internal/agents"
+	"github.com/fased-ai/fased-app/internal/permissions"
 )
 
 // Disclosure is inference consent only. It never authorizes a tool or a Task.
 type Disclosure struct {
-	Ref     string `json:"connectionRef"`
-	Model   string `json:"model"`
-	Purpose string `json:"purpose"`
-	Mode    string `json:"mode"`
-	Tools   bool   `json:"tools"`
-	Exact   bool   `json:"exact"`
-	Review  string `json:"review,omitempty"`
+	Exclude permissions.Exclusions `json:"exclude"`
+	Ref     string                 `json:"connectionRef"`
+	Model   string                 `json:"model"`
+	Purpose string                 `json:"purpose"`
+	Mode    string                 `json:"mode"`
+	Tools   bool                   `json:"tools"`
+	Exact   bool                   `json:"exact"`
+	Review  string                 `json:"review,omitempty"`
 }
 type Review struct {
+	AccountName string `json:"accountName,omitempty"`
 	Disclosure
-	Instance    string    `json:"instance"`
-	Destination string    `json:"destination"`
-	Provider    string    `json:"provider"`
-	Method      string    `json:"method"`
-	Cost        string    `json:"cost"`
-	Approved    bool      `json:"approved"`
-	Until       time.Time `json:"until"`
+	Classes     permissions.DataRules `json:"classes"`
+	Instance    string                `json:"instance"`
+	Destination string                `json:"destination"`
+	Provider    string                `json:"provider"`
+	Method      string                `json:"method"`
+	Cost        string                `json:"cost"`
+	Approved    bool                  `json:"approved"`
+	Until       time.Time             `json:"until"`
 }
 type privacyKey struct{ ref, model, purpose string }
 
+func (d Disclosure) fields() agents.FieldPolicy {
+	return agents.FieldPolicy{Exclude: d.Exclude, Remote: d.Mode != "local", Private: d.Mode == "private", Exact: d.Exact}
+}
 func (s *Connections) describe(d Disclosure) (Review, error) {
 	switch d.Purpose {
 	case "chat", "governor", "classify", "translate", "news_thesis", "prompt", "probe":
 	default:
 		return Review{}, errors.New("unknown inference purpose")
 	}
-	if d.Tools && d.Purpose != "chat" || d.Exact && d.Mode != "custom" {
+	if d.Tools && (d.Purpose != "chat" || d.Exclude != (permissions.Exclusions{})) || d.Exact && (d.Mode != "custom" || d.Exclude.Financial) || d.Purpose == "governor" && (d.Exclude.Public || d.Exclude.Context) ||
+		(d.Purpose == "probe" || d.Mode == "local") && d.Exclude != (permissions.Exclusions{}) {
 		return Review{}, errors.New("invalid disclosure fields")
 	}
 	v, err := s.AIConnection(d.Ref)
@@ -55,11 +63,21 @@ func (s *Connections) describe(d Disclosure) (Review, error) {
 		return Review{}, errors.New("choose a local model on the approved server for private remote, or review cloud disclosure for a cloud account")
 	}
 	d.Review = ""
-	r := Review{Disclosure: d, Instance: s.InstanceID(), Destination: v.Capabilities.Destination, Provider: v.Provider, Method: v.AuthMethod, Cost: v.Capabilities.Pricing}
+	fields := d.fields()
+	r := Review{Disclosure: d, Classes: fields.Rules(), Instance: s.InstanceID(), Destination: v.Capabilities.Destination, Provider: v.Provider, Method: v.AuthMethod, Cost: v.Capabilities.Pricing}
+	if !local && d.Mode == "local" {
+		r.Classes = permissions.Classify(0, false)
+	}
 	if v.AuthMethod == "sign-in" && v.Provider == "openai" {
 		r.Destination = SignInResource
 	}
-	for _, m := range v.Catalog.Models {
+	models := v.Catalog.Models
+	binding := ""
+	if d.Purpose == "governor" && v.researchModel(d.Model) {
+		models = v.ResearchModels
+		binding = googleBinding(s.Dir, v)
+	}
+	for _, m := range models {
 		if m.ID != d.Model || m.ConnectionRef != v.Ref || m.Provider != v.Provider || m.Method != v.AuthMethod || !m.Selectable {
 			continue
 		}
@@ -75,7 +93,7 @@ func (s *Connections) describe(d Disclosure) (Review, error) {
 			modelEpoch = c.modelEpoch[d.Model]
 		}
 		s.State.Mu.Unlock()
-		data, e := json.Marshal([]any{r, digest, epoch, modelEpoch, v.Endpoint, v.Binary, v.BinaryPath, v.ConfigDir, v.LaunchArgs, v.CLIVersion, v.Workspace, v.GoogleProject, m.Policy})
+		data, e := json.Marshal([]any{r, digest, epoch, modelEpoch, v.Endpoint, v.Binary, v.BinaryPath, v.ConfigDir, v.LaunchArgs, v.CLIVersion, v.Workspace, v.GoogleProject, m.Policy, binding})
 		if e != nil {
 			return Review{}, e
 		}
@@ -93,13 +111,23 @@ func (s *Connections) ReviewDisclosure(d Disclosure) (Review, error) {
 	if err != nil {
 		return Review{}, err
 	}
-	if d.Review == "" {
-		if old := s.disclosures[k]; old.Review == r.Review && s.Now().Before(old.Until) {
+	consent := permissions.Confirm
+	if d.Review != "" {
+		consent = permissions.Check(d.Review == r.Review)
+	}
+	decision := permissions.Evaluate(permissions.Disclosure, permissions.Evidence{
+		permissions.Consent:     consent,
+		permissions.Destination: permissions.Check(r.Destination != "" && r.Review != ""),
+	})
+	switch decision.Effect {
+	case permissions.Confirm:
+		if old := s.disclosures[k]; old.Approved && old.Review == r.Review && s.Now().Before(old.Until) {
 			return old, nil
 		}
 		return r, nil
-	}
-	if d.Review != r.Review {
+	case permissions.Allow:
+		// Only an explicit confirmation of the current review can mutate consent.
+	default:
 		return Review{}, errors.New("destination or fields changed, review again")
 	}
 	delete(s.disclosures, k)
@@ -125,13 +153,17 @@ func (s *Connections) privacyFor(t Route, purpose string) (agents.FieldPolicy, b
 	if local && !ok && !strings.Contains(strings.ToLower(t.Model), "cloud") {
 		return agents.FieldPolicy{}, true, nil
 	}
-	if ok && s.Now().Before(old.Until) {
+	if ok && old.Approved && s.Now().Before(old.Until) {
 		r, err := s.describe(old.Disclosure)
-		if err == nil && r.Review == old.Review && r.Provider == t.Provider && r.Method == t.AuthMethod {
-			return agents.FieldPolicy{Remote: true, Exact: r.Exact}, r.Tools, nil
+		d := permissions.Evaluate(permissions.Disclosure, permissions.Evidence{
+			permissions.Consent:     permissions.Check(err == nil && r.Review != "" && r.Review == old.Review),
+			permissions.Destination: permissions.Check(r.Provider == t.Provider && r.Method == t.AuthMethod && r.Ref == t.Ref && r.Model == t.Model && r.Purpose == purpose),
+		})
+		if d.Effect == permissions.Allow {
+			return r.fields(), r.Tools, nil
 		}
 	}
-	return agents.FieldPolicy{}, false, errors.New("local only or approval expired. Review Privacy mode for this model and purpose before sending")
+	return agents.FieldPolicy{}, false, errors.New("local only or approval expired. Review Settings → Permissions → Data before sending")
 }
 
 func Stream(ctx context.Context, s *Connections, t Route, p agents.Prompt, cb agents.Callbacks) (Result, error) {
@@ -199,4 +231,62 @@ func Stream(ctx context.Context, s *Connections, t Route, p agents.Prompt, cb ag
 		orig.OnThinkingDelta(res.Reasoning)
 	}
 	return res, nil
+}
+
+// Sharing includes suspended approvals so the owner can still revoke them.
+func (s *Connections) Sharing() []Review {
+	s.privacyMu.Lock()
+	defer s.privacyMu.Unlock()
+	out := []Review{}
+	for _, r := range s.disclosures {
+		if !s.Now().Before(r.Until) {
+			continue
+		}
+		current, err := s.describe(r.Disclosure)
+		r.Approved = r.Approved && err == nil && current.Review == r.Review
+		if account, err := s.AIConnection(r.Ref); err == nil {
+			r.AccountName = account.Name
+		}
+		out = append(out, r)
+	}
+	return out
+}
+
+// RestrictSharing never issues consent or extends the approved lifetime.
+func (s *Connections) RestrictSharing(review string, until time.Time, action string) error {
+	s.privacyMu.Lock()
+	defer s.privacyMu.Unlock()
+	for k, r := range s.disclosures {
+		if review == "" || r.Review != review || !until.Equal(r.Until) || !s.Now().Before(until) {
+			continue
+		}
+		if action == "revoke" {
+			delete(s.disclosures, k)
+			return nil
+		}
+		if action != "mask" || !r.Approved || (!r.Exact && !r.Tools) {
+			break
+		}
+		current, err := s.describe(r.Disclosure)
+		if err != nil || current.Review != review {
+			break
+		}
+		d := r.Disclosure
+		d.Exact, d.Tools = false, false
+		if d.Mode == "custom" {
+			d.Mode = "redacted"
+		}
+		narrowed, err := s.describe(d)
+		if err != nil {
+			return err
+		}
+		// Recheck the original binding before replacing the reviewed snapshot.
+		if check, err := s.describe(r.Disclosure); err != nil || check.Review != review {
+			break
+		}
+		narrowed.Until, narrowed.Approved = until, true
+		s.disclosures[k] = narrowed
+		return nil
+	}
+	return errors.New("permission changed, refresh and review again")
 }

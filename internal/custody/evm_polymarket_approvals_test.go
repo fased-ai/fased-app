@@ -63,7 +63,7 @@ func TestPolymarketApprovalCalldataEncoding(t *testing.T) {
 	}
 }
 
-func mockPolygonApprovalRPC(t *testing.T, balWei **big.Int, approvedSpenders map[string]bool) (*httptest.Server, *[]string) {
+func mockPolygonApprovalRPC(t *testing.T, balWei **big.Int, approvedSpenders map[string]bool, chain string) (*httptest.Server, *[]string) {
 	t.Helper()
 	var mu sync.Mutex
 	var broadcasted []string
@@ -83,7 +83,7 @@ func mockPolygonApprovalRPC(t *testing.T, balWei **big.Int, approvedSpenders map
 		var result any
 		switch req.Method {
 		case "eth_chainId":
-			result = "0x89" // 137 Polygon Mainnet
+			result = chain
 		case "eth_getBalance":
 			mu.Lock()
 			b := *balWei
@@ -117,8 +117,7 @@ func mockPolygonApprovalRPC(t *testing.T, balWei **big.Int, approvedSpenders map
 			}
 			if isApproved {
 				if strings.HasPrefix(dataHex, "dd62ed3e") {
-					// MaxUint256 allowance
-					result = "0x" + strings.Repeat("ff", 32)
+					result = "0x17f5a80" // 25.123456
 				} else {
 					// bool true
 					result = "0x" + strings.Repeat("00", 31) + "01"
@@ -166,10 +165,10 @@ func TestApprovePolymarketContractsPolygonEndToEnd(t *testing.T) {
 	ctx := context.Background()
 	bal := big.NewInt(100_000_000_000_000) // 0.0001 POL (insufficient)
 	approved := map[string]bool{
-		strings.ToLower(polymarketPolygonUSDCE) + ":" + strings.ToLower(polymarketPolygonCTFExchange): true,
-		strings.ToLower(polymarketPolygonCTF) + ":" + strings.ToLower(polymarketPolygonCTFExchange):   true,
+		strings.ToLower(polymarketAmoyUSDC) + ":" + strings.ToLower(polymarketAmoyCTFExchange): true,
+		strings.ToLower(polymarketAmoyCTF) + ":" + strings.ToLower(polymarketAmoyCTFExchange):  true,
 	}
-	rpcSrv, broadcasted := mockPolygonApprovalRPC(t, &bal, approved)
+	rpcSrv, broadcasted := mockPolygonApprovalRPC(t, &bal, approved, "0x13882")
 
 	svc, err := NewService(Config{
 		DataDir:             t.TempDir(),
@@ -204,12 +203,17 @@ func TestApprovePolymarketContractsPolygonEndToEnd(t *testing.T) {
 	}
 
 	// 1. Mainnet custody disabled => fails closed with ErrPolicyDenied.
-	if _, err := svc.ApprovePolymarketContracts(ctx, trader.ID, PolymarketApprovalRequest{Network: "polygon"}, "owner"); !errors.Is(err, ErrPolicyDenied) {
+	if _, err := svc.ApprovePolymarketContracts(ctx, trader.ID, PolymarketApprovalRequest{MaxApprovalUSD: 25.123456, Network: "polygon"}, "owner"); !errors.Is(err, ErrPolicyDenied) {
 		t.Fatalf("expected ErrPolicyDenied when Mainnet custody disabled, got %v", err)
 	}
 
+	for _, amount := range []float64{0, -1, 0.0000001, 1.0000001, 1e18} {
+		if _, e := svc.ApprovePolymarketContracts(ctx, trader.ID, PolymarketApprovalRequest{Network: "polygon", MaxApprovalUSD: ApprovalUSD(amount), DryRun: true}, "owner"); e == nil {
+			t.Errorf("unbounded approval %v accepted", amount)
+		}
+	}
 	// 2. DryRun works even before enabling Mainnet and skips the 2 already-approved pairs.
-	dryRes, err := svc.ApprovePolymarketContracts(ctx, trader.ID, PolymarketApprovalRequest{Network: "polygon", DryRun: true}, "owner")
+	dryRes, err := svc.ApprovePolymarketContracts(ctx, trader.ID, PolymarketApprovalRequest{MaxApprovalUSD: 25.123456, Network: "amoy", DryRun: true}, "owner")
 	if err != nil {
 		t.Fatalf("DryRun ApprovePolymarketContracts: %v", err)
 	}
@@ -223,31 +227,37 @@ func TestApprovePolymarketContractsPolygonEndToEnd(t *testing.T) {
 	}
 
 	// 3. Vault wallet must be denied with ErrRoleDenied.
-	if _, err := svc.ApprovePolymarketContracts(ctx, vaultW.ID, PolymarketApprovalRequest{Network: "polygon"}, "owner"); !errors.Is(err, ErrRoleDenied) {
+	if _, err := svc.ApprovePolymarketContracts(ctx, vaultW.ID, PolymarketApprovalRequest{MaxApprovalUSD: 25.123456, Network: "polygon"}, "owner"); !errors.Is(err, ErrRoleDenied) {
 		t.Fatalf("expected ErrRoleDenied for vault wallet, got %v", err)
 	}
 
+	if _, err := svc.ApprovePolymarketContracts(ctx, trader.ID, PolymarketApprovalRequest{Network: "polygon", MaxApprovalUSD: 25.123456}, "owner"); !errors.Is(err, ErrPolicyDenied) {
+		t.Fatal("legacy mainnet approval must fail closed")
+	}
 	// 4. Insufficient POL balance must fail closed BEFORE broadcasting any tx.
-	if _, err := svc.ApprovePolymarketContracts(ctx, trader.ID, PolymarketApprovalRequest{Network: "polygon"}, "owner"); !errors.Is(err, ErrPolicyDenied) {
+	if _, err := svc.ApprovePolymarketContracts(ctx, trader.ID, PolymarketApprovalRequest{MaxApprovalUSD: 25.123456, Network: "amoy"}, "owner"); !errors.Is(err, ErrPolicyDenied) {
 		t.Fatalf("expected ErrPolicyDenied for low POL gas, got %v", err)
 	}
 	if len(*broadcasted) != 0 {
 		t.Fatalf("expected 0 broadcasted txs on insufficient POL, got %d", len(*broadcasted))
 	}
 
-	// 5. Fund 5 POL and execute real approvals -> 2 skipped, 4 submitted & confirmed.
+	// 5. Fund 5 POL and simulate Amoy approvals -> 2 skipped, 4 submitted & confirmed.
 	bal = new(big.Int).Mul(big.NewInt(5), new(big.Int).Exp(big.NewInt(10), big.NewInt(18), nil))
-	res, err := svc.ApprovePolymarketContracts(ctx, trader.ID, PolymarketApprovalRequest{Network: "polygon"}, "owner")
+	res, err := svc.ApprovePolymarketContracts(ctx, trader.ID, PolymarketApprovalRequest{MaxApprovalUSD: 25.123456, Network: "amoy"}, "owner")
 	if err != nil {
 		t.Fatalf("ApprovePolymarketContracts live: %v", err)
 	}
-	if res.ChainID != 137 || res.Network != "polygon" || res.Skipped != 2 || res.Submitted != 4 || len(res.Results) != 6 {
+	if res.ChainID != 80002 || res.Network != "amoy" || res.Skipped != 2 || res.Submitted != 4 || len(res.Results) != 6 {
 		t.Fatalf("unexpected live approval result: %+v", res)
 	}
 	if len(*broadcasted) != 4 {
 		t.Fatalf("expected 4 broadcasted txs, got %d", len(*broadcasted))
 	}
 	for i, rawHex := range *broadcasted {
+		if strings.Contains(rawHex, "095ea7b3") && !strings.Contains(rawHex, strings.Repeat("0", 57)+"17f5a80") {
+			t.Fatal("wrong approval value")
+		}
 		if !strings.HasPrefix(rawHex, "0x02") {
 			t.Fatalf("tx %d is not EIP-1559 Type-2: %s", i, rawHex[:10])
 		}
@@ -271,21 +281,21 @@ func TestApprovePolymarketContractsPolygonEndToEnd(t *testing.T) {
 		t.Fatalf("expected 4 evm_ledger entries, got %d", len(ledger))
 	}
 	for _, e := range ledger {
-		if e.Kind != "polymarket_approval" || e.ChainID != 137 || e.State != "confirmed" {
+		if e.Kind != "polymarket_approval" || e.ChainID != 80002 || e.State != "confirmed" {
 			t.Fatalf("unexpected ledger entry: %+v", e)
 		}
 	}
 
 	// 6. Mark remaining 4 approved and re-run -> 6 skipped, 0 broadcast.
 	for _, spec := range []struct{ c, s string }{
-		{polymarketPolygonUSDCE, polymarketPolygonNegRiskExch},
-		{polymarketPolygonUSDCE, polymarketPolygonNegRiskAdapter},
-		{polymarketPolygonCTF, polymarketPolygonNegRiskExch},
-		{polymarketPolygonCTF, polymarketPolygonNegRiskAdapter},
+		{polymarketAmoyUSDC, polymarketAmoyNegRiskExch},
+		{polymarketAmoyUSDC, polymarketAmoyNegRiskAdapter},
+		{polymarketAmoyCTF, polymarketAmoyNegRiskExch},
+		{polymarketAmoyCTF, polymarketAmoyNegRiskAdapter},
 	} {
 		approved[strings.ToLower(spec.c)+":"+strings.ToLower(spec.s)] = true
 	}
-	res2, err := svc.ApprovePolymarketContracts(ctx, trader.ID, PolymarketApprovalRequest{Network: "polygon"}, "owner")
+	res2, err := svc.ApprovePolymarketContracts(ctx, trader.ID, PolymarketApprovalRequest{MaxApprovalUSD: 25.123456, Network: "amoy"}, "owner")
 	if err != nil {
 		t.Fatalf("ApprovePolymarketContracts idempotent: %v", err)
 	}
@@ -321,7 +331,7 @@ func TestPolymarketRedeemEncodingAndEndToEnd(t *testing.T) {
 
 	ctx := context.Background()
 	bal := new(big.Int).Mul(big.NewInt(2), new(big.Int).Exp(big.NewInt(10), big.NewInt(18), nil))
-	rpcSrv, broadcasted := mockPolygonApprovalRPC(t, &bal, map[string]bool{})
+	rpcSrv, broadcasted := mockPolygonApprovalRPC(t, &bal, map[string]bool{}, "0x89")
 
 	svc, err := NewService(Config{
 		DataDir:             t.TempDir(),
@@ -367,21 +377,20 @@ func TestPolymarketRedeemEncodingAndEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RedeemPolymarketPosition CTF: %v", err)
 	}
-	if res.State != "confirmed" || res.Contract != polymarketPolygonCTF || len(*broadcasted) != 1 {
+	if res.State != "confirmed" || res.Contract != PolygonCTFAdapter || len(*broadcasted) != 1 {
 		t.Fatalf("unexpected CTF redeem result: %+v broadcasts=%d", res, len(*broadcasted))
 	}
 
 	// NegRisk redeem targets pinned NegRiskAdapter.
 	resNeg, err := svc.RedeemPolymarketPosition(ctx, trader.ID, PolymarketRedeemRequest{
-		Network:        "polygon",
-		ConditionID:    condID,
-		NegRisk:        true,
-		YesAmountAtoms: "80000000",
+		Network:     "polygon",
+		ConditionID: condID,
+		NegRisk:     true,
 	}, "owner")
 	if err != nil {
 		t.Fatalf("RedeemPolymarketPosition NegRisk: %v", err)
 	}
-	if resNeg.State != "confirmed" || resNeg.Contract != polymarketPolygonNegRiskAdapter || len(*broadcasted) != 2 {
+	if resNeg.State != "confirmed" || resNeg.Contract != PolygonNegativeAdapter || len(*broadcasted) != 2 {
 		t.Fatalf("unexpected NegRisk redeem result: %+v broadcasts=%d", resNeg, len(*broadcasted))
 	}
 	ledger, err := svc.ListEVMLedger(ctx, trader.ID, 10)
@@ -393,7 +402,7 @@ func TestPolymarketRedeemEncodingAndEndToEnd(t *testing.T) {
 func TestPolymarketReceiptIdentityRestart(t *testing.T) {
 	ctx := t.Context()
 	bal := big.NewInt(2000000000000000000)
-	rpc, sent := mockPolygonApprovalRPC(t, &bal, map[string]bool{"wrong_receipt": true})
+	rpc, sent := mockPolygonApprovalRPC(t, &bal, map[string]bool{"wrong_receipt": true}, "0x89")
 	cfg := Config{DataDir: t.TempDir(), FastKDF: true, AllowLoopbackRPC: true, AllowMainnetCustody: true}
 	s, err := NewService(cfg)
 	if err != nil {
@@ -427,5 +436,108 @@ func TestPolymarketReceiptIdentityRestart(t *testing.T) {
 	rows, err := s.ListEVMLedger(ctx, w.ID, 10)
 	if err != nil || len(rows) != 1 || rows[0].TxHash != result.TxHash || rows[0].State != "broadcast" {
 		t.Errorf("missing durable pending receipt: %+v %v", rows, err)
+	}
+}
+
+func TestPolymarketPolygonSpendingScope(t *testing.T) {
+	for _, neg := range []bool{false, true} {
+		rows, err := PolymarketApprovalPreview("polygon", neg, PolygonSpendingScope)
+		spenders := []string{"0xE111180000d2663C0091e4f400237545B87B996B", "0xe2222d279d744050d28e00520010520000310F59", "0xd91E80cF2E7be2e162c6513ceD06f1dD0dA35296"}
+		if !neg {
+			spenders = spenders[:1]
+		}
+		if err != nil || len(rows) != len(spenders) {
+			t.Fatalf("unexpected grants: %+v %v", rows, err)
+		}
+		for i, r := range rows {
+			if r.Contract != "0xC011a7E12a19f7B1f670d46F03B03f3342E82DFB" || r.Kind != "usdc_approve" || r.Spender != spenders[i] {
+				t.Fatalf("bad approval: %+v", r)
+			}
+		}
+	}
+}
+
+func TestPolygonSpendingLocalReceipt(t *testing.T) {
+	ctx := t.Context()
+	bal := big.NewInt(5_000_000_000_000_000_000)
+	rpc, txs := mockPolygonApprovalRPC(t, &bal, map[string]bool{}, "0x89")
+	svc, err := NewService(Config{DataDir: t.TempDir(), FastKDF: true, AllowLoopbackRPC: true, AllowMainnetCustody: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+	if err = svc.ConfigureOwnerAuth(ctx, "LocalPolyExample!2026"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = svc.SetDefaultEVMRPC(ctx, rpc.URL, "", "owner"); err != nil {
+		t.Fatal(err)
+	}
+	w, err := svc.CreateNativeEVMWallet(ctx, EVMCreateWalletRequest{Name: "Fixture", Role: EVMRoleTrading})
+	if err != nil {
+		t.Fatal(err)
+	}
+	intent := venuecrypto.PolymarketOrderIntent{ChainID: 137, Salt: "1", Maker: w.Address, Signer: w.Address, TokenID: "333", MakerAmount: "25120000", TakerAmount: "50240000", Timestamp: 1770000000123}
+	hash, err := venuecrypto.PolymarketOrderStructHash(intent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	digests := map[string]bool{}
+	for _, domain := range []venuecrypto.EIP712Domain{
+		{Name: "Polymarket CTF Exchange", Version: "2", ChainID: big.NewInt(137), VerifyingContract: venuecrypto.CTFExchange},
+		{Name: "Polymarket CTF Exchange", Version: "2", ChainID: big.NewInt(137), VerifyingContract: venuecrypto.NegativeCTFExchange},
+		{Name: "Polymarket CTF Exchange", Version: "3", ChainID: big.NewInt(137), VerifyingContract: venuecrypto.PositionExchange},
+	} {
+		signed, err := svc.SignEVMTypedData(ctx, w.ID, EVMSignTypedDataRequest{Domain: domain, PrimaryType: "Order", StructHashHex: "0x" + hex.EncodeToString(hash[:])}, "owner")
+		if err != nil || signed.R == "" || signed.S == "" || signed.Digest == "" || digests[signed.Digest] {
+			t.Fatal("order domain", domain.Version, err)
+		}
+		digests[signed.Digest] = true
+	}
+	neg := false
+	req := PolymarketApprovalRequest{Scope: PolygonSpendingScope, Network: "polygon", IncludeNegRisk: &neg, MaxApprovalUSD: 25.123456}
+	result, err := svc.ApprovePolymarketContracts(ctx, w.ID, req, "owner")
+	if err != nil || result.Submitted != 1 || len(*txs) != 1 || result.Results[0].State != "confirmed" {
+		t.Fatalf("local receipt %+v %v", result, err)
+	}
+	svc.mu.Lock()
+	used, n := svc.getEVMTokenDailyUsageLocked(ctx, w.ID, 137, polymarketPUSD, svc.dayUTC())
+	svc.mu.Unlock()
+	if n != 1 || used.String() != "25123456" {
+		t.Fatalf("missing pUSD reservation: %v %d", used, n)
+	}
+	svc.mu.Lock()
+	err = svc.adjustEVMTokenDailyUsageLocked(ctx, w.ID, 137, polymarketPUSD, svc.dayUTC(), big.NewInt(4_950_000_000), 1)
+	svc.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	neg = true
+	if _, err = svc.ApprovePolymarketContracts(ctx, w.ID, req, "owner"); !errors.Is(err, ErrPolicyDenied) || !strings.Contains(err.Error(), "daily cap") || len(*txs) != 1 {
+		t.Fatal("aggregate cap", err)
+	}
+	neg = false
+	req.MaxApprovalUSD = 500.000001
+	if _, err = svc.ApprovePolymarketContracts(ctx, w.ID, req, "owner"); !errors.Is(err, ErrPolicyDenied) || !strings.Contains(err.Error(), "transaction cap") || len(*txs) != 1 {
+		t.Fatal("over cap approval", err)
+	}
+	raw := (*txs)[0]
+	if !strings.Contains(raw, strings.ToLower(polymarketPUSD[2:])) || !strings.Contains(raw, "095ea7b3"+strings.Repeat("0", 24)+strings.ToLower(polymarketSpender[2:])+strings.Repeat("0", 57)+"17f5a80") {
+		t.Fatal("wrong token, spender or cap")
+	}
+}
+
+func TestPolymarketPositionScope(t *testing.T) {
+	tx, err := PolymarketApprovalPreview("polygon", false, PositionSpendingScope)
+	if err != nil || len(tx) != 1 || !strings.EqualFold(tx[0].Spender, venuecrypto.PositionExchange) {
+		t.Fatalf("%+v %v", tx, err)
+	}
+	req := PolymarketRedeemRequest{ConditionID: "0x" + strings.Repeat("ab", 31), NoAmountAtoms: "25123456"}
+	target, call, e := PolygonRedemption(req)
+	if e != nil || target != PolygonRouter || len(call) != 100 || call[35] != 0 || call[67] != 1 || new(big.Int).SetBytes(call[68:]).Int64() != 25123456 {
+		t.Fatal(target, call, e)
+	}
+	req.ConditionID += "00"
+	if _, _, e = PolygonRedemption(req); e == nil {
+		t.Fatal("partial CTF redemption")
 	}
 }

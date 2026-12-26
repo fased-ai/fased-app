@@ -1,3 +1,4 @@
+import { tradeExecutionLabel } from "../../trade-engine";
 import { venueDisplayName } from "../../market-data";
 import { useEffect, useState } from "react";
 import { WorkspaceTelemetry } from "../../components/WorkspaceTelemetry";
@@ -6,6 +7,13 @@ import { StatusDotRail } from "../../components/StatusDotRail";
 import type { TradeModel } from "./useTradeWorkspace";
 export function TradeTelemetry({ model }: { model: TradeModel }) {
   const { session, chartTiles, tradeInstruments, tradeSummary } = model;
+  const account = session.accounts.find(
+    (a) => a.id === session.selectedAccountId,
+  );
+  const mode = tradeExecutionLabel(
+    session.selectedAccountId,
+    session.selectedVenueAccount?.network ?? account?.cluster,
+  );
   return (
     <WorkspaceTelemetry
       left={
@@ -17,15 +25,13 @@ export function TradeTelemetry({ model }: { model: TradeModel }) {
                 label: session.t("Trading"),
                 tone: tradeInstruments.killActive
                   ? "danger"
-                  : tradeSummary.hasLiveAccount
+                  : mode === "Live execution"
                     ? "ok"
                     : "muted",
                 tooltip: `${session.t("Trading")} · ${
                   tradeInstruments.killActive
                     ? session.t("Kill switch")
-                    : tradeSummary.hasLiveAccount
-                      ? session.t("Live execution")
-                      : session.t("Paper mode")
+                    : session.t(mode)
                 }`,
                 alertText: tradeInstruments.killActive
                   ? session.t("Kill switch")
@@ -62,7 +68,8 @@ export function TradeTelemetry({ model }: { model: TradeModel }) {
       right={
         <>
           <span className="wt-tbar-item f-mono">
-            {session.t("Equity")} <b>{tradeSummary.equityDisplay}</b>
+            {session.t(tradeSummary.equityLabel)}{" "}
+            <b>{tradeSummary.equityDisplay}</b>
           </span>
           {session.enabledExchanges !== null && (
             <button

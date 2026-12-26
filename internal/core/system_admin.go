@@ -444,7 +444,13 @@ func (h *HTTPHandler) handleSystemRestore(w http.ResponseWriter, r *http.Request
 		writeJSON(w, http.StatusOK, res)
 		return
 	}
-	res, err := h.store.ApplyEncryptedBackupRestore(ctx, r.Body, passphrase, h.ratePeerKey(r))
+	release, err := h.store.beginRestore(ctx, h)
+	if err != nil {
+		writeError(w, http.StatusConflict, "restore maintenance busy")
+		return
+	}
+	defer release()
+	res, err := h.store.restoreExclusive(ctx, r.Body, passphrase, h.ratePeerKey(r))
 	if err != nil {
 		writeRestoreError(w, err)
 		return

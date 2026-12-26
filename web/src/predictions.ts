@@ -6,6 +6,8 @@ export type PolymarketBookLevel = {
 };
 
 export type PolymarketMarketBook = {
+  version?: "v1" | "v2";
+  fees?: { r: number; e: number; to: boolean };
   marketId: string;
   conditionId?: string;
   slug?: string;
@@ -71,6 +73,9 @@ export type PolymarketBookResponse = {
 };
 
 export type PolymarketOrderRequest = {
+  expectedAsset?: string;
+  expectedVersion?: string;
+  expectedSpend?: string;
   marketId: string;
   slug?: string;
   question?: string;
@@ -178,11 +183,13 @@ export type PolymarketPolygonReadiness = {
   chainId: number;
   polBalance: number;
   polWei: string;
-  usdceBalance: number;
-  usdceRaw: string;
+  collateralBalance: number;
+  collateralRaw: string;
   nativeUsdcBalance?: number;
   hasGas: boolean;
   allowanceCtf: number;
+  positionAllowance: number;
+  positionApproved: boolean;
   allowanceNegRisk: number;
   allowanceAdapter: number;
   usdcApproved: boolean;
@@ -219,10 +226,11 @@ export type PolymarketApprovalResult = {
 };
 
 export type PolymarketApproveRequest = {
+  version?: "v1" | "v2";
   walletId: string;
   network?: "polygon" | "amoy";
   includeNegRisk?: boolean;
-  maxApprovalUsd?: number;
+  maxApprovalUsd: number;
   dryRun?: boolean;
 };
 
@@ -242,6 +250,12 @@ export async function fetchPolymarketReadiness(
   );
 }
 
+export function validApprovalLimit(raw: string) {
+  return (
+    /^\d+(?:\.\d{1,6})?$/.test(raw) && Number(raw) > 0 && Number(raw) < 2 ** 32
+  );
+}
+
 export async function approvePolymarketContracts(
   core: AgentV2CoreClient,
   req: PolymarketApproveRequest,
@@ -250,6 +264,15 @@ export async function approvePolymarketContracts(
   approval: PolymarketApprovalResult;
   readiness: PolymarketPolygonReadiness;
 }> {
+  if (!validApprovalLimit(String(req.maxApprovalUsd)))
+    throw new Error("Invalid approval limit");
+  if (
+    req.network !== "amoy" &&
+    (req.network !== "polygon" ||
+      typeof req.includeNegRisk !== "boolean" ||
+      (req.version === "v2" && req.includeNegRisk))
+  )
+    throw new Error("Explicit Polygon spending scope required");
   return core.request<{
     approval: PolymarketApprovalResult;
     readiness: PolymarketPolygonReadiness;
@@ -259,6 +282,9 @@ export async function approvePolymarketContracts(
     {
       walletId: req.walletId,
       network: req.network ?? "polygon",
+      ...(req.network === "polygon"
+        ? { scope: req.version === "v2" ? "exchange-v3-pusd" : "ctf-v2-pusd" }
+        : {}),
       includeNegRisk: req.includeNegRisk,
       maxApprovalUsd: req.maxApprovalUsd,
       dryRun: req.dryRun,
@@ -515,4 +541,49 @@ export async function syncPolymarketJournal(core: AgentV2CoreClient): Promise<{
     "POST",
     {},
   );
+}
+
+// Whole hundredths of shares, four price decimals and six collateral decimals.
+export function polymarketQuote(
+  book:
+    | Pick<
+        PolymarketMarketBook,
+        "version" | "fees" | "tickSize" | "minOrderSize"
+      >
+    | undefined,
+  amount: string,
+  price: number,
+) {
+  if (
+    !book?.fees ||
+    !["v1", "v2"].includes(book.version ?? "") ||
+    !validApprovalLimit(amount)
+  )
+    return null;
+  const px = Math.round(price * 10000),
+    tick = Math.round(book.tickSize * 10000);
+  if (
+    px / 10000 !== price ||
+    px <= 0 ||
+    px >= 10000 ||
+    tick < 1 ||
+    tick / 10000 !== book.tickSize ||
+    px % tick !== 0
+  )
+    return null;
+  const lots = Math.floor(Math.round(Number(amount) * 1e6) / px);
+  const shares = lots / 100;
+  if (lots < 1 || shares < book.minOrderSize) return null;
+  const feeAtoms =
+    Math.round(
+      shares * book.fees.r * (price * (1 - price)) ** book.fees.e * 1e5,
+    ) * 10;
+  const totalAtoms = lots * px + feeAtoms;
+  if (
+    !Number.isSafeInteger(totalAtoms) ||
+    feeAtoms < 0 ||
+    !validApprovalLimit(String(totalAtoms / 1e6))
+  )
+    return null;
+  return { shares, fee: feeAtoms / 1e6, totalAtoms };
 }

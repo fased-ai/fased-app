@@ -54,7 +54,7 @@ func TestWorkflowRevokedWhileReviewingAccount(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer e.Close()
-	a, err := e.CreateTask(ctx, tasks.Task{Name: "manual", GoalDomain: tasks.GoalTrading, Status: tasks.StatusActive, ApprovalPolicy: tasks.ApprovalManual, ExecutionBinding: tasks.ExecutionBinding{Venue: "lighter", AccountID: "venue:a"}})
+	a, err := reviewedTask(t, e, tasks.Task{Name: "manual", GoalDomain: tasks.GoalTrading, ApprovalPolicy: tasks.ApprovalManual, ExecutionBinding: tasks.ExecutionBinding{Venue: "lighter", AccountID: "venue:a"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -87,7 +87,7 @@ func TestWorkflowReviewAfterAccountRead(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer e.Close()
-			task, err := e.CreateTask(ctx, tasks.Task{Name: "Order", GoalDomain: tasks.GoalTrading, Status: tasks.StatusActive, ExecutionBinding: tasks.ExecutionBinding{AccountID: "venue:a"}})
+			task, err := reviewedTask(t, e, tasks.Task{Name: "Order", GoalDomain: tasks.GoalTrading, ExecutionBinding: tasks.ExecutionBinding{AccountID: "venue:a"}})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -177,7 +177,7 @@ func TestWorkflowSweepAuthority(t *testing.T) {
 		return nil, custody.ErrAmbiguousState
 	}}
 	for _, policy := range []tasks.ApprovalPolicy{tasks.ApprovalManual, tasks.ApprovalSemiAuto, tasks.ApprovalAuto} {
-		a, err := eng.CreateTask(ctx, tasks.Task{Name: string(policy), GoalDomain: tasks.GoalPortfolio, ApprovalPolicy: policy, Status: tasks.StatusActive, ExecutionBinding: tasks.ExecutionBinding{WalletHandle: "@wallet:a"}, Attachments: tasks.TaskAttachments{StrategyID: "auto-sweep"}})
+		a, err := reviewedTask(t, eng, tasks.Task{Name: string(policy), GoalDomain: tasks.GoalPortfolio, ApprovalPolicy: policy, ExecutionBinding: tasks.ExecutionBinding{WalletHandle: "@wallet:a"}, Attachments: tasks.TaskAttachments{StrategyID: "auto-sweep"}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -200,7 +200,7 @@ func TestWorkflowUncertainApprovalRestart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a, err := eng.CreateTask(ctx, tasks.Task{Name: "review", GoalDomain: tasks.GoalTrading, Status: tasks.StatusActive, ExecutionBinding: tasks.ExecutionBinding{Venue: "hyperliquid", AccountID: "venue:a"}})
+	a, err := reviewedTask(t, eng, tasks.Task{Name: "review", GoalDomain: tasks.GoalTrading, ExecutionBinding: tasks.ExecutionBinding{Venue: "hyperliquid", AccountID: "venue:a"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -275,4 +275,20 @@ func TestC2ApprovalNotice(t *testing.T) {
 	if len(got) != 1 || !got[0].Tainted || got[0].ID != "a" {
 		t.Fatalf("want only the fresh tainted approval, got %d alerts", len(got))
 	}
+}
+
+func reviewedTask(t *testing.T, e *tasks.Engine, draft tasks.Task) (tasks.Task, error) {
+	t.Helper()
+	ctx := t.Context()
+	draft.Status = tasks.StatusDraft
+	draft.Constraints = tasks.TaskConstraints{MaxRuns: 5, MaxSpendUSD: 250}
+	a, err := e.CreateTask(ctx, draft)
+	if err != nil {
+		return a, err
+	}
+	review, _, err := e.ReviewControl(ctx, tasks.Control{TaskID: a.ID, Action: "activate"})
+	if err != nil {
+		return a, err
+	}
+	return e.ActivateReviewed(ctx, review)
 }

@@ -1,3 +1,4 @@
+import { hyperliquidFunds, formatUSDC } from "../../wallets";
 import { TradeDrawdownPane } from "./TradeDrawdownPane";
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -500,6 +501,12 @@ export const OrderExecutionWidget = memo(function OrderExecutionWidget({
     if (acctMax > 0 && instMax > 0) return Math.min(50, acctMax, instMax);
     return Math.min(50, acctMax || instMax || 50);
   })();
+  const hlFunds =
+    execMode === "live" &&
+    isHlVenue &&
+    selectedVenueAccount?.venue.toLowerCase() === "hyperliquid"
+      ? hyperliquidFunds(selectedVenueAccount)
+      : null;
   const isHlPerpTicket = !isSolanaWallet && isHlVenue && !isHlSpot;
   const canSimulateDepth =
     !unavailable &&
@@ -1246,6 +1253,10 @@ export const OrderExecutionWidget = memo(function OrderExecutionWidget({
                         (va) => va.id === a.id.slice("venue:".length),
                       )
                     : undefined;
+                  const balance =
+                    vAcct?.accountType === "hyperliquid_api"
+                      ? hyperliquidFunds(vAcct)
+                      : null;
                   return (
                     <button
                       key={a.id}
@@ -1262,7 +1273,7 @@ export const OrderExecutionWidget = memo(function OrderExecutionWidget({
                         {isActiveSol
                           ? `${Number(solanaBalance.sol || 0).toFixed(2)} SOL${typeof solanaBalance.totalUsd === "number" && solanaBalance.totalUsd > 0 ? ` · ${formatCurrencyUSD(solanaBalance.totalUsd)}` : ""}`
                           : vAcct
-                            ? `${formatCurrencyUSD(vAcct.accountValueUsd || 0)}${vAcct.network === "testnet" ? ` · ${t("Testnet")}` : ""}`
+                            ? `${balance?.shared ? t("Shared") + " " + formatUSDC(balance.total) : formatCurrencyUSD(vAcct.accountValueUsd || 0)}${vAcct.network === "testnet" ? ` · ${t("Testnet")}` : ""}`
                             : a.id === "paper"
                               ? t("Sim")
                               : a.role || a.executionMode}
@@ -1380,9 +1391,13 @@ export const OrderExecutionWidget = memo(function OrderExecutionWidget({
               type="button"
               className="icon-button"
               data-testid="ticket-hl-fund-btn"
-              aria-label={t("Deposit / Withdraw")}
-              title={`${t("Perp ↔ Spot")} · ${t("Deposit / Withdraw")}`}
-              onClick={() => onOpenHlFunding("transfer")}
+              aria-label={t("Owner funding")}
+              title={
+                hlFunds?.transfer ? t("Perp ↔ Spot") : t("Owner funding")
+              }
+              onClick={() =>
+                onOpenHlFunding(hlFunds?.transfer ? "transfer" : "deposit")
+              }
             >
               <ArrowLeftRight size={13} aria-hidden="true" />
             </button>
@@ -2929,18 +2944,31 @@ export const OrderExecutionWidget = memo(function OrderExecutionWidget({
                   className="wt-kv-rows trd-ticket-kv"
                   data-testid="trade-ticket-summary"
                 >
-                  {!(execMode === "paper" && paperAccount) && (
+                  {hlFunds && (
                     <div>
-                      <span>{t("Available")}</span>
+                      <span>{hlFunds.shared ? t("Shared") : t("Spot")}</span>
                       <strong className="mono">
-                        {useSpotBaseSizing
-                          ? `${(effectiveSpotBaseAvail ?? 0).toLocaleString("en-US", { maximumFractionDigits: 6 })} ${hlBaseUnit}`
-                          : isHlVenue
-                            ? `${availableUsdc.toLocaleString("en-US", { maximumFractionDigits: 2 })} USDC`
-                            : formatCurrencyUSD(availableUsdc)}
+                        {formatUSDC(hlFunds.total)}
                       </strong>
                     </div>
                   )}
+                  {!(execMode === "paper" && paperAccount) &&
+                    !(hlFunds?.shared && isHlPerpTicket) && (
+                      <div>
+                        <span>
+                          {hlFunds?.transfer && isHlPerpTicket
+                            ? t("Perps available")
+                            : t("Available")}
+                        </span>
+                        <strong className="mono">
+                          {useSpotBaseSizing
+                            ? `${(effectiveSpotBaseAvail ?? 0).toLocaleString("en-US", { maximumFractionDigits: 6 })} ${hlBaseUnit}`
+                            : isHlVenue
+                              ? `${availableUsdc.toLocaleString("en-US", { maximumFractionDigits: 2 })} USDC`
+                              : formatCurrencyUSD(availableUsdc)}
+                        </strong>
+                      </div>
+                    )}
                   {computedNotionalUsdc > 0 && (
                     <div>
                       <span>{t("Order Value")}</span>
@@ -3234,11 +3262,19 @@ export const OrderExecutionWidget = memo(function OrderExecutionWidget({
                 {selectedVenueAccount && (
                   <>
                     <div>
-                      <span>{t("Equity")}</span>
+                      <span>
+                        {hlFunds?.shared
+                          ? t("Shared")
+                          : hlFunds?.transfer
+                            ? t("Perps equity")
+                            : t("Equity")}
+                      </span>
                       <strong className="mono">
-                        {formatCurrencyUSD(
-                          selectedVenueAccount.accountValueUsd || 0,
-                        )}
+                        {hlFunds?.shared
+                          ? formatUSDC(hlFunds.total)
+                          : formatCurrencyUSD(
+                              selectedVenueAccount.accountValueUsd || 0,
+                            )}
                       </strong>
                     </div>
                     <div>

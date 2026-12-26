@@ -99,7 +99,7 @@ export function useTaskControls(session: TaskSession, taskData: TaskData) {
       session.setReview({ task });
       return;
     }
-    session.setBusyId(task.id);
+    session.setRunningIds((ids) => [...ids, task.id]);
     session.setError("");
     try {
       await runUniversalTaskNow(session.reqCore, task.id);
@@ -110,7 +110,7 @@ export function useTaskControls(session: TaskSession, taskData: TaskData) {
         err instanceof Error ? err.message : session.t("Run failed"),
       );
     } finally {
-      session.setBusyId("");
+      session.setRunningIds((ids) => ids.filter((id) => id !== task.id));
     }
   }
 

@@ -276,7 +276,7 @@ func HLStreamOrderBinding(rec tradeaccounts.Record, target string, evt hyperliqu
 		return trade.VenueOrderRef{}
 	}
 	vault := target
-	if strings.EqualFold(target, nonEmpty(strings.TrimSpace(rec.MainAddress), strings.TrimSpace(rec.AgentAddress))) {
+	if strings.EqualFold(target, strings.TrimSpace(rec.MainAddress)) {
 		vault = ""
 	}
 	return trade.VenueOrderRef{AccountID: "venue:" + rec.ID, Venue: marketdata.VenueHyperliquid, Network: rec.Network, VaultAddress: vault}
@@ -532,7 +532,7 @@ func (s *HyperliquidAdapter) ResolveHyperliquidReadAddress(ctx context.Context, 
 			return canonVault, nil
 		}
 	}
-	queryAddr := nonEmpty(strings.TrimSpace(rec.MainAddress), strings.TrimSpace(rec.AgentAddress))
+	queryAddr := strings.TrimSpace(rec.MainAddress)
 	if queryAddr == "" {
 		return "", errors.New("Hyperliquid address missing")
 	}

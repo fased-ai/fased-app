@@ -10,6 +10,11 @@ import (
 )
 
 const (
+	CTFExchange         = "0xE111180000d2663C0091e4f400237545B87B996B"
+	NegativeCTFExchange = "0xe2222d279d744050d28e00520010520000310F59"
+	PositionExchange    = "0xe3333700cA9d93003F00f0F71f8515005F6c00Aa"
+	PositionManager     = "0x006F54F7f9A22e0000CC2AB60031000000ae9fEF"
+
 	// PolymarketActivationEnabled remains false until explicit owner Live Mainnet authorization.
 	PolymarketActivationEnabled = false
 
@@ -41,8 +46,12 @@ type PolymarketStatus struct {
 	MainnetLocked           bool   `json:"mainnetLocked"`
 }
 
-// PolymarketOrderIntent describes a bounded CTF Exchange V1 EIP-712 order for Stage 4 signing.
+// PolymarketOrderIntent describes a bounded Polymarket EIP-712 order for Stage 4 signing.
 type PolymarketOrderIntent struct {
+	Timestamp uint64   `json:"timestamp,omitempty"`
+	Builder   [32]byte `json:"builder"`
+	Metadata  [32]byte `json:"metadata"`
+
 	Network         string `json:"network"`
 	ChainID         uint64 `json:"chainId"`
 	NegRisk         bool   `json:"negRisk,omitempty"`
@@ -158,6 +167,17 @@ func PolymarketOrderStructHash(intent PolymarketOrderIntent) ([32]byte, error) {
 	signerWord, err := encodeABIWordAddress(intent.Signer)
 	if err != nil {
 		return [32]byte{}, err
+	}
+	if intent.ChainID == 137 {
+		if intent.Timestamp == 0 || intent.Expiration != 0 || intent.FeeRateBps != 0 || intent.Nonce != 0 {
+			return [32]byte{}, errors.New("invalid Polygon order terms")
+		}
+		typ := Keccak256([]byte("Order(uint256 salt,address maker,address signer,uint256 tokenId,uint256 makerAmount,uint256 takerAmount,uint8 side,uint8 signatureType,uint256 timestamp,bytes32 metadata,bytes32 builder)"))
+		var payload bytes.Buffer
+		for _, word := range [][32]byte{typ, encodeABIWordBigInt(salt), makerWord, signerWord, encodeABIWordBigInt(tokenID), encodeABIWordBigInt(makerAmount), encodeABIWordBigInt(takerAmount), encodeABIWordUint64(uint64(intent.Side)), encodeABIWordUint64(uint64(intent.SignatureType)), encodeABIWordUint64(intent.Timestamp), intent.Metadata, intent.Builder} {
+			payload.Write(word[:])
+		}
+		return Keccak256(payload.Bytes()), nil
 	}
 	takerWord, err := encodeABIWordAddress(intent.Taker)
 	if err != nil {

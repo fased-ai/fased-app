@@ -43,6 +43,8 @@ func (rt *pr5g2HLTransport) RoundTrip(req *http.Request) (*http.Response, error)
 			respBody = `[]`
 		case "spotClearinghouseState":
 			respBody = `{"balances":[{"coin":"USDC","total":"850.25","hold":"0.0"}]}`
+		case "userAbstraction":
+			respBody = `"unifiedAccount"`
 		case "perpDexs":
 			respBody = `[null,{"name":"xyz"}]`
 		default:
@@ -172,11 +174,20 @@ func TestPR5G2GenerateAgentKeyWithdraw3AndArbitrumBridge2Deposit(t *testing.T) {
 		t.Fatalf("POST /generate-agent: %d %s", code, data)
 	}
 	var rotated struct {
-		AgentAddress string `json:"agentAddress"`
+		Account      VenueAccountPublic `json:"account"`
+		AgentAddress string             `json:"agentAddress"`
 	}
 	_ = json.Unmarshal(data, &rotated)
+	if rotated.Account.AgentApproved || rotated.Account.AgentName != "Fased-"+firstAgent[32:] {
+		t.Errorf("rotation must preserve the original approval slot and require new approval")
+	}
 	if rotated.AgentAddress == "" || strings.EqualFold(rotated.AgentAddress, firstAgent) {
 		t.Fatalf("expected fresh rotated agent address != %s, got %s", firstAgent, rotated.AgentAddress)
+	}
+
+	code, _ = doPR5G1Req(t, http.MethodPost, ts.URL+"/api/v1/wallets/venues/"+acctID+"/usd-class-transfer", ts.URL, token, csrf, "", map[string]any{"amount": "5", "toPerp": true})
+	if code != 400 {
+		t.Errorf("shared collateral transfer returned %d", code)
 	}
 
 	// 3. GET /twap/states returns empty list cleanly before stream receives active TWAPs.

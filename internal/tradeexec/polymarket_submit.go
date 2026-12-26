@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 	"time"
@@ -130,7 +131,7 @@ func (o PredictionOrder) Execute(ctx context.Context, risk *trade.Service, reche
 }
 
 func predictionRisk(rec predictions.OrderRecord, chain uint64) trade.PredictionRisk {
-	return trade.PredictionRisk{ID: rec.ID, Account: rec.WalletID, Network: strconv.FormatUint(chain, 10), Market: rec.MarketID, Side: rec.Side, Story: rec.StoryID, Cluster: rec.ClusterKey, Task: rec.TaskID, Amount: rec.NotionalUSD}
+	return trade.PredictionRisk{ID: rec.ID, Account: rec.WalletID, Network: strconv.FormatUint(chain, 10), Market: rec.MarketID, Side: rec.Side, Story: rec.StoryID, Cluster: rec.ClusterKey, Task: rec.TaskID, Amount: rec.NotionalUSD + rec.FeeEstimateUSD}
 }
 
 // PredictionEvidence intentionally omits the signature and API credentials.
@@ -286,12 +287,27 @@ func (s PredictionExecution) PrepareLive(ctx context.Context, req predictions.Or
 	if err != nil {
 		return "", custody.EVMSignTypedDataRequest{}, nil, err
 	}
+	if chain == 137 && !s.ProviderFixture() {
+		if book.Fees == nil || book.Version != "v1" && book.Version != "v2" {
+			return "", custody.EVMSignTypedDataRequest{}, nil, errors.New("missing Polymarket protocol or fee evidence")
+		}
+		if req.ExpectedAsset != rec.TokenID || req.ExpectedVersion != book.Version || req.ExpectedSpend != strconv.FormatInt(int64(math.Round((rec.NotionalUSD+rec.FeeEstimateUSD)*1e6)), 10) {
+			return "", custody.EVMSignTypedDataRequest{}, nil, errors.New("market or fee changed, review again")
+		}
+		if err := client.VerifyOrderBook(ctx, book, rec.TokenID); err != nil {
+			return "", custody.EVMSignTypedDataRequest{}, nil, err
+		}
+		if onchain.EffectivePolymarketBuilderSchedule().Enabled {
+			return "", custody.EVMSignTypedDataRequest{}, nil, errors.New("unverified builder fees")
+		}
+	}
 	original := req
 	review, config, err := s.reviewPredictionWallet(ew, chain, original)
 	if err != nil {
 		return "", custody.EVMSignTypedDataRequest{}, nil, err
 	}
 	req.SignatureType, req.FunderAddress = config.SignatureType, config.FunderAddress
+	req.Builder = onchain.EffectivePolymarketBuilderSchedule().BuilderCode
 	intent, domain, structHash, exactShares, bErr := predictions.BuildOrderIntent(req, book, ew.Address, now)
 	if bErr != nil {
 		return "", custody.EVMSignTypedDataRequest{}, nil, bErr
@@ -302,6 +318,16 @@ func (s PredictionExecution) PrepareLive(ctx context.Context, req predictions.Or
 	}
 	if !s.ProviderFixture() && l2Creds == nil {
 		return "", custody.EVMSignTypedDataRequest{}, nil, predictions.ErrL2CredentialsRequired
+	}
+	if chain == 137 && !s.ProviderFixture() {
+		rec.WalletID = ew.ID
+		ready, e := s.CheckPolymarketPolygonReadiness(ctx, ew.ID, "polygon", book.NegRisk, true)
+		if e != nil {
+			return "", custody.EVMSignTypedDataRequest{}, nil, e
+		}
+		if e = ready.CheckOrder(book, rec); e != nil {
+			return "", custody.EVMSignTypedDataRequest{}, nil, e
+		}
 	}
 	builderSched := onchain.EffectivePolymarketBuilderSchedule()
 	rec.Shares = exactShares
@@ -484,4 +510,17 @@ func predictionTerminal(rec predictions.OrderRecord, o predictions.LiveOpenOrder
 		return "cancelled"
 	}
 	return ""
+}
+
+func (rt *PredictionRuntime) ReviewBook(ctx context.Context, id, slug string, now func() time.Time) (map[string]any, error) {
+	book, err := rt.Client.FetchMarketBook(ctx, id, slug)
+	if err != nil {
+		return nil, err
+	}
+	audit := predictions.AuditResolutionRules(book, predictions.RuleAuditOptions{}, now().UTC())
+	return map[string]any{
+		"book":      book,
+		"ruleAudit": audit,
+		"builder":   onchain.EffectivePolymarketBuilderSchedule(),
+	}, nil
 }

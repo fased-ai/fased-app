@@ -19,6 +19,7 @@ import (
 	"github.com/fased-ai/fased-app/internal/decision"
 	"github.com/fased-ai/fased-app/internal/fasedscript"
 	"github.com/fased-ai/fased-app/internal/marketdata"
+	"github.com/fased-ai/fased-app/internal/permissions"
 	"github.com/fased-ai/fased-app/internal/providersecrets"
 	"github.com/fased-ai/fased-app/internal/scheduler"
 	"github.com/fased-ai/fased-app/internal/worldintel"
@@ -1090,6 +1091,9 @@ func (s *Service) deliverNotification(ctx context.Context, n *Notification, tele
 
 func (s *Service) dispatchOutbound(ctx context.Context, ntf Notification, wantTelegram, wantWebhook bool, stillAllowed func() bool) string {
 	var parts []string
+	if ctx.Err() != nil {
+		return ""
+	}
 	if ntf.Untrusted {
 		if wantTelegram {
 			parts = append(parts, "telegram:blocked-untrusted")
@@ -1105,21 +1109,27 @@ func (s *Service) dispatchOutbound(ctx context.Context, ntf Notification, wantTe
 		ok, err := s.GetJSONValue(ctx, webhookConfigKey, &cfg)
 		wantWebhook = err == nil && ok && cfg.Enabled && cfg.Endpoint != ""
 	}
-	if wantTelegram {
+	permitted := func(destination bool) bool {
+		return permissions.Evaluate(permissions.NotificationDelivery, permissions.Evidence{
+			permissions.Activity:    permissions.Check(ctx.Err() == nil),
+			permissions.Policy:      permissions.Check(!ntf.Untrusted),
+			permissions.Destination: permissions.Check(destination),
+		}).Effect == permissions.Allow
+	}
+	if permitted(wantTelegram) {
 		s.notifyMu.RLock()
 		hook := s.onNotify
 		s.notifyMu.RUnlock()
-		if hook != nil {
+		if hook != nil && permitted(wantTelegram) {
 			if st := hook(ctx, ntf); st != "" {
 				parts = append(parts, "telegram:"+st)
 			}
-			if wantWebhook && !stillAllowed() {
-				wantWebhook = false
-				parts = append(parts, "webhook-permission-changed")
-			}
+
 		}
 	}
-	if wantWebhook {
+	if wantWebhook && (stillAllowed == nil || !stillAllowed() || !permitted(wantWebhook)) {
+		parts = append(parts, "webhook-permission-changed")
+	} else if wantWebhook {
 		parts = append(parts, s.sendNotice(ctx, cfg, ntf))
 	}
 	return strings.Join(parts, ",")

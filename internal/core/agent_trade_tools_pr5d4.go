@@ -61,16 +61,41 @@ func toolGetSolTokenSafety(ctx context.Context, s *Store, _ string, rawArgs json
 	return eng.AuditToken(ctx, canonMint, reader, soltokens.AuditOptions{Fresh: args.Fresh}), nil
 }
 
-func decodeLiveOrder(raw json.RawMessage) (trade.OrderRequest, error) {
-	var args tradeexec.LiveOrderDraft
-	if err := decodeToolArgs(raw, &args); err != nil {
-		return trade.OrderRequest{}, err
-	}
-	return args.Request()
+type reviewedAgentOrder struct {
+	trade.OrderRequest
+	AccountPolicy string `json:"accountPolicy"`
 }
 
-func previewDraftLiveTradeOrder(ctx context.Context, s *Store, _ string, rawArgs json.RawMessage) (agents.Draft, error) {
-	norm, err := decodeLiveOrder(rawArgs)
+// Conversation approval may save conditional intent, never arm an order.
+func (o reviewedAgentOrder) taskProposal() *tasks.DraftInput {
+	if o.TriggerPrice == 0 && o.StopPrice == 0 && o.TargetPrice == 0 && (o.Strategy == trade.StrategyMarket || o.Strategy == trade.StrategyLimit) {
+		return nil
+	}
+	objective := fmt.Sprintf("%s %g %s · %s", strings.ToUpper(o.Side), o.Quantity, o.Symbol, o.Strategy)
+	for _, v := range []struct {
+		name  string
+		price float64
+	}{{"trigger", o.TriggerPrice}, {"limit", o.EntryPrice}, {"stop", o.StopPrice}, {"target", o.TargetPrice}} {
+		if v.price > 0 {
+			objective += fmt.Sprintf(" · %s %g", v.name, v.price)
+		}
+	}
+	if o.TPSL != "" {
+		objective += " · " + o.TPSL
+	}
+	if o.ReduceOnly {
+		objective += " · reduce only"
+	}
+	return &tasks.DraftInput{Name: "Conditional order · " + o.Symbol, GoalDomain: "trading", GoalObjective: objective, Venue: o.Venue, Symbol: o.Symbol, ScheduleKind: "once", ExecMode: "standalone", ApprovalPolicy: "manual"}
+}
+
+func previewDraftLiveTradeOrder(ctx context.Context, s *Store, profile string, rawArgs json.RawMessage) (agents.Draft, error) {
+	var args tradeexec.LiveOrderDraft
+	if err := decodeToolArgs(rawArgs, &args); err != nil {
+		return agents.Draft{}, err
+	}
+	norm, err := args.Request()
+	norm.AgentID = profile
 	if err != nil {
 		return agents.Draft{}, err
 	}
@@ -78,22 +103,38 @@ func previewDraftLiveTradeOrder(ctx context.Context, s *Store, _ string, rawArgs
 	if err != nil {
 		return agents.Draft{}, err
 	}
-	review := struct {
-		trade.OrderRequest
-		AccountPolicy string `json:"accountPolicy"`
-	}{norm, policy}
+	review := reviewedAgentOrder{norm, policy}
+	if proposal := review.taskProposal(); proposal != nil {
+		return agents.NewDraft("Save inactive Task · "+norm.Symbol, proposal.GoalObjective+" · No order or wallet access", review)
+	}
 	title := fmt.Sprintf("LIVE Order (%s %s %.6g %s)", norm.Venue, norm.Strategy, norm.Quantity, norm.Symbol)
 	summary := fmt.Sprintf("LIVE %s %.6g %s @ %.6g (account=%s)", strings.ToUpper(norm.Side), norm.Quantity, norm.Symbol, norm.EntryPrice, norm.AccountID)
 	return agents.NewDraft(title, summary, review)
 }
 
-func executeDraftLiveTradeOrder(ctx context.Context, s *Store, _ string, rawArgs json.RawMessage) (any, error) {
-	req, err := decodeLiveOrder(rawArgs)
-	if err != nil {
+func executeDraftLiveTradeOrder(ctx context.Context, s *Store, profile string, rawArgs json.RawMessage) (any, error) {
+	var reviewed reviewedAgentOrder
+	if err := decodeToolArgs(rawArgs, &reviewed); err != nil {
 		return nil, err
 	}
+	req := reviewed.OrderRequest
+	if reviewed.AccountPolicy == "" || profile == "" || req.AgentID != profile || req.Mode != trade.ModeAIAgent || req.ExecutionMode != trade.ExecutionModeLive || !req.ValidWalletActor() {
+		return nil, custody.ErrPolicyDenied
+	}
+	req.ExpectedPolicy = reviewed.AccountPolicy
 	if err := s.tradeAccounts().Check(ctx, req); err != nil {
 		return nil, err
+	}
+	if proposal := reviewed.taskProposal(); proposal != nil {
+		eng, err := s.tasksEngine()
+		if err != nil {
+			return nil, err
+		}
+		draft, err := eng.SaveDraft(ctx, *proposal, taskDraftTainted(ctx, s, profile))
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"status": "draft_saved", "task": draft}, nil
 	}
 	svc, err := s.tradeService()
 	if err != nil {

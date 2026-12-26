@@ -15,6 +15,7 @@ import {
 import type { PredictionMarket } from "../../news";
 import {
   approvePolymarketContracts,
+  polymarketQuote,
   cancelPolymarketOrder,
   derivePolymarketL2Creds,
   fetchPolymarketBook,
@@ -118,7 +119,7 @@ export function PolymarketTradeModal({
     };
   }, [core, market, initialOutcome]);
 
-  const isNegRisk = Boolean(data?.book?.negRisk);
+  const isNegRisk = Boolean(data?.book?.negRisk && data.book.version !== "v2");
 
   useEffect(() => {
     if (!market || execMode !== "live" || !walletId) {
@@ -159,6 +160,7 @@ export function PolymarketTradeModal({
   if (!market) return null;
 
   const book = data?.book;
+
   const audit = data?.ruleAudit;
   const wallets = data?.evmWallets ?? [];
 
@@ -171,6 +173,44 @@ export function PolymarketTradeModal({
         ? (book?.noBestAsk ?? market.noProb)
         : (book?.noBestBid ?? market.noProb);
 
+  const price = limitPrice.trim() ? Number(limitPrice) : defaultPx;
+  const asset = outcome === "YES" ? book?.yesTokenId : book?.noTokenId;
+  const quote = polymarketQuote(book, notionalUsd, price);
+  const position = book?.version === "v2";
+  const allowance =
+    readiness &&
+    (position
+      ? readiness.positionAllowance
+      : isNegRisk
+        ? Math.min(readiness.allowanceNegRisk, readiness.allowanceAdapter)
+        : readiness.allowanceCtf);
+  const operator =
+    readiness &&
+    (position
+      ? readiness.positionApproved
+      : isNegRisk
+        ? readiness.negRiskExchangeApproved && readiness.negRiskAdapterApproved
+        : readiness.ctfExchangeApproved);
+  const approvalAmount = quote ? String(quote.totalAtoms / 1e6) : "";
+  const liveOrdersSupported = !!(
+    asset &&
+    quote &&
+    book?.acceptingOrders &&
+    !book.closed &&
+    audit?.passed &&
+    !data?.builder.enabled &&
+    !loadingReadiness &&
+    readiness?.walletId === walletId &&
+    readiness.chainId === 137 &&
+    l2Status?.derived &&
+    l2Status.walletId === walletId &&
+    l2Status.chainId === 137 &&
+    (side === "sell"
+      ? operator
+      : allowance != null &&
+        Math.round(Math.min(allowance, readiness.collateralBalance) * 1e6) >=
+          quote.totalAtoms)
+  );
   async function handleSaveWalletMode(
     nextSigType: 0 | 1 | 2,
     nextFunder: string,
@@ -245,24 +285,60 @@ export function PolymarketTradeModal({
     setError("");
     setNotice("");
     try {
+      if (!quote || side !== "buy")
+        throw new Error(t("Enter a positive USD amount."));
+      const req = {
+        walletId,
+        network: "polygon" as const,
+        includeNegRisk: isNegRisk,
+        version: book?.version,
+        maxApprovalUsd: Number(approvalAmount),
+      };
+      const { approval } = await approvePolymarketContracts(core, {
+        ...req,
+        dryRun: true,
+      });
+      const pending = approval.results.filter(
+        (row) => row.state === "simulated",
+      );
+      if (!pending.length) {
+        setNotice(t("Approved"));
+        return;
+      }
+      const rows = approval.results.map((row) => ({
+        label: row.label,
+        value: approvalAmount + " pUSD",
+      }));
       await stepUp.runWithStepUp(
         "polymarket-approve",
         walletId,
         async (token) => {
-          const res = await approvePolymarketContracts(
+          const result = await approvePolymarketContracts(
             core,
-            {
-              walletId,
-              network: "polygon",
-              includeNegRisk: true,
-            },
+            { ...req, dryRun: false },
             token,
           );
-          setReadiness(res.readiness ?? null);
+          setReadiness(
+            result.readiness?.walletId === walletId ? result.readiness : null,
+          );
           setNotice(
-            `${t("Polygon approvals submitted")}: ${res.approval.submitted} (${res.approval.skipped})`,
+            result.approval.results
+              .map((r) => r.label + " · " + r.state)
+              .join(" • "),
           );
         },
+        undefined,
+        undefined,
+        [
+          { label: t("Wallet"), value: approval.address },
+          ...rows,
+          { label: t("Network"), value: "Polygon · POL gas" },
+        ],
+        approval.results.map((row) => ({
+          label: row.label,
+          value: row.spender,
+          mono: true,
+        })),
       );
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -368,7 +444,14 @@ export function PolymarketTradeModal({
         outcome,
         side,
         notionalUsd: amt,
-        limitPrice: px,
+        limitPrice: px ?? defaultPx,
+        ...(execMode === "live" && quote
+          ? {
+              expectedSpend: String(quote.totalAtoms),
+              expectedAsset: asset,
+              expectedVersion: book?.version,
+            }
+          : {}),
         executionMode: execMode,
         walletId: execMode === "live" ? walletId : undefined,
         network: "polygon" as const,
@@ -379,32 +462,55 @@ export function PolymarketTradeModal({
             : undefined,
       };
       if (execMode === "live") {
+        if (!liveOrdersSupported || !quote)
+          throw new Error(t("Live orders unavailable"));
         if (!walletId) {
           setError(t("Select an EVM trading wallet for live execution."));
           return;
         }
-        await stepUp.runWithStepUp("evm-sign", walletId, async (token) => {
-          const res = await submitPolymarketOrder(core, payload, token);
-          setNotice(
-            `${res.order.side.toUpperCase()} ${res.order.outcome} $${res.order.notionalUsd.toFixed(2)} @ ${res.order.limitPrice.toFixed(2)} (${res.order.status})`,
-          );
-          const [refreshed, readyRes] = await Promise.all([
-            fetchPolymarketOrders(core, payload.marketId, 10),
-            fetchPolymarketReadiness(
-              core,
-              walletId,
-              "polygon",
-              Boolean(book?.negRisk),
-              true,
-            ).catch(() => null),
-          ]);
-          setOrders(refreshed.orders ?? []);
-          if (readyRes?.readiness) setReadiness(readyRes.readiness);
-        });
+        await stepUp.runWithStepUp(
+          "evm-sign",
+          walletId,
+          async (token) => {
+            const res = await submitPolymarketOrder(core, payload, token);
+            setNotice(
+              `${res.order.side.toUpperCase()} ${res.order.outcome} $${res.order.notionalUsd.toFixed(2)} @ ${res.order.limitPrice} (${res.order.status})`,
+            );
+            const [refreshed, readyRes] = await Promise.all([
+              fetchPolymarketOrders(core, payload.marketId, 10),
+              fetchPolymarketReadiness(
+                core,
+                walletId,
+                "polygon",
+                Boolean(book?.negRisk),
+                true,
+              ).catch(() => null),
+            ]);
+            setOrders(refreshed.orders ?? []);
+            if (readyRes?.readiness) setReadiness(readyRes.readiness);
+          },
+          undefined,
+          undefined,
+          [
+            {
+              label: market.question,
+              value:
+                side.toUpperCase() +
+                " " +
+                outcome +
+                " · " +
+                quote.shares +
+                " @ " +
+                price,
+            },
+            { label: t("Fee"), value: quote.fee + " pUSD" },
+            { label: t("Wallet"), value: readiness?.address ?? walletId },
+          ],
+        );
       } else {
         const res = await submitPolymarketOrder(core, payload);
         setNotice(
-          `${res.order.side.toUpperCase()} ${res.order.outcome} $${res.order.notionalUsd.toFixed(2)} @ ${res.order.limitPrice.toFixed(2)} (${res.order.status})`,
+          `${res.order.side.toUpperCase()} ${res.order.outcome} $${res.order.notionalUsd.toFixed(2)} @ ${res.order.limitPrice} (${res.order.status})`,
         );
         const refreshed = await fetchPolymarketOrders(
           core,
@@ -533,7 +639,7 @@ export function PolymarketTradeModal({
                           key={`b-${idx}-${lvl.price}`}
                           type="button"
                           className="nws-poly-depth-row is-bid f-mono"
-                          onClick={() => setLimitPrice(lvl.price.toFixed(2))}
+                          onClick={() => setLimitPrice(String(lvl.price))}
                         >
                           <span>{(lvl.price * 100).toFixed(1)}¢</span>
                           <span>{lvl.size.toFixed(0)}</span>
@@ -552,7 +658,7 @@ export function PolymarketTradeModal({
                           key={`a-${idx}-${lvl.price}`}
                           type="button"
                           className="nws-poly-depth-row is-ask f-mono"
-                          onClick={() => setLimitPrice(lvl.price.toFixed(2))}
+                          onClick={() => setLimitPrice(String(lvl.price))}
                         >
                           <span>{(lvl.price * 100).toFixed(1)}¢</span>
                           <span>{lvl.size.toFixed(0)}</span>
@@ -631,10 +737,10 @@ export function PolymarketTradeModal({
                 <span>{t("Limit Price")}</span>
                 <input
                   type="number"
-                  min="0.01"
-                  max="0.99"
-                  step="0.01"
-                  placeholder={defaultPx.toFixed(2)}
+                  min={book?.tickSize || 0.01}
+                  max={1 - (book?.tickSize || 0.01)}
+                  step={book?.tickSize || 0.01}
+                  placeholder={String(defaultPx)}
                   value={limitPrice}
                   onChange={(e) => setLimitPrice(e.target.value)}
                 />
@@ -671,7 +777,7 @@ export function PolymarketTradeModal({
                           ) : readiness ? (
                             <>
                               <span>
-                                USDC.e ${readiness.usdceBalance.toFixed(2)}
+                                pUSD ${readiness.collateralBalance.toFixed(2)}
                               </span>
                               <span>POL {readiness.polBalance.toFixed(3)}</span>
                               {!readiness.hasGas && (
@@ -681,20 +787,10 @@ export function PolymarketTradeModal({
                               )}
                               {side === "buy" &&
                                 Number(notionalUsd) > 0 &&
-                                readiness.usdceBalance <
+                                readiness.collateralBalance <
                                   Number(notionalUsd) && (
                                   <span className="f-pill is-warn">
-                                    {t("Insufficient USDC.e")}
-                                  </span>
-                                )}
-                              {readiness.usdceBalance < 1 &&
-                                (readiness.nativeUsdcBalance ?? 0) >= 1 && (
-                                  <span className="f-pill is-warn">
-                                    {t("Swap USDC → USDC.e")} ($
-                                    {(readiness.nativeUsdcBalance ?? 0).toFixed(
-                                      2,
-                                    )}
-                                    )
+                                    {t("Insufficient pUSD")}
                                   </span>
                                 )}
                             </>
@@ -782,43 +878,35 @@ export function PolymarketTradeModal({
                       )}
 
                       <div className="nws-poly-l2-row nws-poly-field-wide">
-                        {readiness?.usdcApproved && readiness?.ctfApproved ? (
-                          <>
-                            <span className="f-pill is-ok">
-                              <Check size={11} aria-hidden="true" />
-                              <span>{t("Approvals Ready")}</span>
-                            </span>
-                            <span className="f-mono nws-poly-l2-mask">
-                              {readiness.negRiskReady ? "CTF + NegRisk" : "CTF"}
-                            </span>
-                          </>
-                        ) : (
-                          <>
-                            <span className="nws-poly-l2-hint">
-                              {t("Approvals needed")}
-                              {readiness
-                                ? ` (${readiness.missingApprovals})`
-                                : ""}
-                            </span>
-                            <button
-                              type="button"
-                              className="wt-btn-soft"
-                              disabled={
-                                approving ||
-                                submitting ||
-                                (readiness != null && !readiness.hasGas)
-                              }
-                              onClick={() => void handleApproveContracts()}
-                            >
-                              <ShieldCheck size={12} aria-hidden="true" />
-                              <span>
-                                {approving
-                                  ? t("Approving…")
-                                  : t("Approve USDC.e & CTF")}
-                              </span>
-                            </button>
-                          </>
-                        )}
+                        <span className="nws-poly-l2-hint">
+                          {position
+                            ? "Exchange V3"
+                            : isNegRisk
+                              ? t("3 spenders · per spender")
+                              : t("CTF Exchange V2")}
+                        </span>
+                        <button
+                          type="button"
+                          className="wt-btn-soft"
+                          disabled={
+                            approving ||
+                            submitting ||
+                            !book ||
+                            loadingReadiness ||
+                            !readiness ||
+                            readiness.walletId !== walletId ||
+                            !quote ||
+                            side !== "buy" ||
+                            !walletId ||
+                            sigType !== 0
+                          }
+                          onClick={() => void handleApproveContracts()}
+                        >
+                          <ShieldCheck size={12} aria-hidden="true" />
+                          <span>
+                            {t("Approve")} · {approvalAmount || "—"} pUSD
+                          </span>
+                        </button>
                       </div>
 
                       <div className="nws-poly-l2-row nws-poly-field-wide">
@@ -864,6 +952,16 @@ export function PolymarketTradeModal({
             {error && <div className="nws-poly-error">{error}</div>}
             {notice && <div className="nws-poly-notice">{notice}</div>}
 
+            {quote && (
+              <span className="nws-poly-field-wide">
+                {quote.shares} × {price} · {t("Fee")} ≈ {quote.fee} pUSD
+              </span>
+            )}
+            {execMode === "live" && !liveOrdersSupported && (
+              <span className="f-pill is-warn">
+                {t("Live orders unavailable")}
+              </span>
+            )}
             <div className="nws-poly-actions">
               <button
                 type="button"
@@ -873,11 +971,7 @@ export function PolymarketTradeModal({
                   derivingL2 ||
                   approving ||
                   (audit != null && !audit.passed) ||
-                  (execMode === "live" &&
-                    (!walletId ||
-                      !l2Status?.derived ||
-                      (readiness != null &&
-                        (!readiness.usdcApproved || !readiness.ctfApproved))))
+                  (execMode === "live" && !liveOrdersSupported)
                 }
                 onClick={() => void handleSubmit()}
               >
@@ -933,8 +1027,7 @@ export function PolymarketTradeModal({
                       </span>
                       <span>
                         {ord.side.toUpperCase()} {ord.outcome} $
-                        {ord.notionalUsd.toFixed(2)} @{" "}
-                        {ord.limitPrice.toFixed(2)}
+                        {ord.notionalUsd.toFixed(2)} @ {ord.limitPrice}
                       </span>
                       <span>{ord.shares.toFixed(1)} sh</span>
                       {cancellable ? (

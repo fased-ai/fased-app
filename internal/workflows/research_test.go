@@ -2,6 +2,7 @@ package workflows
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -142,5 +143,41 @@ func TestResearchPromptExamples(t *testing.T) {
 		if _, err := decodeFinding(kind, `{"text":"Test session opens","source":[1]}`, 1); err == nil {
 			t.Error("accepted incomplete model response")
 		}
+	}
+}
+
+func TestResearchIncludedAccount(t *testing.T) {
+	for _, ref := range []string{"account", "wrong", ""} {
+		r := Runtime{Now: func() time.Time { return time.Unix(10000, 0) }, Ask: func(context.Context, tasks.Task, string, string, map[string]any) (Answer, error) {
+			return Answer{Provider: "google", IncludedAccount: ref, Model: "chosen", InputTokens: 8, OutputTokens: 3, Text: `{"abstain":false,"text":"report","sources":[1],"format":"report"}`}, nil
+		}}
+		_, err := r.research(t.Context(), tasks.Task{Attachments: tasks.TaskAttachments{AIProvider: "account", AIModel: "chosen"}}, tasks.WorkflowNode{Subtype: "generation"}, []tasks.WorkflowEdge{{Source: "read"}}, map[string]wfNodeState{"read": {executed: true, evidence: []observation{{ID: "one", Source: "sample", Observed: 9995, Text: "sample", Unit: "urgency_fraction", Value: 0.7}}}}, nil, &tasks.RunOutput{})
+		if (err == nil) != (ref == "account") {
+			t.Errorf("binding %q: %v", ref, err)
+		}
+	}
+}
+
+func TestResearchFindingHandoff(t *testing.T) {
+	for _, field := range []string{"text", "alternative", "uncertainty"} {
+		raw := map[string]any{"text": "ok", "alternative": "other", "uncertainty": "low", "sources": []int{1}, "abstain": false}
+		raw[field] = strings.Repeat("界", 513)
+		b, _ := json.Marshal(raw)
+		if _, err := decodeFinding("analysis", string(b), 1); err == nil {
+			t.Error("oversized", field)
+		}
+	}
+	obs := observation{ID: "one", Source: "sample", Observed: 9995, Text: "sample", Unit: "urgency_fraction", Value: 0.7}
+	wrong := obs
+	wrong.ID = "other"
+	called := false
+	rt := Runtime{Now: func() time.Time { return time.Unix(10000, 0) }, Ask: func(context.Context, tasks.Task, string, string, map[string]any) (Answer, error) {
+		called = true
+		return Answer{}, nil
+	}}
+	prev := researchRecord{Kind: "generation", Expires: 10001, Evidence: []observation{wrong}, Result: finding{Text: "prior", Format: "report", Sources: []int{1}, Abstain: new(bool)}}
+	_, err := rt.research(t.Context(), tasks.Task{Attachments: tasks.TaskAttachments{AIProvider: "acct", AIModel: "chosen"}}, tasks.WorkflowNode{Subtype: "generation"}, []tasks.WorkflowEdge{{Source: "prior"}}, map[string]wfNodeState{"prior": {executed: true, evidence: []observation{obs}}}, map[string]researchRecord{"prior": prev}, &tasks.RunOutput{})
+	if err == nil || called {
+		t.Error("sent unsupported prior finding")
 	}
 }

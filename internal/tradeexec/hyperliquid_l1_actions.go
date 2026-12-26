@@ -174,7 +174,7 @@ func (s *HyperliquidAdapter) FetchVenueAccountSubAccounts(ctx context.Context, i
 	if rec.AccountType != "hyperliquid_api" {
 		return []hyperliquid.SubAccountSummary{}, nil
 	}
-	masterAddr := nonEmpty(strings.TrimSpace(rec.MainAddress), strings.TrimSpace(rec.AgentAddress))
+	masterAddr := strings.TrimSpace(rec.MainAddress)
 	if masterAddr == "" {
 		return []hyperliquid.SubAccountSummary{}, nil
 	}
@@ -843,6 +843,9 @@ func (s *HyperliquidAdapter) ExecuteHyperliquidUsdClassTransfer(ctx context.Cont
 	if mainAddr == "" {
 		return nil, errors.New("Hyperliquid main 0x address required for usdClassTransfer")
 	}
+	if modeErr := s.checkSeparateBalances(ctx, rec); modeErr != nil {
+		return nil, modeErr
+	}
 	amtNorm, err := venuecrypto.NormalizeHyperliquidDecimal(strings.TrimSpace(req.Amount))
 	if err != nil {
 		return nil, err
@@ -942,18 +945,9 @@ func (s *HyperliquidAdapter) ExecuteHyperliquidApproveAgent(ctx context.Context,
 	if mainAddr == "" {
 		return nil, errors.New("Hyperliquid main 0x address required for approveAgent")
 	}
-	agentAddr := nonEmpty(strings.TrimSpace(req.AgentAddress), strings.TrimSpace(rec.AgentAddress))
-	canonAgent, err := venuecrypto.ValidateEthereumAddress(agentAddr)
-	if err != nil {
-		return nil, errors.New("valid agentAddress required for approveAgent")
-	}
-	agentName := nonEmpty(strings.TrimSpace(req.AgentName), "FasedAgent")
-	// Hyperliquid L1 enforces a strict 16-byte max on approveAgent.agentName.
-	if len(agentName) > 16 {
-		agentName = strings.TrimSpace(agentName[:16])
-		if agentName == "" {
-			agentName = "FasedAgent"
-		}
+	canonAgent, agentName, bindErr := registeredAgent(rec, req)
+	if bindErr != nil {
+		return nil, bindErr
 	}
 	nonce := req.Nonce
 	if nonce == 0 {
@@ -999,7 +993,7 @@ func (s *HyperliquidAdapter) ExecuteHyperliquidApproveAgent(ctx context.Context,
 				return nil, subErr
 			}
 		}
-		if err := s.Accounts.ApproveAgent(rec); err != nil {
+		if err := s.Accounts.ApproveAgent(rec, agentName); err != nil {
 			return nil, fmt.Errorf("agent approval already submitted, reconcile before retry: %w", err)
 		}
 		return map[string]any{

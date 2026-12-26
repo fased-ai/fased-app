@@ -43,6 +43,9 @@ import {
   fetchLighterNonceStatus,
   fetchMainnetLiveStatus,
   fetchVenueAccountBalance,
+  hyperliquidFunds,
+  hyperliquidOwnerFunding,
+  formatUSDC,
   fetchVenueAccountFills,
   fetchVenueAccountFunding,
   fetchVenueAccountOpenOrders,
@@ -145,6 +148,8 @@ export function VenueAccountsPanel({
 
   // Add account modal state
   const [adding, setAdding] = useState(false);
+  const [chooseVenue, setChooseVenue] = useState(false);
+  const lookupVersion = useRef(0);
   const [addVenue, setAddVenue] = useState<"hyperliquid" | "lighter">(
     "hyperliquid",
   );
@@ -167,6 +172,7 @@ export function VenueAccountsPanel({
     Record<string, { loading: boolean; status?: LighterNonceStatus }>
   >({});
   const [maxOrderUsd, setMaxOrderUsd] = useState("500");
+  const [maxDailyLossUsd, setMaxDailyLossUsd] = useState("1000");
   const [maxDailyVolumeUsd, setMaxDailyVolumeUsd] = useState("2500");
   const [maxLeverage, setMaxLeverage] = useState("5");
   const [allowTasks, setAllowTasks] = useState(true);
@@ -200,9 +206,12 @@ export function VenueAccountsPanel({
   const [renaming, setRenaming] = useState(false);
   const [copiedKey, setCopiedKey] = useState("");
   const [confirmRemove, setConfirmRemove] = useState(false);
-  const [subAccounts, setSubAccounts] = useState<
-    HyperliquidSubAccountSummary[]
-  >([]);
+  const [subResult, setSubResult] = useState<{
+    id: string;
+    rows?: HyperliquidSubAccountSummary[];
+    failed?: boolean;
+  } | null>(null);
+  const subRequest = useRef(0);
   const [transferModalAcct, setTransferModalAcct] =
     useState<VenueAccountPublic | null>(null);
   const [fundingModalTab, setFundingModalTab] =
@@ -248,6 +257,12 @@ export function VenueAccountsPanel({
     if (selectedId === ALL_HL_ID) return null;
     return hlAccounts.find((a) => a.id === selectedId) ?? hlAccounts[0] ?? null;
   }, [hlAccounts, selectedId]);
+  const subAccounts =
+    subResult?.id === selected?.id ? subResult?.rows : undefined;
+  useEffect(() => {
+    subRequest.current++;
+    setSubResult(null);
+  }, [selected?.id, selected?.network, selected?.mainAddress]);
   const viewingAll = selectedId === ALL_HL_ID && hlAccounts.length > 0;
 
   const [draftMaxOrder, setDraftMaxOrder] = useState("500");
@@ -626,11 +641,88 @@ export function VenueAccountsPanel({
     }
   }, [selected?.id]);
 
-  function openAddModal(venue: "hyperliquid" | "lighter" = "hyperliquid") {
+  useEffect(() => {
+    if (!selected || isLighterAccount(selected)) return;
+    let cancelled = false;
+    void fetchVenueAccountBalance(core, selected.id)
+      .then(({ account }) => {
+        if (cancelled) return;
+        onChanged(
+          accountsRef.current.map((a) =>
+            a.id === selected.id &&
+            a.mainAddress === selected.mainAddress &&
+            a.network === selected.network &&
+            a.vaultAddress === selected.vaultAddress &&
+            (a.balanceFetchedAt ?? 0) <= (account.balanceFetchedAt ?? 0)
+              ? {
+                  ...a,
+                  accountMode: account.accountMode,
+                  spotBalances: account.spotBalances,
+                  accountValueUsd: account.accountValueUsd,
+                  withdrawableUsd: account.withdrawableUsd,
+                  balanceFetchedAt: account.balanceFetchedAt,
+                }
+              : a,
+          ),
+        );
+      })
+      .catch(() => {
+        if (!cancelled) setError(t("Balance refresh failed"));
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [selected?.id, selected?.agentApproved]);
+
+  const venueButtons = (
+    <>
+      <button
+        type="button"
+        className="wt-btn-rose-sm"
+        onClick={() => openAddModal("hyperliquid")}
+      >
+        <Plus size={14} aria-hidden="true" />
+        <span>{t("Hyperliquid API")}</span>
+      </button>
+      <button
+        type="button"
+        className="wt-btn-soft"
+        data-testid="api-connect-lighter-btn"
+        onClick={() => openAddModal("lighter")}
+      >
+        <Plus size={14} aria-hidden="true" />
+        <span>{t("Lighter API")}</span>
+      </button>
+    </>
+  );
+  function resetLookup() {
+    lookupVersion.current++;
+    setLighterLookupBusy(false);
+    setLighterDiscovered([]);
+    setLighterAccountIndex("");
+    setLighterLookupErr("");
+  }
+  function closeAddModal() {
+    resetLookup();
+    setAdding(false);
+    setName("");
+    setMainAddress("");
+    setAgentAddress("");
+    setAgentPrivateKey("");
+    setLighterPrivateKey("");
+    setLighterApiKeyIndex("3");
+    setGenerateAgentKey(true);
+    setMaxOrderUsd("500");
+    setMaxDailyVolumeUsd("2500");
+    setMaxDailyLossUsd("1000");
+    setMaxLeverage("5");
+    setAllowTasks(true);
+    setError("");
+  }
+  function openAddModal(venue: "hyperliquid" | "lighter") {
+    setChooseVenue(false);
     setAddVenue(venue);
     setError("");
-    setLighterLookupErr("");
-    setLighterDiscovered([]);
     setAdding(true);
   }
 
@@ -640,10 +732,12 @@ export function VenueAccountsPanel({
       setLighterLookupErr(t("Enter Main 0x address first"));
       return;
     }
+    const version = ++lookupVersion.current;
     setLighterLookupBusy(true);
     setLighterLookupErr("");
     try {
       const res = await lookupLighterAccountsByL1(core, addr, network);
+      if (version !== lookupVersion.current) return;
       const subs = res.subAccounts ?? [];
       setLighterDiscovered(subs);
       if (subs.length > 0) {
@@ -652,12 +746,13 @@ export function VenueAccountsPanel({
         setLighterLookupErr(t("No Lighter account found for this address"));
       }
     } catch (err) {
+      if (version !== lookupVersion.current) return;
       setLighterDiscovered([]);
       setLighterLookupErr(
         err instanceof Error ? err.message : t("Lighter lookup failed"),
       );
     } finally {
-      setLighterLookupBusy(false);
+      if (version === lookupVersion.current) setLighterLookupBusy(false);
     }
   }
 
@@ -706,7 +801,7 @@ export function VenueAccountsPanel({
               approvalMode: "bounded_auto" as const,
               maxOrderUsd: Number(maxOrderUsd) || 500,
               maxDailyVolumeUsd: Number(maxDailyVolumeUsd) || 2500,
-              maxDailyLossUsd: Number(maxDailyVolumeUsd) || 2500,
+              maxDailyLossUsd: Number(maxDailyLossUsd) || 1000,
               maxLeverage: Number(maxLeverage) || 5,
               marginMode: "isolated" as const,
               spotOnly: false,
@@ -734,7 +829,7 @@ export function VenueAccountsPanel({
               approvalMode: "bounded_auto" as const,
               maxOrderUsd: Number(maxOrderUsd) || 500,
               maxDailyVolumeUsd: Number(maxDailyVolumeUsd) || 2500,
-              maxDailyLossUsd: Number(maxDailyVolumeUsd) || 2500,
+              maxDailyLossUsd: Number(maxDailyLossUsd) || 1000,
               maxLeverage: Number(maxLeverage) || 5,
               marginMode: "isolated" as const,
               spotOnly: false,
@@ -749,17 +844,7 @@ export function VenueAccountsPanel({
         const createdFinal = res.account;
         onChanged([...accounts, createdFinal]);
         setSelectedId(createdFinal.id);
-        setAdding(false);
-        setName("");
-        setMainAddress("");
-        setAgentAddress("");
-        setAgentPrivateKey("");
-        setLighterAccountIndex("");
-        setLighterApiKeyIndex("3");
-        setLighterPrivateKey("");
-        setLighterDiscovered([]);
-        setLighterLookupErr("");
-        setGenerateAgentKey(true);
+        closeAddModal();
         setNotice(`${t("Connected")}: ${createdFinal.name}`);
       };
       if (runWithStepUp) {
@@ -964,14 +1049,17 @@ export function VenueAccountsPanel({
   }
 
   async function handleLoadSubAccounts(acct: VenueAccountPublic) {
+    const request = ++subRequest.current;
+    setSubResult({ id: acct.id });
     try {
       const res = await fetchVenueAccountSubAccounts(core, acct.id);
-      setSubAccounts(res.subaccounts ?? []);
+      if (request === subRequest.current)
+        setSubResult({ id: acct.id, rows: res.subaccounts ?? [] });
     } catch {
-      setSubAccounts([]);
+      if (request === subRequest.current)
+        setSubResult({ id: acct.id, failed: true });
     }
   }
-
   async function handleDelete(id: string) {
     setBusy(true);
     setError("");
@@ -1019,6 +1107,15 @@ export function VenueAccountsPanel({
   const funding = curAnalytics?.funding ?? [];
   const periods = curAnalytics?.periods ?? [];
 
+  function venueBalanceLabel(account: VenueAccountPublic) {
+    const f = hyperliquidFunds(account);
+    if (f.shared) return formatUSDC(f.total);
+    return account.accountValueUsd == null
+      ? "—"
+      : formatUsdValue(account.accountValueUsd);
+  }
+  const ownerFunding = selected ? hyperliquidOwnerFunding(selected) : null;
+  const funds = selected ? hyperliquidFunds(selected) : null;
   const equity = selected?.accountValueUsd || 0;
   const avail = Math.min(equity, Math.max(0, selected?.withdrawableUsd || 0));
   const marginUsed = Math.max(0, equity - avail);
@@ -1591,7 +1688,7 @@ export function VenueAccountsPanel({
                 type="button"
                 className="wt-btn-rose-sm"
                 disabled={busy}
-                onClick={() => openAddModal("hyperliquid")}
+                onClick={() => setChooseVenue(true)}
               >
                 <Plus size={13} aria-hidden="true" />
                 <span>{t("New")}</span>
@@ -1655,7 +1752,7 @@ export function VenueAccountsPanel({
                         </span>
                       </span>
                       <span className="wt-wrow-right f-mono">
-                        {formatUsdValue(acct.accountValueUsd || 0) || "$0.00"}
+                        {venueBalanceLabel(acct)}
                       </span>
                     </div>
                     <div className="wt-wrow-bot">
@@ -1686,25 +1783,7 @@ export function VenueAccountsPanel({
             <div className="wt-wpanel wt-wempty-hero">
               <BarChart3 size={28} aria-hidden="true" />
               <h2>{t("Connect API Wallet")}</h2>
-              <div className="wt-wempty-actions">
-                <button
-                  type="button"
-                  className="wt-btn-rose-sm"
-                  onClick={() => openAddModal("hyperliquid")}
-                >
-                  <Plus size={14} aria-hidden="true" />
-                  <span>{t("Hyperliquid API")}</span>
-                </button>
-                <button
-                  type="button"
-                  className="wt-btn-soft"
-                  data-testid="api-connect-lighter-btn"
-                  onClick={() => openAddModal("lighter")}
-                >
-                  <Plus size={14} aria-hidden="true" />
-                  <span>{t("Lighter API")}</span>
-                </button>
-              </div>
+              <div className="wt-wempty-actions">{venueButtons}</div>
             </div>
           </section>
         ) : viewingAll || !selected ? (
@@ -1715,25 +1794,7 @@ export function VenueAccountsPanel({
                   <h2>{t("All API Wallets")}</h2>
                   <span className="f-pill f-mono">{hlAccounts.length}</span>
                 </div>
-                <div className="wt-whero-actions">
-                  <button
-                    type="button"
-                    className="wt-btn-rose-sm"
-                    onClick={() => openAddModal("hyperliquid")}
-                  >
-                    <Plus size={13} aria-hidden="true" />
-                    <span>{t("Hyperliquid API")}</span>
-                  </button>
-                  <button
-                    type="button"
-                    className="wt-btn-soft"
-                    data-testid="api-connect-lighter-btn"
-                    onClick={() => openAddModal("lighter")}
-                  >
-                    <Plus size={13} aria-hidden="true" />
-                    <span>{t("Lighter API")}</span>
-                  </button>
-                </div>
+                <div className="wt-whero-actions">{venueButtons}</div>
               </div>
               <div className="wt-wkpibar">
                 <div className="wt-wkpi">
@@ -1800,7 +1861,7 @@ export function VenueAccountsPanel({
                     </div>
                     <div className="wt-tok-right">
                       <strong className="f-mono">
-                        {formatUsdValue(acct.accountValueUsd || 0) || "$0.00"}
+                        {venueBalanceLabel(acct)}
                       </strong>
                       <button
                         type="button"
@@ -2321,7 +2382,8 @@ export function VenueAccountsPanel({
                   <div className="wt-whero-bal">
                     <div className="wt-whero-bal-line">
                       <strong className="f-mono">
-                        {formatUsdValue(equity) || "$0.00"}
+                        {funds?.shared ? t("Shared") : t("Perps equity")}{" "}
+                        {venueBalanceLabel(selected)}
                       </strong>
                       <span
                         className={`wt-whero-usd f-mono ${totalUpnl >= 0 ? "is-up" : "is-down"}`}
@@ -2384,31 +2446,63 @@ export function VenueAccountsPanel({
                     </div>
                   </div>
 
+                  {ownerFunding && (
+                    <div
+                      className="wt-whero-cta"
+                      role="group"
+                      aria-label={t("Owner wallet")}
+                    >
+                      <strong>{t("Owner wallet")}</strong>
+                      <a
+                        className="wt-btn-soft"
+                        href={ownerFunding.url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                      >
+                        {ownerFunding.testnet ? t("Faucet") : t("Funding")}
+                      </a>
+                      {!funds?.shared && (
+                        <button
+                          disabled={!funds?.transfer}
+                          type="button"
+                          className="wt-btn-soft"
+                          data-testid="hl-perp-spot-btn"
+                          onClick={() => {
+                            setFundingModalTab("transfer");
+                            setTransferModalAcct(selected);
+                          }}
+                        >
+                          <ArrowLeftRight size={14} aria-hidden="true" />
+                          <span>{t("Perp ↔ Spot")}</span>
+                        </button>
+                      )}
+                      {ownerFunding.bridges && (
+                        <>
+                          <button
+                            type="button"
+                            className="wt-btn-soft"
+                            data-testid="hl-arb-deposit-withdraw-btn"
+                            onClick={() => {
+                              setFundingModalTab("deposit");
+                              setTransferModalAcct(selected);
+                            }}
+                          >
+                            <ArrowLeftRight size={14} aria-hidden="true" />
+                            <span>{"Arbitrum"}</span>
+                          </button>
+                          <button
+                            type="button"
+                            className="wt-btn-soft"
+                            onClick={() => onOpenBridge(selected)}
+                          >
+                            <ArrowLeftRight size={14} aria-hidden="true" />
+                            <span>{"Solana · Relay"}</span>
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  )}
                   <div className="wt-whero-cta">
-                    <button
-                      type="button"
-                      className="wt-btn-soft"
-                      data-testid="hl-perp-spot-btn"
-                      onClick={() => {
-                        setFundingModalTab("transfer");
-                        setTransferModalAcct(selected);
-                      }}
-                    >
-                      <ArrowLeftRight size={14} aria-hidden="true" />
-                      <span>{t("Perp ↔ Spot")}</span>
-                    </button>
-                    <button
-                      type="button"
-                      className="wt-btn-soft"
-                      data-testid="hl-arb-deposit-withdraw-btn"
-                      onClick={() => {
-                        setFundingModalTab("deposit");
-                        setTransferModalAcct(selected);
-                      }}
-                    >
-                      <ArrowLeftRight size={14} aria-hidden="true" />
-                      <span>{t("Deposit / Withdraw")}</span>
-                    </button>
                     <button
                       type="button"
                       className="wt-btn-soft"
@@ -2448,16 +2542,17 @@ export function VenueAccountsPanel({
                       <Layers size={14} aria-hidden="true" />
                       <span>{t("Subaccounts")}</span>
                     </button>
-                    <button
-                      type="button"
-                      className="wt-btn-soft"
-                      onClick={() => onOpenBridge(selected)}
-                    >
-                      <ArrowLeftRight size={14} aria-hidden="true" />
-                      <span>{t("Bridge Solana")}</span>
-                    </button>
                   </div>
-                  {subAccounts.length > 0 && (
+                  {subResult?.id === selected.id && !subAccounts?.length && (
+                    <span role="status">
+                      {subResult.failed
+                        ? t("Unavailable")
+                        : subAccounts
+                          ? t("None")
+                          : t("Loading…")}
+                    </span>
+                  )}
+                  {subAccounts && subAccounts.length > 0 && (
                     <div
                       className="wt-hairline-table"
                       data-testid="hl-subaccounts-list"
@@ -2610,9 +2705,13 @@ export function VenueAccountsPanel({
                   </div>
                   <div className="wt-wkpibar">
                     <div className="wt-wkpi">
-                      <span>{t("Account Value")}</span>
+                      <span>
+                        {funds?.shared ? t("Unheld USDC") : t("Spot")}
+                      </span>
                       <strong className="f-mono">
-                        {formatUsdValue(equity) || "$0.00"}
+                        {formatUSDC(
+                          funds?.shared ? funds.free : (funds?.total ?? null),
+                        )}
                       </strong>
                     </div>
                     <div className="wt-wkpi">
@@ -2674,7 +2773,7 @@ export function VenueAccountsPanel({
                       {t("No equity history recorded for this window yet")}
                     </div>
                   )}
-                  {equity > 0 && (
+                  {!funds?.shared && equity > 0 && (
                     <WalletDonutChart
                       slices={[
                         {
@@ -2862,17 +2961,23 @@ export function VenueAccountsPanel({
                   </div>
                   <div className="wt-wkpibar">
                     <div className="wt-wkpi">
-                      <span>{t("Account Value")}</span>
+                      <span>
+                        {funds?.shared ? t("Unheld USDC") : t("Spot")}
+                      </span>
                       <strong className="f-mono">
-                        {formatUsdValue(equity) || "$0.00"}
+                        {formatUSDC(
+                          funds?.shared ? funds.free : (funds?.total ?? null),
+                        )}
                       </strong>
                     </div>
-                    <div className="wt-wkpi">
-                      <span>{t("Withdrawable")}</span>
-                      <strong className="f-mono">
-                        {formatUsdValue(avail) || "$0.00"}
-                      </strong>
-                    </div>
+                    {!funds?.shared && (
+                      <div className="wt-wkpi">
+                        <span>{t("Withdrawable")}</span>
+                        <strong className="f-mono">
+                          {formatUsdValue(avail) || "$0.00"}
+                        </strong>
+                      </div>
+                    )}
                     <div className="wt-wkpi">
                       <span>{t("Notional")}</span>
                       <strong className="f-mono">
@@ -2966,6 +3071,15 @@ export function VenueAccountsPanel({
         )}
       </div>
 
+      {chooseVenue && (
+        <Dialog
+          title={t("Connect API Wallet")}
+          onClose={() => setChooseVenue(false)}
+          className="wt-modal-compact"
+        >
+          <div className="wt-wempty-actions">{venueButtons}</div>
+        </Dialog>
+      )}
       {adding && (
         <Dialog
           title={
@@ -2973,40 +3087,13 @@ export function VenueAccountsPanel({
               ? t("Connect Lighter API Wallet")
               : t("Connect Hyperliquid API Wallet")
           }
-          onClose={() => setAdding(false)}
+          onClose={closeAddModal}
         >
           <form
             className="wt-form-stack"
             onSubmit={(e) => void handleCreate(e)}
           >
             {error && <div className="wt-notice-err">{error}</div>}
-            <div className="wt-field">
-              <span>{t("Venue")}</span>
-              <div className="wt-seg" role="group" aria-label={t("Venue")}>
-                <button
-                  type="button"
-                  data-testid="api-venue-hyperliquid"
-                  aria-pressed={addVenue === "hyperliquid"}
-                  onClick={() => {
-                    setAddVenue("hyperliquid");
-                    setLighterLookupErr("");
-                  }}
-                >
-                  Hyperliquid
-                </button>
-                <button
-                  type="button"
-                  data-testid="api-venue-lighter"
-                  aria-pressed={addVenue === "lighter"}
-                  onClick={() => {
-                    setAddVenue("lighter");
-                    setLighterLookupErr("");
-                  }}
-                >
-                  Lighter
-                </button>
-              </div>
-            </div>
             <label className="wt-field">
               <span>{t("Account name")}</span>
               <input
@@ -3035,7 +3122,12 @@ export function VenueAccountsPanel({
                       : "hl-network-mainnet"
                   }
                   aria-pressed={network === "mainnet"}
-                  onClick={() => setNetwork("mainnet")}
+                  onClick={() => {
+                    if (network !== "mainnet") {
+                      resetLookup();
+                      setNetwork("mainnet");
+                    }
+                  }}
                 >
                   {addVenue === "lighter" ? t("Mainnet (304)") : t("Mainnet")}
                 </button>
@@ -3047,7 +3139,12 @@ export function VenueAccountsPanel({
                       : "hl-network-testnet"
                   }
                   aria-pressed={network === "testnet"}
-                  onClick={() => setNetwork("testnet")}
+                  onClick={() => {
+                    if (network !== "testnet") {
+                      resetLookup();
+                      setNetwork("testnet");
+                    }
+                  }}
                 >
                   {addVenue === "lighter" ? t("Testnet (300)") : t("Testnet")}
                 </button>
@@ -3113,7 +3210,10 @@ export function VenueAccountsPanel({
                     <input
                       aria-label={t("Main 0x address")}
                       value={mainAddress}
-                      onChange={(e) => setMainAddress(e.target.value)}
+                      onChange={(e) => {
+                        resetLookup();
+                        setMainAddress(e.target.value);
+                      }}
                       placeholder="0x..."
                       required
                     />
@@ -3246,6 +3346,16 @@ export function VenueAccountsPanel({
                   min="1"
                   value={maxDailyVolumeUsd}
                   onChange={(e) => setMaxDailyVolumeUsd(e.target.value)}
+                />
+              </label>
+              <label className="wt-field">
+                <span>{t("Daily loss limit (USD)")}</span>
+                <input
+                  type="number"
+                  min="1"
+                  required
+                  value={maxDailyLossUsd}
+                  onChange={(e) => setMaxDailyLossUsd(e.target.value)}
                 />
               </label>
               <label className="wt-field">

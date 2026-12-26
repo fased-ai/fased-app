@@ -1337,6 +1337,22 @@ func (c *Client) fetchAccountStateUncached(ctx context.Context, canon string) (A
 	return st, nil
 }
 
+func (c *Client) FetchAccountMode(ctx context.Context, address string) (string, error) {
+	canon, err := venuecrypto.ValidateEthereumAddress(address)
+	if err != nil {
+		return "", err
+	}
+	raw, err := c.postJSON(ctx, "/info", map[string]any{"type": "userAbstraction", "user": canon})
+	if err != nil {
+		return "", err
+	}
+	var mode string
+	if err := json.Unmarshal(raw, &mode); err != nil {
+		return "", err
+	}
+	return mode, nil
+}
+
 // FetchSpotClearinghouseState queries POST /info {"type":"spotClearinghouseState"}.
 func (c *Client) FetchSpotClearinghouseState(ctx context.Context, address string) ([]SpotBalance, error) {
 	canon, err := venuecrypto.ValidateEthereumAddress(address)
@@ -1397,6 +1413,10 @@ func (c *Client) FetchSubAccounts(ctx context.Context, masterAddress string) ([]
 	}
 	out := make([]SubAccountSummary, 0, len(wire))
 	for _, item := range wire {
+		addr, e := venuecrypto.ValidateEthereumAddress(item.SubAccountUser)
+		if e != nil || !strings.EqualFold(item.Master, canon) || strings.EqualFold(addr, canon) || addr == "0x0000000000000000000000000000000000000000" {
+			return nil, errors.New("invalid Hyperliquid subaccount ownership")
+		}
 		sub := SubAccountSummary{
 			Name:           strings.TrimSpace(item.Name),
 			SubAccountUser: item.SubAccountUser,

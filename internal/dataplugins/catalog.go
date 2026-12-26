@@ -718,7 +718,7 @@ func (s *Catalog) UpdateDataPlugin(ctx context.Context, id string, patch DataPlu
 		if *patch.DataFeedEnabled {
 			rec.Enabled = true
 			rec.UserDisabled = false
-		} else if !rec.Enabled {
+		} else if !rec.Enabled || rec.Category == PluginCatExchanges {
 			rec.UserDisabled = true
 		}
 	}

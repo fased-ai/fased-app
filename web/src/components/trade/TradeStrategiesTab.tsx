@@ -62,7 +62,6 @@ import {
 } from "../../trade-engine";
 import {
   handoffTaskDraftToTasks,
-  activateUniversalTask,
   createUniversalTask,
   getTaskDetail,
   listUniversalTasks,
@@ -592,9 +591,7 @@ export function TradeStrategiesTab({
         await pauseUniversalTask(core, task.id);
         setNotice(`${t("Paused")}: ${task.name}`);
       } else {
-        await reviewWorkflowAccount(task);
-        await activateUniversalTask(core, task.id);
-        setNotice(`${t("Active")}: ${task.name}`);
+        return (onOpenTasks ?? onOpenTasksTrigger)();
       }
       await loadLab();
     } catch (err) {

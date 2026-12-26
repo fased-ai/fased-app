@@ -19,6 +19,7 @@ export function TaskWorkflowView({
   edges,
   selectedId,
   latestRun,
+  runningIds = [],
   busyId = "",
   onSelect,
   onNewWorkflow,
@@ -29,6 +30,7 @@ export function TaskWorkflowView({
   edges: TaskEdge[];
   selectedId: string;
   latestRun?: TaskRun | null;
+  runningIds?: string[];
   busyId?: string;
   onSelect: (id: string) => void;
   onNewWorkflow: () => void;
@@ -115,7 +117,7 @@ export function TaskWorkflowView({
         <VisualFlowCanvas
           task={activeTask}
           latestRun={latestRun}
-          busy={busyId === activeTask.id}
+          busy={busyId === activeTask.id || runningIds.includes(activeTask.id)}
           onSaveGraph={onSaveGraph}
           onRunNow={onRunNow}
         />

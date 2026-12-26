@@ -605,7 +605,7 @@ test("Task AI preserves the reviewed role pin through draft editing", async ({
     .fill("Analyze a test observation");
   await expect(modal.locator(".ai-model-trigger")).toContainText("first");
   await modal.locator(".ai-model-trigger").click();
-  await modal.getByRole("button", { name: /Deep Review/ }).click();
+  await modal.getByRole("button", { name: /^Review/ }).click();
   await expect(modal.locator(".ai-model-trigger")).toContainText("second");
   const expiry = "2030-01-10T10:30";
   await modal
@@ -648,8 +648,34 @@ async function previewChart(page: Page, isMobile: boolean) {
   const evidence = await preview.locator("pre").textContent();
   await preview.getByRole("button", { name: "Close dialog" }).click();
   await expect(preview).toBeHidden();
+  await panel.getByRole("button", { name: "Privacy mode" }).click();
+  const context = page.locator(".ai-disclosure");
+  await expect(context).toContainText("loopback");
+  await expect(context).toContainText("Tools Disabled");
+  await context.locator("summary").click();
+  await expect(context.locator("pre")).toHaveText(evidence!);
+  await page
+    .getByRole("dialog", { name: "Privacy mode" })
+    .getByRole("button", { name: "Close dialog" })
+    .click();
   return { panel, evidence };
 }
+test("Copilot changes model without keeping evidence or a stale picker", async ({
+  page,
+  isMobile,
+}) => {
+  page.setDefaultTimeout(7000);
+  await stop();
+  await start(true, "127.0.0.1:0", "local", false);
+  await mockResearchAccount(page);
+  const { panel } = await previewChart(page, isMobile);
+  await panel.locator(".ai-model-trigger").click();
+  const picker = page.getByRole("dialog", { name: "Choose model" });
+  await picker.getByRole("button", { name: "first", exact: true }).click();
+  await expect(picker).toHaveCount(0);
+  await expect(panel.locator(".ai-model-trigger")).toContainText("first");
+  await expect(panel.getByText("Preview selected chart data")).toHaveCount(0);
+});
 test("Copilot previews chart evidence before handing a challenge to Chat", async ({
   page,
   isMobile,
@@ -740,7 +766,7 @@ test("Copilot sends only selected evidence and guards a revised strategy", async
   ).toBeDisabled();
 });
 
-test("Task permissions and owner confirmation stay inline without activating an unavailable provider", async ({
+test("Task permissions stay inline and block an unavailable provider", async ({
   page,
 }) => {
   const { openOwnerSetup } =
@@ -794,11 +820,24 @@ test("Task permissions and owner confirmation stay inline without activating an 
             { id: "read", kind: "data", subtype: "world_intel" },
             {
               id: "draft",
+              label: "Generate",
+              kind: "ai_governor",
+              subtype: "generation",
+            },
+            {
+              id: "second",
+              label: "Generate",
               kind: "ai_governor",
               subtype: "generation",
             },
           ],
           edges: [
+            {
+              id: "next",
+              source: "draft",
+              target: "second",
+              condition: "on_success",
+            },
             {
               id: "edge",
               source: "read",
@@ -819,13 +858,35 @@ test("Task permissions and owner confirmation stay inline without activating an 
     .click();
   const review = page.getByRole("region", { name: "Review Task AI" });
   await expect(page.getByRole("dialog")).toHaveCount(0);
-  await expect(review.getByText(/Check route before activation/)).toBeVisible();
-  await review.getByRole("button", { name: "Confirm activation" }).click();
-  const prompt = page.getByRole("region", { name: "Owner Confirmation" });
-  await expect(prompt.getByLabel("Owner password")).toBeVisible();
-  await expect(page.getByRole("dialog")).toHaveCount(0);
-  await prompt.getByRole("button", { name: "Cancel" }).click();
+  await expect(review.getByText(/world intel → Generate 1/)).toBeVisible();
+  await expect(review.getByText(/Generate 1 → Generate 2/)).toBeVisible();
+  await expect(review.getByText(/Check route before activation/)).toHaveCount(
+    2,
+  );
+  await expect(
+    review.getByRole("button", { name: "Confirm activation" }),
+  ).toBeDisabled();
+  await review.getByRole("button", { name: "Cancel" }).click();
   await expect(
     page.getByRole("button", { name: "Activate", exact: true }).first(),
   ).toBeVisible();
+  let release!: () => void;
+  const pending = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await page.route("**/tasks/*/run", async (route) => {
+    await pending;
+    await route.fulfill({ status: 409, json: { error: "research cancelled" } });
+  });
+  const run = page.getByRole("button", { name: "Run now", exact: true });
+  const stop = page.getByRole("button", { name: "Stop", exact: true });
+  await run.click();
+  try {
+    await expect(run).toBeDisabled();
+    await expect(stop).toBeEnabled({ timeout: 2000 });
+    await stop.click();
+    await expect(stop).toBeDisabled();
+  } finally {
+    release();
+  }
 });

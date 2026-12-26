@@ -486,6 +486,9 @@ func (c *SocketClient) AttachExternalWallet(ctx context.Context, custodyMode, na
 }
 
 func (c *SocketClient) UpdatePolicy(ctx context.Context, walletID string, next WalletPolicy, confirmLoosen bool, expectedPolicyHash, actor string) (WalletPublic, error) {
+	if _, err := policyMicros(next); err != nil {
+		return WalletPublic{}, err
+	}
 	var out WalletPublic
 	err := c.do(ctx, http.MethodPut, "/v1/wallets/"+url.PathEscape(walletID)+"/policy", map[string]any{
 		"policy": next, "confirmLoosen": confirmLoosen, "expectedPolicyHash": expectedPolicyHash, "actor": actor,
@@ -494,6 +497,9 @@ func (c *SocketClient) UpdatePolicy(ctx context.Context, walletID string, next W
 }
 
 func (c *SocketClient) UpdatePolicyAndConnections(ctx context.Context, walletID string, next WalletPolicy, nextConn WalletConnections, confirmLoosen bool, expectedPolicyHash, actor string) (WalletPublic, error) {
+	if _, err := policyMicros(next); err != nil {
+		return WalletPublic{}, err
+	}
 	var out WalletPublic
 	err := c.do(ctx, http.MethodPut, "/v1/wallets/"+url.PathEscape(walletID)+"/policy", map[string]any{
 		"policy": next, "connections": nextConn, "confirmLoosen": confirmLoosen, "expectedPolicyHash": expectedPolicyHash, "actor": actor,

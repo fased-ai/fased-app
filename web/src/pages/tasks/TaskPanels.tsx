@@ -123,6 +123,7 @@ export function TaskPanels({
                 personas={session.libraries?.personas ?? []}
                 detail={taskData.detail}
                 detailFailed={taskData.detailFailed}
+                runningIds={session.runningIds}
                 busyId={session.busyId}
                 reflectBusyId={session.reflectBusyId}
                 onActivate={(item) => void taskApprovals.handleActivate(item)}
@@ -191,6 +192,7 @@ export function TaskPanels({
                 edges={session.edges}
                 selectedId={session.selectedId}
                 latestRun={taskData.detail?.runs?.[0] ?? null}
+                runningIds={session.runningIds}
                 busyId={session.busyId}
                 onSelect={(id) => session.setSelectedId(id)}
                 onNewWorkflow={() =>
@@ -208,6 +210,7 @@ export function TaskPanels({
                 personas={session.libraries?.personas ?? []}
                 detail={taskData.detail}
                 detailFailed={taskData.detailFailed}
+                runningIds={session.runningIds}
                 busyId={session.busyId}
                 reflectBusyId={session.reflectBusyId}
                 onActivate={(item) => void taskApprovals.handleActivate(item)}

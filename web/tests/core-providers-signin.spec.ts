@@ -1031,8 +1031,15 @@ test("Add provider wizard Step 3 renders Codex shadowHome and launchArgs and sho
   const detail = dataHub.locator(".settings-providers-detail");
   await expect(detail).not.toContainText("~/.codex-fased/work");
   await detail.getByRole("button", { name: "Connection details" }).click();
-  await expect(detail).toContainText("~/.codex-fased/work");
-  await expect(detail).toContainText("--enable web_search_request");
+  await expect(
+    page.getByRole("dialog", { name: "Connection details" }),
+  ).toBeVisible();
+  await expect(page.getByRole("dialog")).not.toContainText(
+    "~/.codex-fased/work",
+  );
+  await expect(page.getByRole("dialog")).not.toContainText(
+    "--enable web_search_request",
+  );
 });
 
 for (const device of [false, true]) {
@@ -1358,7 +1365,7 @@ test("registered provider appears in Settings and Add provider without a custom 
   await hub.getByRole("button", { name: "Connection details" }).click();
   await expect(details.getByText(/sample.test/)).toBeVisible();
   await expect(
-    details.getByText(/Scheduled use needs separate approval/),
+    details.getByTitle("Scheduled use needs separate approval"),
   ).toBeVisible();
   await page.keyboard.press("Escape");
   await hub.getByRole("button", { name: "Add provider", exact: true }).click();
@@ -1370,7 +1377,7 @@ test("registered provider appears in Settings and Add provider without a custom 
   await expect(wizard.getByRole("button", { name: /Sample AI/ })).toBeVisible();
 });
 
-test("Endpoint wizard separates unavailable providers and resets credentials on destination change", async ({
+test("Endpoint wizard offers named presets and resets credentials on destination change", async ({
   page,
 }) => {
   await stop();
@@ -1388,13 +1395,14 @@ test("Endpoint wizard separates unavailable providers and resets credentials on 
     .click();
   const w = page.getByRole("dialog", { name: "Add provider", exact: true });
   await w.getByRole("button", { name: "Show more" }).click();
-  await w.getByText("Unavailable", { exact: true }).click();
   await expect(w.getByText(/Venice/)).toBeVisible();
-  await expect(w.getByRole("button", { name: /Private GPU/ })).toBeVisible();
-  await w.getByRole("button", { name: /OpenAI-compatible endpoint/ }).click();
+  await expect(w.getByRole("button", { name: /Private server/ })).toBeVisible();
+  await w.getByRole("button", { name: /Custom API/ }).click();
   for (let step = 0; step < 2; step++)
     await w.getByRole("button", { name: "Next", exact: true }).click();
   const base = w.getByPlaceholder("https://api.example.com/v1");
+  await base.fill("https://api.venice.ai/api/v1");
+  await expect(w.getByLabel("API key", { exact: true })).toBeVisible();
   await base.fill("https://first.example/v1");
   const key = w.getByLabel("API key (optional)", { exact: true });
   await key.fill("fake-key");

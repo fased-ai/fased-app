@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  chatProbeStatus,
   isCompleteSignInCallback,
   preferDeviceLogin,
 } from "./provider-signin-ui";
@@ -189,4 +190,36 @@ it("tracks the first model expiration across accounts without polling locked or 
       100,
     ),
   ).toBe(Infinity);
+});
+
+it("distinguishes a privacy block from an unavailable Chat provider", () => {
+  const blocked = {
+    ok: false,
+    error:
+      "local only or approval expired. Review Privacy mode for this model and purpose before sending",
+  };
+  expect(chatProbeStatus(blocked)).toBe("Permissions → Data");
+  expect(chatProbeStatus({ ok: false, error: "private details" })).toBe(
+    "Chat test failed",
+  );
+  expect(chatProbeStatus({ ok: true, detail: "ready (fixture)" })).toBe(
+    "Chat test failed",
+  );
+  expect(
+    chatProbeStatus({ ok: true, detail: "openai · model ready (cloud)" }),
+  ).toBe("Chat verified");
+});
+
+it("distinguishes unnamed local servers without exposing their URLs", async () => {
+  const { accountLabel } = await import("./provider-signin-ui");
+  const a = {
+    provider: "local",
+    endpoint: "http://127.0.0.1:11434/v1",
+  } as import("./ai-connection").Connection;
+  expect(accountLabel(a)).toBe("Local AI · 11434");
+  expect(
+    accountLabel({ ...a, endpoint: "http://localhost:11435/private" }),
+  ).toBe("Local AI · 11435");
+  expect(accountLabel({ ...a, name: "Research" })).toBe("Research");
+  expect(accountLabel({ ...a, endpoint: "" })).toBe("");
 });

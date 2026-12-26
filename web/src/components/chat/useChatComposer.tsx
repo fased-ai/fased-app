@@ -62,25 +62,11 @@ export function useChatComposer(
     session.consumedPromptIds.current.add(pendingChatPrompt.id);
     const next = pendingChatPrompt;
     session.clearChatPrompt(next.id);
-    if (next.draftOnly) {
-      session.v2.startNewThread();
-      session.setChatDrafts((cur) => {
-        const copy = new Map(cur);
-        copy.set(
-          `${session.core.instanceId}:${profile.id}:v2:new`,
-          next.prompt,
-        );
-        return copy;
-      });
-      return;
-    }
-    void session.v2.sendMessage({
-      content: next.prompt,
-      title: next.title,
-      forceNewThread: true,
-      connectionRef: session.activeConnectionRef || undefined,
-      model: session.activeModel || undefined,
-      toolsEnabled: session.toolsEnabled,
+    session.v2.startNewThread();
+    session.setChatDrafts((cur) => {
+      const copy = new Map(cur);
+      copy.set(`${session.core.instanceId}:${profile.id}:v2:new`, next.prompt);
+      return copy;
     });
   }, [
     pendingChatPrompt,
@@ -90,12 +76,8 @@ export function useChatComposer(
     session.core.instanceId,
     session.v2.streaming,
     session.v2.startNewThread,
-    session.v2.sendMessage,
     session.setChatDrafts,
     session.clearChatPrompt,
-    session.activeConnectionRef,
-    session.activeModel,
-    session.toolsEnabled,
   ]);
 
   useEffect(() => {

@@ -121,6 +121,7 @@ export function useTaskSession() {
     useState<PortfolioDrawdownStatus | null>(null);
   const [resettingDd, setResettingDd] = useState(false);
 
+  const [runningIds, setRunningIds] = useState<string[]>([]);
   const [busyId, setBusyId] = useState("");
   const [reflectBusyId, setReflectBusyId] = useState("");
   const [busyTemplateId, setBusyTemplateId] = useState("");
@@ -142,7 +143,7 @@ export function useTaskSession() {
   );
 
   const [stepUpTarget, setStepUpTarget] = useState<
-    | { kind: "activate"; task: UniversalTask }
+    | { kind: "activate" | "preapprove"; task: UniversalTask }
     | { kind: "approve_revision"; task: UniversalTask; revision: TaskRevision }
     | null
   >(null);
@@ -250,6 +251,8 @@ export function useTaskSession() {
     setDrawdownStatus,
     resettingDd,
     setResettingDd,
+    runningIds,
+    setRunningIds,
     busyId,
     setBusyId,
     reflectBusyId,

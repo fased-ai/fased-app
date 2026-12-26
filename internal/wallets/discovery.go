@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/fased-ai/fased-app/internal/custody"
+	"github.com/fased-ai/fased-app/internal/permissions"
 	"github.com/fased-ai/fased-app/internal/tradeaccounts"
 	"github.com/fased-ai/fased-app/internal/tradeexec"
 )
@@ -110,7 +111,10 @@ var networkMismatch = fmt.Errorf("%w: wallet network mismatch", custody.ErrPolic
 // Manual owner funding may debit a Vault. Selection for a batch, swap or
 // trigger cannot use the receiving wallet's authority.
 func activeSource(w custody.WalletPublic) bool {
-	return w.ID != "" && w.PublicKey != "" && strings.TrimSpace(w.RPC.Cluster) != "" && !w.Policy.Archived && !w.Policy.Frozen && !w.Policy.Draining
+	return permissions.Evaluate(permissions.WalletDebit, permissions.Evidence{
+		permissions.Account: permissions.Check(w.ID != "" && w.PublicKey != "" && strings.TrimSpace(w.RPC.Cluster) != ""),
+		permissions.Policy:  permissions.Check(!w.Policy.Archived && !w.Policy.Frozen && !w.Policy.Draining),
+	}).Effect == permissions.Allow
 }
 func transferSource(w custody.WalletPublic, manual bool) error {
 	if w.Custody != custody.CustodyNativeSigner && w.Custody != custody.CustodyHardware {

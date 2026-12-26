@@ -1499,10 +1499,8 @@ test("PR 5H.2 Lighter API wallet onboarding, L1 lookup, key registration, rotati
     exact: true,
   });
   await expect(ltrDlg).toBeVisible();
-  await expect(ltrDlg.getByTestId("api-venue-lighter")).toHaveAttribute(
-    "aria-pressed",
-    "true",
-  );
+  await expect(ltrDlg.getByRole("group", { name: "Venue" })).toHaveCount(0);
+  await expect(ltrDlg.getByTestId("hl-network-mainnet")).toHaveCount(0);
   await ltrDlg.getByLabel("Account name").fill("Lighter Testnet E2E");
   await ltrDlg.getByTestId("lighter-network-testnet").click();
   await expect(ltrDlg.getByTestId("lighter-key-mode-generate")).toHaveAttribute(

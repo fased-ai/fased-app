@@ -21,7 +21,9 @@ var endpointPath = regexp.MustCompile("^(/[a-zA-Z0-9_-]+)*/v1$")
 
 func (c endpointCredential) valid(id string) bool {
 	u, e := url.Parse(c.Base)
-	if e != nil || len(c.Base) > 512 || u.Scheme != "https" || u.Host != u.Hostname() || !validHost.MatchString(u.Host) || !endpointPath.MatchString(u.Path) || c.Base != "https://"+u.Host+u.Path {
+	standard := e == nil && endpointPath.MatchString(u.Path)
+	named := id == "compatible" && (c.Base == "https://api.z.ai/api/paas/v4" || c.Base == "https://api.deepinfra.com/v1/openai")
+	if e != nil || len(c.Base) > 512 || u.Scheme != "https" || u.Host != u.Hostname() || !validHost.MatchString(u.Host) || (!standard && !named) || c.Base != "https://"+u.Host+u.Path {
 		return false
 	}
 	if _, err := netip.ParseAddr(u.Host); err == nil {

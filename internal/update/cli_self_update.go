@@ -58,6 +58,8 @@ func DefaultManifestPubKey() (ed25519.PublicKey, error) {
 
 // CLISelfUpdateOptions configures verified cross-platform in-place CLI self-update.
 type CLISelfUpdateOptions struct {
+	// ReleaseHistory checks a signed offer, then serializes admission through swap.
+	ReleaseHistory      func(dir string, offer DesktopManifest, sha string, apply bool) (unlock func(), err error)
 	CurrentVersion      string
 	TargetDir           string // directory containing fased-app(.exe) and optional fased-signer(.exe)
 	GOOS                string // defaults to runtime.GOOS
@@ -310,12 +312,13 @@ func SelfUpdateCLI(ctx context.Context, opts CLISelfUpdateOptions) (CLISelfUpdat
 	}
 
 	var (
-		manifest   DesktopManifest
-		res        CLISelfUpdateResult
-		assetName  string
-		archiveTmp string
-		removeTmp  bool
-		targetDir  string
+		manifest       DesktopManifest
+		manifestDigest string
+		res            CLISelfUpdateResult
+		assetName      string
+		archiveTmp     string
+		removeTmp      bool
+		targetDir      string
 	)
 	localArchive := strings.TrimSpace(opts.FromArchivePath)
 	if localArchive != "" {
@@ -435,6 +438,12 @@ func SelfUpdateCLI(ctx context.Context, opts CLISelfUpdateOptions) (CLISelfUpdat
 		}
 		res.AssetName = assetName
 		res.AssetSHA256 = asset.SHA256
+		if res.SignatureOK && opts.ReleaseHistory != nil {
+			manifestDigest = digest(rawManifest)
+			if _, err = opts.ReleaseHistory(strings.TrimSpace(opts.TargetDir), manifest, manifestDigest, false); err != nil {
+				return res, err
+			}
+		}
 		if !avail || opts.CheckOnly {
 			return res, nil
 		}
@@ -563,6 +572,14 @@ func SelfUpdateCLI(ctx context.Context, opts CLISelfUpdateOptions) (CLISelfUpdat
 		res.PreflightError = err.Error()
 		cleanupStaged()
 		return res, err
+	}
+	if manifestDigest != "" {
+		unlock, err := opts.ReleaseHistory(targetDir, manifest, manifestDigest, true)
+		if err != nil {
+			cleanupStaged()
+			return res, err
+		}
+		defer unlock()
 	}
 	// CLI and in-app swaps share the same retained rollback generation.
 	if data := strings.TrimSpace(opts.DataDir); data != "" {

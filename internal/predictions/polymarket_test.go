@@ -261,3 +261,69 @@ func TestPredictionPendingBeyondDisplayPage(t *testing.T) {
 		t.Fatalf("settled order included: %d %v", len(rows), err)
 	}
 }
+
+func TestProtocolMarketRouting(t *testing.T) {
+	for _, tc := range []struct{ version, want, domain, exchange string }{
+		{"v1", "111", "2", "0xE111180000d2663C0091e4f400237545B87B996B"},
+		{"v2", "333", "3", "0xe3333700cA9d93003F00f0F71f8515005F6c00Aa"},
+		{"v9", "", "", ""},
+	} {
+		var m gammaMarketPayload
+		err := json.Unmarshal([]byte(`{"version":"`+tc.version+`","id":"123","clobTokenIds":"[\"111\",\"222\"]","positionIds":["333","444"],"outcomes":["Yes","No"],"orderPriceMinTickSize":0.01}`), &m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		now := time.UnixMilli(1770000000123)
+		b := normalizeGammaMarket(m, now)
+		if b.YesTokenID != tc.want {
+			t.Errorf("%s asset %s", tc.version, b.YesTokenID)
+		}
+		_, d, _, _, err := BuildOrderIntent(OrderRequest{MarketID: b.MarketID, Outcome: "YES", Side: "buy", NotionalUSD: 10, LimitPrice: 0.5, Network: "polygon"}, b, "0x1111111111111111111111111111111111111111", now)
+		if tc.want == "" {
+			if err == nil {
+				t.Error("unknown version admitted")
+			}
+			continue
+		}
+		if err != nil || d.Version != tc.domain || !strings.EqualFold(d.VerifyingContract, tc.exchange) {
+			t.Errorf("%s: %+v %v", tc.version, d, err)
+		}
+	}
+}
+
+func TestPolymarketProtocolQuote(t *testing.T) {
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/book" {
+			w.Write([]byte(`{"asset_id":"333","version":"v2","tick_size":"0.01","min_order_size":"5"}`))
+			return
+		}
+		w.Write([]byte(`{"t":[{"o":"Yes","t":"333"},{"o":"No","t":"444"}],"fd":{"r":0.05,"e":1,"to":true}}`))
+	}))
+	defer s.Close()
+	c := NewPolymarketClient(ClientConfig{CLOBBase: s.URL, HTTPClient: s.Client()})
+	b := MarketBook{Version: "v2", ConditionID: "test", YesTokenID: "333", NoTokenID: "444", TickSize: 0.01, MinOrderSize: 5}
+	f := c.marketFees(t.Context(), b)
+	if f == nil || f.Estimate(100, .5) != 1.25 {
+		t.Fatalf("fees %+v", f)
+	}
+	if c.VerifyOrderBook(t.Context(), b, "333") != nil || c.VerifyOrderBook(t.Context(), b, "444") == nil {
+		t.Fatal("asset match")
+	}
+	cash, shares, err := polygonAmounts(25.123456, .5, b)
+	if err != nil || cash != 25120000 || shares != 50240000 {
+		t.Fatal(cash, shares, err)
+	}
+	r := PolygonReadiness{WalletID: "a", ChainID: 137, CollateralBalance: 100, AllowanceCTF: 100, PositionAllowance: 50}
+	o := OrderRecord{WalletID: "a", Side: "buy", NotionalUSD: 50, FeeEstimateUSD: 1.25}
+	if r.CheckOrder(b, o) == nil {
+		t.Fatal("fee omitted")
+	}
+	r.PositionAllowance = 51.25
+	if err := r.CheckOrder(b, o); err != nil {
+		t.Fatal(err)
+	}
+	o.Side = "sell"
+	if r.CheckOrder(b, o) == nil {
+		t.Fatal("collateral granted sell")
+	}
+}

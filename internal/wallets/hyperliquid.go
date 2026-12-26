@@ -26,6 +26,7 @@ const (
 )
 
 type HyperliquidBridgeQuoteRequest struct {
+	Network            string `json:"network"`
 	SourceWalletID     string `json:"sourceWalletId,omitempty"`
 	SourceAsset        string `json:"sourceAsset"` // USDC | SOL
 	AmountHuman        string `json:"amountHuman"`
@@ -56,6 +57,7 @@ type HyperliquidBridgeQuoteResponse struct {
 }
 
 type HyperliquidBridgePrepareRequest struct {
+	Network            string `json:"network"`
 	SourceWalletID     string `json:"sourceWalletId"`
 	SourceAsset        string `json:"sourceAsset"` // USDC | SOL
 	AmountHuman        string `json:"amountHuman"`
@@ -67,6 +69,9 @@ type HyperliquidBridgePrepareRequest struct {
 
 // Parse once at asset precision. Only the USD estimate may use floating point.
 func (req *HyperliquidBridgeQuoteRequest) normalize() (string, error) {
+	if req.Network != "mainnet" {
+		return "", errors.New("Relay requires explicit Hyperliquid Mainnet")
+	}
 	req.SourceAsset = strings.ToUpper(strings.TrimSpace(req.SourceAsset))
 	var decimals uint8
 	switch req.SourceAsset {
@@ -289,7 +294,7 @@ func (s *Service) PrepareHyperliquidBridgeDeposit(ctx context.Context, req Hyper
 	if err != nil {
 		return custody.WalletReview{}, err
 	}
-	terms := HyperliquidBridgeQuoteRequest{SourceWalletID: req.SourceWalletID, SourceAsset: req.SourceAsset, AmountHuman: req.AmountHuman, Destination: req.Destination, DestinationAddress: req.DestinationAddress, Provider: req.Provider}
+	terms := HyperliquidBridgeQuoteRequest{Network: req.Network, SourceWalletID: req.SourceWalletID, SourceAsset: req.SourceAsset, AmountHuman: req.AmountHuman, Destination: req.Destination, DestinationAddress: req.DestinationAddress, Provider: req.Provider}
 	raw, err := terms.normalize()
 	if err != nil {
 		return custody.WalletReview{}, err

@@ -129,6 +129,9 @@ export function useTaskComposer({
   const [scheduleKind, setScheduleKind] = useState<ScheduleKind>(
     initialTask?.scheduleKind ?? initialDraft?.scheduleKind ?? "interval",
   );
+  const [waitFirstInterval, setWaitFirstInterval] = useState(
+    initialTask?.scheduleSpec?.waitFirstInterval ?? false,
+  );
   const [intervalVal, setIntervalVal] = useState(initialInterval.value);
   const [intervalUnit, setIntervalUnit] = useState<IntervalUnit>(
     initialInterval.unit,
@@ -405,7 +408,14 @@ export function useTaskComposer({
 
     const scheduleSpec =
       scheduleKind === "interval" || scheduleKind === "continuous"
-        ? { intervalSec: toIntervalSeconds(intervalVal, intervalUnit) }
+        ? {
+            intervalSec: toIntervalSeconds(intervalVal, intervalUnit),
+            ...(goalDomain === "research" &&
+            scheduleKind === "interval" &&
+            waitFirstInterval
+              ? { waitFirstInterval: true }
+              : {}),
+          }
         : scheduleKind === "cron"
           ? {
               cronExpr:
@@ -611,6 +621,8 @@ export function useTaskComposer({
     setScheduleKind,
     intervalVal,
     setIntervalVal,
+    waitFirstInterval,
+    setWaitFirstInterval,
     intervalUnit,
     setIntervalUnit,
     cronPreset,

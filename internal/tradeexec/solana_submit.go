@@ -193,15 +193,18 @@ type JupiterSwapQuoteResponse struct {
 // Resolve identity from the authenticated manual route or an internal
 // scheduler assignment. The signer separately checks the wallet grant.
 func swapAuthority(ctx context.Context, req trade.OrderRequest) (string, string, error) {
-	if req.Mode == trade.ModeBot || req.Mode == trade.ModeAIAgent {
-		if id := strings.TrimSpace(req.AgentID); id != "" {
-			return "agent:" + id, "", nil
+	if !req.ValidWalletActor() {
+		return "", "", custody.ErrRoleDenied
+	}
+	switch req.Mode {
+	case trade.ModeBot:
+		return "skill:" + req.BotID, req.BotID, nil
+	case trade.ModeAIAgent:
+		return "agent:" + req.AgentID, "", nil
+	case trade.ModeManual:
+		if ManualSwapFrom(ctx) != nil {
+			return "owner", "", nil
 		}
-		if id := strings.TrimSpace(req.BotID); req.Mode == trade.ModeBot && id != "" {
-			return "skill:" + id, id, nil
-		}
-	} else if req.Mode == trade.ModeManual && ManualSwapFrom(ctx) != nil && req.AgentID == "" && req.BotID == "" {
-		return "owner", "", nil
 	}
 	return "", "", custody.ErrRoleDenied
 }

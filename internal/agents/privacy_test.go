@@ -2,6 +2,7 @@ package agents
 
 import (
 	"encoding/json"
+	"github.com/fased-ai/fased-app/internal/permissions"
 	"strings"
 	"testing"
 )
@@ -71,5 +72,35 @@ func TestMCPSeriesLengthOnly(t *testing.T) {
 		if got := f.JSON(`{"equityPointsCount":` + raw + `}`); got != "{}" {
 			t.Fatal(got)
 		}
+	}
+}
+
+func TestCategoryExclusions(t *testing.T) {
+	f := FieldPolicy{Remote: true, Exclude: permissions.Exclusions{Financial: true, Identity: true, Orders: true}}
+	got := f.JSON(`{"quote":25,"wallet":"W","riskUnits":2,"data":{"orderId":"O","equityPointsCount":5,"allocationPct":2,"balancePercent":7,"address":"A"}}`)
+	if got != `{"data":{},"quote":25}` {
+		t.Fatal(got)
+	}
+	if strings.Contains(f.Content("wallet: Alice $345"), "private-") || strings.Contains(f.Content("wallet: Alice $345"), "345") {
+		t.Fatal("excluded text")
+	}
+	f.Exclude = permissions.Exclusions{Public: true}
+	if got := f.JSON(`{"market":"BTC","news":[1],"quotes":[1],"indicators":{"x":1},"attachment":"private","mnemonic":"hidden"}`); got != "{}" {
+		t.Fatal(got)
+	}
+	if _, err := f.FilterPrompt(Prompt{Purpose: "governor"}, false); err == nil {
+		t.Fatal("background data denied")
+	}
+	msg := Prompt{ThreadID: "thread", Tools: []AgentToolSpec{{}}, Messages: []AgentV2Message{{Role: "user", Content: "only"}}}
+	p, err := f.FilterPrompt(msg, false)
+	if err != nil || len(p.Tools) > 0 || len(p.Messages) != 1 || p.Messages[0].Content != "only" {
+		t.Fatal(err)
+	}
+}
+
+func TestCurrentMessageRequiresUserInput(t *testing.T) {
+	f := FieldPolicy{Remote: true, Exclude: permissions.Exclusions{Context: true}}
+	if _, e := f.FilterPrompt(Prompt{Instructions: "previous memory"}, false); e == nil {
+		t.Fatal("missing current message accepted")
 	}
 }

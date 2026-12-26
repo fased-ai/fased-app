@@ -451,6 +451,8 @@ function ChatWorkspaceInner({
               )}
 
             <ChatComposer
+              key={session.threadDraftKey}
+              historyCount={session.v2.detail?.messages?.length ?? 0}
               value={session.composerValue}
               loading={session.v2.loading}
               streaming={session.v2.streaming}

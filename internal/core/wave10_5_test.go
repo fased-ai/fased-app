@@ -87,7 +87,7 @@ func TestWave105CloseAccountExecutionAndRelayBridgeDepositPrepare(t *testing.T) 
 	// 3. Test Relay Solana -> Hyperliquid quote returns depositAddress & prepare returns verified WalletReview!
 	qResp := doV2JSONRequest(t, http.MethodPost, ts.URL+"/api/v1/wallets/bridge/hyperliquid/quote", ts.URL, token, csrf, `{
 		"sourceWalletId": "`+wWrap.Wallet.ID+`",
-		"sourceAsset": "SOL",
+		"network":"mainnet","sourceAsset": "SOL",
 		"amountHuman": "0.2",
 		"destination": "hypercore",
 		"destinationAddress": "0x2222222222222222222222222222222222222222"
@@ -115,7 +115,7 @@ func TestWave105CloseAccountExecutionAndRelayBridgeDepositPrepare(t *testing.T) 
 
 	prepResp := doV2JSONRequest(t, http.MethodPost, ts.URL+"/api/v1/wallets/bridge/hyperliquid/prepare", ts.URL, token, csrf, `{
 		"sourceWalletId": "`+wWrap.Wallet.ID+`",
-		"sourceAsset": "SOL",
+		"network":"mainnet","sourceAsset": "SOL",
 		"amountHuman": "0.2",
 		"destination": "hypercore",
 		"destinationAddress": "0x2222222222222222222222222222222222222222",

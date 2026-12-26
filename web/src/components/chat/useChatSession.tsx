@@ -1,4 +1,4 @@
-import { pickRoute } from "../../ai-routes";
+import { conversationScope, pickRoute } from "../../ai-routes";
 import { useEffect, useRef, useState } from "react";
 import {
   chatRoute,
@@ -56,7 +56,10 @@ export function useChatSession(profile: AgentProfileV2) {
   const [railOpen, setRailOpen] = useState(false);
   const [connectAgentOpen, setConnectAgentOpen] = useState(false);
   const [search, setSearch] = useState("");
-  const [toolsEnabled, setToolsEnabled] = useState(true);
+  const [toolChoice, setToolChoice] = useState<{
+    route: string;
+    enabled: boolean;
+  } | null>(null);
   const [compactBusy, setCompactBusy] = useState(false);
   const [compactNotice, setCompactNotice] = useState("");
   const compactNoticeTimerRef = useRef<number | null>(null);
@@ -286,6 +289,19 @@ export function useChatSession(profile: AgentProfileV2) {
       (m) => m.connectionRef === activeAccount.ref && m.selectable,
     )?.id ||
     "";
+
+  // Local servers can support plain chat without accepting tool schemas.
+  const toolRoute = conversationScope(core.instanceId, threadDraftKey, {
+    connectionRef: activeConnectionRef,
+    model: activeModel,
+  });
+  const toolsEnabled =
+    toolChoice?.route === toolRoute
+      ? toolChoice.enabled
+      : activeAccount?.provider !== "local";
+  function setToolsEnabled(update: (enabled: boolean) => boolean) {
+    setToolChoice({ route: toolRoute, enabled: update(toolsEnabled) });
+  }
 
   return {
     clearCompactNoticeTimer,

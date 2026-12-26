@@ -1,18 +1,12 @@
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Dialog } from "../shared";
 import {
   discoverBrowserEvmProviders,
-  probeBrowserEvmProviders,
   type DiscoveredEvmProvider,
 } from "./browser-evm-signer";
 
-interface ProbedPickerOption {
-  entry: DiscoveredEvmProvider;
-  accounts: string[];
-}
-
 interface PickerState {
-  options: ProbedPickerOption[];
+  options: DiscoveredEvmProvider[];
   expectedAddress?: string;
 }
 
@@ -36,6 +30,13 @@ export function useBrowserWalletPicker(t: (key: string) => string) {
     pending?.reject(new Error("Signature cancelled in wallet"));
   }, []);
 
+  useEffect(
+    () => () => {
+      resolverRef.current?.reject(new Error("Wallet selection closed"));
+      resolverRef.current = null;
+    },
+    [],
+  );
   const chooseEntry = useCallback((entry: DiscoveredEvmProvider) => {
     const pending = resolverRef.current;
     resolverRef.current = null;
@@ -53,24 +54,12 @@ export function useBrowserWalletPicker(t: (key: string) => string) {
           ? knownProviders
           : await discoverBrowserEvmProviders();
       if (providers.length === 0) return null;
-      if (providers.length === 1) return providers[0];
-
-      // Probe both eth_accounts and wallet_getPermissions so multi-account wallets
-      // that already permitted expectedAddress auto-match without popping.
-      const probed = await probeBrowserEvmProviders(providers);
-      const want = (expectedAddress || "").trim().toLowerCase();
-      if (want) {
-        const matched = probed.find((item) =>
-          item.accounts.some((addr) => addr.trim().toLowerCase() === want),
-        );
-        if (matched) return matched.entry;
-      }
-
-      // Otherwise let the owner explicitly pick MetaMask, Phantom, Rabby, etc.
+      // A permitted address does not identify the wallet the owner intends to use.
+      if (resolverRef.current) throw new Error("Wallet selection in progress");
       return await new Promise<DiscoveredEvmProvider | null>(
         (resolve, reject) => {
           resolverRef.current = { resolve, reject };
-          setPicker({ options: probed, expectedAddress });
+          setPicker({ options: providers, expectedAddress });
         },
       );
     },
@@ -94,20 +83,12 @@ export function useBrowserWalletPicker(t: (key: string) => string) {
               <span>{t("Main Wallet")}</span>
               <span className="mono">{shortAddr(picker.expectedAddress)}</span>
             </div>
-            <p
-              className="subtle"
-              style={{ fontSize: 11.5, margin: "0 0 4px", lineHeight: 1.45 }}
-            >
-              {t(
-                "Pick the wallet holding this address. In MetaMask, you can check multiple accounts when prompted so Hyperliquid and Lighter both sign without switching.",
-              )}
-            </p>
           </>
         )}
         <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-          {picker.options.map(({ entry, accounts }) => (
+          {picker.options.map((entry, index) => (
             <button
-              key={`${entry.rdns}-${entry.name}`}
+              key={`${entry.rdns}-${index}`}
               type="button"
               className="wt-btn-ghost"
               data-testid={`browser-wallet-option-${entry.rdns}`}
@@ -123,7 +104,7 @@ export function useBrowserWalletPicker(t: (key: string) => string) {
               }}
             >
               <span style={{ display: "flex", alignItems: "center", gap: 10 }}>
-                {entry.icon && (
+                {entry.icon?.startsWith("data:image/") && (
                   <img
                     src={entry.icon}
                     alt=""
@@ -138,9 +119,7 @@ export function useBrowserWalletPicker(t: (key: string) => string) {
                 className="mono"
                 style={{ fontSize: 11, color: "var(--wt-text-muted)" }}
               >
-                {accounts.length > 0
-                  ? shortAddr(accounts[0])
-                  : t("Not connected")}
+                {entry.rdns}
               </span>
             </button>
           ))}

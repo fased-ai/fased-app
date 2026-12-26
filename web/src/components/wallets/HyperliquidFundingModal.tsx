@@ -1,3 +1,8 @@
+import {
+  hyperliquidOwnerFunding,
+  hyperliquidFunds,
+  formatUSDC,
+} from "../../wallets";
 import { useState, type FormEvent } from "react";
 import { Dialog } from "../shared";
 import {
@@ -45,8 +50,12 @@ export function HyperliquidFundingModal({
   const { t } = useUI();
   const { resolveBrowserProvider, walletPickerModal } =
     useBrowserWalletPicker(t);
-  const [tab, setTab] = useState<HyperliquidFundingTab>(initialTab);
-  const [amount, setAmount] = useState(initialTab === "deposit" ? "10" : "50");
+  const owner = hyperliquidOwnerFunding(account);
+  const funds = hyperliquidFunds(account);
+  const startTab =
+    initialTab === "transfer" && !funds.transfer ? "deposit" : initialTab;
+  const [tab, setTab] = useState<HyperliquidFundingTab>(startTab);
+  const [amount, setAmount] = useState("");
   const [toPerp, setToPerp] = useState(true);
   const [useLocalWallet, setUseLocalWallet] = useState(true);
   const [allowCustomDest, setAllowCustomDest] = useState(false);
@@ -62,6 +71,8 @@ export function HyperliquidFundingModal({
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
+    if (!owner || (tab !== "transfer" && !owner.bridges)) return;
+    if (tab === "transfer" && !funds.transfer) return;
     setError("");
     setStatusMsg("");
     const amt = amount.trim();
@@ -279,59 +290,93 @@ export function HyperliquidFundingModal({
 
   return (
     <Dialog
-      title={`${account.name} · ${t("Funding")}`}
+      title={`${account.name} · ${isTestnet ? t("Testnet") : t("Mainnet")} · ${tab === "transfer" ? t("Perp ↔ Spot") : chainLabel}`}
       onClose={onClose}
       className="wt-modal-compact"
     >
+      <div className="wt-whero-cta">
+        <strong>{t("Owner wallet")}</strong>
+        <code title={mainAddr}>
+          {owner ? mainAddr.slice(0, 6) + "…" + mainAddr.slice(-4) : "—"}
+        </code>
+        {owner && (
+          <a href={owner.url} target="_blank" rel="noopener noreferrer">
+            {owner.testnet ? t("Faucet") : t("Funding")}
+          </a>
+        )}
+      </div>
+      <p>
+        {funds.shared ? t("Shared") : t("Spot")} {formatUSDC(funds.total)}
+        {funds.transfer && account.accountValueUsd != null && (
+          <>
+            {" "}
+            · {t("Perps equity")}{" "}
+            {account.accountValueUsd.toLocaleString(undefined, {
+              style: "currency",
+              currency: "USD",
+            })}
+          </>
+        )}
+      </p>
       <div
         className="f-seg"
         role="tablist"
         aria-label={t("Hyperliquid funding")}
         style={{ marginBottom: 12 }}
       >
-        <button
-          type="button"
-          role="tab"
-          aria-selected={tab === "transfer"}
-          aria-pressed={tab === "transfer"}
-          data-testid="hl-fund-tab-transfer"
-          onClick={() => {
-            setTab("transfer");
-            setError("");
-            setStatusMsg("");
-          }}
-        >
-          {t("Perp ↔ Spot")}
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={tab === "deposit"}
-          aria-pressed={tab === "deposit"}
-          data-testid="hl-fund-tab-deposit"
-          onClick={() => {
-            setTab("deposit");
-            if (Number(amount) < 5) setAmount("10");
-            setError("");
-            setStatusMsg("");
-          }}
-        >
-          {t("Deposit")}
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={tab === "withdraw"}
-          aria-pressed={tab === "withdraw"}
-          data-testid="hl-fund-tab-withdraw"
-          onClick={() => {
-            setTab("withdraw");
-            setError("");
-            setStatusMsg("");
-          }}
-        >
-          {t("Withdraw")}
-        </button>
+        {!funds.shared && (
+          <button
+            disabled={!funds.transfer}
+            type="button"
+            role="tab"
+            aria-selected={tab === "transfer"}
+            aria-pressed={tab === "transfer"}
+            data-testid="hl-fund-tab-transfer"
+            onClick={() => {
+              setAmount("");
+              setTab("transfer");
+              setError("");
+              setStatusMsg("");
+            }}
+          >
+            {t("Perp ↔ Spot")}
+          </button>
+        )}
+        {owner?.bridges && (
+          <>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === "deposit"}
+              aria-pressed={tab === "deposit"}
+              data-testid="hl-fund-tab-deposit"
+              onClick={() => {
+                setAmount("");
+                setTab("deposit");
+
+                setError("");
+                setStatusMsg("");
+              }}
+            >
+              {t("Deposit")}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === "withdraw"}
+              aria-pressed={tab === "withdraw"}
+              data-testid="hl-fund-tab-withdraw"
+              onClick={() => {
+                setAmount("");
+                setTab("withdraw");
+                setError("");
+                setStatusMsg("");
+              }}
+            >
+              {t("Withdraw")}
+            </button>
+          </>
+        )}
       </div>
 
       <form
@@ -479,7 +524,12 @@ export function HyperliquidFundingModal({
           <button
             type="submit"
             className="primary"
-            disabled={busy}
+            disabled={
+              busy ||
+              !owner ||
+              (tab !== "transfer" && !owner.bridges) ||
+              !amount.trim()
+            }
             data-testid="hl-funding-submit-btn"
           >
             {busy

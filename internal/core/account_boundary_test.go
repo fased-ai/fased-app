@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 
@@ -68,10 +69,20 @@ func TestExecutionBoundaryPolymarketApprovalNetwork(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	res, _, err := s.predictionExecution().ApprovePolymarketContracts(ctx, w.ID, "amoy", nil, 0, true)
+	res, _, err := s.predictionExecution().ApprovePolymarketContracts(ctx, w.ID, custody.PolymarketApprovalRequest{Network: "amoy", MaxApprovalUSD: 25.123456, DryRun: true})
 	if err != nil || len(res.Results) != 6 || res.Results[0].Contract != predictions.AmoyUSDC || res.Results[0].Spender != predictions.AmoyCTFExchange || res.Submitted != 0 {
 		t.Errorf("invalid Amoy approval preview: %+v %v", res, err)
 	}
+	neg := false
+	_, standard, err := s.predictionExecution().ApprovePolymarketContracts(ctx, w.ID, custody.PolymarketApprovalRequest{Network: "amoy", MaxApprovalUSD: 25.123456, IncludeNegRisk: &neg})
+	if err != nil || standard.AllowanceCTF != 25.123456 || standard.AllowanceNegRisk != 0 || standard.NegRiskReady {
+		t.Fatalf("scope or amount mismatch: %v %+v", err, standard)
+	}
+	polygon, err := s.predictionExecution().CheckPolymarketPolygonReadiness(ctx, w.ID, "polygon", false, true)
+	if err != nil || polygon.Ready || polygon.AllowanceCTF != 0 {
+		t.Fatal("testnet changed Polygon readiness", err)
+	}
+
 }
 
 func TestExecutionBoundaryPolymarketStopAfterReview(t *testing.T) {
@@ -195,7 +206,7 @@ func TestAccountBoundaryCallerParity(t *testing.T) {
 			if !ok {
 				t.Fatal("missing CLI/MCP tool")
 			}
-			_, err = tool.preview(ctx, s, "", json.RawMessage(`{"venue":"hyperliquid","accountId":"venue:hl-main","symbol":"BTC","side":"buy","quantity":0.01,"entryPrice":65000}`))
+			_, err = tool.preview(ctx, s, "review-agent", json.RawMessage(`{"venue":"hyperliquid","accountId":"venue:hl-main","symbol":"BTC","side":"buy","quantity":0.01,"entryPrice":65000}`))
 			if (err == nil) != want {
 				t.Errorf("CLI/MCP tool review: %v", err)
 			}
@@ -204,10 +215,11 @@ func TestAccountBoundaryCallerParity(t *testing.T) {
 			if e != nil {
 				t.Fatal(e)
 			}
-			task, e := eng.CreateTask(ctx, tasks.Task{Name: "Review", GoalDomain: tasks.GoalTrading, Status: tasks.StatusActive, ApprovalPolicy: tasks.ApprovalManual, ExecutionBinding: tasks.ExecutionBinding{Venue: req.Venue, AccountID: req.AccountID}})
+			task, e := eng.CreateTask(ctx, tasks.Task{Name: "Review", GoalDomain: tasks.GoalTrading, Status: tasks.StatusDraft, Constraints: tasks.TaskConstraints{MaxRuns: 1, MaxSpendUSD: 700}, ApprovalPolicy: tasks.ApprovalManual, ExecutionBinding: tasks.ExecutionBinding{Venue: req.Venue, AccountID: req.AccountID}})
 			if e != nil {
 				t.Fatal(e)
 			}
+			task = activateFinancialFixture(t, eng, task.ID)
 			_, err = s.workflows().QueueOrder(ctx, task, "run", "node", req)
 			if (err == nil) != want {
 				t.Errorf("task review: %v", err)
@@ -256,4 +268,32 @@ func approveFixtureAPIWallet(t *testing.T, s *Store, id string) {
 		return
 	}
 	t.Fatal("missing API wallet fixture")
+}
+
+func TestPermissionsConditionalChatDraft(t *testing.T) {
+	s := fixtureStore(t)
+	ctx := t.Context()
+	claimFixture(t, s)
+	eligibilityFeed(t, s, true)
+	eligibilityVenue(t, s, true)
+	enableFixtureAgent(t, s)
+	raw := json.RawMessage(`{"venue":"hyperliquid","accountId":"venue:hl-main","symbol":"BTC","side":"sell","strategy":"stop_market","triggerPrice":65000,"quantity":0.01,"reduceOnly":true}`)
+	review, err := previewDraftLiveTradeOrder(ctx, s, "review-agent", raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(review.Title, "Task") || !strings.Contains(review.Summary, "65000") {
+		t.Fatalf("expected inactive Task review, got %s %s", review.Title, review.Summary)
+	}
+	if _, err = executeDraftLiveTradeOrder(ctx, s, "another", json.RawMessage(review.PayloadJSON)); err == nil {
+		t.Fatal("another profile consumed the proposal")
+	}
+	result, err := executeDraftLiveTradeOrder(ctx, s, "review-agent", json.RawMessage(review.PayloadJSON))
+	if err != nil {
+		t.Fatal(err)
+	}
+	draft := result.(map[string]any)["task"].(tasks.Task)
+	if draft.Status != tasks.StatusDraft || draft.ApprovalPolicy != tasks.ApprovalManual || draft.HasLiveWalletBinding() || !strings.Contains(draft.GoalObjective, "65000") || draft.Attachments.GrantID != "" || draft.NextRunAt != 0 || s.loadedTradeService() != nil {
+		t.Fatalf("unexpected authority or lost condition: %s %s %d", draft.Status, draft.GoalObjective, draft.NextRunAt)
+	}
 }

@@ -502,7 +502,7 @@ func (rt *rpcRuntime) cachedSOLPrice(now time.Time) float64 {
 	px := rt.solPriceUSD
 	at := rt.solPriceAt
 	rt.mu.Unlock()
-	if px <= 0 || at.IsZero() || now.Sub(at) > solPriceCacheTTL {
+	if px <= 0 || at.IsZero() || now.Before(at) || now.Sub(at) >= solPriceCacheTTL {
 		return 0
 	}
 	return px

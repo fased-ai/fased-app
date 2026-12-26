@@ -11,10 +11,14 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/fased-ai/fased-app/internal/permissions"
 )
 
 // RunInput provides execution context to DomainRunner and AIGovernor.
 type RunInput struct {
+	ExamplePolicy       string         `json:"-"`
+	ExampleTarget       ResearchTarget `json:"-"`
 	intelClaim          func(string) bool
 	researchLease       func(context.Context) error
 	fillRunID           string
@@ -990,10 +994,13 @@ func (e *Engine) RunTaskNow(ctx context.Context, id string, input RunInput) (Tas
 		return TaskRun{}, err
 	}
 	research := t.ResearchGraph()
+	if (input.ExamplePolicy != "" || input.ExampleTarget != nil) && (!input.matchesExample(t) || input.ExampleTarget == nil) {
+		return TaskRun{}, errors.New("review the manual example again")
+	}
 	if research {
 		if err := t.CheckResearchGraph(); err != nil {
 			if input.TriggerSource == "scheduler" && t.Status == StatusActive {
-				e.pauseResearch(t, err)
+				e.pauseDeployment(t, err)
 			}
 			return TaskRun{}, err
 		}
@@ -1012,8 +1019,8 @@ func (e *Engine) RunTaskNow(ctx context.Context, id string, input RunInput) (Tas
 			return TaskRun{}, errors.New("live task requires an active grant")
 		}
 		if err := e.CheckDeployment(ctx, t); err != nil {
-			if research && t.Status == StatusActive && input.TriggerSource == "scheduler" && input.queuedPolicy == t.PolicyHash {
-				e.pauseResearch(t, err)
+			if ctx.Err() == nil && t.Status == StatusActive && input.queuedPolicy != "" && input.queuedPolicy == ComputeTaskPolicyHash(t) {
+				e.pauseDeployment(t, err)
 			}
 			return TaskRun{}, err
 		}
@@ -1083,11 +1090,29 @@ func (e *Engine) RunTaskNow(ctx context.Context, id string, input RunInput) (Tas
 	if research {
 		if scheduledResearch {
 			if err := e.store.checkResearchGrant(t); err != nil {
-				e.pauseResearch(t, err)
+				e.pauseDeployment(t, err)
 				return TaskRun{}, err
 			}
 		} else if t.Status != StatusDraft {
 			return TaskRun{}, errors.New("only a draft can run manually, review and activate a paused schedule")
+		}
+		if !scheduledResearch {
+			target := input.ExampleTarget
+			scope, err := e.store.researchRoutes(t, target)
+			if err != nil {
+				return TaskRun{}, err
+			}
+			policy := ComputeTaskPolicyHash(t)
+			input.researchLease = func(c context.Context) error {
+				current, err := e.store.GetTask(c, t.ID)
+				if err != nil || current.Status != StatusDraft || policy == "" || ComputeTaskPolicyHash(current) != policy || current.expired(e.now().Unix()) {
+					return errors.New("research draft changed or expired, review again")
+				}
+				if now, err := e.store.researchRoutes(current, target); err != nil || now != scope {
+					return errors.New("research route changed")
+				}
+				return c.Err()
+			}
 		}
 		release, err := e.reserveResearch(t)
 		if err != nil {
@@ -1101,7 +1126,7 @@ func (e *Engine) RunTaskNow(ctx context.Context, id string, input RunInput) (Tas
 		runID, err = e.store.admitTrigger(ctx, t, "schedule:"+input.queuedPolicy, input.queuedAt, "", true)
 		if err != nil {
 			if scheduledResearch && errors.Is(err, errResearchQuota) {
-				e.pauseResearch(t, err)
+				e.pauseDeployment(t, err)
 			}
 			return TaskRun{}, err
 		}
@@ -1313,7 +1338,7 @@ func (e *Engine) RunTaskNow(ctx context.Context, id string, input RunInput) (Tas
 		}
 	}
 
-	if scheduledResearch {
+	if research {
 		if err := input.CheckResearchLease(runCtx); err != nil {
 			out = RunOutput{}
 			runErr = errors.New("research cancelled, expired or revoked")
@@ -1653,7 +1678,17 @@ func (e *Engine) ActiveGrant(ctx context.Context, id, policy string) (Task, erro
 	if err != nil {
 		return Task{}, err
 	}
-	if e.killBlocked(ctx) || t.Status != StatusActive || t.GoalDomain != GoalMining && t.Attachments.GrantID == "" || policy != ComputeTaskPolicyHash(t) {
+	valid := func(t Task) bool {
+		if t.GoalDomain == GoalMining {
+			return !e.killBlocked(ctx) && t.Status == StatusActive && policy == ComputeTaskPolicyHash(t)
+		}
+		return permissions.Evaluate(permissions.TaskRun, permissions.Evidence{
+			permissions.Activity: permissions.Check(ctx.Err() == nil && !e.killBlocked(ctx) && t.Status == StatusActive && !t.expired(e.now().Unix())),
+			permissions.Grant:    permissions.Check(t.Attachments.GrantID != ""),
+			permissions.Policy:   permissions.Check(policy != "" && policy == ComputeTaskPolicyHash(t)),
+		}).Effect == permissions.Allow
+	}
+	if !valid(t) {
 		return Task{}, errors.New("task grant changed or revoked")
 	}
 	if err = e.CheckDeployment(ctx, t); err != nil {
@@ -1666,7 +1701,7 @@ func (e *Engine) ActiveGrant(ctx context.Context, id, policy string) (Task, erro
 		if err != nil {
 			return Task{}, err
 		}
-		if e.killBlocked(ctx) || t.Status != StatusActive || t.expired(e.now().Unix()) || ComputeTaskPolicyHash(t) != policy {
+		if !valid(t) || t.expired(e.now().Unix()) {
 			return Task{}, errors.New("task changed during strategy validation")
 		}
 	}

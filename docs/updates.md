@@ -2,6 +2,8 @@
 
 Check the installed version, platform and available [GitHub Releases](https://github.com/fased-ai/fased-app/releases/latest). The self-updater verifies the signed manifest with its configured public key and checks the selected artifact. If verification, compatibility or recovery checks fail, stop and inspect the reported reason. Keep the current installation and its protected state until the replacement passes its startup checks.
 
+**Signed update history.** The CLI and in-app updater remember the highest signed version admitted for replacement and its exact manifest digest in `.fased-release/stable.json` beside the executable. A failed activation may restore the previous binaries. Retry the same signed manifest or use a newer signed release. If Fased reports a history conflict, stop and check the publisher's release inventory. Preserve the history during recovery. A check alone never advances it. A manually pinned offline archive is a separate recovery path and its checksum must come from an independently trusted source.
+
 **Hardened Linux servers running 0.7.6** must [stage the corrected updater first](#hardened-linux-upgrade-from-076). The installed updater can leave the rejected signer running even when it reports a rollback. Avoid the ordinary automatic, UI and CLI update paths until both services have moved together.
 
 ## Automatic & UI updates

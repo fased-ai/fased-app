@@ -1,3 +1,4 @@
+import { PermissionsPanel } from "./PermissionsPanel";
 import { ownerPasswordError } from "../connection";
 import "./settings-modal.css";
 import { Suspense, useEffect, useRef, useState } from "react";
@@ -84,6 +85,12 @@ const SETTINGS_TABS: {
   { id: "general", label: "General", icon: SlidersHorizontal },
   { id: "shortcuts", label: "Shortcuts", icon: KeyRound },
   { id: "security", label: "Security", icon: ShieldCheck },
+  {
+    id: "permissions",
+    label: "Permissions",
+    icon: ShieldCheck,
+    readyOnly: true,
+  },
   { id: "updates", label: "Updates", icon: RefreshCw },
   { id: "diagnostics", label: "System", icon: Monitor, readyOnly: true },
 ];
@@ -93,6 +100,7 @@ export function SettingsModal() {
   const {
     core,
     settingsModalTab,
+    permissionAccount,
     openSettingsModal,
     closeSettingsModal,
     navigate,
@@ -308,6 +316,13 @@ export function SettingsModal() {
 
             {activeTab === "shortcuts" && <KeyboardShortcutsContent embedded />}
 
+            {activeTab === "permissions" && core.mode === "ready" && (
+              <PermissionsPanel
+                key={core.instanceId}
+                core={core}
+                target={permissionAccount}
+              />
+            )}
             {activeTab === "security" && (
               <>
                 {core.mode === "ready" && (

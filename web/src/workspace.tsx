@@ -45,7 +45,6 @@ export type PendingChatPrompt = {
   profileId: string;
   title?: string;
   prompt: string;
-  draftOnly?: boolean;
 };
 export type PendingChatThread = {
   id: string;
@@ -209,6 +208,7 @@ function useWorkspaceState() {
     openSettingsModal,
     closeSettingsModal,
     settingsModalTab,
+    permissionAccount,
   } = useWorkspaceRoute();
   const tradeSelection = useTradeSelection();
   const [appUpdate, setAppUpdate] = useState<AppUpdateSummary>({
@@ -312,18 +312,12 @@ function useWorkspaceState() {
     state.profiles.find((p) => p.id === state.selectedProfile) ??
     state.profiles[0];
   const launchChatPrompt = useCallback(
-    (input: {
-      profileId: string;
-      title?: string;
-      prompt: string;
-      draftOnly?: boolean;
-    }) => {
+    (input: { profileId: string; title?: string; prompt: string }) => {
       setPendingChatPrompt({
         id: crypto.randomUUID(),
         profileId: input.profileId,
         title: input.title,
         prompt: input.prompt,
-        draftOnly: input.draftOnly ?? true,
       });
       navigate("chat");
     },
@@ -356,6 +350,7 @@ function useWorkspaceState() {
       dispatch,
       route,
       settingsModalTab,
+      permissionAccount,
       openSettingsModal,
       closeSettingsModal,
       providersOpen,
@@ -399,6 +394,7 @@ function useWorkspaceState() {
       dispatch,
       route,
       settingsModalTab,
+      permissionAccount,
       openSettingsModal,
       closeSettingsModal,
       providersOpen,

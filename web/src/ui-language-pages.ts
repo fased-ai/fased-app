@@ -1,5 +1,107 @@
 // Static interface copy; user records, model output and raw receipts are never catalog keys.
 export const pageCopy = {
+  "All positions": [
+    "Все позиции",
+    "Todas las posiciones",
+    "所有持仓",
+    "모든 포지션",
+  ],
+  "Live orders unavailable": [
+    "Реальные заявки недоступны",
+    "Órdenes reales no disponibles",
+    "实盘订单不可用",
+    "실거래 주문 불가",
+  ],
+  "3 spenders · per spender": [
+    "3 контракта · на каждый",
+    "3 contratos · por contrato",
+    "3 个合约 · 每个合约",
+    "계약 3개 · 계약당",
+  ],
+  "Legacy bridge": ["Старый мост", "Puente anterior", "旧版桥", "기존 브리지"],
+  Faucet: ["Кран", "Grifo", "水龙头", "테스트 토큰"],
+  "Owner funding": [
+    "Средства владельца",
+    "Fondos del titular",
+    "所有者资金",
+    "소유자 자금",
+  ],
+  "Owner wallet": [
+    "Кошелёк владельца",
+    "Billetera del titular",
+    "所有者钱包",
+    "소유자 지갑",
+  ],
+  "Check trading access in Exchanges": [
+    "Проверьте доступ к торговле в разделе «Биржи»",
+    "Comprueba el acceso en Bolsas",
+    "在交易所中检查交易权限",
+    "거래소에서 거래 권한 확인",
+  ],
+  "One start approved for this session \u00b7 up to 1 hour": [
+    "Разрешён один запуск в этом сеансе · до 1 часа",
+    "Un inicio autorizado en esta sesión · hasta 1 h",
+    "此会话已批准一次启动 · 最长 1 小时",
+    "이 세션에서 한 번 시작 승인 · 최대 1시간",
+  ],
+  "Masked \u00b7 one request \u00b7 $0": [
+    "Маскировка · один запрос · $0",
+    "Enmascarado · una solicitud · $0",
+    "已脱敏 · 一次请求 · $0",
+    "마스킹 · 요청 1회 · $0",
+  ],
+  "Send once": [
+    "Отправить один раз",
+    "Enviar una vez",
+    "发送一次",
+    "한 번 전송",
+  ],
+  Headline: ["Заголовок", "Titular", "标题", "제목"],
+  "Manual \u00b7 $0": ["Вручную · $0", "Manual · $0", "手动 · $0", "수동 · $0"],
+  "6 runs \u00b7 24h \u00b7 $0": [
+    "6 запусков · 24 ч · $0",
+    "6 ejecuciones · 24 h · $0",
+    "6 次运行 · 24 小时 · $0",
+    "6회 실행 · 24시간 · $0",
+  ],
+  "Wait one interval before starting": [
+    "Подождать один интервал до запуска",
+    "Esperar un intervalo antes de iniciar",
+    "等待一个间隔后启动",
+    "첫 실행 전 한 주기 대기",
+  ],
+  Revision: ["Редакция", "Revisión", "修订版", "버전"],
+  "Approve one start \u00b7 up to 1 hour": [
+    "Разрешить один запуск · до 1 часа",
+    "Autorizar un inicio · hasta 1 h",
+    "批准一次启动 · 最长 1 小时",
+    "한 번 시작 승인 · 최대 1시간",
+  ],
+  Shared: ["Общий баланс", "Compartido", "共享余额", "공유 잔액"],
+  "Perps available": [
+    "Доступно для бессрочных контрактов",
+    "Disponible para perpetuos",
+    "永续可用",
+    "무기한 가용액",
+  ],
+  "Perps equity": [
+    "Капитал в бессрочных контрактах",
+    "Patrimonio en perpetuos",
+    "永续权益",
+    "무기한 순자산",
+  ],
+  "Unheld USDC": [
+    "Незарезервированные USDC",
+    "USDC sin retener",
+    "未冻结 USDC",
+    "미보류 USDC",
+  ],
+  "Google account": [
+    "Аккаунт Google",
+    "Cuenta de Google",
+    "Google 帐号",
+    "Google 계정",
+  ],
   Preference: ["Настройка", "Preferencia", "偏好设置", "환경설정"],
   "Grant attached": [
     "Разрешение выдано",
@@ -65,7 +167,7 @@ export const pageCopy = {
   ],
   "AI generation": ["Генерация ИИ", "Generación con IA", "AI 生成", "AI 생성"],
   "Add node": ["Добавить узел", "Añadir nodo", "添加节点", "노드 추가"],
-  "Local evidence only · 6 runs · 24 hours · no paid inference": [
+  "Local · 6 runs · 24h · $0": [
     "Только локальные данные · 6 запусков · 24 часа · без платных вызовов",
     "Solo datos locales · 6 ejecuciones · 24 horas · sin inferencia de pago",
     "仅限本地数据 · 6 次运行 · 24 小时 · 无付费推理",
@@ -308,6 +410,12 @@ export const pageCopy = {
     "Lista de modelos válida hasta",
     "模型列表有效期至",
     "모델 목록 유효 기한",
+  ],
+  "Permissions → Data": [
+    "Разрешения → Данные",
+    "Permisos → Datos",
+    "权限 → 数据",
+    "권한 → 데이터",
   ],
   "Chat test failed": [
     "Ошибка проверки чата",
@@ -11120,11 +11228,11 @@ export const pageCopy = {
     "POL Gas 余额不足",
     "POL 가스 부족",
   ],
-  "Insufficient USDC.e": [
-    "Недостаточно USDC.e",
-    "USDC.e insuficiente",
-    "USDC.e 余额不足",
-    "USDC.e 잔액 부족",
+  "Insufficient pUSD": [
+    "Недостаточно pUSD",
+    "pUSD insuficiente",
+    "pUSD 余额不足",
+    "pUSD 잔액 부족",
   ],
   "Swap USDC → USDC.e": [
     "Обменяйте USDC → USDC.e",

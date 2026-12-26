@@ -36,11 +36,11 @@ func TestSprint6BCustodyV2HyperliquidMigrationClustersAndGuards(t *testing.T) {
 	// 1. Hyperliquid CreateVenueAccount seals AgentPrivateKey inside fased-signer (ZERO key in venue-accounts.json).
 	hlPrivHex := "0x2222222222222222222222222222222222222222222222222222222222222222"
 	created, err := tradeexec.EnrollAccount(ctx, &st.hl, &st.lt, tradeexec.CreateVenueAccountRequest{
-		Name:            "HL Custody V2 Testnet",
-		AccountType:     "hyperliquid_api",
-		Venue:           "hyperliquid",
-		Network:         "testnet",
-		AgentPrivateKey: hlPrivHex,
+		Name:        "HL Custody V2 Testnet",
+		AccountType: "hyperliquid_api",
+		Venue:       "hyperliquid",
+		Network:     "testnet",
+		MainAddress: "0x1111111111111111111111111111111111111111", AgentPrivateKey: hlPrivHex,
 		Policy: VenueAccountPolicy{
 			ApprovalMode: "manual_review",
 			MaxOrderUSD:  250,

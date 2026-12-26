@@ -4,9 +4,9 @@ import type { TaskData } from "./useTaskData";
 import { type FormEvent } from "react";
 import {
   activateUniversalTask,
+  quickStartTask,
   approveTaskRevision,
   needsStepUpToActivate,
-  researchNode,
   reflectTaskNow,
   rejectTaskRevision,
   requestTaskStepUpToken,
@@ -22,6 +22,21 @@ import {
 import { requestPasskeyStepUpToken } from "../../wallets";
 export function useTaskApprovals(session: TaskSession, taskData: TaskData) {
   const [routeReview, setRouteReview] = useState<UniversalTask | null>(null);
+  const [strict, setStrict] = useState(true);
+  async function preapprove(task: UniversalTask, token: string) {
+    await session.reqCore.request(
+      "tasks/" + encodeURIComponent(task.id) + "/activate?preapprove=1",
+      "POST",
+      {},
+      undefined,
+      { "If-Match": JSON.stringify(task.policyHash), "X-Fased-Step-Up": token },
+    );
+    session.setStepUpTarget(null);
+    session.setStepUpPassword("");
+    session.setNotice(
+      session.t("One start approved for this session · up to 1 hour"),
+    );
+  }
   async function handleActivate(
     task: UniversalTask,
     token?: string,
@@ -31,34 +46,29 @@ export function useTaskApprovals(session: TaskSession, taskData: TaskData) {
       session.setReview({ task });
       return;
     }
-    if (
-      !token &&
-      !reviewed &&
-      task.goalDomain !== "mining" &&
-      task.execMode !== "standalone" &&
-      (task.workflowGraph?.nodes.some(researchNode) ||
-        task.attachments?.aiProvider ||
-        task.workflowGraph?.nodes.some(
-          (n) =>
-            n.kind === "ai_governor" &&
-            n.config?.provider &&
-            n.config.provider !== "auto",
-        ))
-    ) {
-      setRouteReview(task);
-      return;
-    }
     session.setBusyId(task.id);
     session.setError("");
     try {
-      await activateUniversalTask(
-        session.reqCore,
-        task.id,
-        token,
-        task.goalDomain !== "mining" && task.execMode !== "standalone"
-          ? task.policyHash
-          : undefined,
-      );
+      if (!token && !reviewed && task.goalDomain !== "mining") {
+        setStrict(true);
+        if (
+          !(await quickStartTask(
+            session.reqCore,
+            task.id,
+            task.policyHash,
+            setStrict,
+          ))
+        ) {
+          setRouteReview(task);
+          return;
+        }
+      } else
+        await activateUniversalTask(
+          session.reqCore,
+          task.id,
+          token,
+          task.goalDomain !== "mining" ? task.policyHash : undefined,
+        );
       await taskData.loadTasks();
       await taskData.loadSelectedDetail();
       session.setStepUpTarget(null);
@@ -69,7 +79,7 @@ export function useTaskApprovals(session: TaskSession, taskData: TaskData) {
       const msg =
         err instanceof Error ? err.message : session.t("Activation refused");
       if (
-        needsStepUpToActivate(task) ||
+        msg.toLowerCase().includes("owner confirmation required") ||
         msg.toLowerCase().includes("step-up") ||
         msg.toLowerCase().includes("step_up")
       ) {
@@ -240,6 +250,9 @@ export function useTaskApprovals(session: TaskSession, taskData: TaskData) {
         session.reqCore,
         session.stepUpPassword,
         session.stepUpTarget.task.id,
+        session.stepUpTarget.kind === "preapprove"
+          ? session.stepUpTarget.task.policyHash
+          : undefined,
       );
       if (session.stepUpTarget.kind === "approve_revision") {
         await handleApproveRevision(
@@ -247,6 +260,8 @@ export function useTaskApprovals(session: TaskSession, taskData: TaskData) {
           session.stepUpTarget.revision,
           token,
         );
+      } else if (session.stepUpTarget.kind === "preapprove") {
+        await preapprove(session.stepUpTarget.task, token);
       } else {
         await handleActivate(session.stepUpTarget.task, token);
       }
@@ -268,6 +283,9 @@ export function useTaskApprovals(session: TaskSession, taskData: TaskData) {
         session.reqCore,
         "task-activate",
         session.stepUpTarget.task.id,
+        session.stepUpTarget.kind === "preapprove"
+          ? session.stepUpTarget.task.policyHash
+          : undefined,
       );
       if (session.stepUpTarget.kind === "approve_revision") {
         await handleApproveRevision(
@@ -275,6 +293,8 @@ export function useTaskApprovals(session: TaskSession, taskData: TaskData) {
           session.stepUpTarget.revision,
           res.stepUpToken,
         );
+      } else if (session.stepUpTarget.kind === "preapprove") {
+        await preapprove(session.stepUpTarget.task, res.stepUpToken);
       } else {
         await handleActivate(session.stepUpTarget.task, res.stepUpToken);
       }
@@ -290,6 +310,7 @@ export function useTaskApprovals(session: TaskSession, taskData: TaskData) {
   }
 
   return {
+    strict,
     routeReview,
     setRouteReview,
     handleActivate,

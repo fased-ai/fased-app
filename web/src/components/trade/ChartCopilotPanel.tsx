@@ -1,7 +1,7 @@
 import { SchedulePrompt } from "../chat/SchedulePrompt";
 import { Dialog } from "../shared";
 import { RouteFields } from "../../pages/AIRoles";
-import type { Pin } from "../../ai-routes";
+import { conversationScope, type Pin } from "../../ai-routes";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useCore } from "../../core";
 import { useUI } from "../../ui-preferences";
@@ -60,7 +60,7 @@ const EMPTY_STARTERS = [
 
 function loadCopilotThreadMap(): Record<string, string> {
   try {
-    const raw = localStorage.getItem(COPILOT_THREADS_STORAGE_KEY);
+    const raw = sessionStorage.getItem(COPILOT_THREADS_STORAGE_KEY);
     if (!raw) return {};
     const parsed = JSON.parse(raw) as unknown;
     return parsed && typeof parsed === "object" && !Array.isArray(parsed)
@@ -79,7 +79,7 @@ function saveCopilotThreadId(threadKey: string, threadId: string) {
     } else {
       delete map[threadKey];
     }
-    localStorage.setItem(COPILOT_THREADS_STORAGE_KEY, JSON.stringify(map));
+    sessionStorage.setItem(COPILOT_THREADS_STORAGE_KEY, JSON.stringify(map));
   } catch {
     /* ignore storage errors */
   }
@@ -191,6 +191,7 @@ export function ChartCopilotPanel({
   const [optimisticQuestion, setOptimisticQuestion] = useState("");
   const [statusError, setStatusError] = useState("");
   const [streaming, setStreaming] = useState(false);
+  const [restoring, setRestoring] = useState(false);
   const threadIdRef = useRef<string>("");
   const abortRef = useRef<AbortController | null>(null);
   const lastHandledQueryIdRef = useRef<string>("");
@@ -208,14 +209,11 @@ export function ChartCopilotPanel({
     interval,
     aiRange,
   ]);
-  const threadKey = JSON.stringify([
+  const threadKey = conversationScope(
     core.instanceId,
-    venue,
-    symbol,
-    interval,
-    pin.connectionRef,
-    pin.model,
-  ]);
+    JSON.stringify([tileId, venue, symbol, interval]),
+    pin,
+  );
   useEffect(() => {
     select("");
     setAttachChart(false);
@@ -299,7 +297,11 @@ export function ChartCopilotPanel({
       c.ref === pin.connectionRef &&
       c.catalog?.models.some(
         (m) =>
-          m.id === pin.model && m.selectable && m.availability === "available",
+          m.connectionRef === pin.connectionRef &&
+          !m.disabled &&
+          m.id === pin.model &&
+          m.selectable &&
+          m.availability === "available",
       ),
   );
   const refreshThreadDetail = useCallback(
@@ -308,6 +310,13 @@ export function ChartCopilotPanel({
       try {
         const detail = await getThreadV2(core, tid);
         if (threadIdRef.current !== tid) return;
+        if (
+          detail.thread.id !== tid ||
+          detail.thread.profileId !== "trading-analyst" ||
+          detail.thread.connectionRef !== pin.connectionRef ||
+          detail.thread.model !== pin.model
+        )
+          throw Error("Review the selected model");
         setMessages(detail.messages ?? []);
         setPendingApprovals(detail.pendingApprovals ?? []);
         setThreadTainted(Boolean(detail.thread?.taintedAt));
@@ -321,24 +330,35 @@ export function ChartCopilotPanel({
         }
       }
     },
-    [core, threadKey],
+    [core, threadKey, pin.connectionRef, pin.model],
   );
 
   useEffect(() => {
     abortRef.current?.abort();
     abortRef.current = null;
+    select("");
+    setPreview(false);
+    setAttachChart(false);
+    setLastChartLabel("");
+    setMessages([]);
+    setPendingApprovals([]);
+    setThreadTainted(false);
     setReply("");
     setOptimisticQuestion("");
     setStatusError("");
     setStreaming(false);
     const saved = loadCopilotThreadMap()[threadKey] || "";
     threadIdRef.current = saved;
+    let current = true;
+    setRestoring(!!saved && core.mode === "ready");
     if (saved && core.mode === "ready") {
-      void refreshThreadDetail(saved);
-    } else {
-      setMessages([]);
-      setPendingApprovals([]);
+      void refreshThreadDetail(saved).finally(() => {
+        if (current) setRestoring(false);
+      });
     }
+    return () => {
+      current = false;
+    };
   }, [core.mode, refreshThreadDetail, threadKey]);
 
   useEffect(() => {
@@ -356,6 +376,8 @@ export function ChartCopilotPanel({
   }, [messages.length, reply, optimisticQuestion]);
 
   function handleNewChat() {
+    setRestoring(false);
+    setPreview(false);
     select("");
     setAttachChart(false);
     setQuestion("");
@@ -379,7 +401,7 @@ export function ChartCopilotPanel({
   }
 
   const runCopilotAsk = useCallback(async () => {
-    if (streaming) return;
+    if (streaming || restoring) return;
     setStatusError("");
     const q = question.trim();
     if (!q) return;
@@ -418,6 +440,7 @@ export function ChartCopilotPanel({
         const created = await createThreadV2(core, {
           profileId: "trading-analyst",
           title: `${symbol} ${interval} Copilot`,
+          model: pin.model,
           connectionRef: activeConnection.ref,
         });
         if (ctrl.signal.aborted) return;
@@ -483,6 +506,7 @@ export function ChartCopilotPanel({
     }
   }, [
     streaming,
+    restoring,
     question,
     core,
     activeConnection,
@@ -526,7 +550,7 @@ export function ChartCopilotPanel({
           decision,
           ...(note.trim() ? { note: note.trim() } : {}),
           ...(secret ? { secret } : {}),
-          resume: true,
+          resume: false,
         },
         {
           signal: ctrl.signal,
@@ -781,6 +805,13 @@ export function ChartCopilotPanel({
 
       <div style={{ maxHeight: "35%", overflow: "auto", padding: "4px 10px" }}>
         <RouteFields
+          context={{
+            message: question,
+            bars: selection,
+            chart: attachChart,
+            historyCount: messages.length,
+            toolsEnabled: false,
+          }}
           pin={pin}
           onPick={selectRoute}
           empty={t("Choose account")}
@@ -821,7 +852,7 @@ export function ChartCopilotPanel({
         >
           {t("Challenge my trade")}
         </button>
-        <SchedulePrompt value={question} />
+        <SchedulePrompt key={threadKey} value={question} />
       </div>
       {(attachChart || lastChartLabel) && (
         <div className="trd-copilot-vision-bar">
@@ -865,7 +896,9 @@ export function ChartCopilotPanel({
           className="icon-button trd-copilot-send"
           data-testid={`chart-copilot-ask-${tileId}`}
           aria-label={t("Send")}
-          disabled={streaming || !activeConnection || !question.trim()}
+          disabled={
+            streaming || restoring || !activeConnection || !question.trim()
+          }
         >
           <ArrowUp size={13} aria-hidden="true" />
         </button>

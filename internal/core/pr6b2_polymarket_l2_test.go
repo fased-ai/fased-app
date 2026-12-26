@@ -139,7 +139,7 @@ func TestPR6B2PolymarketL2AuthSealedFailClosedCancelAndSync(t *testing.T) {
 		LimitPrice:    0.53,
 		ExecutionMode: "live",
 		WalletID:      ew.ID,
-		Network:       "polygon",
+		Network:       "amoy",
 	})
 	if !errors.Is(err, predictions.ErrL2CredentialsRequired) {
 		t.Fatalf("expected ErrL2CredentialsRequired before derive, got %v", err)
@@ -153,8 +153,12 @@ func TestPR6B2PolymarketL2AuthSealedFailClosedCancelAndSync(t *testing.T) {
 		t.Fatalf("SetMainnetLiveEnabled: %v", err)
 	}
 
+	if _, err := s.predictionExecution().Execute(ctx, predictions.OrderRequest{MarketID: "m_live_6b2", Outcome: "YES", Side: "buy", NotionalUSD: 40, LimitPrice: 0.53, ExecutionMode: "live", WalletID: ew.ID, Network: "polygon"}); err == nil || !strings.Contains(err.Error(), "protocol or fee evidence") || sawL2Submit.Load() {
+		t.Fatalf("legacy order escaped: %v", err)
+	}
+	// Exercise the prior order format only on the local Amoy fixture.
 	// 3. Derive L2 creds via Custody V2 EIP-712 ClobAuth.
-	stAfter, err := s.predictionExecution().DerivePolymarketL2Credentials(ctx, ew.ID, "polygon")
+	stAfter, err := s.predictionExecution().DerivePolymarketL2Credentials(ctx, ew.ID, "amoy")
 	if err != nil {
 		t.Fatalf("DerivePolymarketL2Credentials: %v", err)
 	}
@@ -186,7 +190,7 @@ func TestPR6B2PolymarketL2AuthSealedFailClosedCancelAndSync(t *testing.T) {
 		LimitPrice:    0.53,
 		ExecutionMode: "live",
 		WalletID:      ew.ID,
-		Network:       "polygon",
+		Network:       "amoy",
 	})
 	if err != nil {
 		t.Fatalf("ExecutePolymarketOrder live after L2 derive: %v", err)
@@ -196,7 +200,7 @@ func TestPR6B2PolymarketL2AuthSealedFailClosedCancelAndSync(t *testing.T) {
 	}
 
 	// 5. Sync open orders while still resting -> stays submitted_live.
-	sync1, err := s.predictionExecution().Sync(ctx, ew.ID, "polygon")
+	sync1, err := s.predictionExecution().Sync(ctx, ew.ID, "amoy")
 	if err != nil || !sawL2Open.Load() || sync1.OpenCount != 1 || sync1.UpdatedCount != 0 {
 		t.Fatalf("unexpected sync1: %+v err=%v", sync1, err)
 	}
@@ -221,7 +225,7 @@ func TestPR6B2PolymarketL2AuthSealedFailClosedCancelAndSync(t *testing.T) {
 		LimitPrice:    0.53,
 		ExecutionMode: "live",
 		WalletID:      ew.ID,
-		Network:       "polygon",
+		Network:       "amoy",
 	})
 	if err != nil || rec2.VenueOrderID != "clob_live_ord_43" {
 		t.Fatalf("second live order %q: %v", rec2.VenueOrderID, err)
@@ -234,7 +238,7 @@ func TestPR6B2PolymarketL2AuthSealedFailClosedCancelAndSync(t *testing.T) {
 		{1, 0, "submitted_live"}, {2, 0, "submitted_live"}, {3, 1, "filled_live"}, {3, 0, "filled_live"}, {1, 0, "filled_live"},
 	} {
 		openPhase.Store(tc.phase)
-		got, e := s.predictionExecution().Sync(ctx, ew.ID, "polygon")
+		got, e := s.predictionExecution().Sync(ctx, ew.ID, "amoy")
 		reconciled, found, readErr := rt.Store.GetOrder(ctx, rec2.ID)
 		if e != nil || readErr != nil || !found || got.UpdatedCount != tc.updated || reconciled.Status != tc.status {
 			t.Errorf("phase %d updated %d state %s: %v %v", tc.phase, got.UpdatedCount, reconciled.Status, e, readErr)
@@ -334,10 +338,22 @@ func TestPR6B2PolymarketL2HTTPRoutesAndStepUp(t *testing.T) {
 		t.Fatalf("expected 200 ready=false missingApprovals=6, got %d %s", code, rBody)
 	}
 
+	for _, amount := range []any{nil, 0, -1, 0.0000001, 1.0000001, 1e18, json.Number("1.00000000000000001")} {
+		code, _ := doPR5G1Req(t, http.MethodPost, ts.URL+"/api/v1/predictions/polymarket/approve", ts.URL, token, csrf, "", map[string]any{"walletId": ew.ID, "network": "polygon", "maxApprovalUsd": amount, "dryRun": true})
+		if code != 400 {
+			t.Errorf("invalid cap %v returned %d", amount, code)
+		}
+	}
+	for _, scope := range []string{"", "legacy", "ctf-all"} {
+		code, _ := doPR5G1Req(t, http.MethodPost, ts.URL+"/api/v1/predictions/polymarket/approve", ts.URL, token, csrf, "", map[string]any{"walletId": ew.ID, "network": "polygon", "includeNegRisk": false, "maxApprovalUsd": 25, "scope": scope})
+		if code != 400 {
+			t.Fatalf("scope %q allowed: %d", scope, code)
+		}
+	}
 	// 7. POST approve WITHOUT step-up -> 403 with bindingDigest challenge.
 	code, appChalBody := doPR5G1Req(t, http.MethodPost, ts.URL+"/api/v1/predictions/polymarket/approve", ts.URL, token, csrf, "", map[string]any{
 		"walletId": ew.ID,
-		"network":  "polygon",
+		"network":  "polygon", "scope": "ctf-v2-pusd", "includeNegRisk": true, "maxApprovalUsd": 25.123456,
 	})
 	if code != 403 {
 		t.Fatalf("expected 403 on approve without step-up, got %d", code)
@@ -352,28 +368,47 @@ func TestPR6B2PolymarketL2HTTPRoutesAndStepUp(t *testing.T) {
 	// 8. POST approve dryRun WITHOUT step-up -> 200 simulated (does not flip ready)
 	code, dryBody := doPR5G1Req(t, http.MethodPost, ts.URL+"/api/v1/predictions/polymarket/approve", ts.URL, token, csrf, "", map[string]any{
 		"walletId": ew.ID,
-		"network":  "polygon",
-		"dryRun":   true,
+		"network":  "polygon", "scope": "ctf-v2-pusd", "includeNegRisk": true, "maxApprovalUsd": 25.123456,
+		"dryRun": true,
 	})
 	if code != 200 || !strings.Contains(string(dryBody), `"simulated"`) || !strings.Contains(string(dryBody), `"ready":false`) {
 		t.Fatalf("expected 200 dryRun simulated + ready=false, got %d %s", code, dryBody)
 	}
 
-	// 9. POST approve WITH digest-bound "polymarket-approve" step-up -> 200 confirmed + ready=true
+	wrong := mintPR5G1StepUp(t, ts.URL, token, csrf, ownerPass, "polymarket-approve", ew.ID, appChal.BindingDigest)
+	code, _ = doPR5G1Req(t, http.MethodPost, ts.URL+"/api/v1/predictions/polymarket/approve", ts.URL, token, csrf, wrong, map[string]any{"walletId": ew.ID, "network": "polygon", "scope": "ctf-v2-pusd", "includeNegRisk": true, "maxApprovalUsd": 25.123457})
+	if code != 403 {
+		t.Fatalf("changed approval cap: %d", code)
+	}
+	// 9. POST approve WITH digest-bound "polymarket-approve" step-up -> 200 confirmed without operator grants
 	approveSu := mintPR5G1StepUp(t, ts.URL, token, csrf, ownerPass, "polymarket-approve", ew.ID, appChal.BindingDigest)
 	code, appBody := doPR5G1Req(t, http.MethodPost, ts.URL+"/api/v1/predictions/polymarket/approve", ts.URL, token, csrf, approveSu, map[string]any{
 		"walletId": ew.ID,
-		"network":  "polygon",
+		"network":  "polygon", "scope": "ctf-v2-pusd", "includeNegRisk": true, "maxApprovalUsd": 25.123456,
 	})
-	if code != 200 || !strings.Contains(string(appBody), `"submitted":6`) || !strings.Contains(string(appBody), `"ready":true`) || !strings.Contains(string(appBody), `"usdcApproved":true`) || !strings.Contains(string(appBody), `"ctfApproved":true`) {
-		t.Fatalf("expected 200 submitted=6 ready=true, got %d %s", code, appBody)
+	if code != 200 || !strings.Contains(string(appBody), `"submitted":3`) || !strings.Contains(string(appBody), `"ready":false`) || !strings.Contains(string(appBody), `"usdcApproved":true`) || !strings.Contains(string(appBody), `"ctfApproved":false`) {
+		t.Fatalf("expected 200 submitted=3 ready=false, got %d %s", code, appBody)
 	}
 
-	// 10. GET readiness after approval -> 200 ready=true, missingApprovals=0
+	// 10. GET readiness after collateral approvals still requires 3 independent operators.
 	code, rBody2 := doPR5G1Req(t, http.MethodGet, ts.URL+"/api/v1/predictions/polymarket/readiness?walletId="+ew.ID+"&network=polygon&negRisk=true&force=true", ts.URL, token, csrf, "", nil)
-	if code != 200 || !strings.Contains(string(rBody2), `"ready":true`) || !strings.Contains(string(rBody2), `"missingApprovals":0`) {
-		t.Fatalf("expected 200 ready=true missingApprovals=0, got %d %s", code, rBody2)
+	if code != 200 || !strings.Contains(string(rBody2), `"ready":false`) || !strings.Contains(string(rBody2), `"missingApprovals":3`) {
+		t.Fatalf("expected 200 ready=false missingApprovals=3, got %d %s", code, rBody2)
 	}
+	v3 := map[string]any{"walletId": ew.ID, "network": "polygon", "scope": "exchange-v3-pusd", "includeNegRisk": false, "maxApprovalUsd": 25.748}
+	code, challenge := doPR5G1Req(t, http.MethodPost, ts.URL+"/api/v1/predictions/polymarket/approve", ts.URL, token, csrf, "", v3)
+	old := appChal.BindingDigest
+	if code != 403 || json.Unmarshal(challenge, &appChal) != nil || appChal.BindingDigest == "" || appChal.BindingDigest == old {
+		t.Fatal("separate V3 scope", code)
+	}
+	proof := mintPR5G1StepUp(t, ts.URL, token, csrf, ownerPass, "polymarket-approve", ew.ID, appChal.BindingDigest)
+	code, v3body := doPR5G1Req(t, http.MethodPost, ts.URL+"/api/v1/predictions/polymarket/approve", ts.URL, token, csrf, proof, v3)
+	for _, field := range []string{`"submitted":1`, `"positionAllowance":25.748`, `"allowanceCtf":25.123456`, `"positionApproved":false`} {
+		if code != 200 || !strings.Contains(string(v3body), field) {
+			t.Fatalf("independent scope: %d %s", code, v3body)
+		}
+	}
+
 }
 
 func TestOrderBoundaryPredictionCancellation(t *testing.T) {

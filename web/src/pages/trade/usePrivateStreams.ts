@@ -209,7 +209,14 @@ export function usePrivateStreams(
         const spotState = data.spotState as
           { balances?: HyperliquidSpotBalance[] } | undefined;
         if (spotState && Array.isArray(spotState.balances)) {
-          session.setHlSpotBalances(spotState.balances);
+          const balances = spotState.balances;
+          session.setHlSpotBalances(balances);
+          if (!session.activeHlVault)
+            session.setVenueAccounts((prev) =>
+              prev.map((a) =>
+                a.id === acctId ? { ...a, spotBalances: balances } : a,
+              ),
+            );
         }
         if (data.twapStates !== undefined) {
           const parsedTwaps = parseTwapPairs(data.twapStates);

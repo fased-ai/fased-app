@@ -72,24 +72,18 @@ func recoverCommand(args []string, in *os.File, out, errOut io.Writer) error {
 	if e != nil {
 		return e
 	}
+	defer clear(a)
 	fmt.Fprint(errOut, "Confirm new password: ")
 	b, e := term.ReadPassword(int(in.Fd()))
 	fmt.Fprintln(errOut)
+	defer clear(b)
 	if e != nil || string(a) != string(b) {
 		return errors.New("password confirmation differs")
 	}
-	if e = core.RecoverPassword(context.Background(), *dir, string(a)); e != nil {
+	ctx := context.Background()
+	signerUpdated, e := custody.RecoverOwnersOffline(ctx, resolveRecoverSignerDirs(*dir, *signerDir), string(a), strings.TrimSpace(*signerDir) != "", func() error { return core.RecoverPassword(ctx, *dir, string(a)) })
+	if e != nil {
 		return e
-	}
-	signerUpdated := false
-	for _, cand := range resolveRecoverSignerDirs(*dir, *signerDir) {
-		updated, sErr := custody.RecoverOwnerPasswordOffline(context.Background(), cand, string(a))
-		if sErr != nil {
-			return fmt.Errorf("Core password updated, but signer password recovery at %s failed: %w", cand, sErr)
-		}
-		if updated {
-			signerUpdated = true
-		}
 	}
 	if signerUpdated {
 		fmt.Fprintln(out, "Owner password replaced across Core and custody signer; all sessions revoked. Restart fased-signer and fased-app, then sign in.")

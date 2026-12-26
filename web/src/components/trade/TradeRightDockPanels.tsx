@@ -58,7 +58,6 @@ import {
   type TriggerComparator,
 } from "../../automation";
 import {
-  activateUniversalTask,
   approveTaskRevision,
   getTaskDetail,
   listTaskPulses,
@@ -706,14 +705,10 @@ export function RightDockAlertsPanel({
                     type="button"
                     className="trade-mini-btn"
                     disabled={busy}
-                    onClick={() =>
-                      void runTaskMutation(() =>
-                        activateUniversalTask(core, tk.id),
-                      )
-                    }
+                    onClick={onOpenTasksWorkspace}
                   >
                     <Play size={11} aria-hidden="true" />
-                    <span>{t("Start")}</span>
+                    <span>{t("Review")}</span>
                   </button>
                 ) : (
                   <button

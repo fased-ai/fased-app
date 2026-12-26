@@ -78,7 +78,7 @@ describe("browser-evm-signer", () => {
     ).rejects.toBeInstanceOf(NoBrowserWalletError);
   });
 
-  it("prefers the EIP-6963 provider holding expectedAddress over Phantom window.ethereum", async () => {
+  it("requires a choice before contacting either extension, even for a known address", async () => {
     const phantom: BrowserEthereumProvider = {
       isPhantom: true,
       request: vi.fn(async ({ method }) => {
@@ -117,11 +117,11 @@ describe("browser-evm-signer", () => {
     };
     win.addEventListener("eip6963:requestProvider", listener);
     try {
-      const picked = await pickBrowserEvmProvider(
-        "0xE963c638959E8d15269ED65Ac101da08b536Fafa",
-      );
-      expect(picked?.name).toBe("MetaMask");
-      expect(picked?.provider).toBe(metamask);
+      await expect(
+        pickBrowserEvmProvider("0xE963c638959E8d15269ED65Ac101da08b536Fafa"),
+      ).rejects.toThrow(/choose/i);
+      expect(phantom.request).not.toHaveBeenCalled();
+      expect(metamask.request).not.toHaveBeenCalled();
     } finally {
       win.removeEventListener("eip6963:requestProvider", listener);
     }

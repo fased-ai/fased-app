@@ -24,6 +24,19 @@ export function ComposerWallet({
             </option>
           )}
           <option value="paper">{t("Paper")}</option>
+          {form.venueAccounts.some(
+            (v) =>
+              v.venue === form.venue.trim().toLowerCase() &&
+              v.agentApproved &&
+              !v.policy?.frozen &&
+              !selectedTradeAccount(
+                form.tradeAccounts,
+                "venue:" + v.id,
+                form.venue,
+              ),
+          ) && (
+            <option disabled>{t("Check trading access in Exchanges")}</option>
+          )}
           {form.tradeAccounts
             .filter(
               (a) =>
@@ -33,6 +46,7 @@ export function ComposerWallet({
             .map((a) => (
               <option key={a.id} value={a.id}>
                 {a.label}
+                {a.cluster ? " · " + a.cluster : ""}
               </option>
             ))}
         </select>
@@ -178,9 +192,9 @@ export function ComposerExecution({ form }: { form: ComposerForm }) {
             />
           </label>
 
-          {form.goalDomain === "research" && (
+          {form.goalDomain !== "mining" && (
             <label className="tsk-field">
-              <span>{t("Local schedule expires")}</span>
+              <span>{t("Expires")}</span>
               <input
                 type="datetime-local"
                 value={
@@ -200,11 +214,6 @@ export function ComposerExecution({ form }: { form: ComposerForm }) {
                   )
                 }
               />
-              <small>
-                {t(
-                  "For scheduled AI, set expiry within 24 hours, 1–24 total runs and no spending. Leave blank for a manual draft.",
-                )}
-              </small>
             </label>
           )}
           <label className="tsk-field">

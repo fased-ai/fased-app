@@ -11,6 +11,7 @@ import {
 } from "./browser-evm-signer";
 import { useBrowserWalletPicker } from "./BrowserWalletPickerModal";
 import {
+  hyperliquidAgentName as approvalName,
   approveLighterIntegrator,
   approveVenueBuilderFee,
   changeLighterAccountTier,
@@ -492,7 +493,7 @@ export function useVenueSigning(
       if (!picked) throw new NoBrowserWalletError();
       const prep = await executeHyperliquidApproveAgent(core, acct.id, {
         agentAddress: acct.agentAddress,
-        agentName: acct.name,
+        agentName: approvalName(acct),
         useLocalWallet: false,
       });
       if (prep.submitted) {
@@ -513,7 +514,7 @@ export function useVenueSigning(
       });
       const sub = await executeHyperliquidApproveAgent(core, acct.id, {
         agentAddress: prep.agentAddress || acct.agentAddress,
-        agentName: prep.agentName || acct.name,
+        agentName: prep.agentName || approvalName(acct),
         nonce: prep.nonce,
         r,
         s,
@@ -540,7 +541,7 @@ export function useVenueSigning(
           acct.id,
           {
             agentAddress: acct.agentAddress,
-            agentName: acct.name,
+            agentName: approvalName(acct),
             useLocalWallet: true,
           },
           stepUpToken,

@@ -9,7 +9,6 @@ import {
   Pencil,
   Play,
   RefreshCw,
-  Shield,
   Square,
   Trash2,
   X,
@@ -71,6 +70,7 @@ export function TaskRunInspector({
   personas,
   detail,
   detailFailed,
+  runningIds,
   busyId,
   reflectBusyId = "",
   onActivate,
@@ -96,6 +96,7 @@ export function TaskRunInspector({
   personas: TaskPersona[];
   detail: TaskDetail | null;
   detailFailed: boolean;
+  runningIds: string[];
   busyId: string;
   reflectBusyId?: string;
   onActivate: (task: UniversalTask) => void;
@@ -163,7 +164,7 @@ export function TaskRunInspector({
     );
   }
 
-  const busy = busyId === task.id;
+  const busy = busyId === task.id || runningIds.includes(task.id);
   const runs = detail?.runs ?? [];
   const logs = detail?.logs ?? [];
   const edges = detail?.edges ?? [];
@@ -196,19 +197,17 @@ export function TaskRunInspector({
     [task.executionBinding?.venue, task.executionBinding?.symbol]
       .filter(Boolean)
       .join(" · ") ||
-    task.executionBinding?.walletHandle ||
-    t("Default");
+    task.executionBinding?.walletHandle;
 
   const personaMatch = task.attachments?.personaId
     ? personas.find((p) => p.id === task.attachments.personaId)
     : undefined;
-  const roleStrategyDisplay =
-    [
-      personaMatch?.name || task.attachments?.personaId,
-      task.attachments?.strategyId,
-    ]
-      .filter(Boolean)
-      .join(" · ") || "—";
+  const roleStrategyDisplay = [
+    personaMatch?.name || task.attachments?.personaId,
+    task.attachments?.strategyId,
+  ]
+    .filter(Boolean)
+    .join(" · ");
 
   async function submitLink() {
     if (!task || !linkTargetId) return;
@@ -246,16 +245,10 @@ export function TaskRunInspector({
             <span className="f-pill">
               {t(taskApprovalLabel(task.approvalPolicy))}
             </span>
-            {(task.activeRevision ?? 1) > 1 && (
-              <span className="f-pill f-mono">v{task.activeRevision}</span>
-            )}
             {task.tainted && (
               <span className="f-pill is-warn">{t("External input")}</span>
             )}
           </div>
-          {task.goalObjective && (
-            <p className="tsk-hero-objective">{task.goalObjective}</p>
-          )}
         </div>
 
         <div className="tsk-hero-actions">
@@ -332,7 +325,7 @@ export function TaskRunInspector({
             className="f-icon-btn"
             aria-label={t("Stop")}
             title={t("Stop")}
-            disabled={busy || task.status === "stopped"}
+            disabled={busyId === task.id || task.status === "stopped"}
             onClick={() => onStop(task)}
           >
             <Square size={13} aria-hidden="true" />
@@ -438,28 +431,19 @@ export function TaskRunInspector({
                   {task.runCount} / {task.errorCount}
                 </strong>
               </div>
-              <div className="f-kpi-tile">
-                <span>{t("Wallet / Market")}</span>
-                <strong>{bindingDisplay}</strong>
-              </div>
-              <div className="f-kpi-tile">
-                <span>{t("Role / Strategy")}</span>
-                <strong>{roleStrategyDisplay}</strong>
-              </div>
+              {bindingDisplay && (
+                <div className="f-kpi-tile">
+                  <span>{t("Wallet / Market")}</span>
+                  <strong>{bindingDisplay}</strong>
+                </div>
+              )}
+              {roleStrategyDisplay && (
+                <div className="f-kpi-tile">
+                  <span>{t("Role / Strategy")}</span>
+                  <strong>{roleStrategyDisplay}</strong>
+                </div>
+              )}
             </div>
-
-            {needsStepUpToActivate(task) && task.status !== "active" && (
-              <div className="tsk-stepup-banner">
-                <Shield size={14} aria-hidden="true" />
-                <span>
-                  {t(
-                    task.workflowGraph?.nodes.some(researchNode)
-                      ? "Review local AI access before scheduling"
-                      : "Owner confirmation required before live activation",
-                  )}
-                </span>
-              </div>
-            )}
 
             {task.lastError && (
               <div
@@ -474,112 +458,114 @@ export function TaskRunInspector({
               </div>
             )}
 
-            <div className="tsk-section">
-              <div className="tsk-section-head">
-                <h3>{t("Connected Steps")}</h3>
-                {otherTasks.length > 0 && !linking && (
-                  <button
-                    type="button"
-                    className="tsk-chip"
-                    onClick={() => {
-                      setLinkTargetId(otherTasks[0]?.id ?? "");
-                      setLinking(true);
-                    }}
-                  >
-                    <Link2 size={12} aria-hidden="true" />
-                    <span>{t("Link step")}</span>
-                  </button>
-                )}
-              </div>
-
-              {linking && (
-                <div className="tsk-link-form">
-                  <select
-                    aria-label={t("Next task")}
-                    value={linkTargetId}
-                    onChange={(e) => setLinkTargetId(e.target.value)}
-                  >
-                    {otherTasks.map((item) => (
-                      <option key={item.id} value={item.id}>
-                        {item.name}
-                      </option>
-                    ))}
-                  </select>
-                  <select
-                    aria-label={t("Trigger condition")}
-                    value={linkCondition}
-                    onChange={(e) =>
-                      setLinkCondition(e.target.value as EdgeCondition)
-                    }
-                  >
-                    <option value="on_signal">{t("When signal fires")}</option>
-                    <option value="on_success">{t("On success")}</option>
-                    <option value="on_threshold">{t("On threshold")}</option>
-                    <option value="on_failure">{t("On failure")}</option>
-                    <option value="always">{t("Always")}</option>
-                  </select>
-                  <button
-                    type="button"
-                    className="wt-btn-rose-sm"
-                    disabled={linkBusy || !linkTargetId}
-                    onClick={() => void submitLink()}
-                  >
-                    {t("Add")}
-                  </button>
-                  <button
-                    type="button"
-                    className="f-icon-btn"
-                    aria-label={t("Cancel")}
-                    onClick={() => setLinking(false)}
-                  >
-                    <X size={13} aria-hidden="true" />
-                  </button>
+            {(edges.length > 0 || otherTasks.length > 0) && (
+              <div className="tsk-section">
+                <div className="tsk-section-head">
+                  <h3>{t("Connected Steps")}</h3>
+                  {otherTasks.length > 0 && !linking && (
+                    <button
+                      type="button"
+                      className="tsk-chip"
+                      onClick={() => {
+                        setLinkTargetId(otherTasks[0]?.id ?? "");
+                        setLinking(true);
+                      }}
+                    >
+                      <Link2 size={12} aria-hidden="true" />
+                      <span>{t("Link step")}</span>
+                    </button>
+                  )}
                 </div>
-              )}
 
-              {edges.length === 0 ? (
-                <p className="tsk-muted-empty">
-                  {t("No connected workflow steps.")}
-                </p>
-              ) : (
-                <div className="f-table">
-                  {edges.map((edge) => {
-                    const isOutgoing = edge.parentTaskId === task.id;
-                    const peerId = isOutgoing
-                      ? edge.childTaskId
-                      : edge.parentTaskId;
-                    const peerName = taskMap.get(peerId)?.name ?? peerId;
-                    return (
-                      <div key={edge.id} className="f-row tsk-edge-row">
-                        <button
-                          type="button"
-                          className="tsk-edge-jump"
-                          onClick={() => onSelectTask(peerId)}
-                        >
-                          <span className="tsk-edge-dir">
-                            {isOutgoing ? "→" : "←"}
-                          </span>
-                          <strong>{peerName}</strong>
-                        </button>
-                        <div className="tsk-edge-meta">
-                          <span className="f-pill">
-                            {t(taskEdgeConditionLabel(edge.condition))}
-                          </span>
+                {linking && (
+                  <div className="tsk-link-form">
+                    <select
+                      aria-label={t("Next task")}
+                      value={linkTargetId}
+                      onChange={(e) => setLinkTargetId(e.target.value)}
+                    >
+                      {otherTasks.map((item) => (
+                        <option key={item.id} value={item.id}>
+                          {item.name}
+                        </option>
+                      ))}
+                    </select>
+                    <select
+                      aria-label={t("Trigger condition")}
+                      value={linkCondition}
+                      onChange={(e) =>
+                        setLinkCondition(e.target.value as EdgeCondition)
+                      }
+                    >
+                      <option value="on_signal">
+                        {t("When signal fires")}
+                      </option>
+                      <option value="on_success">{t("On success")}</option>
+                      <option value="on_threshold">{t("On threshold")}</option>
+                      <option value="on_failure">{t("On failure")}</option>
+                      <option value="always">{t("Always")}</option>
+                    </select>
+                    <button
+                      type="button"
+                      className="wt-btn-rose-sm"
+                      disabled={linkBusy || !linkTargetId}
+                      onClick={() => void submitLink()}
+                    >
+                      {t("Add")}
+                    </button>
+                    <button
+                      type="button"
+                      className="f-icon-btn"
+                      aria-label={t("Cancel")}
+                      onClick={() => setLinking(false)}
+                    >
+                      <X size={13} aria-hidden="true" />
+                    </button>
+                  </div>
+                )}
+
+                {edges.length > 0 && (
+                  <div className="f-table">
+                    {edges.map((edge) => {
+                      const isOutgoing = edge.parentTaskId === task.id;
+                      const peerId = isOutgoing
+                        ? edge.childTaskId
+                        : edge.parentTaskId;
+                      const peerName = taskMap.get(peerId)?.name ?? peerId;
+                      return (
+                        <div key={edge.id} className="f-row tsk-edge-row">
                           <button
                             type="button"
-                            className="f-icon-btn"
-                            aria-label={`${t("Remove link")}: ${peerName}`}
-                            onClick={() => void onDeleteEdge(task.id, edge.id)}
+                            className="tsk-edge-jump"
+                            onClick={() => onSelectTask(peerId)}
                           >
-                            <X size={12} aria-hidden="true" />
+                            <span className="tsk-edge-dir">
+                              {isOutgoing ? "→" : "←"}
+                            </span>
+                            <strong>{peerName}</strong>
                           </button>
+                          <div className="tsk-edge-meta">
+                            <span className="f-pill">
+                              {t(taskEdgeConditionLabel(edge.condition))}
+                            </span>
+                            <button
+                              type="button"
+                              className="f-icon-btn"
+                              aria-label={`${t("Remove link")}: ${peerName}`}
+                              onClick={() =>
+                                void onDeleteEdge(task.id, edge.id)
+                              }
+                            >
+                              <X size={12} aria-hidden="true" />
+                            </button>
+                          </div>
                         </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
 
             {runs.length > 0 && (
               <div className="tsk-section">
@@ -604,18 +590,26 @@ export function TaskRunInspector({
                       <span className="f-pill is-warn f-mono">{rej.code}</span>
                     );
                   })()}
-                  <span className="tsk-run-summary">
-                    {runs[0].decisionSummary ||
-                      runs[0].actionTaken ||
-                      runs[0].triggerSource}
-                  </span>
+                  {runs[0].status !== "completed" && (
+                    <span className="tsk-run-summary">
+                      {runs[0].decisionSummary || runs[0].actionTaken}
+                    </span>
+                  )}
                   <span className="f-mono tsk-run-time">
-                    {runs[0].durationMs}ms ·{" "}
                     {fmtTime(runs[0].finishedAt || runs[0].startedAt)}
                   </span>
                 </div>
               </div>
             )}
+            <details key={task.id} className="tsk-section">
+              <summary>{t("Details")}</summary>
+              <span>
+                {t("Revision")} {task.activeRevision ?? 1}
+              </span>
+              {task.goalObjective && (
+                <p className="tsk-hero-objective">{task.goalObjective}</p>
+              )}
+            </details>
           </div>
         )}
 

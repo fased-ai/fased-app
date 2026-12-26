@@ -85,19 +85,19 @@ func receiptFor(entry custody.LedgerEntry, wallet string) bool {
 }
 
 // Recheck authority after preparation. Only custody may sign or broadcast.
-func (s *Service) dispatch(ctx context.Context, svc custody.Backend, id, review, actor string, hardware *string, grant func(context.Context) error) (custody.LedgerEntry, error) {
+func (s *Service) dispatch(ctx context.Context, svc custody.Backend, id, review, actor string, hardware *string, grant func(context.Context, custody.WalletPublic) error) (custody.LedgerEntry, error) {
 	var entry custody.LedgerEntry
 	if s.Stopped(ctx) {
 		return entry, tradeexec.ErrGlobalKillSwitchActive
 	}
-	if grant != nil {
-		if err := grant(ctx); err != nil {
-			return entry, err
-		}
-	}
 	w, err := s.fundingSource(ctx, svc, id, actor == "owner" || actor == "batch-disperse")
 	if err != nil {
 		return entry, err
+	}
+	if grant != nil {
+		if err = grant(ctx, w); err != nil {
+			return entry, err
+		}
 	}
 	if (hardware != nil) != (w.Custody == custody.CustodyHardware) {
 		return entry, custody.ErrRoleDenied
@@ -135,7 +135,7 @@ func (s *Service) SubmitManual(ctx context.Context, svc custody.Backend, id, rev
 }
 
 // Read the original signature only. A pending transaction cannot fund a later leg.
-func (s *Service) confirmed(ctx context.Context, svc custody.Backend, id, review, actor string, grant func(context.Context) error) (custody.LedgerEntry, error) {
+func (s *Service) confirmed(ctx context.Context, svc custody.Backend, id, review, actor string, grant func(context.Context, custody.WalletPublic) error) (custody.LedgerEntry, error) {
 	entry, err := s.dispatch(ctx, svc, id, review, actor, nil, grant)
 	if err != nil {
 		if entry.ID != "" && entry.State != custody.LedgerFailed {
@@ -259,10 +259,20 @@ func (s *Service) PlanTaskSweep(ctx context.Context, id string) (custody.SweepPl
 	if err != nil {
 		return custody.SweepPlan{}, err
 	}
-	if err = s.CheckMainnetCustodyAllowed(ctx, svc, id); err != nil {
+	w, err := s.fundingSource(ctx, svc, id, false)
+	if err != nil {
 		return custody.SweepPlan{}, err
 	}
-	return s.SweepPlan(ctx, svc, id)
+	if w.Custody != custody.CustodyNativeSigner {
+		return custody.SweepPlan{}, custody.ErrRoleDenied
+	}
+	plan, err := s.SweepPlan(ctx, svc, id)
+	if err != nil {
+		return custody.SweepPlan{}, err
+	}
+	plan.SourceBinding = tradeaccounts.WalletDigest(w)
+	plan.SourceCluster = w.RPC.Cluster
+	return plan, nil
 }
 
 func (s *Service) RunSweep(ctx context.Context, plan custody.SweepPlan, task string, grant func(context.Context) error) ([]string, error) {
@@ -281,6 +291,24 @@ func (s *Service) RunSweep(ctx context.Context, plan custody.SweepPlan, task str
 	if !current.Enabled || !current.Eligible || current.ReserveLamports != plan.ReserveLamports || current.Destination != plan.Destination || current.SweepLamports != plan.SweepLamports || !slices.Equal(current.TokenSweeps, plan.TokenSweeps) {
 		return nil, custody.ErrPolicyConflict
 	}
+	if plan.SourceBinding == "" {
+		return nil, custody.ErrPolicyConflict
+	}
+	check := func(ctx context.Context, w custody.WalletPublic) error {
+		if tradeaccounts.WalletDigest(w) != plan.SourceBinding {
+			return custody.ErrPolicyConflict
+		}
+		if plan.TaskLimitUSD != 0 {
+			if len(current.TokenSweeps) > 0 {
+				return custody.ErrPolicyDenied
+			}
+			px := s.SOLPriceUSD(ctx)
+			if !(px > 0 && float64(current.SweepLamports)/1e9*px <= plan.TaskLimitUSD) {
+				return custody.ErrPolicyDenied
+			}
+		}
+		return nil
+	}
 	legs := sweepLegs(current, true)
 	if len(legs) == 0 {
 		return nil, custody.ErrPolicyDenied
@@ -293,7 +321,10 @@ func (s *Service) RunSweep(ctx context.Context, plan custody.SweepPlan, task str
 		if !rev.SimulationOK {
 			return sent, errors.New(nonEmpty(rev.SimulationError, "sweep simulation failed"))
 		}
-		entry, err := s.confirmed(ctx, svc, in.WalletID, rev.ID, "task:"+task, grant)
+		if err := grant(ctx); err != nil {
+			return sent, err
+		}
+		entry, err := s.confirmed(ctx, svc, in.WalletID, rev.ID, "task:"+task, check)
 		if err != nil {
 			return sent, err
 		}

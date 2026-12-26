@@ -485,7 +485,7 @@ func TestPhase5TasksAutoSweepAndDefaultMiningWallet(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sweep, err := sweepEngine.CreateTask(ctx, tasks.Task{Status: tasks.StatusActive,
+	sweep, err := sweepEngine.CreateTask(ctx, tasks.Task{Constraints: tasks.TaskConstraints{MaxRuns: 1, MaxSpendUSD: 300}, Status: tasks.StatusDraft,
 		ID:             "tsk-sweep-auto",
 		Name:           "Vault Profit Sweep",
 		GoalDomain:     tasks.GoalPortfolio,
@@ -498,6 +498,7 @@ func TestPhase5TasksAutoSweepAndDefaultMiningWallet(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	sweep = activateFinancialFixture(t, sweepEngine, sweep.ID)
 	autoOut, err := store.workflows().Run(ctx, sweep, tasks.RunInput{TriggerSource: "schedule"})
 	if err != nil || autoOut.ActionTaken != "wallet_auto_sweep" || !autoOut.SignalEmitted {
 		t.Fatalf("expected wallet_auto_sweep execution, got out=%+v err=%v", autoOut, err)
@@ -883,4 +884,85 @@ func TestC3ReportsAndStop(t *testing.T) {
 	if _, err := stop.execute(ctx, s, "", json.RawMessage(d.PayloadJSON)); err != nil || !s.isGlobalKillActive(ctx) {
 		t.Fatal("approved stop not applied", err)
 	}
+}
+
+func TestTaskConfirmationPreference(t *testing.T) {
+	s := fixtureStore(t)
+	server, token, csrf := startV2HTTPTestServer(t, s)
+	call := func(method, body string, want int, contains string) {
+		t.Helper()
+		r := stage4Req(server.Config.Handler, method, server.URL, "/api/v1/tasks/confirmation", body, token, server.URL, csrf)
+		if r.Code != want || !strings.Contains(r.Body.String(), contains) {
+			t.Errorf("want %d %s, got %d %s", want, contains, r.Code, r.Body.String())
+		}
+	}
+	call("GET", "", 200, `"mode":"standard"`)
+	call("PUT", `{"mode":"invalid"}`, 400, "")
+	call("PUT", `{"mode":"strict"}`, 200, `"mode":"strict"`)
+	call("PUT", `{"mode":"standard"}`, 403, "")
+	call("GET", "", 200, `"mode":"strict"`)
+}
+
+func TestTaskStandardAndStrictOwnerFlow(t *testing.T) {
+	s := fixtureStore(t)
+	claimFixture(t, s)
+	eng, err := s.tasksEngine()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	server, token, csrf := startV2HTTPTestServer(t, s)
+	h := server.Config.Handler
+	step := func(id, policy string) string {
+		body, _ := json.Marshal(map[string]string{"password": testPassword, "action": "task-activate", "walletId": id, "bindingDigest": policy})
+		resp := stage4Req(h, "POST", server.URL, "/api/v1/auth/step-up", string(body), token, server.URL, csrf)
+		var out struct {
+			StepUpToken string `json:"stepUpToken"`
+		}
+		if resp.Code != 200 || json.Unmarshal(resp.Body.Bytes(), &out) != nil || out.StepUpToken == "" {
+			t.Fatalf("no owner step-up %d", resp.Code)
+		}
+		return out.StepUpToken
+	}
+	draft := tasks.Task{Name: "Bot", GoalDomain: tasks.GoalTrading, ExecMode: tasks.ExecStandalone, Status: tasks.StatusDraft, ApprovalPolicy: tasks.ApprovalAuto, ScheduleKind: tasks.ScheduleInterval, ScheduleSpec: tasks.ScheduleSpec{IntervalSec: 3600}}
+	call := func(job tasks.Task, query, proof string, code int, want string) {
+		t.Helper()
+		wrap := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			r.Header.Set("If-Match", strconv.Quote(job.PolicyHash))
+			h.ServeHTTP(w, r)
+		})
+		r := stage4ReqWithStepUp(wrap, "POST", server.URL, "/api/v1/tasks/"+job.ID+"/activate?"+query, "{}", token, server.URL, csrf, proof)
+		if r.Code != code || !strings.Contains(r.Body.String(), want) {
+			t.Fatalf("want %d %s, got %d %s", code, want, r.Code, r.Body.String())
+		}
+	}
+	create := func() tasks.Task {
+		v, e := eng.CreateTask(ctx, draft)
+		if e != nil {
+			t.Fatal(e)
+		}
+		return v
+	}
+	call(create(), "quick=1", "", 200, `"status":"active"`)
+	if err = eng.SetConfirmation(ctx, "strict"); err != nil {
+		t.Fatal(err)
+	}
+	call(create(), "quick=1", "", 200, `"strict":true`)
+	r := stage4ReqWithStepUp(h, "PUT", server.URL, "/api/v1/tasks/confirmation", `{"mode":"standard"}`, token, server.URL, csrf, step("confirmation-standard", ""))
+	if r.Code != 200 {
+		t.Fatal(r.Body.String())
+	}
+	draft.ExecutionBinding = tasks.ExecutionBinding{AccountID: "venue:test", Venue: "hyperliquid", Symbol: "ETH"}
+	draft.Constraints = tasks.TaskConstraints{MaxRuns: 2, MaxSpendUSD: 10, ExpiresAt: s.now().Add(time.Hour).Unix()}
+	bot := create()
+	call(bot, "quick=1", "", 200, `"review":true`)
+	call(bot, "preapprove=1", "", 403, "step_up_required")
+	call(bot, "preapprove=1", step(bot.ID, bot.PolicyHash), 200, `"approved":true`)
+	revoked := stage4Req(h, "DELETE", server.URL, "/api/v1/tasks/"+bot.ID+"/preapproval", "{}", token, server.URL, csrf)
+	if revoked.Code != 200 {
+		t.Fatal(revoked.Body.String())
+	}
+	call(bot, "quick=1", "", 200, `"review":true`)
+	call(bot, "preapprove=1", step(bot.ID, bot.PolicyHash), 200, `"approved":true`)
+	call(bot, "quick=1", "", 200, `"status":"active"`)
 }

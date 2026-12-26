@@ -30,7 +30,7 @@ func (s *Store) workflows() workflows.Runtime {
 		Drawdown:      s.EvaluatePortfolioDrawdown,
 		PlanSweep:     s.funds.PlanTaskSweep,
 		SubmitSweep:   s.funds.RunSweep,
-		Check:         accounts.Check, Review: accounts.Review, Queue: s.queueTaskReview,
+		Review:        accounts.Review, Queue: s.queueTaskReview,
 		AlertApproval: func(ctx context.Context, ap workflows.Approval) {
 			s.notifyApprovalRequired(ctx, ap.ID, ap.Title, ap.Summary, agents.AllowTelegramButtonsForApproval(ap.ToolName, ap.PayloadJSON, ap.Tainted))
 		},
@@ -55,7 +55,7 @@ func (s *Store) workflows() workflows.Runtime {
 			} else {
 				r, err = s.AI.EvaluateWorkflow(ctx, ref, model, instructions, rawUserData)
 			}
-			return workflows.Answer{CostMicroUSD: r.CostMicroUSD, Text: r.Text, Provider: r.Provider, Model: r.Model, InputTokens: int64(r.InputTokens), OutputTokens: int64(r.OutputTokens)}, err
+			return workflows.Answer{IncludedAccount: r.IncludedAccount, CostMicroUSD: r.CostMicroUSD, Text: r.Text, Provider: r.Provider, Model: r.Model, InputTokens: int64(r.InputTokens), OutputTokens: int64(r.OutputTokens)}, err
 		},
 		Classify: s.AI.ClassifyForProfile,
 	}

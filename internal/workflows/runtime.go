@@ -37,7 +37,6 @@ type Runtime struct {
 	Drawdown       func(context.Context) (trade.PortfolioDrawdownStatus, error)
 	PlanSweep      func(context.Context, string) (custody.SweepPlan, error)
 	SubmitSweep    func(context.Context, custody.SweepPlan, string, func(context.Context) error) ([]string, error)
-	Check          func(context.Context, trade.OrderRequest) error
 	Review         func(context.Context, trade.OrderRequest) (string, error)
 	Queue          func(context.Context, tasks.Task, string, string, json.RawMessage) (string, error)
 	AlertApproval  func(context.Context, Approval)
@@ -56,6 +55,7 @@ type Approval struct {
 	CreatedAt                     int64
 }
 type Answer struct {
+	IncludedAccount           string
 	Provider, Model, Text     string
 	CostMicroUSD              int64
 	InputTokens, OutputTokens int64

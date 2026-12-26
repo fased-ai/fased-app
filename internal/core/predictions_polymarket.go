@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/fased-ai/fased-app/internal/custody"
-	"github.com/fased-ai/fased-app/internal/onchain"
 	"github.com/fased-ai/fased-app/internal/predictions"
 	"github.com/fased-ai/fased-app/internal/tasks"
 	"github.com/fased-ai/fased-app/internal/trade"
@@ -101,7 +100,7 @@ func (h *HTTPHandler) predictionsAPI(w http.ResponseWriter, r *http.Request, tok
 		if !method(http.MethodGet) {
 			return
 		}
-		out, err := predictionBook(ctx, rt, q.Get("marketId"), q.Get("slug"), h.store.now)
+		out, err := rt.ReviewBook(ctx, q.Get("marketId"), q.Get("slug"), h.store.now)
 		if err != nil {
 			writeError(w, 502, err.Error())
 			return
@@ -264,9 +263,17 @@ func (h *HTTPHandler) predictionsAPI(w http.ResponseWriter, r *http.Request, tok
 		if !ok {
 			return
 		}
+		if _, err := req.MaxApprovalUSD.Atoms(); err != nil {
+			writeError(w, 400, err.Error())
+			return
+		}
+		if req.Network != "amoy" && req.Network != "testnet" && (req.Network != "polygon" || req.Scope != custody.PolygonSpendingScope && req.Scope != custody.PositionSpendingScope || req.Scope == custody.PositionSpendingScope && req.IncludeNegRisk != nil && *req.IncludeNegRisk || req.IncludeNegRisk == nil) {
+			writeError(w, 400, "Explicit Polygon pUSD scope required")
+			return
+		}
 		execCtx := ctx
 		if !req.DryRun {
-			request, _, err := tradeexec.PredictionApprovalRequest(req.Network, req.IncludeNegRisk, req.MaxApprovalUSD, req.DryRun)
+			request, _, err := tradeexec.PredictionApprovalRequest(req.PolymarketApprovalRequest)
 			if err != nil {
 				writeError(w, 400, err.Error())
 				return
@@ -278,7 +285,7 @@ func (h *HTTPHandler) predictionsAPI(w http.ResponseWriter, r *http.Request, tok
 			}
 			execCtx = attachOwnerProofFromCtx(ctx, authCtx)
 		}
-		result, readiness, err := exec.ApprovePolymarketContracts(execCtx, walletID, req.Network, req.IncludeNegRisk, req.MaxApprovalUSD, req.DryRun)
+		result, readiness, err := exec.ApprovePolymarketContracts(execCtx, walletID, req.PolymarketApprovalRequest)
 		if err != nil {
 			writeCustodyError(w, err)
 			return
@@ -420,20 +427,7 @@ func toolPolymarketRuleAudit(ctx context.Context, s *Store, _ string, args json.
 	if err != nil {
 		return nil, err
 	}
-	return predictionBook(ctx, rt, in.MarketID, in.Slug, s.now)
-}
-
-func predictionBook(ctx context.Context, rt *tradeexec.PredictionRuntime, id, slug string, now func() time.Time) (map[string]any, error) {
-	book, err := rt.Client.FetchMarketBook(ctx, id, slug)
-	if err != nil {
-		return nil, err
-	}
-	audit := predictions.AuditResolutionRules(book, predictions.RuleAuditOptions{}, now().UTC())
-	return map[string]any{
-		"book":      book,
-		"ruleAudit": audit,
-		"builder":   onchain.EffectivePolymarketBuilderSchedule(),
-	}, nil
+	return rt.ReviewBook(ctx, in.MarketID, in.Slug, s.now)
 }
 
 func writePredictionError(w http.ResponseWriter, err error) {

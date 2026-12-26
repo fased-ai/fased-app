@@ -9,6 +9,8 @@ import (
 	"math"
 	"strings"
 	"time"
+
+	"github.com/fased-ai/fased-app/internal/permissions"
 )
 
 // Uncertain means the provider may have accepted the request. Do not retry it.
@@ -362,6 +364,19 @@ func (s *Service) recoverReservations(ctx context.Context) error {
 
 // Admission and commit re-evaluate the original request. Never scale a previously
 // scaled quantity again or commit a plan after its authorized size has changed.
+// Exposure can only narrow a reviewed limit. An unset optional cap is zero.
+func permitsExposure(ctx context.Context, amount float64, policy bool, limits ...float64) bool {
+	within := isFinitePositive(amount)
+	for _, limit := range limits {
+		within = within && isFiniteNonNeg(limit) && (limit == 0 || amount <= limit)
+	}
+	return permissions.Evaluate(permissions.Exposure, permissions.Evidence{
+		permissions.Activity: permissions.Check(ctx.Err() == nil),
+		permissions.Policy:   permissions.Check(policy),
+		permissions.Risk:     permissions.Check(within),
+	}).Effect == permissions.Allow
+}
+
 func (s *Service) orderRiskLocked(ctx context.Context, pre submitOrderPreflight, needsSlot bool) (RiskPolicy, OrderRequest, error) {
 
 	halted, ks, err := s.isKillHalted(ctx)
@@ -381,8 +396,17 @@ func (s *Service) orderRiskLocked(ctx context.Context, pre submitOrderPreflight,
 	env := riskEnvironment(req.Venue, pre.scope.Network, paper)
 	usage := pol.usage(req.Venue, pre.scope.Network, paper)
 	if !req.ReduceOnly {
+		if !paper {
+			// Check the original exposure at the risk price before any sizing adjustment.
+			if !permitsExposure(ctx, pre.notional, !halted, req.TaskMaxUSD, pre.scope.MaxOrderUSD) {
+				return RiskPolicy{}, OrderRequest{}, fmt.Errorf("%w: order exceeds reviewed wallet or task limit", ErrRiskRejected)
+			}
+			if !isFiniteNonNeg(req.TaskLossUSD) || req.TaskLossUSD > 0 && usage.DailyLossUSD >= req.TaskLossUSD {
+				return RiskPolicy{}, OrderRequest{}, fmt.Errorf("%w: task daily loss limit", ErrRiskRejected)
+			}
+		}
 		if pol.DrawdownBreakerEnabled && pol.DrawdownTripped {
-			if strings.EqualFold(pol.DrawdownAction, DrawdownActionHalveSizing) {
+			if paper && strings.EqualFold(pol.DrawdownAction, DrawdownActionHalveSizing) {
 				scale := pol.DrawdownSizingScale
 				if scale <= 0 || scale >= 1 {
 					scale = 0.5
@@ -569,7 +593,8 @@ func (s *Service) reservePredictionLocked(ctx context.Context, p OrderPlan, amou
 	if err != nil {
 		return err
 	}
-	if !isFinitePositive(amount) || pol.DrawdownBreakerEnabled && pol.DrawdownTripped || usage.DailyLossUSD >= pol.MaxDailyLossUSD || amount > pol.MaxOrderNotionalUSD || pol.MaxDailyNotionalUSD > 0 && usage.DailyNotionalUSD+pending+amount > pol.MaxDailyNotionalUSD {
+	policyOK := !(pol.DrawdownBreakerEnabled && pol.DrawdownTripped) && usage.DailyLossUSD < pol.MaxDailyLossUSD && isFinitePositive(pol.MaxOrderNotionalUSD) && isFiniteNonNeg(pol.MaxDailyNotionalUSD) && (pol.MaxDailyNotionalUSD == 0 || usage.DailyNotionalUSD+pending+amount <= pol.MaxDailyNotionalUSD)
+	if !permitsExposure(ctx, amount, policyOK, pol.MaxOrderNotionalUSD) {
 		return ErrRiskRejected
 	}
 	if err = s.checkStoryRiskLocked(ctx, pol, riskEnvironment(p.Venue, p.ExecutionNetwork, false), p.StoryID, p.ClusterKey, false, amount); err != nil {

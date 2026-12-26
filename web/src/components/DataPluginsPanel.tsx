@@ -274,6 +274,14 @@ export function DataPluginsPanel({
     return [];
   }, [plugins, subTab]);
 
+  const exchanges = subTab === "exchanges";
+  function exchangeStatus(p: DataPluginView) {
+    return (
+      [p.dataFeedEnabled && t("Feed"), p.tradingEnabled && t("Trading")]
+        .filter(Boolean)
+        .join(" · ") || t("Off")
+    );
+  }
   const activePlugin =
     tabPlugins.find((p) => p.id === selectedId) ?? tabPlugins[0] ?? null;
 
@@ -323,14 +331,38 @@ export function DataPluginsPanel({
 
   async function onToggle(
     id: string,
-    patch: Pick<DataPluginPatch, "enabled" | "dataFeedEnabled">,
+    patch: Pick<
+      DataPluginPatch,
+      "enabled" | "dataFeedEnabled" | "tradingEnabled"
+    >,
   ) {
     setBusy(true);
     setError("");
     setNotice("");
     try {
-      await updateDataPlugin(core, id, patch);
-      await load();
+      const save = async (proof?: string) => {
+        await updateDataPlugin(core, id, patch, proof);
+        await load();
+      };
+      if (patch.tradingEnabled === undefined) await save();
+      else
+        await stepUp.runWithStepUp(
+          "data-plugin",
+          "*",
+          save,
+          undefined,
+          undefined,
+          [
+            {
+              label: t("Exchange"),
+              value: plugins.find((p) => p.id === id)?.name ?? id,
+            },
+            {
+              label: t("Trading"),
+              value: patch.tradingEnabled ? t("Enable") : t("Disable"),
+            },
+          ],
+        );
     } catch (e) {
       setError(e instanceof Error ? e.message : "Update failed");
     } finally {
@@ -340,7 +372,7 @@ export function DataPluginsPanel({
 
   async function onSaveDetail(e: React.FormEvent) {
     e.preventDefault();
-    if (!activePlugin) return;
+    if (!activePlugin || (exchanges && activePlugin.builtIn)) return;
     setBusy(true);
     setError("");
     setNotice("");
@@ -722,16 +754,15 @@ export function DataPluginsPanel({
                       <span className="settings-provider-meta">
                         <strong>{p.name}</strong>
                         <small>
-                          {p.enabled ? t("Active") : t("Disabled")}
-                          {subTab === "exchanges"
-                            ? p.id === "hyperliquid" ||
-                              p.id === "lighter" ||
-                              p.id === "solana"
-                              ? ` · ${t("Live + Paper")}`
-                              : ` · ${t("Feed + Paper")}`
-                            : getApiProviderGuide(p.id)?.tier === "Free"
-                              ? ` · ${t("Free · Public")}`
-                              : ""}
+                          {exchanges
+                            ? exchangeStatus(p)
+                            : p.enabled
+                              ? t("Active")
+                              : t("Disabled")}
+                          {!exchanges &&
+                          getApiProviderGuide(p.id)?.tier === "Free"
+                            ? ` · ${t("Free · Public")}`
+                            : ""}
                           {tel?.geoBlocked
                             ? ` · ${t("Geo-blocked")}`
                             : (tel?.rateLimitsToday ?? 0) > 0
@@ -741,22 +772,26 @@ export function DataPluginsPanel({
                                 : vStore && vStore.totalBars > 0
                                   ? ` · ${vStore.totalBars.toLocaleString()} ${t("bars")}`
                                   : ""}
-                          {p.hasApiKey ? ` · ${t("Key")}` : ""}
+                          {p.hasApiKey && !(exchanges && p.builtIn)
+                            ? ` · ${t("Key")}`
+                            : ""}
                         </small>
                       </span>
                     </button>
-                    <ToggleSwitch
-                      checked={p.enabled}
-                      disabled={busy}
-                      hideLabel
-                      label={`${t("Enable")} ${p.name}`}
-                      onChange={(checked) =>
-                        void onToggle(p.id, {
-                          enabled: checked,
-                          dataFeedEnabled: checked && p.supportsFeed,
-                        })
-                      }
-                    />
+                    {!exchanges && (
+                      <ToggleSwitch
+                        checked={p.enabled}
+                        disabled={busy}
+                        hideLabel
+                        label={`${t("Enable")} ${p.name}`}
+                        onChange={(checked) =>
+                          void onToggle(p.id, {
+                            enabled: checked,
+                            dataFeedEnabled: checked && p.supportsFeed,
+                          })
+                        }
+                      />
+                    )}
                   </div>
                 );
               })}
@@ -773,7 +808,8 @@ export function DataPluginsPanel({
                       <strong>{activePlugin.name}</strong>
                       {(() => {
                         const guide = getApiProviderGuide(activePlugin.id);
-                        if (!guide) return null;
+                        if (!guide || (exchanges && activePlugin.builtIn))
+                          return null;
                         return (
                           <>
                             <span
@@ -805,7 +841,11 @@ export function DataPluginsPanel({
                       className="provider-model-pill"
                       data-state={activePlugin.enabled ? "ready" : "stale"}
                     >
-                      {activePlugin.enabled ? t("Active") : t("Disabled")}
+                      {exchanges
+                        ? exchangeStatus(activePlugin)
+                        : activePlugin.enabled
+                          ? t("Active")
+                          : t("Disabled")}
                     </span>
                   </div>
 
@@ -922,6 +962,26 @@ export function DataPluginsPanel({
                     );
                   })()}
 
+                  {activePlugin.builtIn &&
+                    activePlugin.supportsTrading &&
+                    (activePlugin.id === "hyperliquid" ||
+                      activePlugin.id === "lighter") && (
+                      <div className="settings-modal-row">
+                        <span>{t("Trading")}</span>
+                        <ToggleSwitch
+                          checked={
+                            activePlugin.enabled && activePlugin.tradingEnabled
+                          }
+                          disabled={busy}
+                          hideLabel
+                          label={`${t("Trading")} ${activePlugin.name}`}
+                          onChange={(tradingEnabled) =>
+                            void onToggle(activePlugin.id, { tradingEnabled })
+                          }
+                        />
+                      </div>
+                    )}
+
                   {activePlugin.supportsFeed && (
                     <div className="settings-modal-row">
                       <span>{t("Data Feed")}</span>
@@ -984,43 +1044,51 @@ export function DataPluginsPanel({
                       </div>
                     )}
 
-                  <label>
-                    {t("Endpoint")}
-                    <input
-                      value={editEndpoint}
-                      onChange={(e) => setEditEndpoint(e.target.value)}
-                      placeholder="https://..."
-                    />
-                  </label>
-
-                  {getApiProviderGuide(activePlugin.id)?.tier === "Free" ? (
-                    <div className="settings-modal-row">
-                      <span>{t("Authentication")}</span>
-                      <span className="provider-model-pill" data-state="ready">
-                        {t("Free · Public")}
-                      </span>
-                    </div>
-                  ) : (
-                    <label>
-                      {t("API Key")}
-                      <input
-                        type="password"
-                        autoComplete="off"
-                        value={editApiKey}
-                        onChange={(e) => setEditApiKey(e.target.value)}
-                        placeholder={
-                          activePlugin.hasApiKey
-                            ? activePlugin.maskedApiKey || "Configured"
-                            : t("Optional")
-                        }
-                      />
-                    </label>
+                  {!(exchanges && activePlugin.builtIn) && (
+                    <>
+                      {" "}
+                      <label>
+                        {t("Endpoint")}
+                        <input
+                          value={editEndpoint}
+                          onChange={(e) => setEditEndpoint(e.target.value)}
+                          placeholder="https://..."
+                        />
+                      </label>
+                      {getApiProviderGuide(activePlugin.id)?.tier === "Free" ? (
+                        <div className="settings-modal-row">
+                          <span>{t("Authentication")}</span>
+                          <span
+                            className="provider-model-pill"
+                            data-state="ready"
+                          >
+                            {t("Free · Public")}
+                          </span>
+                        </div>
+                      ) : (
+                        <label>
+                          {t("API Key")}
+                          <input
+                            type="password"
+                            autoComplete="off"
+                            value={editApiKey}
+                            onChange={(e) => setEditApiKey(e.target.value)}
+                            placeholder={
+                              activePlugin.hasApiKey
+                                ? activePlugin.maskedApiKey || "Configured"
+                                : t("Optional")
+                            }
+                          />
+                        </label>
+                      )}
+                    </>
                   )}
-
                   <div className="agent-actions">
-                    <button type="submit" className="primary" disabled={busy}>
-                      {t("Save")}
-                    </button>
+                    {!(exchanges && activePlugin.builtIn) && (
+                      <button type="submit" className="primary" disabled={busy}>
+                        {t("Save")}
+                      </button>
+                    )}
                     <button
                       type="button"
                       className="secondary"

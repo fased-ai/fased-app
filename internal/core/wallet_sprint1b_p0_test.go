@@ -86,7 +86,7 @@ func TestSprint1BBridgeQuoteVerificationAndMainnetCoreGuards(t *testing.T) {
 	quotedAddr := custody.Base58Encode(quotedPub)
 	destEVM := "0x2222222222222222222222222222222222222222"
 
-	if _, err := s.funds.PrepareHyperliquidBridgeDeposit(ctx, walletsvc.HyperliquidBridgePrepareRequest{
+	if _, err := s.funds.PrepareHyperliquidBridgeDeposit(ctx, walletsvc.HyperliquidBridgePrepareRequest{Network: "mainnet",
 		SourceWalletID:     devTrader.ID,
 		SourceAsset:        "USDC",
 		AmountHuman:        "25",
@@ -99,7 +99,7 @@ func TestSprint1BBridgeQuoteVerificationAndMainnetCoreGuards(t *testing.T) {
 	}
 
 	// Vault MUST ALWAYS be rejected for bridge deposits.
-	if _, err := s.funds.PrepareHyperliquidBridgeDeposit(ctx, walletsvc.HyperliquidBridgePrepareRequest{
+	if _, err := s.funds.PrepareHyperliquidBridgeDeposit(ctx, walletsvc.HyperliquidBridgePrepareRequest{Network: "mainnet",
 		SourceWalletID:     devVault.ID,
 		SourceAsset:        "SOL",
 		AmountHuman:        "0.1",
@@ -113,7 +113,7 @@ func TestSprint1BBridgeQuoteVerificationAndMainnetCoreGuards(t *testing.T) {
 
 	// Once QuoteHyperliquidBridge returns quotedAddr from Relay, PrepareHyperliquidBridgeDeposit accepts it!
 	s.marketDataTransport = bridgeQuoteMockTransport{depositAddr: quotedAddr}
-	qRes, err := s.funds.QuoteHyperliquidBridge(ctx, walletsvc.HyperliquidBridgeQuoteRequest{
+	qRes, err := s.funds.QuoteHyperliquidBridge(ctx, walletsvc.HyperliquidBridgeQuoteRequest{Network: "mainnet",
 		SourceWalletID:     devTrader.ID,
 		SourceAsset:        "USDC",
 		AmountHuman:        "25",
@@ -124,7 +124,7 @@ func TestSprint1BBridgeQuoteVerificationAndMainnetCoreGuards(t *testing.T) {
 	if err != nil || qRes.DepositAddress != quotedAddr {
 		t.Fatalf("QuoteHyperliquidBridge failed: res=%+v err=%v", qRes, err)
 	}
-	bRev, err := s.funds.PrepareHyperliquidBridgeDeposit(ctx, walletsvc.HyperliquidBridgePrepareRequest{
+	bRev, err := s.funds.PrepareHyperliquidBridgeDeposit(ctx, walletsvc.HyperliquidBridgePrepareRequest{Network: "mainnet",
 		SourceWalletID:     devTrader.ID,
 		SourceAsset:        "USDC",
 		AmountHuman:        "25",
@@ -160,7 +160,7 @@ func TestSprint1BBridgeQuoteVerificationAndMainnetCoreGuards(t *testing.T) {
 	}); !errors.Is(err, custody.ErrPolicyDenied) {
 		t.Fatalf("expected ScanReclaimRent(Execute:true) blocked on Mainnet without --allow-live-custody, got %v", err)
 	}
-	if _, err := s.funds.PrepareHyperliquidBridgeDeposit(ctx, walletsvc.HyperliquidBridgePrepareRequest{
+	if _, err := s.funds.PrepareHyperliquidBridgeDeposit(ctx, walletsvc.HyperliquidBridgePrepareRequest{Network: "mainnet",
 		SourceWalletID:     mainTrader.ID,
 		SourceAsset:        "SOL",
 		AmountHuman:        "0.1",

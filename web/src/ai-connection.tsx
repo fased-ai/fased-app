@@ -164,6 +164,7 @@ export type Connection = {
     destination: string;
     chat: boolean;
     taskCandidate: boolean;
+    researchCandidate?: boolean;
     reason?: string;
     taskReason?: string;
     pricing: string;
@@ -201,6 +202,7 @@ export type Connection = {
   provider?: string;
   name?: string;
   connections?: Connection[];
+  researchModels?: NonNullable<Connection["catalog"]>["models"];
   catalog?: {
     source?: string;
     rateWindows?: {

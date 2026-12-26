@@ -270,6 +270,9 @@ func (s *Service) execLiveLeg(ctx context.Context, p OrderPlan, side string, qty
 		Quantity:        qty,
 		AccountID:       p.AccountID,
 		ExpectedNetwork: p.ExecutionNetwork,
+		ExpectedPolicy:  p.WalletPolicy,
+		TaskMaxUSD:      p.TaskMaxUSD,
+		TaskLossUSD:     p.TaskLossUSD,
 		ExecutionMode:   ExecutionModeLive,
 		Source:          p.Source,
 		BotID:           p.BotID,
@@ -673,6 +676,9 @@ func (s *Service) prepareSubmitOrderLocked(ctx context.Context, pre submitOrderP
 		Simulated:        req.ExecutionMode != ExecutionModeLive,
 		AccountID:        req.AccountID,
 		ExecutionNetwork: req.ExpectedNetwork,
+		WalletPolicy:     req.ExpectedPolicy,
+		TaskMaxUSD:       req.TaskMaxUSD,
+		TaskLossUSD:      req.TaskLossUSD,
 		ExecutionMode:    req.ExecutionMode,
 		Source:           req.Source,
 		BotID:            req.BotID,
@@ -1059,7 +1065,9 @@ func (s *Service) EvaluateActive(ctx context.Context) (EvaluateSummary, error) {
 
 		// Recovered plans can predate account checks. Leave unverified legs intact
 		// for reconciliation and keep evaluating independent plans.
-		if _, err := s.bindAccount(ctx, OrderRequest{AccountID: cur.AccountID, ExecutionMode: cur.ExecutionMode, Venue: cur.Venue, Symbol: cur.Symbol, Mode: cur.Mode, AgentID: cur.AgentID, ReduceOnly: cur.ReduceOnly, ExpectedNetwork: cur.ExecutionNetwork}); err != nil || (s.cfg.BindAccount != nil && cur.ExecutionNetwork == "") {
+		if _, err := s.bindAccount(ctx, OrderRequest{AccountID: cur.AccountID, ExecutionMode: cur.ExecutionMode, Venue: cur.Venue, Symbol: cur.Symbol, Mode: cur.Mode, BotID: cur.BotID, AgentID: cur.AgentID, ReduceOnly: cur.ReduceOnly,
+			ExpectedNetwork: cur.ExecutionNetwork,
+			ExpectedPolicy:  cur.WalletPolicy}); err != nil || (s.cfg.BindAccount != nil && cur.ExecutionNetwork == "") {
 			if err == nil {
 				err = errors.New("missing recorded execution network")
 			}
@@ -1303,6 +1311,9 @@ func (s *Service) stepPlanUnlocked(ctx context.Context, p OrderPlan, candles []m
 			Quantity:        clipQty,
 			AccountID:       p.AccountID,
 			ExpectedNetwork: p.ExecutionNetwork,
+			ExpectedPolicy:  p.WalletPolicy,
+			TaskMaxUSD:      p.TaskMaxUSD,
+			TaskLossUSD:     p.TaskLossUSD,
 			ExecutionMode:   ExecutionModeLive,
 			Source:          p.Source,
 			BotID:           p.BotID,

@@ -1,11 +1,16 @@
 import { useState } from "react";
 import { Dialog } from "../shared";
 import { RouteFields } from "../../pages/AIRoles";
+import { useAIConnection } from "../../ai-connection";
 import { useCore } from "../../core";
 import {
   createUniversalTask,
+  quickStartTask,
+  taskConfirmation,
   promptDraft,
   type ResearchStep,
+  type UniversalTask,
+  type TaskRun,
 } from "../../tasks";
 import { useUI } from "../../ui-preferences";
 
@@ -17,12 +22,44 @@ export function SchedulePrompt({ value }: { value: string }) {
     [pin, pick] = useState({ connectionRef: "", model: "" }),
     [busy, setBusy] = useState(false),
     [error, fail] = useState(""),
-    [saved, done] = useState(false);
+    [saved, done] = useState<UniversalTask>(),
+    [result, setResult] = useState("");
+  const { view } = useAIConnection();
+  const remote = view?.connections?.find(
+    (a) =>
+      a.ref === pin.connectionRef &&
+      a.researchModels?.some((m) => m.id === pin.model),
+  );
+  async function runExample() {
+    if (busy || result || !saved || !remote || !saved.policyHash) return;
+    setBusy(true);
+    try {
+      const { run } = await core.request<{ run: TaskRun }>(
+        "tasks/" + encodeURIComponent(saved.id) + "/run",
+        "POST",
+        {
+          example: {
+            policy: saved.policyHash,
+            ref: pin.connectionRef,
+            model: pin.model,
+          },
+        },
+      );
+      setResult(run.status);
+    } catch {
+      setResult("Check run history");
+    } finally {
+      setBusy(false);
+    }
+  }
   const [steps, setSteps] = useState<ResearchStep[]>([{ kind: "generation" }]);
-  const [script, setScript] = useState(false),
+  const [source, setSource] = useState(0),
+    [sample, setSample] = useState("");
+  const script = source === 1,
     [scriptId, setId] = useState(""),
     [symbol, setSymbol] = useState("");
-  async function save() {
+  const [standard, setStandard] = useState(false);
+  async function save(start = false) {
     if (busy || text === undefined) return;
     setBusy(true);
     try {
@@ -30,12 +67,24 @@ export function SchedulePrompt({ value }: { value: string }) {
         core,
         promptDraft(text, pin, minutes * 60, {
           steps,
+          ...(source === 2 ? { sample } : {}),
           ...(script ? { scriptId, symbol, interval: "5m" } : {}),
         }),
       );
       if (draft.status !== "draft")
         throw Error("Check Task status before continuing.");
-      done(true);
+      done(draft);
+      if (start) {
+        try {
+          setResult(
+            (await quickStartTask(core, draft.id, draft.policyHash))
+              ? "Active"
+              : "Review in Tasks",
+          );
+        } catch {
+          setResult("Check Task status");
+        }
+      }
     } catch (e) {
       fail(String(e));
     } finally {
@@ -50,10 +99,16 @@ export function SchedulePrompt({ value }: { value: string }) {
         disabled={!value.trim()}
         onClick={() => {
           edit(value);
-          done(false);
+          setStandard(false);
+          void taskConfirmation(core)
+            .then((m) => setStandard(m === "standard"))
+            .catch(() => setStandard(false));
+          done(undefined);
+          setResult("");
           fail("");
           setSteps([{ kind: "generation" }]);
-          setScript(false);
+          setSource(0);
+          setSample("");
           setSymbol("");
           setId("");
           pick({ connectionRef: "", model: "" });
@@ -71,11 +126,32 @@ export function SchedulePrompt({ value }: { value: string }) {
           <div className="dialog-body">
             {saved ? (
               <>
-                <p role="status">
-                  {t(
-                    "Inactive draft saved. Edit and approve separately in Tasks.",
-                  )}
-                </p>
+                {source === 2 && remote ? (
+                  <section>
+                    <strong>Google · {pin.model}</strong>
+                    <p>{text}</p>
+                    <blockquote>{sample}</blockquote>
+                    <p>{t("Masked · one request · $0")}</p>
+                    {result ? (
+                      <p role="status">{t(result)}</p>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={runExample}
+                      >
+                        {t("Send once")}
+                      </button>
+                    )}
+                  </section>
+                ) : (
+                  <p role="status">
+                    {t(
+                      result ||
+                        "Inactive draft saved. Edit and approve separately in Tasks.",
+                    )}
+                  </p>
+                )}
                 <a href="#tasks" onClick={() => edit(undefined)}>
                   {t("Open Tasks")}
                 </a>
@@ -96,18 +172,28 @@ export function SchedulePrompt({ value }: { value: string }) {
                   />
                 </label>
                 <div className="tsk-options">
-                  {["News", "FasedScript"].map((name, i) => (
+                  {["News", "FasedScript", "Example"].map((name, i) => (
                     <button
                       className="wt-btn-soft"
                       type="button"
                       key={name}
-                      aria-pressed={script === !!i}
-                      onClick={() => setScript(!!i)}
+                      aria-pressed={source === i}
+                      onClick={() => setSource(i)}
                     >
                       {t(name)}
                     </button>
                   ))}
                 </div>
+                {source === 2 && (
+                  <label>
+                    {t("Headline")}
+                    <input
+                      value={sample}
+                      maxLength={240}
+                      onChange={(e) => setSample(e.target.value)}
+                    />
+                  </label>
+                )}
                 {script && (
                   <>
                     <label>
@@ -168,7 +254,8 @@ export function SchedulePrompt({ value }: { value: string }) {
                       </div>
                       <RouteFields
                         scheduled
-                        localOnly
+                        example={source === 2}
+                        research
                         pin={
                           i === 0
                             ? pin
@@ -180,9 +267,7 @@ export function SchedulePrompt({ value }: { value: string }) {
                             : (v) =>
                                 change({ pin: v.connectionRef ? v : undefined })
                         }
-                        empty={t(
-                          i === 0 ? "Choose local account" : "Use Task model",
-                        )}
+                        empty={t(i === 0 ? "Choose model" : "Use Task model")}
                       />
                     </div>
                   );
@@ -207,18 +292,36 @@ export function SchedulePrompt({ value }: { value: string }) {
                   />
                 </label>
                 <p>
-                  {t(
-                    "Local evidence only · 6 runs · 24 hours · no paid inference",
-                  )}
+                  {source === 2 ? t("Manual · $0") : t("6 runs · 24h · $0")}
                 </p>
                 {error && <p role="alert">{error}</p>}
                 <button
                   type="button"
+                  aria-label={t("Save inactive draft")}
                   disabled={!pin.model || !text.trim()}
-                  onClick={save}
+                  onClick={() => void save()}
                 >
-                  {t("Save inactive draft")}
+                  {t("Save")}
                 </button>
+                {standard &&
+                  source !== 2 &&
+                  steps.every((step) =>
+                    view?.connections?.some(
+                      (a) =>
+                        a.ref === (step.pin ?? pin).connectionRef &&
+                        a.provider === "local" &&
+                        a.authMethod === "local",
+                    ),
+                  ) && (
+                    <button
+                      type="button"
+                      className="primary"
+                      disabled={!pin.model || !text.trim()}
+                      onClick={() => void save(true)}
+                    >
+                      {t("Start")}
+                    </button>
+                  )}
               </fieldset>
             )}
           </div>

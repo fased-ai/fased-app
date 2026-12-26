@@ -1025,6 +1025,16 @@ func (s *Connections) persistCLIConnectionFull(ctx context.Context, provider, bi
 			return AIConnectionView{}, errIdentityUnknown
 		}
 		identity = s.codexIdentity(ctx, cred)
+		// A completed device login may precede workspace metadata. Retry only
+		// the read, never login, credential storage, or a model request.
+		if grantID != "" && identity == "" {
+			select {
+			case <-ctx.Done():
+				return AIConnectionView{}, ctx.Err()
+			case <-time.After(750 * time.Millisecond):
+				identity = s.codexIdentity(ctx, cred)
+			}
+		}
 		if identity != "" {
 			bindings = s.codexBindings(ctx, existingRef)
 			cred.Identity = identity

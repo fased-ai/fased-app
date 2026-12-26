@@ -904,9 +904,14 @@ func TestCodexReconnectPreservesBinding(t *testing.T) {
 type deviceIdentityRunner struct {
 	*fakeCLIRunner
 	user, workspace string
+	pending         bool
 }
 
 func (r *deviceIdentityRunner) CodexIdentity(ctx context.Context, binary, home string) (string, string) {
+	if r.pending {
+		r.pending = false
+		return "", ""
+	}
 	return r.user, r.workspace
 }
 
@@ -916,7 +921,7 @@ func TestCodexDeviceIdentity(t *testing.T) {
 		return []byte("Logged in using ChatGPT"), nil, 0, nil
 	}, startFn: func(context.Context, string, []string, string) fakeCLIStartResult {
 		return fakeCLIStartResult{lines: []string{"Success"}}
-	}}, "u1", "w1"}
+	}}, "u1", "w1", true}
 	s.AI.State.CliRunner = r
 	connect := func(ref string) (AIConnectionView, error) {
 		cmd := AIConnectionCommand{Provider: "openai", Binary: "codex", Action: "cli-auth-start", Ref: ref}
