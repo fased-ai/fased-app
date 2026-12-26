@@ -142,7 +142,7 @@ func (s Runtime) RunGraph(ctx context.Context, task tasks.Task, input tasks.RunI
 	for _, n := range ordered {
 		if !research && task.ExecMode != tasks.ExecStandalone && n.Kind == tasks.NodeKindAIGovernor && !isNewsAIGovernorSubtype(n.Subtype) {
 			if _, _, err := task.AISelection(n); err != nil {
-				return tasks.RunOutput{Status: "failed", DecisionSummary: err.Error()}, err
+				return tasks.RunOutput{Status: "failed", DecisionSummary: err.Error(), RecommendPause: true, PauseReason: err.Error()}, err
 			}
 		}
 		nodeByID[n.ID] = n

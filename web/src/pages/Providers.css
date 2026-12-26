@@ -498,5 +498,5 @@
   flex-shrink: 0;
 }
 .wt .provider-account .cli-status-dot[data-state="error"] {
-  background: var(--wt-red, #e56469);
+  background: var(--wt-danger-fill);
 }

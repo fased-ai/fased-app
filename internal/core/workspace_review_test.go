@@ -247,10 +247,11 @@ func TestStep6NewsScope(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a, err := e.CreateTask(ctx, tasks.Task{Name: "Bound", GoalDomain: tasks.GoalTrading, Status: tasks.StatusActive, ScheduleKind: tasks.ScheduleInterval, ScheduleSpec: tasks.ScheduleSpec{IntervalSec: 300}, ExecMode: tasks.ExecStandalone, ApprovalPolicy: tasks.ApprovalManual, ExecutionBinding: tasks.ExecutionBinding{AccountID: "venue:a", Venue: "hyperliquid", Symbol: "SOL"}})
-	if err != nil || a.Status != tasks.StatusActive {
-		t.Fatal(err, a.Status)
+	a, err := e.CreateTask(ctx, tasks.Task{Name: "Bound", GoalDomain: tasks.GoalTrading, Status: tasks.StatusDraft, Constraints: tasks.TaskConstraints{MaxSpendUSD: 50, MaxRuns: 1}, ScheduleKind: tasks.ScheduleInterval, ScheduleSpec: tasks.ScheduleSpec{IntervalSec: 300}, ExecMode: tasks.ExecStandalone, ApprovalPolicy: tasks.ApprovalManual, ExecutionBinding: tasks.ExecutionBinding{AccountID: "venue:a", Venue: "hyperliquid", Symbol: "SOL"}})
+	if err != nil {
+		t.Fatal(err)
 	}
+	a = activateFinancialFixture(t, e, a.ID)
 	_, _, _, err = s.workflows().NewsRiskAction(ctx, tasks.WorkflowNode{}, map[string]any{"riskMode": "pause_bots", "symbol": "SOL"}, tasks.Task{}, tasks.RunInput{}, map[string]any{})
 	if err != nil {
 		t.Fatal(err)

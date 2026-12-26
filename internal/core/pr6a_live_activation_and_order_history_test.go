@@ -170,8 +170,11 @@ func TestVenueAutomationRolesAndCaps(t *testing.T) {
 	rec := venueAccountRecord{}
 	rec.Network = "testnet"
 	rec.Policy = VenueAccountPolicy{ApprovalMode: "bounded_auto", MaxOrderUSD: 50, MaxDailyVolumeUSD: 100, AllowTasks: true}
-	bot := trade.OrderRequest{Mode: trade.ModeBot}
-	agent := trade.OrderRequest{Mode: trade.ModeAIAgent}
+	bot := trade.OrderRequest{Mode: trade.ModeBot, BotID: "task"}
+	agent := trade.OrderRequest{Mode: trade.ModeAIAgent, AgentID: "agent"}
+	if rec.ValidateOrder(trade.OrderRequest{Mode: trade.ModeBot}, 50) == nil {
+		t.Fatal("anonymous bot accepted")
+	}
 	if err := rec.ValidateOrder(bot, 50); err != nil {
 		t.Fatal(err)
 	}
