@@ -125,6 +125,7 @@ export type NotificationPreferences = {
 };
 
 export type NotificationItem = {
+  metadataJson?: string;
   id: string;
   triggerId?: string;
   triggerName?: string;

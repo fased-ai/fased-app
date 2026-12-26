@@ -5,10 +5,38 @@ import {
   resolveDismissDurationMs,
   resolveEffectiveNotificationStyle,
   resolveNotificationSource,
+  serverNotificationToPush,
 } from "./notifications";
 import { shouldSuppressOSPushForVisibleTab } from "./os-notifications";
 
 describe("unified notifications engine helpers", () => {
+  it("only links trusted approval alerts to their exact decision", () => {
+    const notice = {
+      id: "n",
+      kind: "approval",
+      category: "approval",
+      title: "Review",
+      body: "",
+      severity: "warn",
+      urgency: 1,
+      read: false,
+      untrusted: false,
+      createdAt: 1,
+      metadataJson: JSON.stringify({ approvalId: "a" }),
+    };
+    expect(serverNotificationToPush(notice).approvalId).toBe("a");
+    for (const change of [
+      { untrusted: true },
+      { category: "news" },
+      { metadataJson: "{" },
+      { metadataJson: '{"approvalId":42}' },
+    ]) {
+      expect(
+        serverNotificationToPush({ ...notice, ...change }).approvalId,
+      ).toBeUndefined();
+    }
+  });
+
   it("normalizes preferences and preserves safe defaults", () => {
     const prefs = normalizeNotificationPreferences({
       soundMode: "all",

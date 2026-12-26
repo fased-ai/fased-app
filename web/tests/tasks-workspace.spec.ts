@@ -202,7 +202,10 @@ test("Tasks Command Center (#tasks): templates, create/edit/run/link/delete, wor
   });
   await unlink.click();
   await expect(unlink).toHaveCount(0);
-  await expect(detail).toContainText("No connected workflow steps.");
+  await expect(
+    detail.getByRole("button", { name: /^Remove link:/ }),
+  ).toHaveCount(0);
+  await expect(detail.getByRole("button", { name: "Link step" })).toBeVisible();
 
   // 5. Switch back to Tasks tab, filter by Mining, and inline-confirm Delete.
   await page.getByRole("tab", { name: /Tasks/ }).first().click();
@@ -648,16 +651,16 @@ async function previewChart(page: Page, isMobile: boolean) {
   const evidence = await preview.locator("pre").textContent();
   await preview.getByRole("button", { name: "Close dialog" }).click();
   await expect(preview).toBeHidden();
-  await panel.getByRole("button", { name: "Privacy mode" }).click();
-  const context = page.locator(".ai-disclosure");
+  await panel.getByRole("button", { name: "Permissions" }).click();
+  const context = page.getByRole("dialog", { name: /Permissions/ });
   await expect(context).toContainText("loopback");
-  await expect(context).toContainText("Tools Disabled");
+  await expect(context).toContainText("Local only");
+  await expect(
+    context.getByRole("checkbox", { name: "Tool results" }),
+  ).toHaveCount(0);
   await context.locator("summary").click();
   await expect(context.locator("pre")).toHaveText(evidence!);
-  await page
-    .getByRole("dialog", { name: "Privacy mode" })
-    .getByRole("button", { name: "Close dialog" })
-    .click();
+  await context.getByRole("button", { name: "Close dialog" }).click();
   return { panel, evidence };
 }
 test("Copilot changes model without keeping evidence or a stale picker", async ({
@@ -858,8 +861,12 @@ test("Task permissions stay inline and block an unavailable provider", async ({
     .click();
   const review = page.getByRole("region", { name: "Review Task AI" });
   await expect(page.getByRole("dialog")).toHaveCount(0);
-  await expect(review.getByText(/world intel → Generate 1/)).toBeVisible();
-  await expect(review.getByText(/Generate 1 → Generate 2/)).toBeVisible();
+  await expect(
+    review.getByRole("alert").filter({ hasText: /world intel → Generate 1/ }),
+  ).toBeVisible();
+  await expect(
+    review.getByRole("alert").filter({ hasText: /Generate 1 → Generate 2/ }),
+  ).toBeVisible();
   await expect(review.getByText(/Check route before activation/)).toHaveCount(
     2,
   );

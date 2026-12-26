@@ -10,6 +10,7 @@ import type { ActionIconKind, TradingSoundKind } from "./notifications-audio";
 export type NotificationTone = "success" | "info" | "warn" | "error";
 
 export type OverlayNotificationItem = {
+  approvalId?: string;
   id: string;
   source: NotificationSource;
   style: Exclude<NotificationStyle, "inbox" | "off">;
@@ -30,6 +31,7 @@ export type OverlayNotificationItem = {
 };
 
 export type PushNotificationInput = {
+  approvalId?: string;
   id?: string;
   source: NotificationSource;
   category?: string;
@@ -571,6 +573,16 @@ function inferSoundForNotification(
   return "fill";
 }
 
+function approvalId(n: NotificationItem) {
+  if (n.category !== "approval" || !n.metadataJson || n.untrusted) return;
+  try {
+    const id = JSON.parse(n.metadataJson)?.approvalId;
+    if (typeof id === "string" && id) return id;
+  } catch {
+    // Unmatched alerts remain visible until dismissed.
+  }
+}
+
 export function serverNotificationToPush(
   n: NotificationItem,
 ): PushNotificationInput {
@@ -580,6 +592,7 @@ export function serverNotificationToPush(
     n.severity === "critical" || n.severity === "warn" ? n.severity : "info";
   return {
     id: n.id,
+    approvalId: approvalId(n),
     source,
     category: n.category,
     kind: n.kind,
