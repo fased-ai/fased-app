@@ -37,8 +37,9 @@ func (c *PolymarketClient) marketFees(ctx context.Context, b MarketBook) *Market
 			ID      string `json:"t"`
 			Outcome string `json:"o"`
 		} `json:"t"`
-		Details json.RawMessage `json:"fd"`
-		Legacy  int             `json:"tbf"`
+		Details      json.RawMessage `json:"fd"`
+		MakerBaseFee int             `json:"mbf"`
+		TakerBaseFee int             `json:"tbf"`
 	}
 	if c.protocolRead(ctx, "/clob-markets/"+url.PathEscape(b.ConditionID), &info) != nil || len(info.Tokens) != 2 {
 		return nil
@@ -51,7 +52,8 @@ func (c *PolymarketClient) marketFees(ctx context.Context, b MarketBook) *Market
 		return nil
 	}
 	if len(info.Details) == 0 {
-		if info.Legacy != 0 {
+		// Either legacy flag can indicate a fee, but neither supplies the curve.
+		if info.MakerBaseFee != 0 || info.TakerBaseFee != 0 {
 			return nil
 		}
 		return &MarketFees{TakerOnly: true}

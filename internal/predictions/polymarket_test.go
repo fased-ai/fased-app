@@ -291,6 +291,30 @@ func TestProtocolMarketRouting(t *testing.T) {
 	}
 }
 
+func TestPolymarketMissingFeeCurve(t *testing.T) {
+	for _, tc := range []struct {
+		name, flags string
+		free        bool
+	}{
+		{"no fee flags", "", true},
+		{"explicit zero", `,"mbf":0,"tbf":0`, true},
+		{"maker flag", `,"mbf":1000,"tbf":0`, false},
+		{"taker flag", `,"tbf":1000`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Write([]byte(`{"t":[{"o":"Yes","t":"333"},{"o":"No","t":"444"}]` + tc.flags + `}`))
+			}))
+			defer s.Close()
+			c := NewPolymarketClient(ClientConfig{CLOBBase: s.URL, HTTPClient: s.Client()})
+			f := c.marketFees(t.Context(), MarketBook{ConditionID: "test", YesTokenID: "333", NoTokenID: "444"})
+			if (f != nil) != tc.free || f != nil && f.Rate != 0 {
+				t.Fatalf("unexpected fee evidence: %+v", f)
+			}
+		})
+	}
+}
+
 func TestPolymarketProtocolQuote(t *testing.T) {
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/book" {
