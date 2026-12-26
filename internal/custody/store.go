@@ -11,10 +11,10 @@ import (
 	"errors"
 	"fmt"
 	"github.com/fased-ai/fased-app/internal/miningcompat"
+	"github.com/fased-ai/fased-app/internal/sqliteutil"
 	"net/http"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -109,16 +109,10 @@ type Service struct {
 	kdfThreads         uint8
 }
 
-const signerDBOptions = "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)&_pragma=synchronous(FULL)"
+var signerDBOptions = fmt.Sprintf("?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)&_pragma=synchronous(FULL)&_pragma=journal_size_limit(%d)", sqliteutil.DefaultJournalSizeLimit)
 
 func sqliteURI(path string) string {
-	slashPath := filepath.ToSlash(path)
-	if runtime.GOOS == "windows" && !strings.HasPrefix(slashPath, "/") {
-		slashPath = "/" + slashPath
-	}
-	escaped := strings.ReplaceAll(slashPath, "?", "%3F")
-	escaped = strings.ReplaceAll(escaped, "#", "%23")
-	return "file://" + escaped
+	return sqliteutil.FileURI(path, "")
 }
 
 func randomHexID(prefix string, nBytes int) (string, error) {

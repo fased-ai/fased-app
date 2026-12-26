@@ -56,8 +56,8 @@ func orderPrice(req OrderRequest, book MarketBook, outcome, side string) (float6
 			}
 		}
 	}
-	if limitPx < 0.01 || limitPx > 0.99 || math.IsNaN(limitPx) || math.IsInf(limitPx, 0) {
-		return 0, "", fmt.Errorf("limitPrice %.4f out of bounds [0.01..0.99]", limitPx)
+	if limitPx <= 0 || limitPx >= 1 || math.IsNaN(limitPx) || math.IsInf(limitPx, 0) {
+		return 0, "", fmt.Errorf("limitPrice %.4f outside (0,1)", limitPx)
 	}
 
 	tokenID := book.YesTokenID
@@ -103,12 +103,28 @@ func (c *PolymarketClient) PrepareOrder(ctx context.Context, req OrderRequest, n
 	if rec.Network == "" {
 		rec.Network = "polygon"
 	}
-	rec.NotionalUSD = math.Round(req.NotionalUSD*100) / 100
+	rec.NotionalUSD = req.NotionalUSD
+	if book.Version == "v1" || book.Version == "v2" {
+		usd, shares, e := polygonAmounts(req.NotionalUSD, rec.LimitPrice, book)
+		if e != nil {
+			return rec, book, e
+		}
+		rec.NotionalUSD = float64(usd) / 1e6
+		rec.Shares = float64(shares) / 1e6
+		if book.Fees != nil {
+			rec.FeeEstimateUSD = book.Fees.Estimate(rec.Shares, rec.LimitPrice)
+		}
+	}
 	rec.StoryID, rec.ClusterKey, rec.TaskID = strings.TrimSpace(req.StoryID), strings.TrimSpace(req.ClusterKey), strings.TrimSpace(req.TaskID)
 	rec.Status = "prepared"
 	if mode == "paper" {
 		rec.Status = "filled_paper"
-		rec.Shares = math.Round((req.NotionalUSD/rec.LimitPrice)*10000) / 10000
+		if rec.Shares == 0 {
+			rec.Shares = math.Round((req.NotionalUSD/rec.LimitPrice)*10000) / 10000
+		}
+		if side == "buy" && rec.LimitPrice >= book.YesBestAsk && outcome == "YES" || side == "buy" && rec.LimitPrice >= book.NoBestAsk && outcome == "NO" || side == "sell" && (outcome == "YES" && rec.LimitPrice <= book.YesBestBid || outcome == "NO" && rec.LimitPrice <= book.NoBestBid) {
+			rec.FeeUSD = rec.FeeEstimateUSD
+		}
 	}
 	return rec, book, nil
 }

@@ -1,10 +1,6 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import {
-  accountLabel,
-  catalogExpired,
-  connectionMethod,
-} from "../provider-signin-ui";
+import { accountLabel, catalogExpired } from "../provider-signin-ui";
 import { useUI } from "../ui-preferences";
 import { useAIConnection, type Connection } from "../ai-connection";
 import { roleNames, type Pin, type Role } from "../ai-routes";
@@ -17,13 +13,14 @@ type Props = {
   onPick: (pin: Pin, provider: string) => void;
   empty: string;
   scheduled?: boolean;
-  localOnly?: boolean;
+  research?: boolean;
   disabled?: boolean;
   defaults?: boolean;
   reply?: string;
   onReset?: () => void;
 };
-function choices(a: Connection, restricted = false) {
+function choices(a: Connection, restricted = false, research = false) {
+  if (research && a.researchModels?.length) return a.researchModels;
   return a.catalog?.version === 1
     ? a.catalog.models.filter(
         (m) =>
@@ -50,20 +47,23 @@ function usable(
 function label(a: Connection) {
   return accountLabel(a) || a.provider || "";
 }
-function reason(a: Connection, localOnly?: boolean) {
+export function taskReady(a: Connection | undefined, research = false) {
+  return !!(research
+    ? a?.capabilities?.researchCandidate
+    : a?.capabilities?.taskCandidate);
+}
+function reason(a: Connection) {
   if (a.disabled) return "Disabled";
   if (a.locked) return "Locked";
   if (a.planPaused) return "Paused";
-  if (localOnly && a.provider !== "local") return "Local model required";
   if (catalogExpired(a)) return "Refresh models";
   return "";
 }
 function useAccounts() {
-  const { view, core } = useAIConnection();
+  const { view } = useAIConnection();
   return {
     accounts: view?.connections ?? (view?.ref ? [view] : []),
     roles: view?.roles,
-    host: core?.connection?.location === "remote" ? "Server" : "This computer",
   };
 }
 export function ModelChoices({
@@ -71,13 +71,13 @@ export function ModelChoices({
   onPick,
   empty,
   scheduled,
-  localOnly,
+  research,
   defaults,
   onReset,
   close,
 }: Props & { close: () => void }) {
   const { t } = useUI();
-  const { accounts, roles, host } = useAccounts();
+  const { accounts, roles } = useAccounts();
   const [query, setQuery] = useState("");
   const search = useRef<HTMLInputElement>(null);
   useLayoutEffect(() => search.current?.focus(), []);
@@ -89,25 +89,21 @@ export function ModelChoices({
   }
   const rows = accounts
     .map((a) => {
-      const status = reason(a, localOnly);
-      const models = choices(a, scheduled || localOnly).filter((m) =>
+      const status = research && a.researchModels?.length ? "" : reason(a);
+      const models = choices(a, scheduled || research, research).filter((m) =>
         match([a.provider, label(a), m.name, m.id].join(" ")),
       );
       if (!models.length && !match(label(a) + " " + a.provider)) return null;
-      const held = scheduled && !a.capabilities?.taskCandidate;
+      const held = scheduled && !taskReady(a, research);
       return (
         <section key={a.ref}>
           <header>
             <strong>{label(a)}</strong>
-            <small>
-              {t(connectionMethod(a))} · {t(host)}
-              {a.capabilities?.pricing && " · " + t(a.capabilities.pricing)}
-              {status
-                ? " · " + t(status)
-                : held
-                  ? " · " + t("Draft only · scheduling unavailable")
-                  : ""}
-            </small>
+            {(status || held) && (
+              <small>
+                {t(status || "Draft only · scheduling unavailable")}
+              </small>
+            )}
           </header>
           {!models.length && !status && (
             <small>{t("No available models")}</small>
@@ -213,8 +209,8 @@ export function ModelChoices({
             const a = accounts.find((x) => x.ref === p.connectionRef);
             const ok =
               a &&
-              !reason(a, localOnly) &&
-              choices(a, scheduled || localOnly).some(
+              !reason(a) &&
+              choices(a, scheduled || research, research).some(
                 (m) => m.id === p.model && usable(a, m, scheduled),
               );
             return (
@@ -228,7 +224,7 @@ export function ModelChoices({
                   {t(roleNames[role])}
                   <small>
                     {a ? label(a) : t("Unavailable")} · {p.model}
-                    {scheduled && !a?.capabilities?.taskCandidate
+                    {scheduled && !taskReady(a, research)
                       ? " · " + t("Draft only · scheduling unavailable")
                       : ""}
                   </small>
@@ -262,7 +258,7 @@ export function ModelPicker(props: Props) {
   const a = accounts.find((x) => x.ref === props.pin.connectionRef);
   const m =
     a &&
-    choices(a, props.scheduled || props.localOnly).find(
+    choices(a, props.scheduled || props.research, props.research).find(
       (x) => x.id === props.pin.model,
     );
   const value = props.pin.connectionRef
@@ -293,10 +289,7 @@ export function ModelPicker(props: Props) {
         <ChevronDown size={15} />
       </button>
       {!!props.pin.connectionRef &&
-        (!a ||
-          !m ||
-          !usable(a, m, props.scheduled) ||
-          reason(a, props.localOnly)) && (
+        (!a || !m || !usable(a, m, props.scheduled) || reason(a)) && (
           <small>{t("Previous selection unavailable")}</small>
         )}
       {open &&

@@ -117,6 +117,10 @@ type SweepTokenItem struct {
 
 // SweepPlan previews exact SOL & token amounts eligible to sweep under the wallet's SweepPolicy.
 type SweepPlan struct {
+	// In-process only. Wallets pins the source after reading the signer plan.
+	SourceBinding    string           `json:"-"`
+	SourceCluster    string           `json:"-"`
+	TaskLimitUSD     float64          `json:"-"`
 	WalletID         string           `json:"walletId"`
 	Enabled          bool             `json:"enabled"`
 	Eligible         bool             `json:"eligible"`

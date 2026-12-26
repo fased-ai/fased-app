@@ -42,9 +42,10 @@ var NonSecretUserJSONFiles = []string{
 	"model-manifest.json",
 }
 
-// SealedSecretJSONFiles are all encrypted/sealed config/secret JSON files in dataDir.
+// SealedSecretJSONFiles includes protected configuration excluded from zero-secret exports.
 var SealedSecretJSONFiles = []string{
 	"ai-credentials.json",
+	"ai-roles.json", // Instance-bound account and model preferences, never a grant.
 	"data-plugins.json",
 	"venue-accounts.json",
 	"venue-accounts.json.pending",

@@ -1296,3 +1296,58 @@ func TestN5DuplicateUpdatePosts(t *testing.T) {
 		t.Fatal("expected one audited trigger", count, chainErr, readErr)
 	}
 }
+
+func TestSignedReleaseAfterRollback(t *testing.T) {
+	dir := t.TempDir()
+	attempt := func(version, payload string) error {
+		srv, pub := startSignedReleaseMirror(t, version, []byte(payload))
+		defer srv.Close()
+		c := newSelfUpdateController(nil, nil, t.Context(), SelfUpdateConfig{CurrentVersion: "0.7.7", TargetDir: dir, ExecutablePath: filepath.Join(dir, "fased-app"), ManifestURL: srv.URL + "/desktop-release-manifest.json", ManifestPubKey: pub, HTTPClient: srv.Client(), AllowCustomHosts: true, VerifyNew: func(context.Context, string) error { return errors.New("simulated failed activation") }})
+		_, err := c.runApply(t.Context())
+		return err
+	}
+	if err := attempt("0.9.0", "candidate"); err == nil || !strings.Contains(err.Error(), "simulated failed activation") {
+		t.Fatalf("expected rollback: %v", err)
+	}
+	for _, version := range []string{"0.8.0", "0.9.0"} {
+		if err := attempt(version, "different"); err == nil || !strings.Contains(err.Error(), "release history") {
+			t.Errorf("accepted %s after rollback: %v", version, err)
+		}
+	}
+}
+
+func TestReleaseHistoryRetryAndLock(t *testing.T) {
+	dir := t.TempDir()
+	offer := update.DesktopManifest{Version: "0.8.0", SchemaVersion: 1, ReleaseTag: "v0.8.0", Assets: map[string]update.DesktopAsset{"asset": {}}}
+	sha := strings.Repeat("a", 64)
+	if _, err := GuardReleaseHistory(dir, offer, sha, false); err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(dir, ".fased-release")
+	if _, err := os.Stat(root); !os.IsNotExist(err) {
+		t.Fatal("check wrote history")
+	}
+	unlock, err := GuardReleaseHistory(dir, offer, sha, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if release, err := GuardReleaseHistory(dir, offer, sha, true); err == nil {
+		release()
+		t.Fatal("concurrent writer admitted")
+	}
+	unlock()
+	for _, v := range []string{"0.8.0", "0.9.0"} {
+		offer.Version, offer.ReleaseTag = v, "v"+v
+		release, err := GuardReleaseHistory(dir, offer, sha, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		release()
+	}
+	if err := os.WriteFile(filepath.Join(root, "stable.json"), []byte("{"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := GuardReleaseHistory(dir, offer, sha, false); err == nil {
+		t.Fatal("malformed history accepted")
+	}
+}

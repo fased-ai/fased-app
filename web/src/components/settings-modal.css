@@ -1373,3 +1373,100 @@
   font-size: 12px;
   color: var(--wt-muted);
 }
+.wt .perm-panel nav,
+.wt .perm-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-block: 10px;
+}
+.wt .perm-panel nav button,
+.wt .perm-panel .perm-row {
+  background: none;
+  color: var(--wt-muted);
+  border: 0;
+  border-radius: 0;
+  padding: 6px 2px;
+  font-size: 12px;
+  cursor: pointer;
+}
+.wt .perm-panel nav button[aria-pressed="true"] {
+  color: var(--wt-text);
+  border-bottom: 2px solid var(--shell-accent);
+}
+.wt .perm-panel .perm-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  text-align: left;
+  color: var(--wt-text);
+  padding: 10px 6px;
+  border-bottom: 1px solid var(--wt-border);
+  overflow-wrap: anywhere;
+}
+.wt .perm-panel .perm-row:disabled {
+  cursor: default;
+  opacity: 1;
+}
+.wt .perm-panel .perm-row:enabled:hover {
+  background: var(--wt-raised-2);
+}
+.wt .perm-row span:last-child {
+  text-align: right;
+}
+.wt .perm-row small {
+  display: block;
+  color: var(--wt-muted);
+  margin-top: 3px;
+  font-size: 11px;
+}
+.wt .perm-data {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.wt .perm-data pre,
+.wt .perm-data p {
+  white-space: pre-wrap;
+}
+.wt .perm-line,
+.wt .perm-uses,
+.wt .perm-data label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.wt .perm-line {
+  justify-content: space-between;
+  color: var(--wt-muted);
+}
+.wt .perm-line strong {
+  color: var(--wt-text);
+  font-weight: 500;
+  text-align: right;
+}
+.wt .perm-uses {
+  flex-wrap: wrap;
+}
+.wt .perm-uses button {
+  border: 0;
+  background: transparent;
+  padding: 5px 8px;
+  color: var(--wt-muted);
+  font: inherit;
+  cursor: pointer;
+}
+.wt .perm-uses button[aria-pressed="true"] {
+  color: var(--wt-text);
+  background: var(--wt-raised-2);
+}
+.wt .perm-preview {
+  display: grid;
+  gap: 6px;
+  padding: 10px 0;
+  border-block: 1px solid var(--wt-border);
+}

@@ -1,6 +1,23 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+export type DataTarget = {
+  connectionRef: string;
+  model: string;
+  purpose: "chat" | "governor" | "probe";
+  context?: {
+    message: string;
+    historyCount: number;
+    toolsEnabled: boolean;
+    bars?: string;
+    chart?: boolean;
+  };
+};
 export type SettingsTab =
-  "general" | "shortcuts" | "security" | "updates" | "diagnostics";
+  | "general"
+  | "shortcuts"
+  | "security"
+  | "permissions"
+  | "updates"
+  | "diagnostics";
 
 export function settingsTabFromHash(rawHash: string): SettingsTab | null {
   const clean = rawHash.replace(/^#/, "").split("?")[0] ?? "";
@@ -10,6 +27,8 @@ export function settingsTabFromHash(rawHash: string): SettingsTab | null {
       return "general";
     case "settings/shortcuts":
       return "shortcuts";
+    case "settings/permissions":
+      return "permissions";
     case "settings/security":
     case "settings/instance":
     case "settings/connection":
@@ -104,10 +123,16 @@ export function useWorkspaceRoute() {
   const [settingsModalTab, setSettingsModalTab] = useState<SettingsTab | null>(
     () => settingsTabFromHash(window.location.hash),
   );
-  const openSettingsModal = useCallback((tab: SettingsTab = "general") => {
-    setSettingsModalTab(tab);
-  }, []);
+  const [permissionAccount, setPermissionAccount] = useState<DataTarget>();
+  const openSettingsModal = useCallback(
+    (tab: SettingsTab = "general", account?: DataTarget) => {
+      setPermissionAccount(tab === "permissions" ? account : undefined);
+      setSettingsModalTab(tab);
+    },
+    [],
+  );
   const closeSettingsModal = useCallback(() => {
+    setPermissionAccount(undefined);
     setSettingsModalTab(null);
     if (settingsTabFromHash(window.location.hash) !== null) {
       window.history.replaceState(
@@ -118,6 +143,7 @@ export function useWorkspaceRoute() {
     }
   }, []);
   const navigate = useCallback((path: string) => {
+    setPermissionAccount(undefined);
     const modalTab = settingsTabFromHash(path);
     if (modalTab) {
       setSettingsModalTab(modalTab);
@@ -129,6 +155,7 @@ export function useWorkspaceRoute() {
   const [section, tab = "overview"] = route.split("/");
   useEffect(() => {
     const fn = () => {
+      setPermissionAccount(undefined);
       const modalTab = settingsTabFromHash(window.location.hash);
       if (modalTab) {
         setSettingsModalTab(modalTab);
@@ -160,5 +187,6 @@ export function useWorkspaceRoute() {
     openSettingsModal,
     closeSettingsModal,
     settingsModalTab,
+    permissionAccount,
   };
 }

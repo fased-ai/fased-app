@@ -104,3 +104,19 @@ func TestLocalTaskModelEligibility(t *testing.T) {
 		t.Error("local model unavailable")
 	}
 }
+
+func TestResearchEligibilityByConnection(t *testing.T) {
+	for _, tc := range []struct {
+		provider, method, binary string
+		task, research           bool
+	}{
+		{"openai", "cli", "codex", false, false}, {"google", "cli", "antigravity", false, false}, {"openai", "api-key", "", true, false}, {"local", "local", "", true, true},
+	} {
+		v := AIConnectionView{Provider: tc.provider, Ref: "one", AuthMethod: tc.method, Binary: tc.binary, Endpoint: "http://127.0.0.1:11434/v1", LiveCallsEnabled: true, Catalog: ProviderCatalog{State: "ready", Models: []ProviderModel{{ID: "m", Provider: tc.provider, ConnectionRef: "one", Method: tc.method, Selectable: true, Availability: "available"}}}}
+		c := accountCapabilities(v)
+		raw, _ := json.Marshal(c)
+		if !c.Chat || c.TaskCandidate != tc.task || c.ResearchCandidate != tc.research {
+			t.Errorf("%s/%s: %s", tc.provider, tc.method, raw)
+		}
+	}
+}

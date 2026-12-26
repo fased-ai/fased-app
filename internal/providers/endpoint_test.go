@@ -55,3 +55,16 @@ func TestEndpointValidationAndTransport(t *testing.T) {
 		t.Fatalf("redirect %v", err)
 	}
 }
+
+func TestNamedAPIBasePaths(t *testing.T) {
+	for _, base := range []string{"https://api.z.ai/api/paas/v4", "https://api.deepinfra.com/v1/openai"} {
+		if !(endpointCredential{base, "test"}).valid("compatible") {
+			t.Errorf("unsupported provider base %s", base)
+		}
+	}
+	for _, base := range []string{"https://other.example/api/paas/v4", "https://other.example/v1/openai"} {
+		if (endpointCredential{base, "test"}).valid("compatible") {
+			t.Fatal("nonstandard path accepted for unrelated host")
+		}
+	}
+}

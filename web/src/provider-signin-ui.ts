@@ -2,6 +2,15 @@ import type { Connection, HostCLIStatus } from "./ai-connection";
 
 export function accountLabel(account: Connection) {
   const name = account.name ?? "";
+  if (
+    !name &&
+    account.provider === "local" &&
+    account.endpoint &&
+    URL.canParse(account.endpoint)
+  ) {
+    const { port } = new URL(account.endpoint);
+    if (port) return `Local AI · ${port}`;
+  }
   if (account.binary === "antigravity" && name === "Antigravity ACP")
     return "Google";
   if (
@@ -171,4 +180,16 @@ export function catalogExpired(account: Connection, now = Date.now() / 1000) {
     ((!!c.expiresAt && now >= c.expiresAt) ||
       (!!c.fetchedAt && now < c.fetchedAt))
   );
+}
+
+export function chatProbeStatus(result: {
+  ok: boolean;
+  detail?: string;
+  error?: string;
+}) {
+  if (result.ok && result.detail?.endsWith("ready (cloud)"))
+    return "Chat verified";
+  if (!result.ok && result.error?.startsWith("local only or approval expired."))
+    return "Permissions → Data";
+  return "Chat test failed";
 }

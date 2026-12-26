@@ -23,6 +23,7 @@ import (
 
 // Store persists universal tasks, DAG edges, runs, logs, and composable libraries in SQLite.
 type Store struct {
+	permits        map[string]startPermit
 	researchTarget ResearchTarget
 
 	checkAI      func(context.Context, string, string) error
@@ -195,6 +196,8 @@ WHERE status NOT IN ('active', 'promoted') AND id IN (
 
 func migrateTasksSchema(ctx context.Context, db *sql.DB) error {
 	const ddl = `
+CREATE TABLE IF NOT EXISTS task_confirmation (id INTEGER PRIMARY KEY CHECK(id=1),mode TEXT NOT NULL CHECK(mode IN ('standard','strict')));
+INSERT OR IGNORE INTO task_confirmation(id,mode) VALUES(1,'standard');
 CREATE TABLE IF NOT EXISTS tasks (
   id TEXT PRIMARY KEY,
   name TEXT NOT NULL,
@@ -446,6 +449,11 @@ func (s *Store) CreateTask(ctx context.Context, in Task) (Task, error) {
 		in.PolicyHash = ComputeTaskPolicyHash(in)
 	}
 	if in.Status == StatusActive {
+		if in.GoalDomain != GoalMining {
+			if strict, e := s.strictLocked(ctx); e != nil || strict {
+				return Task{}, ErrReviewRequired
+			}
+		}
 		if err := s.issueGrant(ctx, &in, nil); err != nil {
 			return Task{}, err
 		}
@@ -535,6 +543,7 @@ func scanTaskRow(row interface{ Scan(dest ...any) error }) (Task, error) {
 		_ = json.Unmarshal([]byte(refJSON), &t.ReflectionPolicy)
 	}
 	NormalizeReflectionPolicy(&t.ReflectionPolicy, t.GoalDomain)
+	t.FinancialReview = t.FinancialDeployment()
 	return t, nil
 }
 
@@ -637,6 +646,7 @@ func (s *Store) UpdateTask(ctx context.Context, in Task) (Task, error) {
 
 func (s *Store) updateTask(ctx context.Context, in Task, expected TaskStatus) (Task, error) {
 	s.mu.Lock()
+	delete(s.permits, in.ID)
 	mutated := false
 	defer func() { s.finishMutation(mutated, "") }()
 	cur, err := s.getTaskLocked(ctx, in.ID)
@@ -763,25 +773,23 @@ func (s *Store) setTaskStatus(ctx context.Context, id string, status TaskStatus,
 	}
 	nowUnix := s.now().Unix()
 	if status == StatusActive {
+		if t.GoalDomain != GoalMining {
+			strict, e := s.strictLocked(ctx)
+			if e != nil {
+				return Task{}, e
+			}
+			if strict && (reviewed == nil || !reviewed.ownerPanel || reviewed.quickSession != "") {
+				return Task{}, ErrReviewRequired
+			}
+			if reviewed != nil && reviewed.quickSession != "" && !s.quickAllowed(t, *reviewed) {
+				return Task{}, ErrReviewRequired
+			}
+		}
 		if t.ResearchGraph() && (reviewed == nil || !reviewed.ownerPanel || t.Status == StatusActive) {
 			return Task{}, errors.New("pause and review research before activation")
 		}
 		if reviewed != nil && !reviewed.ownerPanel && (t.HasLiveWalletBinding() || t.NeedsOwnerStepUpToActivate()) {
 			return Task{}, errors.New("activation requires owner step-up in the Tasks panel")
-		}
-		if s.checkAI != nil && t.GoalDomain != GoalMining && t.ExecMode != ExecStandalone {
-			for _, n := range t.GraphOrDefault().Nodes {
-				if n.Kind != NodeKindAIGovernor || strings.EqualFold(strings.TrimSpace(n.Subtype), SubtypeNewsThesis) {
-					continue
-				}
-				ref, model, err := t.AISelection(n)
-				if err == nil {
-					err = s.checkAI(ctx, ref, model)
-				}
-				if err != nil {
-					return Task{}, fmt.Errorf("AI node %s: %w", n.ID, err)
-				}
-			}
 		}
 
 		if t.Imported() {
@@ -826,6 +834,9 @@ func (s *Store) setTaskStatus(ctx context.Context, id string, status TaskStatus,
 	t.LastError = strings.TrimSpace(lastErr)
 	if status == StatusActive {
 		t.NextRunAt = computeNextRunAt(t, nowUnix, true)
+		if t.ScheduleSpec.WaitFirstInterval && t.Constraints.ExpiresAt > 0 && t.NextRunAt >= t.Constraints.ExpiresAt {
+			return Task{}, errors.New("first run must be before expiry")
+		}
 	} else {
 		t.NextRunAt = 0
 	}
@@ -835,6 +846,7 @@ func (s *Store) setTaskStatus(ctx context.Context, id string, status TaskStatus,
 	}
 	_, err = s.db.ExecContext(ctx, `UPDATE tasks SET status=?, next_run_at=?, last_error=?, updated_at=?,attachments_json=?,policy_hash=? WHERE id=?`, string(t.Status), t.NextRunAt, t.LastError, t.UpdatedAt, string(att), t.PolicyHash, t.ID)
 	if err == nil {
+		delete(s.permits, id)
 		mutated = true
 	}
 	return t, err
@@ -882,6 +894,7 @@ func (s *Store) killAllTasks(ctx context.Context, reason, actor, incident string
 // DeleteTask removes a task and cascading edges/runs/logs.
 func (s *Store) DeleteTask(ctx context.Context, id string) error {
 	s.mu.Lock()
+	delete(s.permits, id)
 	mutated := false
 	deletedID := ""
 	defer func() { s.finishMutation(mutated, deletedID) }()
@@ -1866,7 +1879,7 @@ func computeNextRunAt(t Task, nowUnix int64, activating bool) int64 {
 		if sec <= 0 {
 			sec = 60
 		}
-		if activating {
+		if activating && !t.ScheduleSpec.WaitFirstInterval {
 			return nowUnix
 		}
 		return nowUnix + sec

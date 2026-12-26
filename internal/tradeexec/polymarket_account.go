@@ -249,7 +249,7 @@ func (s PredictionExecution) CancelPolymarketOrder(ctx context.Context, orderID 
 	return rt.Store.CancelOrder(ctx, orderID, rt.Client, authorize, s.Credentials)
 }
 
-// CheckPolymarketPolygonReadiness checks a Custody V2 EVM wallet's Polygon balances (POL, USDC.e, Native USDC)
+// CheckPolymarketPolygonReadiness checks a Custody V2 EVM wallet's Polygon balances (POL, collateral, Native USDC)
 // and Polymarket CLOB V2 contract allowances (CTF Exchange, NegRisk Exchange, NegRisk Adapter).
 func (s PredictionExecution) CheckPolymarketPolygonReadiness(ctx context.Context, walletID, network string, negRisk, force bool) (predictions.PolygonReadiness, error) {
 	walletID = strings.TrimSpace(walletID)
@@ -281,37 +281,57 @@ func (s PredictionExecution) CheckPolymarketPolygonReadiness(ctx context.Context
 		return predictions.PolygonReadiness{}, err
 	}
 	if s.ProviderFixture() {
-		if rt.fixtures.Approved(ew.ID, chainID) {
-			res.AllowanceCTF = 1_000_000
-			res.AllowanceNegRisk = 1_000_000
-			res.AllowanceAdapter = 1_000_000
-			res.USDCApproved = true
-			res.CTFApproved = true
-			res.CTFExchangeApproved = true
-			res.NegRiskExchangeChecked = true
-			res.NegRiskAdapterApproved = true
-			res.NegRiskReady = true
-			res.MissingApprovals = 0
-			res.Ready = res.HasGas
+		standard, negative, position := rt.fixtures.allowances(ew.ID, chainID)
+		res.PositionAllowance = position
+		res.AllowanceCTF, res.AllowanceNegRisk, res.AllowanceAdapter = standard, negative, negative
+		if chainID == 137 {
+			res.USDCApproved = standard > 0 && (!negRisk || negative > 0)
+			res.MissingApprovals = 3
+			if standard == 0 {
+				res.MissingApprovals++
+			}
+			if negative == 0 {
+				res.MissingApprovals += 2
+			}
+			return res, nil
+		}
+		res.CTFExchangeApproved = standard > 0
+		res.NegRiskExchangeChecked, res.NegRiskAdapterApproved, res.NegRiskReady = negative > 0, negative > 0, negative > 0
+		res.USDCApproved = standard > 0 && (!negRisk || negative > 0)
+		res.CTFApproved = res.USDCApproved
+		res.Ready = res.HasGas && res.USDCApproved
+		res.MissingApprovals = 0
+		if standard == 0 {
+			res.MissingApprovals += 2
+		}
+		if negative == 0 {
+			res.MissingApprovals += 4
 		}
 	}
 	return res, nil
 }
 
-// ApprovePolymarketContracts executes strictly-pinned one-time Polygon USDC.e & CTF Exchange approvals
+// ApprovePolymarketContracts executes strictly-pinned one-time Polygon collateral & CTF Exchange approvals
 // inside fased-signer for a Custody V2 EVM trading wallet and refreshes its Polygon readiness state.
 func (s PredictionExecution) ApprovePolymarketContracts(
 	ctx context.Context,
-	walletID, network string,
-	includeNegRisk *bool,
-	maxApprovalUSD float64,
-	dryRun bool,
+	walletID string, req custody.PolymarketApprovalRequest,
 ) (custody.PolymarketApprovalResult, predictions.PolygonReadiness, error) {
 	rt, err := s.Runtime()
 	if err != nil {
 		return custody.PolymarketApprovalResult{}, predictions.PolygonReadiness{}, err
 	}
-	res, err := s.ApprovePrediction(ctx, &rt.fixtures, walletID, network, includeNegRisk, maxApprovalUSD, dryRun)
+	includeNegRisk := req.IncludeNegRisk
+	if net, _, err := predictions.NetworkChainID(req.Network); err == nil && net == "polygon" {
+		cfg, e := s.Funding(walletID)
+		if e != nil {
+			return custody.PolymarketApprovalResult{}, predictions.PolygonReadiness{}, e
+		}
+		if cfg.SignatureType != 0 || cfg.FunderAddress != "" {
+			return custody.PolymarketApprovalResult{}, predictions.PolygonReadiness{}, custody.ErrPolicyDenied
+		}
+	}
+	res, err := s.ApprovePrediction(ctx, &rt.fixtures, walletID, req)
 	if err != nil {
 		return res, predictions.PolygonReadiness{}, err
 	}
@@ -396,6 +416,10 @@ func (s PredictionExecution) RedeemPolymarketPosition(
 	rt, err := s.Runtime()
 	if err != nil {
 		return custody.PolymarketRedeemResult{}, predictions.PolymarketPositionsSummary{}, err
+	}
+	cfg, e := s.Funding(walletID)
+	if e != nil || cfg.SignatureType != 0 || cfg.FunderAddress != "" {
+		return custody.PolymarketRedeemResult{}, predictions.PolymarketPositionsSummary{}, custody.ErrPolicyDenied
 	}
 	res, err := s.RedeemPrediction(ctx, &rt.fixtures, walletID, network, conditionID, negRisk, yesAtoms, noAtoms, dryRun)
 	if err != nil {

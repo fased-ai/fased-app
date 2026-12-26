@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -35,7 +36,7 @@ func (b *Book) Balance(target Record, acct VenueAccountPublic) (VenueAccountPubl
 	if !balanceIdentity(target, acct) {
 		return VenueAccountPublic{}, errors.New("venue balance identity changed")
 	}
-	pub, err := b.observe(target, func(r *Record) {
+	return b.observe(target, func(r *Record) {
 		r.AccountValueUSD = acct.AccountValueUSD
 		r.WithdrawableUSD = acct.WithdrawableUSD
 		r.MarginUsedUSD = acct.MarginUsedUSD
@@ -57,18 +58,20 @@ func (b *Book) Balance(target Record, acct VenueAccountPublic) (VenueAccountPubl
 			r.IntegratorFeeRatePct = acct.IntegratorFeeRatePct
 			r.IntegratorMakerFeeRatePct = acct.IntegratorMakerFeeRatePct
 		} else {
+			r.AccountMode = acct.AccountMode
+			r.SpotBalances = slices.Clone(acct.SpotBalances)
 			r.TotalNtlPosUSD = acct.TotalNtlPosUSD
 			r.TotalRawUSD = acct.TotalRawUSD
 			r.CrossMaintenanceMarginUsedUSD = acct.CrossMaintenanceMarginUsedUSD
+			r.BuilderAddress, r.BuilderFeeRatePct = acct.BuilderAddress, acct.BuilderFeeRatePct
 			r.ApprovedBuilderFeeTenthsBps = acct.ApprovedBuilderFeeTenthsBps
 			r.BuilderFeeApproved = acct.BuilderFeeApproved
 			r.AgentApproved = acct.AgentApproved
+			if acct.AgentApproved && acct.AgentName != "" {
+				r.AgentName = acct.AgentName
+			}
 		}
 	})
-	if err == nil && pub.AccountType == "hyperliquid_api" {
-		pub.SpotBalances = acct.SpotBalances
-	}
-	return pub, err
 }
 
 func (b *Book) Builder(target Record, address, rate string, approved bool, tenths uint64) (VenueAccountPublic, error) {
@@ -76,14 +79,12 @@ func (b *Book) Builder(target Record, address, rate string, approved bool, tenth
 		r.BuilderAddress = address
 		r.BuilderFeeRatePct = rate
 		r.BuilderFeeApproved = approved
-		if tenths > 0 {
-			r.ApprovedBuilderFeeTenthsBps = tenths
-		}
+		r.ApprovedBuilderFeeTenthsBps = tenths
 	})
 }
 
-func (b *Book) ApproveAgent(target Record) error {
-	_, err := b.observe(target, func(r *Record) { r.AgentApproved = true })
+func (b *Book) ApproveAgent(target Record, name string) error {
+	_, err := b.observe(target, func(r *Record) { r.AgentApproved = true; r.AgentName = name })
 	return err
 }
 

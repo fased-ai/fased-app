@@ -809,6 +809,12 @@ func streamAntigravityACPV2(ctx context.Context, runner CLIRunner, target Route,
 		return Result{}, errors.New("Antigravity ACP returned an invalid session")
 	}
 
+	// Only personal plans are covered by the CLI's useG1Credits control.
+	// Reject API key, organizational and unknown sessions before selecting a model.
+	if isolated && !includedGooglePlan(sessRes) {
+		return Result{}, errWorker
+	}
+
 	sessionIDMu.Lock()
 	activeSessionID = sessRes.SessionID
 	sessionIDMu.Unlock()
@@ -826,6 +832,11 @@ func streamAntigravityACPV2(ctx context.Context, runner CLIRunner, target Route,
 	selected, e := conn.call(execCtx, method, params)
 	if e != nil || selected.Error != nil || len(selected.Result) == 0 {
 		return Result{}, errors.New("ACP model selection refused")
+	}
+	if r, ok := runner.(*isolatedRunner); ok && r.verify != nil {
+		if err := r.verify(); err != nil {
+			return Result{}, err
+		}
 	}
 
 	sysPrompt, conversation := FormatCLIPrompt(prompt)
@@ -960,4 +971,12 @@ func streamAntigravityACPV2(ctx context.Context, runner CLIRunner, target Route,
 	}
 	turnResult.FinishReason = "stop"
 	return turnResult, nil
+}
+
+func includedGooglePlan(r acpSessionNewResult) bool {
+	if r.Meta == nil || r.Meta.Antigravity == nil || r.Meta.Antigravity.Tier == nil {
+		return false
+	}
+	id := r.Meta.Antigravity.Tier.ID
+	return id == "g1-pro-tier" || id == "g1-ultra-tier"
 }

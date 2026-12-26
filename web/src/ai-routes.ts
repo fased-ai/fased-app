@@ -1,7 +1,7 @@
 export const roleNames = {
-  fast: "Fast / Background",
-  chat: "Chat / Code",
-  deep: "Deep Review",
+  chat: "Chat",
+  fast: "Tasks",
+  deep: "Review",
 };
 export type Role = keyof typeof roleNames;
 export type Pin = { connectionRef: string; model: string };
@@ -18,4 +18,12 @@ export function pickRoute(
     choices.find((p) => p?.connectionRef && p.connectionRef !== "auto") ??
     roles?.[role]
   );
+}
+
+export function conversationScope(
+  instance: string,
+  conversation: string,
+  pin: Pin,
+) {
+  return JSON.stringify([instance, conversation, pin.connectionRef, pin.model]);
 }

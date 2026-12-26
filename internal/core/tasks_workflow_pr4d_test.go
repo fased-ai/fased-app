@@ -175,12 +175,14 @@ func TestPR4DWorkflowRealOrderRoutingIdempotencyAndLiveApprovalGate(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	liveGateTask.Status = tasks.StatusActive
+	liveGateTask.Status = tasks.StatusDraft
+	liveGateTask.Constraints = tasks.TaskConstraints{MaxRuns: 5, MaxSpendUSD: 400}
 	liveGateTask.ScheduleSpec.IntervalSec = 300
 	liveGateTask, err = eng.CreateTask(ctx, liveGateTask)
 	if err != nil {
 		t.Fatal(err)
 	}
+	liveGateTask = activateFinancialFixture(t, eng, liveGateTask.ID)
 	gateOut, err := eng.RunTaskNow(ctx, liveGateTask.ID, tasks.RunInput{TriggerSource: "manual"})
 	if err != nil || gateOut.Status != "pending_approval" || gateOut.ActionTaken != "twap_order_pending_approval" {
 		t.Fatalf("expected pending_approval gate on live semi_auto task, got %+v err=%v", gateOut, err)
@@ -371,10 +373,11 @@ func TestEligibilitySavedApproval(t *testing.T) {
 			if change == "task-expired" {
 				expiresAt = s.now().Unix() + 30
 			}
-			task, err := eng.Store().CreateTask(ctx, tasks.Task{Name: "Bound", Constraints: tasks.TaskConstraints{ExpiresAt: expiresAt}, Status: tasks.StatusActive, GoalDomain: tasks.GoalTrading, ApprovalPolicy: tasks.ApprovalSemiAuto, ExecutionBinding: tasks.ExecutionBinding{AccountID: "venue:hl-main", Venue: "hyperliquid", Symbol: "BTC"}})
+			task, err := eng.Store().CreateTask(ctx, tasks.Task{Name: "Bound", Constraints: tasks.TaskConstraints{MaxRuns: 5, MaxSpendUSD: 100, ExpiresAt: expiresAt}, Status: tasks.StatusDraft, GoalDomain: tasks.GoalTrading, ApprovalPolicy: tasks.ApprovalSemiAuto, ExecutionBinding: tasks.ExecutionBinding{AccountID: "venue:hl-main", Venue: "hyperliquid", Symbol: "BTC"}})
 			if err != nil {
 				t.Fatal(err)
 			}
+			task = activateFinancialFixture(t, eng, task.ID)
 			req := trade.OrderRequest{Venue: "hyperliquid", Symbol: "BTC", Strategy: trade.StrategyGrid, Side: "buy", EntryPrice: 100, Quantity: 0.001, GridLower: 95, GridUpper: 105, GridLevels: 3}
 			_, id, _, err := s.workflows().RouteOrder(ctx, task, "run", "node", req)
 			if err != nil || id == "" {
@@ -415,9 +418,7 @@ func TestEligibilitySavedApproval(t *testing.T) {
 				if _, err = eng.Pause(ctx, task.ID, "revoked"); err != nil {
 					t.Fatal(err)
 				}
-				if _, err = eng.Activate(ctx, task.ID); err != nil {
-					t.Fatal(err)
-				}
+				activateFinancialFixture(t, eng, task.ID)
 			case "rebound":
 				task.ExecutionBinding.AccountID = "paper"
 				if _, err = eng.Store().UpdateTask(ctx, task); err != nil {
@@ -769,4 +770,17 @@ func TestAIRoleActivationRechecksPins(t *testing.T) {
 	if _, err = engine.ActivateReviewed(ctx, review); err == nil {
 		t.Fatal("activated after losing entitlement")
 	}
+}
+
+func activateFinancialFixture(t *testing.T, e *tasks.Engine, id string) tasks.Task {
+	t.Helper()
+	review, _, err := e.ReviewControl(t.Context(), tasks.Control{TaskID: id, Action: "activate"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	active, err := e.ActivateReviewed(t.Context(), review)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return active
 }

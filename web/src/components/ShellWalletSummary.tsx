@@ -18,6 +18,7 @@ import {
 } from "../trade-engine";
 import {
   fetchVenueAccountBalance,
+  unifiedUSDC,
   fetchVenueAccountOpenOrders,
   fetchVenueAccountPositions,
   fetchVenueAccountSubAccounts,
@@ -700,6 +701,7 @@ export const ShellWalletSummary = memo(function ShellWalletSummary() {
 
                 {venueAccounts.map((acct) => {
                   const det = hydratedByVenue[acct.id];
+                  const usdc = unifiedUSDC(acct);
                   const posC = det
                     ? det.positions.length
                     : (acct.openPositions ?? 0);
@@ -721,7 +723,13 @@ export const ShellWalletSummary = memo(function ShellWalletSummary() {
                           </span>
                         </span>
                         <span className="shell-wallet-row-vals mono">
-                          <span>{compactUsd(acct.accountValueUsd ?? 0)}</span>
+                          <span>
+                            {usdc == null
+                              ? compactUsd(acct.accountValueUsd ?? 0)
+                              : usdc.toLocaleString(undefined, {
+                                  maximumFractionDigits: 6,
+                                }) + " USDC"}
+                          </span>
                           <span className="subtle">{`${posC}P · ${ordC}O`}</span>
                         </span>
                       </button>

@@ -198,6 +198,13 @@ func TopologicalOrder(g *WorkflowGraph) ([]WorkflowNode, error) {
 		inDeg[n.ID] = 0
 	}
 	for _, e := range g.Edges {
+		// Mappings can carry observations, never change reviewed authority.
+		for key := range e.PayloadMap {
+			switch strings.ToLower(strings.TrimSpace(key)) {
+			case "provider", "model", "prompt", "failclosed", "account", "accountid", "wallet", "wallethandle", "recipient", "recipients", "notificationchannels", "channel", "destination", "url", "scope", "tools", "mcpread", "venue", "symbol", "cluster", "amountusd", "ordertype", "notionalusd", "entryprice", "side", "qty", "quantity", "reduceonly":
+				return nil, fmt.Errorf("workflow edge %q cannot override %s", e.ID, key)
+			}
+		}
 		adj[e.Source] = append(adj[e.Source], e.Target)
 		inDeg[e.Target]++
 	}
@@ -529,6 +536,16 @@ func (t Task) CheckResearchGraph() error {
 				return errors.New("research is limited to three AI calls per run")
 			}
 		case n.Kind == NodeKindTrigger && (n.Subtype == "manual" || n.Subtype == "interval" || n.Subtype == "cron"):
+		case n.Kind == NodeKindData && n.Subtype == "sample":
+			text, ok := n.Config["headline"].(string)
+			if !ok || strings.TrimSpace(text) == "" || len(text) > 240 || len(n.Config) != 1 {
+				return errors.New("invalid manual headline")
+			}
+			for _, other := range t.WorkflowGraph.Nodes {
+				if other.ID != n.ID && !other.ResearchNode() {
+					return errors.New("manual example cannot use another source")
+				}
+			}
 		case n.Kind == NodeKindData && n.Subtype == "world_intel":
 		case n.Kind == NodeKindCondition && n.Subtype == "fasedscript" && (n.Config["evalMode"] == nil || n.Config["evalMode"] == "bar_close"):
 		default:

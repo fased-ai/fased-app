@@ -620,6 +620,7 @@ func selfUpdateCLICommand(args []string, out, errOut io.Writer) error {
 	}
 
 	opts := update.CLISelfUpdateOptions{
+		ReleaseHistory:      core.GuardReleaseHistory,
 		CurrentVersion:      core.Version,
 		TargetDir:           dir,
 		ManifestURL:         rawManifestURL,

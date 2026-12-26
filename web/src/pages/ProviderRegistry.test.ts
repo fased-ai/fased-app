@@ -114,3 +114,30 @@ it("excludes cloud relays from a local Task even in a mixed catalog", () => {
     Object.assign(sample, account);
   }
 });
+
+it("lets a research draft pin a subscription without claiming permission to run", () => {
+  const account = structuredClone(sample);
+  try {
+    sample.provider = "openai";
+    sample.authMethod = "cli";
+    for (const m of sample.catalog.models) {
+      m.provider = "openai";
+      m.method = "cli";
+    }
+    sample.capabilities.taskCandidate = false;
+    const html = renderToStaticMarkup(
+      createElement(ModelChoices, {
+        scheduled: true,
+        research: true,
+        pin: { connectionRef: "", model: "" },
+        onPick: () => {},
+        empty: "Choose",
+        close: () => {},
+      }),
+    );
+    expect(html).toContain("Sample One");
+    expect(html).toContain("Draft only");
+  } finally {
+    Object.assign(sample, account);
+  }
+});

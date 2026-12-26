@@ -1864,6 +1864,46 @@
   padding: 1rem;
   overflow-wrap: anywhere;
 }
+.tsk-permissions h2 {
+  font-size: 15px;
+  margin: 0 0 12px;
+}
+.tsk-permissions .settings-detail-kv {
+  margin: 0;
+}
+.tsk-routes {
+  list-style: none;
+  padding: 0;
+  margin: 12px 0;
+  background: var(--wt-raised-2);
+  border-radius: 6px;
+}
+.tsk-route {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
+  padding: 7px 10px;
+  gap: 4px 10px;
+  font-size: 13px;
+}
+.tsk-route strong {
+  text-align: right;
+  font-weight: 500;
+}
+.tsk-route small,
+.tsk-route [role="alert"] {
+  grid-column: 1 / -1;
+}
+.tsk-permissions [role="alert"] {
+  color: var(--wt-danger);
+}
+.tsk-permissions .trd-tech-details,
+.tsk-no-spend {
+  font-size: 13px;
+  margin: 8px 0;
+}
+.tsk-permissions .tsk-options {
+  justify-content: flex-end;
+}
 .tsk-options {
   display: flex;
   gap: 6px;

@@ -274,3 +274,38 @@ func TestL3ProjectedEndpointDropsPriorSuccess(t *testing.T) {
 		t.Fatal("projected source retained prior success")
 	}
 }
+
+func TestPublicHyperliquidProbe(t *testing.T) {
+	p := Record{ID: "hyperliquid", Category: PluginCatExchanges, BuiltIn: true, Endpoint: "https://api.hyperliquid.xyz"}
+	req, err := probeRequest(t.Context(), p, "unused", time.Now())
+	if err != nil || req.Method != "POST" || req.URL.String() != p.Endpoint+"/info" || req.Header.Get("Authorization") != "" {
+		t.Fatal("expected public info request", err)
+	}
+	var query struct{ Type, Coin string }
+	if json.NewDecoder(req.Body).Decode(&query) != nil || query.Type != "l2Book" || query.Coin != "BTC" {
+		t.Fatal("wrong market probe")
+	}
+	for _, tc := range []struct {
+		body string
+		ok   bool
+	}{
+		{`{"coin":"BTC","levels":[[{"px":"100"}],[{"px":"101"}]]}`, true},
+		{`{"error":"unavailable"}`, false}, {`{"coin":"BTC","levels":[[],[]]}`, false}, {"Not Found", false},
+	} {
+		if validProbeReply(p, "application/json", []byte(tc.body)) != tc.ok {
+			t.Error(tc.body)
+		}
+	}
+}
+
+func TestTradingWithoutFeedRespectsOptOut(t *testing.T) {
+	s, _ := probeCatalog(t, nil)
+	s.LoadedMarket = func() MarketFeeds { return nil }
+	on, off := true, false
+	for _, p := range []DataPluginPatch{{TradingEnabled: &on, DataFeedEnabled: &on}, {DataFeedEnabled: &off}} {
+		v, err := s.UpdateDataPlugin(t.Context(), "hyperliquid", p)
+		if err != nil || !v.TradingEnabled || v.DataFeedEnabled != *p.DataFeedEnabled || v.UserDisabled == *p.DataFeedEnabled {
+			t.Fatal("feed opt-out must survive with trading enabled", err)
+		}
+	}
+}

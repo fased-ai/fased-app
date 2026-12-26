@@ -183,6 +183,7 @@ export class FasedStreamClient {
   private runGeneration = 0;
   private wsFailCount = 0;
   private retryAttempt = 0;
+  private refreshOnConnect = false;
   private disposed = false;
   private gapRefreshTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -326,6 +327,7 @@ export class FasedStreamClient {
   }
 
   private teardownTransport(): void {
+    this.refreshOnConnect = false;
     this.runGeneration++;
     if (this.gapRefreshTimer !== null) {
       clearTimeout(this.gapRefreshTimer);
@@ -394,6 +396,15 @@ export class FasedStreamClient {
     void this.startWebSocket();
   }
 
+  private transportReady(): void {
+    this.retryAttempt = 0;
+    // A restart can pause a Task while the client is offline, with no replay.
+    if (this.refreshOnConnect) {
+      this.refreshOnConnect = false;
+      this.refreshAfterGap();
+    }
+  }
+
   private scheduleReconnect(): void {
     if (
       this.disposed ||
@@ -403,6 +414,7 @@ export class FasedStreamClient {
     ) {
       return;
     }
+    this.refreshOnConnect = true;
     this.status = "reconnecting";
     const delay =
       RETRY_DELAYS_MS[Math.min(this.retryAttempt, RETRY_DELAYS_MS.length - 1)];
@@ -447,7 +459,7 @@ export class FasedStreamClient {
         if (gen !== this.runGeneration || this.ws !== sock) return;
         opened = true;
         this.wsFailCount = 0;
-        this.retryAttempt = 0;
+        this.transportReady();
         this.status = "ws";
         const active = [...this.topics.keys()];
         if (active.length > 0) {
@@ -560,7 +572,7 @@ export class FasedStreamClient {
 
     const onEvent = (frame: SSEFrame) => {
       if (gen !== this.runGeneration || controller.signal.aborted) return;
-      this.retryAttempt = 0;
+      this.transportReady();
       if (
         !frame.data ||
         frame.event === "heartbeat" ||

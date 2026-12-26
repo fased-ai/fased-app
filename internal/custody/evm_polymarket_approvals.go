@@ -6,7 +6,8 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"math"
+
+	"github.com/fased-ai/fased-app/internal/venuecrypto"
 	"math/big"
 	"net/http"
 	"reflect"
@@ -15,6 +16,11 @@ import (
 )
 
 const (
+	PositionSpendingScope     = "exchange-v3-pusd"
+	PolygonSpendingScope      = "ctf-v2-pusd"
+	polymarketPUSD            = "0xC011a7E12a19f7B1f670d46F03B03f3342E82DFB"
+	polymarketSpender         = venuecrypto.CTFExchange
+	polymarketNegativeSpender = venuecrypto.NegativeCTFExchange
 	// Strictly pinned canonical Polymarket Polygon Mainnet (137) contracts inside fased-signer.
 	// Never accepts arbitrary user/Core contract or spender addresses.
 	polymarketPolygonUSDCE          = "0x2791Bca1f2de4661ED88A30C99A7a9449Aa84174"
@@ -31,13 +37,14 @@ const (
 	polymarketAmoyNegRiskAdapter = "0xd91E80cF2E7be2e162c6513ceD06f1dD0dA35296"
 )
 
-// PolymarketApprovalRequest triggers strictly-pinned one-time Polygon USDC.e & CTF Exchange
+// PolymarketApprovalRequest triggers strictly-pinned one-time collateral
 // on-chain approvals inside fased-signer for a Custody V2 EVM trading wallet.
 type PolymarketApprovalRequest struct {
-	Network        string  `json:"network"`                  // "polygon" (137) | "amoy" (80002)
-	IncludeNegRisk *bool   `json:"includeNegRisk,omitempty"` // defaults to true (approves NegRisk + Adapter too)
-	MaxApprovalUSD float64 `json:"maxApprovalUsd,omitempty"` // 0 => MaxUint256; >0 => capped USDC.e allowance
-	DryRun         bool    `json:"dryRun,omitempty"`
+	Scope          string      `json:"scope,omitempty"`
+	Network        string      `json:"network"`                  // "polygon" (137) | "amoy" (80002)
+	IncludeNegRisk *bool       `json:"includeNegRisk,omitempty"` // defaults to true (approves NegRisk + Adapter too)
+	MaxApprovalUSD ApprovalUSD `json:"maxApprovalUsd,omitempty"` // explicit per-spender token cap
+	DryRun         bool        `json:"dryRun,omitempty"`
 }
 
 // PolymarketApprovalTx summarizes one pinned Polymarket on-chain approval transaction.
@@ -69,13 +76,26 @@ type pinnedPolymarketApprovalSpec struct {
 	label    string
 }
 
-func pinnedPolymarketApprovalsForNetwork(network string, includeNegRisk bool) (normNet string, chainID uint64, specs []pinnedPolymarketApprovalSpec, err error) {
+func pinnedPolymarketApprovalsForNetwork(network string, includeNegRisk bool, scope string) (normNet string, chainID uint64, specs []pinnedPolymarketApprovalSpec, err error) {
 	var usdc, ctf, ctfEx, negEx, negAdp string
 	switch strings.ToLower(strings.TrimSpace(network)) {
 	case "", "polygon", "mainnet":
 		normNet, chainID = "polygon", 137
-		usdc, ctf = polymarketPolygonUSDCE, polymarketPolygonCTF
-		ctfEx, negEx, negAdp = polymarketPolygonCTFExchange, polymarketPolygonNegRiskExch, polymarketPolygonNegRiskAdapter
+		if scope == PositionSpendingScope {
+			if includeNegRisk {
+				return "", 0, nil, fmt.Errorf("%w: conflicting ExchangeV3 targets", ErrPolicyDenied)
+			}
+			return normNet, chainID, []pinnedPolymarketApprovalSpec{{"usdc_approve", polymarketPUSD, venuecrypto.PositionExchange, "pUSD → ExchangeV3"}}, nil
+		}
+		// A collateral approval never grants control over positions.
+		specs = []pinnedPolymarketApprovalSpec{{"usdc_approve", polymarketPUSD, polymarketSpender, "pUSD → CTF Exchange V2"}}
+		if includeNegRisk {
+			specs = append(specs,
+				pinnedPolymarketApprovalSpec{"usdc_approve", polymarketPUSD, polymarketNegativeSpender, "pUSD → NegRisk Exchange V2"},
+				pinnedPolymarketApprovalSpec{"usdc_approve", polymarketPUSD, polymarketPolygonNegRiskAdapter, "pUSD → NegRisk Adapter"})
+		}
+		return normNet, chainID, specs, nil
+
 	case "amoy", "testnet":
 		normNet, chainID = "amoy", 80002
 		usdc, ctf = polymarketAmoyUSDC, polymarketAmoyCTF
@@ -100,8 +120,8 @@ func pinnedPolymarketApprovalsForNetwork(network string, includeNegRisk bool) (n
 
 // PolymarketApprovalPreview exposes copies of the signer's pinned targets.
 // No RPC, wallet lookup or signing is performed.
-func PolymarketApprovalPreview(network string, negRisk bool) ([]PolymarketApprovalTx, error) {
-	_, _, specs, err := pinnedPolymarketApprovalsForNetwork(network, negRisk)
+func PolymarketApprovalPreview(network string, negRisk bool, scope string) ([]PolymarketApprovalTx, error) {
+	_, _, specs, err := pinnedPolymarketApprovalsForNetwork(network, negRisk, scope)
 	if err != nil {
 		return nil, err
 	}
@@ -178,21 +198,39 @@ func encodeERC1155IsApprovedProbe(owner, operator string) (string, error) {
 	return "0x" + hex.EncodeToString(out), nil
 }
 
+// Account the entire new allowance as exposure, even if the spender draws later.
+func (s *Service) checkPUSDLocked(ctx context.Context, w EVMWalletPublic, day string, amount *big.Int, count int) error {
+	per, err := parseBigUintOrZero(w.Policy.MaxPerTxWei)
+	if err != nil || amount.Cmp(defaultEVMERC20CapUnits(per, 6)) > 0 {
+		return fmt.Errorf("%w: pUSD transaction cap", ErrPolicyDenied)
+	}
+	daily, err := parseBigUintOrZero(w.Policy.MaxDailyWei)
+	if err != nil {
+		return ErrPolicyDenied
+	}
+	used, _ := s.getEVMTokenDailyUsageLocked(ctx, w.ID, 137, polymarketPUSD, day)
+	total := new(big.Int).Mul(amount, big.NewInt(int64(count)))
+	if total.Add(total, used).Cmp(defaultEVMERC20CapUnits(daily, 6)) > 0 {
+		return fmt.Errorf("%w: pUSD daily cap", ErrPolicyDenied)
+	}
+	return nil
+}
+
 // ApprovePolymarketContracts checks existing Polygon USDC.e & CTF allowances and signs/broadcasts
-// only missing strictly-pinned Polymarket CLOB V2 approval transactions inside fased-signer.
+// only missing pinned approvals. Polygon grants only pUSD, never operator rights.
 func (s *Service) ApprovePolymarketContracts(ctx context.Context, walletID string, req PolymarketApprovalRequest, actor string) (PolymarketApprovalResult, error) {
 	includeNegRisk := true
 	if req.IncludeNegRisk != nil {
 		includeNegRisk = *req.IncludeNegRisk
 	}
-	normNet, chainID, specs, err := pinnedPolymarketApprovalsForNetwork(req.Network, includeNegRisk)
+	normNet, chainID, specs, err := pinnedPolymarketApprovalsForNetwork(req.Network, includeNegRisk, req.Scope)
 	if err != nil {
 		return PolymarketApprovalResult{}, err
 	}
-	if req.MaxApprovalUSD < 0 || math.IsNaN(req.MaxApprovalUSD) || math.IsInf(req.MaxApprovalUSD, 0) {
-		return PolymarketApprovalResult{}, errors.New("maxApprovalUsd must be non-negative")
+	atoms, err := req.MaxApprovalUSD.Atoms()
+	if err != nil {
+		return PolymarketApprovalResult{}, err
 	}
-
 	s.mu.Lock()
 	if s.closed || s.db == nil {
 		s.mu.Unlock()
@@ -219,6 +257,16 @@ func (s *Service) ApprovePolymarketContracts(ctx context.Context, walletID strin
 	if w.Role != EVMRoleTrading || w.Custody != EVMCustodyNativeSigner {
 		s.mu.Unlock()
 		return PolymarketApprovalResult{}, fmt.Errorf("%w: only native EVM trading wallets can approve Polymarket contracts", ErrRoleDenied)
+	}
+	if chainID == 137 && (req.Scope != PolygonSpendingScope && req.Scope != PositionSpendingScope || req.IncludeNegRisk == nil || req.Network != "polygon") {
+		s.mu.Unlock()
+		return PolymarketApprovalResult{}, fmt.Errorf("%w: explicit Polygon pUSD scope required", ErrPolicyDenied)
+	}
+	// An external spender can draw later without another signer check.
+	// Never issue a standing allowance around recipient or token restrictions.
+	if chainID == 137 && (len(w.Policy.TokenCaps) > 0 || len(w.Policy.AllowedRecipients) > 0) {
+		s.mu.Unlock()
+		return PolymarketApprovalResult{}, fmt.Errorf("%w: standing allowance incompatible with wallet restrictions", ErrPolicyDenied)
 	}
 	if w.Policy.Frozen {
 		s.mu.Unlock()
@@ -292,17 +340,7 @@ func (s *Service) ApprovePolymarketContracts(ctx context.Context, walletID strin
 			return PolymarketApprovalResult{}, err
 		}
 	}
-	// Determine approval target amount (MaxUint256 by default, or user-specified USD cap in 6-dec USDC.e atoms).
-	approveAmount := new(big.Int).Sub(new(big.Int).Lsh(big.NewInt(1), 256), big.NewInt(1))
-	minRequiredAtoms := big.NewInt(100_000_000) // >= $100 USDC.e considered already approved
-	if req.MaxApprovalUSD > 0 {
-		atoms := uint64(math.Round(req.MaxApprovalUSD * 1e6))
-		if atoms == 0 {
-			return PolymarketApprovalResult{}, errors.New("maxApprovalUsd too small")
-		}
-		approveAmount = new(big.Int).SetUint64(atoms)
-		minRequiredAtoms = approveAmount
-	}
+	approveAmount := new(big.Int).SetUint64(atoms)
 
 	// Probe existing on-chain allowances first so already-approved contracts are skipped cleanly.
 	out := PolymarketApprovalResult{
@@ -314,27 +352,30 @@ func (s *Service) ApprovePolymarketContracts(ctx context.Context, walletID strin
 	}
 	var pendingSpecs []pinnedPolymarketApprovalSpec
 	for _, spec := range specs {
-		already := false
-		if spec.kind == "usdc_approve" {
-			if probeData, pErr := encodeERC20AllowanceProbe(w.Address, spec.spender); pErr == nil {
-				var resHex string
-				if evmJSONRPCCall(ctx, client, usedEndpt, "eth_call", []any{map[string]any{"to": spec.contract, "data": probeData}, "latest"}, &resHex) == nil {
-					if cur, bErr := parseHexBigInt(resHex); bErr == nil && cur.Cmp(minRequiredAtoms) >= 0 {
-						already = true
-					}
-				}
-			}
-		} else {
-			if probeData, pErr := encodeERC1155IsApprovedProbe(w.Address, spec.spender); pErr == nil {
-				var resHex string
-				if evmJSONRPCCall(ctx, client, usedEndpt, "eth_call", []any{map[string]any{"to": spec.contract, "data": probeData}, "latest"}, &resHex) == nil {
-					if cur, bErr := parseHexBigInt(resHex); bErr == nil && cur.Sign() > 0 {
-						already = true
-					}
-				}
-			}
+		probe := encodeERC20AllowanceProbe
+		if spec.kind != "usdc_approve" {
+			probe = encodeERC1155IsApprovedProbe
 		}
-		if already {
+		data, err := probe(w.Address, spec.spender)
+		if err != nil {
+			return out, err
+		}
+		var raw string
+		if err = evmJSONRPCCall(ctx, client, usedEndpt, "eth_call", []any{map[string]any{"to": spec.contract, "data": data}, "latest"}, &raw); err != nil {
+			return out, err
+		}
+		cur, err := parseHexBigInt(raw)
+		if err != nil || cur.Sign() < 0 || cur.BitLen() > 256 {
+			return out, errors.New("invalid approval evidence")
+		}
+		expected := approveAmount
+		if spec.kind != "usdc_approve" {
+			expected = big.NewInt(1)
+		}
+		if cur.Sign() != 0 && cur.Cmp(expected) != 0 {
+			return out, fmt.Errorf("%w: existing approval differs from requested limit", ErrPolicyDenied)
+		}
+		if cur.Sign() != 0 {
 			out.Skipped++
 			out.Results = append(out.Results, PolymarketApprovalTx{
 				Kind:     spec.kind,
@@ -351,6 +392,16 @@ func (s *Service) ApprovePolymarketContracts(ctx context.Context, walletID strin
 		return out, nil
 	}
 
+	var exposure *big.Int
+	if chainID == 137 {
+		exposure = approveAmount
+		s.mu.Lock()
+		err = s.checkPUSDLocked(ctx, w, s.dayUTC(), exposure, len(pendingSpecs))
+		s.mu.Unlock()
+		if err != nil {
+			return out, err
+		}
+	}
 	if req.DryRun {
 		for _, spec := range pendingSpecs {
 			out.Results = append(out.Results, PolymarketApprovalTx{
@@ -440,6 +491,9 @@ func (s *Service) ApprovePolymarketContracts(ctx context.Context, walletID strin
 				}
 				gasLimit = buffered
 			}
+		}
+		if cap, err := parseBigUintOrZero(w.Policy.MaxPerTxWei); err != nil || cap.Sign() > 0 && new(big.Int).Mul(maxFeeGas, new(big.Int).SetUint64(gasLimit)).Cmp(cap) > 0 {
+			return out, fmt.Errorf("%w: approval gas exceeds transaction cap", ErrPolicyDenied)
 		}
 		totalGas += gasLimit
 		prepared = append(prepared, preparedApproval{spec: spec, toBytes: toBytes, calldata: cd, gasLimit: gasLimit})
@@ -539,7 +593,7 @@ func (s *Service) ApprovePolymarketContracts(ctx context.Context, walletID strin
 	for i, stx := range signedList {
 		gas := new(big.Int).Mul(maxFeeGas, new(big.Int).SetUint64(prepared[i].gasLimit))
 		hash := stx.txHash
-		state, sendErr := s.submitPolygon(ctx, client, usedEndpt, w, liveChainID, day, gas, hash, stx.rawHex, stx.spec.contract, "polymarket_approval", actor)
+		state, sendErr := s.submitPolygon(ctx, client, usedEndpt, w, liveChainID, day, gas, exposure, hash, stx.rawHex, stx.spec.contract, "polymarket_approval", actor)
 		errMsg := ""
 		if sendErr != nil {
 			errMsg = sendErr.Error()
@@ -668,50 +722,78 @@ func EncodeNegRiskRedeemPositions(conditionIDHex string, yesAtoms, noAtoms *big.
 	return out, nil
 }
 
-// RedeemPolymarketPosition signs & broadcasts a strictly-pinned CTF or NegRiskAdapter redeemPositions
-// transaction inside fased-signer for a Custody V2 EVM trading wallet.
-func (s *Service) RedeemPolymarketPosition(ctx context.Context, walletID string, req PolymarketRedeemRequest, actor string) (PolymarketRedeemResult, error) {
-	_, canonCondID, err := decodeBytes32Hex(req.ConditionID)
-	if err != nil {
-		return PolymarketRedeemResult{}, err
+const (
+	PolygonRouter          = "0x12121212006e4CD160D18e3f00711DA5c3372600"
+	PolygonCTFAdapter      = "0xAdA100Db00Ca00073811820692005400218FcE1f"
+	PolygonNegativeAdapter = "0xadA2005600Dec949baf300f4C6120000bDB6eAab"
+)
+
+// PolygonRedemption returns only pinned calls. Native V2 IDs are unpadded bytes31.
+// CTF always redeems both outcomes, so partial amounts must never be ignored.
+func PolygonRedemption(req PolymarketRedeemRequest) (string, []byte, error) {
+	id := req.ConditionID
+	if !strings.HasPrefix(id, "0x") {
+		return "", nil, errors.New("missing condition ID")
 	}
-	var normNet string
-	var chainID uint64
-	var collateralAddr, targetContract string
-	switch strings.ToLower(strings.TrimSpace(req.Network)) {
-	case "", "polygon", "mainnet":
-		normNet, chainID = "polygon", 137
-		collateralAddr = polymarketPolygonUSDCE
-		if req.NegRisk {
-			targetContract = polymarketPolygonNegRiskAdapter
-		} else {
-			targetContract = polymarketPolygonCTF
+	if len(id) == 64 {
+		cond, err := hex.DecodeString(id[2:])
+		if err != nil {
+			return "", nil, err
 		}
+		yes, e1 := parseBigUintOrZero(req.YesAmountAtoms)
+		no, e2 := parseBigUintOrZero(req.NoAmountAtoms)
+		if e1 != nil || e2 != nil || yes.BitLen() > 256 || no.BitLen() > 256 || (yes.Sign() > 0) == (no.Sign() > 0) {
+			return "", nil, errors.New("one exact V2 outcome amount required")
+		}
+		call := make([]byte, 100)
+		selector := venuecrypto.Keccak256([]byte("redeem(bytes31,uint256,uint256)"))
+		copy(call, selector[:4])
+		copy(call[4:35], cond)
+		if no.Sign() > 0 {
+			call[67] = 1
+			yes = no
+		}
+		yes.FillBytes(call[68:])
+		return PolygonRouter, call, nil
+	}
+	if req.YesAmountAtoms != "" || req.NoAmountAtoms != "" {
+		return "", nil, errors.New("CTF redeems both outcomes in full")
+	}
+	target := PolygonCTFAdapter
+	if req.NegRisk {
+		target = PolygonNegativeAdapter
+	}
+	cd, err := EncodeCTFRedeemPositions(polymarketPUSD, id)
+	return target, cd, err
+}
+
+func (s *Service) RedeemPolymarketPosition(ctx context.Context, walletID string, req PolymarketRedeemRequest, actor string) (PolymarketRedeemResult, error) {
+	canonCondID := strings.ToLower(strings.TrimSpace(req.ConditionID))
+	req.ConditionID = canonCondID
+	var normNet, targetContract string
+	var chainID uint64
+	var calldata []byte
+	var err error
+	switch strings.ToLower(strings.TrimSpace(req.Network)) {
+	case "polygon", "mainnet", "":
+		normNet, chainID = "polygon", 137
+		targetContract, calldata, err = PolygonRedemption(req)
 	case "amoy", "testnet":
 		normNet, chainID = "amoy", 80002
-		collateralAddr = polymarketAmoyUSDC
 		if req.NegRisk {
 			targetContract = polymarketAmoyNegRiskAdapter
+			yes, e1 := parseBigUintOrZero(req.YesAmountAtoms)
+			no, e2 := parseBigUintOrZero(req.NoAmountAtoms)
+			if e1 != nil || e2 != nil {
+				return PolymarketRedeemResult{}, errors.New("invalid amounts")
+			}
+			calldata, err = EncodeNegRiskRedeemPositions(canonCondID, yes, no)
 		} else {
 			targetContract = polymarketAmoyCTF
+			calldata, err = EncodeCTFRedeemPositions(polymarketAmoyUSDC, canonCondID)
 		}
 	default:
-		return PolymarketRedeemResult{}, fmt.Errorf("unsupported polymarket network %q (want polygon or amoy)", req.Network)
-	}
-
-	var calldata []byte
-	if req.NegRisk {
-		yesAtoms, yErr := parseBigUintOrZero(req.YesAmountAtoms)
-		if yErr != nil {
-			return PolymarketRedeemResult{}, fmt.Errorf("invalid yesAmountAtoms: %w", yErr)
-		}
-		noAtoms, nErr := parseBigUintOrZero(req.NoAmountAtoms)
-		if nErr != nil {
-			return PolymarketRedeemResult{}, fmt.Errorf("invalid noAmountAtoms: %w", nErr)
-		}
-		calldata, err = EncodeNegRiskRedeemPositions(canonCondID, yesAtoms, noAtoms)
-	} else {
-		calldata, err = EncodeCTFRedeemPositions(collateralAddr, canonCondID)
+		return PolymarketRedeemResult{}, errors.New("unknown redemption network")
 	}
 	if err != nil {
 		return PolymarketRedeemResult{}, err
@@ -864,23 +946,17 @@ func (s *Service) RedeemPolymarketPosition(ctx context.Context, walletID string,
 		return out, fmt.Errorf("%w: RPC maxFeePerGas exceeds safety ceiling (5000 gwei)", ErrPolicyDenied)
 	}
 
-	gasLimit := uint64(180_000)
 	var estHex string
-	if gErr := evmJSONRPCCall(ctx, client, usedEndpt, "eth_estimateGas", []any{map[string]any{
-		"from":  w.Address,
-		"to":    targetContract,
-		"value": "0x0",
-		"data":  "0x" + hex.EncodeToString(calldata),
-	}}, &estHex); gErr == nil {
-		if est, pErr := parseHexUint64(estHex); pErr == nil && est > 0 {
-			buffered := (est*125 + 99) / 100
-			if buffered < 95_000 {
-				buffered = 95_000
-			} else if buffered > 600_000 {
-				buffered = 600_000
-			}
-			gasLimit = buffered
-		}
+	if err = evmJSONRPCCall(ctx, client, usedEndpt, "eth_estimateGas", []any{map[string]any{"from": w.Address, "to": targetContract, "value": "0x0", "data": "0x" + hex.EncodeToString(calldata)}}, &estHex); err != nil {
+		return out, fmt.Errorf("redemption simulation failed: %w", err)
+	}
+	est, e := parseHexUint64(estHex)
+	if e != nil || est == 0 || est > 480000 {
+		return out, errors.New("invalid redemption gas estimate")
+	}
+	gasLimit := max(uint64(95000), (est*125+99)/100)
+	if cap, e := parseBigUintOrZero(w.Policy.MaxPerTxWei); e != nil || cap.Sign() > 0 && new(big.Int).Mul(maxFeeGas, new(big.Int).SetUint64(gasLimit)).Cmp(cap) > 0 {
+		return out, ErrPolicyDenied
 	}
 	neededGasWei := new(big.Int).Mul(maxFeeGas, new(big.Int).SetUint64(gasLimit))
 	minReserveWei, _ := parseBigUintOrZero(w.Policy.MinReserveWei)
@@ -956,7 +1032,7 @@ func (s *Service) RedeemPolymarketPosition(ctx context.Context, walletID string,
 	}
 
 	out.TxHash = txHash
-	out.State, err = s.submitPolygon(ctx, client, usedEndpt, w, liveChainID, day, neededGasWei, txHash, "0x"+hex.EncodeToString(rawTx), targetContract, "polymarket_redeem", actor)
+	out.State, err = s.submitPolygon(ctx, client, usedEndpt, w, liveChainID, day, neededGasWei, nil, txHash, "0x"+hex.EncodeToString(rawTx), targetContract, "polymarket_redeem", actor)
 	if err != nil {
 		out.Error = err.Error()
 	}
@@ -1036,7 +1112,7 @@ func (s *Service) checkPolygonPending(ctx context.Context, client *http.Client, 
 	return fmt.Errorf("previous Polygon transaction %s is %s, refresh before another review", hash, state)
 }
 
-func (s *Service) submitPolygon(ctx context.Context, client *http.Client, endpoint string, w EVMWalletPublic, chain uint64, day string, gas *big.Int, hash, raw, target, kind, actor string) (string, error) {
+func (s *Service) submitPolygon(ctx context.Context, client *http.Client, endpoint string, w EVMWalletPublic, chain uint64, day string, gas, exposure *big.Int, hash, raw, target, kind, actor string) (string, error) {
 	id, err := randomHexID("evm_tx", 8)
 	if err != nil {
 		return "", err
@@ -1067,6 +1143,11 @@ func (s *Service) submitPolygon(ctx context.Context, client *http.Client, endpoi
 				return ErrPolicyDenied
 			}
 		}
+		if exposure != nil {
+			if err := s.checkPUSDLocked(ctx, w, day, exposure, 1); err != nil {
+				return err
+			}
+		}
 		tx, err := s.db.BeginTx(ctx, nil)
 		if err != nil {
 			return err
@@ -1082,9 +1163,17 @@ func (s *Service) submitPolygon(ctx context.Context, client *http.Client, endpoi
 		if err = adjustEVMDailyUsage(ctx, tx, w.ID, chain, day, gas, 1); err != nil {
 			return err
 		}
+		if exposure != nil {
+			if err = adjustEVMTokenDailyUsage(ctx, tx, w.ID, chain, polymarketPUSD, day, exposure, 1); err != nil {
+				return err
+			}
+		}
 		asset := "POLY"
 		if kind == "polymarket_redeem" {
-			asset = "USDC.e"
+			asset = "pUSD"
+			if chain != 137 {
+				asset = "USDC"
+			}
 		}
 		if _, err = tx.ExecContext(ctx, `INSERT INTO evm_ledger(id,wallet_id,chain_id,tx_hash,to_address,asset_symbol,amount_raw,kind,state,error_msg,created_at) VALUES(?,?,?,?,?,?,'0',?,'broadcast','',?)`, id, w.ID, chain, hash, target, asset, kind, s.now().Unix()); err != nil {
 			return err

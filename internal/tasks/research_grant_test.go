@@ -2,6 +2,7 @@ package tasks
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -443,5 +444,138 @@ func TestReportTemplateNeedsResearchRoute(t *testing.T) {
 	r, err := e.RunTaskNow(t.Context(), j.ID, RunInput{TriggerSource: "manual"})
 	if err == nil && r.Status != "failed" {
 		t.Fatal("missing governor reported success", r.Status)
+	}
+}
+
+func TestMixedResearchRoutePreflight(t *testing.T) {
+	ctx := t.Context()
+	allowed := false
+	calls := 0
+	e, err := NewEngine(Config{DataDir: t.TempDir(), ResearchTarget: func(ref, model string) (string, error) {
+		switch {
+		case ref == "acct" && model == "local1":
+			return "local", nil
+		case ref == "subscription" && model == "analysis" && allowed:
+			return "included", nil
+		default:
+			return "", errors.New("unavailable")
+		}
+	}, CheckAI: func(context.Context, string, string) error { return nil }, DomainRunner: func(ctx context.Context, j Task, in RunInput) (RunOutput, error) {
+		calls++
+		for i, want := range []string{"acct", "subscription"} {
+			ref, _, err := j.AISelection(j.WorkflowGraph.Nodes[i+1])
+			if err != nil || ref != want {
+				t.Fatal("changed route", ref, err)
+			}
+		}
+		return RunOutput{Status: "completed", ResultJSON: "{}"}, nil
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	j := grantDraft(t, e)
+	j.WorkflowGraph.Nodes[1].Subtype = "analysis"
+	j.WorkflowGraph.Nodes = append(j.WorkflowGraph.Nodes, WorkflowNode{ID: "report", Kind: NodeKindAIGovernor, Subtype: "generation", Config: map[string]any{"provider": "subscription", "model": "analysis"}})
+	j.WorkflowGraph.Edges = append(j.WorkflowGraph.Edges, WorkflowEdge{ID: "next", Source: "draft", Target: "report", Condition: EdgeOnSuccess})
+	j, err = e.SaveEdit(ctx, j)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = e.RunTaskNow(ctx, j.ID, RunInput{TriggerSource: "manual"}); err == nil || calls != 0 {
+		t.Fatal("ran a partial workflow before checking subscription", calls)
+	}
+	allowed = true
+	if _, err = e.RunTaskNow(ctx, j.ID, RunInput{TriggerSource: "manual"}); err != nil || calls != 1 {
+		t.Fatal(calls, err)
+	}
+}
+
+func TestExampleScope(t *testing.T) {
+	job := Task{ExecMode: ExecAI, Status: StatusDraft, GoalDomain: GoalResearch, GoalObjective: "Read", Attachments: TaskAttachments{AIProvider: "one", AIModel: "fast"}, WorkflowGraph: &WorkflowGraph{Nodes: []WorkflowNode{{ID: "data", Kind: NodeKindData, Subtype: "sample", Config: map[string]any{"headline": "fictional"}}, {ID: "first", Kind: NodeKindAIGovernor, Subtype: "generation"}}}}
+	in := RunInput{TriggerSource: "manual", ExamplePolicy: ComputeTaskPolicyHash(job)}
+	if !in.matchesExample(job) {
+		t.Fatal("manual example refused")
+	}
+	job.GoalObjective = "Different"
+	if in.matchesExample(job) {
+		t.Fatal("edited example admitted")
+	}
+	job.WorkflowGraph.Nodes[0].Subtype = "world_intel"
+	in.ExamplePolicy = ComputeTaskPolicyHash(job)
+	if in.matchesExample(job) {
+		t.Fatal("live feed admitted")
+	}
+}
+
+func TestResearchGrantRequiresIssuedIdentity(t *testing.T) {
+	e, err := NewEngine(Config{DataDir: t.TempDir(), ResearchTarget: testLocalTarget, Now: time.Now})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	j := grantReview(t, e, grantDraft(t, e))
+	if err = e.store.checkResearchGrant(j); err != nil {
+		t.Fatal(err)
+	}
+	_, scope, ok := strings.Cut(j.Attachments.GrantID, ".")
+	if !ok {
+		t.Fatal("missing scope")
+	}
+	j.Attachments.GrantID = "." + scope
+	j.PolicyHash = ComputeTaskPolicyHash(j)
+	if e.store.checkResearchGrant(j) == nil {
+		t.Fatal("scope with missing grant identity accepted")
+	}
+}
+
+func TestResearchManualHandoff(t *testing.T) {
+	destination := "first"
+	checked := false
+	e, err := NewEngine(Config{DataDir: t.TempDir(), ResearchTarget: func(string, string) (string, error) { return destination, nil }, DomainRunner: func(ctx context.Context, _ Task, in RunInput) (RunOutput, error) {
+		if err := in.CheckResearchLease(ctx); err != nil {
+			return RunOutput{}, err
+		}
+		checked = true
+		destination = "changed"
+		return RunOutput{Status: "completed", ResultJSON: "{}"}, in.CheckResearchLease(ctx)
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	job := grantDraft(t, e)
+	run, err := e.RunTaskNow(t.Context(), job.ID, RunInput{TriggerSource: "manual"})
+	if !checked || (err == nil && run.Status != "failed") {
+		t.Fatalf("changed destination accepted or lease never checked: %v %v %s", checked, err, run.Status)
+	}
+}
+
+func TestResearchWaitFirstInterval(t *testing.T) {
+	now := time.Now()
+	e, err := NewEngine(Config{ResearchTarget: testLocalTarget, DataDir: t.TempDir(), Now: func() time.Time { return now }, CheckAI: func(context.Context, string, string) error { return nil }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	j := grantDraft(t, e)
+	old := j.PolicyHash
+	if err = json.Unmarshal([]byte(`{"intervalSec":300,"waitFirstInterval":true}`), &j.ScheduleSpec); err != nil {
+		t.Fatal(err)
+	}
+	j, err = e.Store().UpdateTask(t.Context(), j)
+	if err != nil || j.PolicyHash == old {
+		t.Fatal("delay not included in policy", err)
+	}
+	j = grantReview(t, e, j)
+	if j.NextRunAt != now.Unix()+300 {
+		t.Fatal("started immediately")
+	}
+	if _, err = e.RunTaskNow(t.Context(), j.ID, due(j)); err == nil {
+		t.Fatal("early scheduler admission")
+	}
+	now = now.Add(300 * time.Second)
+	if _, err = e.store.admitTrigger(t.Context(), j, "schedule:"+j.PolicyHash, j.NextRunAt, "", true); err != nil {
+		t.Fatal(err)
 	}
 }

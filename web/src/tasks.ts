@@ -26,6 +26,7 @@ export type EdgeCondition =
   | "always";
 
 export type ScheduleSpec = {
+  waitFirstInterval?: boolean;
   intervalSec?: number;
   cronExpr?: string;
   runAt?: number;
@@ -209,6 +210,7 @@ export type ReflectionEvalResponse = {
 };
 
 export type UniversalTask = {
+  financialReview?: boolean;
   id: string;
   name: string;
   goalDomain: GoalDomain;
@@ -533,9 +535,18 @@ export function formatTaskSchedule(
         : "Live";
     case "interval": {
       const s = task.scheduleSpec?.intervalSec || 60;
-      if (s >= 3600 && s % 3600 === 0) return `Every ${s / 3600}h`;
-      if (s >= 60 && s % 60 === 0) return `Every ${s / 60}m`;
-      return `Every ${s}s`;
+      const interval =
+        s >= 3600 && s % 3600 === 0
+          ? `${s / 3600}h`
+          : s >= 60 && s % 60 === 0
+            ? `${s / 60}m`
+            : `${s}s`;
+      return (
+        `Every ${interval}` +
+        (task.scheduleSpec?.waitFirstInterval
+          ? ` · First run after ${interval}`
+          : "")
+      );
     }
     case "cron":
       return formatCronHuman(task.scheduleSpec?.cronExpr || "");
@@ -671,14 +682,21 @@ export function statusPillTone(
 export function needsStepUpToActivate(
   task: Pick<
     UniversalTask,
-    "approvalPolicy" | "executionBinding" | "tainted" | "workflowGraph"
+    | "approvalPolicy"
+    | "executionBinding"
+    | "tainted"
+    | "workflowGraph"
+    | "financialReview"
   >,
 ): boolean {
   return Boolean(
+    task.financialReview ||
     task.tainted ||
     task.workflowGraph?.nodes.some(researchNode) ||
     (task.approvalPolicy === "auto" &&
-      (task.executionBinding?.walletHandle || task.executionBinding?.venue)),
+      (task.executionBinding?.accountId ||
+        task.executionBinding?.walletHandle ||
+        task.executionBinding?.venue)),
   );
 }
 
@@ -828,6 +846,43 @@ export async function createTaskWorkflow(
   req: TaskWorkflowRequest,
 ): Promise<TaskWorkflowResponse> {
   return core.request<TaskWorkflowResponse>("tasks/workflow", "POST", req);
+}
+
+export type ConfirmationMode = "standard" | "strict";
+export async function taskConfirmation(core: AgentV2CoreClient) {
+  const { mode } = await core.request<{ mode: ConfirmationMode }>(
+    "tasks/confirmation",
+    "GET",
+  );
+  return mode === "standard" ? "standard" : "strict";
+}
+
+// Only a direct owner click calls this. A review response never starts a job.
+export async function quickStartTask(
+  core: AgentV2CoreClient,
+  id: string,
+  policy?: string,
+  onReview?: (strict: boolean) => void,
+) {
+  if (!policy) return false;
+  const r = await core.request<{
+    review?: boolean;
+    strict?: boolean;
+    task?: UniversalTask;
+  }>(
+    "tasks/" + encodeURIComponent(id) + "/activate?quick=1",
+    "POST",
+    {},
+    undefined,
+    { "If-Match": JSON.stringify(policy) },
+  );
+  if (r.review) {
+    onReview?.(r.strict !== false);
+    return false;
+  }
+  if (r.task?.id !== id || r.task.status !== "active")
+    throw Error("Check Task status");
+  return true;
 }
 
 export async function activateUniversalTask(
@@ -986,6 +1041,13 @@ export const researchLabels = {
   classification: "AI classification",
   generation: "AI generation",
 } as const;
+export function manualExample(graph?: Pick<WorkflowGraph, "nodes">) {
+  return (
+    graph?.nodes.some((n) => n.kind === "data" && n.subtype === "sample") ??
+    false
+  );
+}
+
 export function researchNode(n: Pick<WorkflowNode, "kind" | "subtype">) {
   return (
     n.kind === "ai_governor" && Object.hasOwn(researchLabels, n.subtype ?? "")
@@ -1449,6 +1511,7 @@ export type ResearchStep = {
   pin?: import("./ai-routes").Pin;
 };
 export type ResearchPlan = {
+  sample?: string;
   steps: ResearchStep[];
   scriptId?: string;
   symbol?: string;
@@ -1473,41 +1536,57 @@ export function promptDraft(
     intervalSec > 43200
   )
     throw Error(
-      "Choose a local model, a prompt up to 1024 bytes and an interval of 1–720 minutes.",
+      "Choose a model, a prompt up to 1024 bytes and an interval of 1–720 minutes.",
     );
   const steps = plan?.steps ?? [{ kind: "generation" }];
   if (!steps.length || steps.length > 3)
     throw Error("Choose one to three AI nodes.");
   const script = plan?.scriptId?.trim();
+  const sample = plan?.sample?.trim();
+  if (
+    plan?.sample !== undefined &&
+    (!sample || script || new TextEncoder().encode(sample).length > 240)
+  )
+    throw Error("Enter one headline up to 240 bytes.");
   if (
     plan?.scriptId !== undefined &&
     (!script || !plan.symbol?.trim() || !plan.interval)
   )
     throw Error("Choose a script, symbol and interval.");
   const nodes: WorkflowNode[] = [
-    script
+    sample
       ? {
-          id: "bars",
-          kind: "condition",
-          subtype: "fasedscript",
-          label: "FasedScript",
-          x: 40,
-          y: 80,
-          config: {
-            scriptId: script,
-            symbol: plan?.symbol?.trim(),
-            interval: plan?.interval,
-            evalMode: "bar_close",
-          },
-        }
-      : {
-          id: "news",
+          id: "sample",
           kind: "data",
-          subtype: "world_intel",
-          label: "News",
+          subtype: "sample",
+          label: "Example",
+          config: { headline: sample },
           x: 40,
           y: 80,
-        },
+        }
+      : script
+        ? {
+            id: "bars",
+            kind: "condition",
+            subtype: "fasedscript",
+            label: "FasedScript",
+            x: 40,
+            y: 80,
+            config: {
+              scriptId: script,
+              symbol: plan?.symbol?.trim(),
+              interval: plan?.interval,
+              evalMode: "bar_close",
+            },
+          }
+        : {
+            id: "news",
+            kind: "data",
+            subtype: "world_intel",
+            label: "News",
+            x: 40,
+            y: 80,
+          },
   ];
   const edges: WorkflowEdge[] = [];
   for (const { kind, pin: override } of steps) {
@@ -1518,7 +1597,7 @@ export function promptDraft(
           override.connectionRef === "auto" ||
           !override.model))
     )
-      throw Error("Choose an AI node and a local model.");
+      throw Error("Choose an AI node and a model.");
     const id = "step-" + nodes.length;
     edges.push({
       id: "input-" + nodes.length,
@@ -1543,7 +1622,7 @@ export function promptDraft(
   }
   return {
     name:
-      (script ? "FasedScript · " : "News research · ") +
+      (sample ? "Example · " : script ? "FasedScript · " : "News research · ") +
       Array.from(prompt).slice(0, 32).join(""),
     goalDomain: "research",
     goalObjective: prompt,

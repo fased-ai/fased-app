@@ -844,6 +844,8 @@ func (h *HTTPHandler) tasksAPI(w http.ResponseWriter, r *http.Request, token str
 	ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
 	defer cancel()
 	switch rel {
+	case "confirmation":
+		c.confirmation(ctx)
 	case "mining-group":
 		h.createMiningGroup(ctx, w, r, token, eng)
 	case "pulses", "libraries", "edges":
@@ -918,6 +920,10 @@ func (c taskHTTP) task(ctx context.Context, parts []string) {
 	case len(parts) == 2:
 		action := parts[1]
 		switch action {
+		case "preapproval":
+			if c.method(http.MethodDelete) {
+				c.result(200, map[string]bool{"revoked": true}, c.eng.RevokeStart(ctx, id))
+			}
 		case "runs", "logs", "revisions", "lessons":
 			c.read(ctx, id, action)
 		case "edges", "graph":
@@ -969,6 +975,10 @@ func (c taskHTTP) read(ctx context.Context, id, section string) {
 	case "":
 		if id != "" {
 			result, err = c.eng.ReadDetail(ctx, id)
+			break
+		}
+		if q.Get("view") == "permissions" {
+			result, err = c.eng.ReadPermissions(ctx)
 			break
 		}
 		result, err = c.eng.ReadList(ctx, tasks.TaskFilter{
@@ -1084,7 +1094,26 @@ func (c taskHTTP) control(ctx context.Context, taskID, action string) {
 	var err error
 	switch action {
 	case "run":
-		run, err := eng.RunTaskNow(ctx, taskID, tasks.RunInput{TriggerSource: "manual"})
+		input := tasks.RunInput{TriggerSource: "manual"}
+		var body struct {
+			Example *struct {
+				Policy string `json:"policy"`
+				Ref    string `json:"ref"`
+				Model  string `json:"model"`
+			} `json:"example,omitempty"`
+		}
+		if c.r.ContentLength != 0 && !httpapi.DecodeStrictJSON(c.w, c.r, 4096, &body) {
+			return
+		}
+		if x := body.Example; x != nil {
+			input.ExamplePolicy = x.Policy
+			ctx, input.ExampleTarget, err = c.h.store.AI.WithResearchExample(ctx, x.Ref, x.Model)
+			if err != nil {
+				writeError(c.w, 400, "example route unavailable")
+				return
+			}
+		}
+		run, err := eng.RunTaskNow(ctx, taskID, input)
 		c.result(200, map[string]any{"run": run}, err)
 		return
 	case "pause":
@@ -1102,13 +1131,37 @@ func (c taskHTTP) control(ctx context.Context, taskID, action string) {
 			writeTaskReadError(w, lookupErr)
 			return
 		}
-		if expected := r.Header.Get("If-Match"); (cur.ResearchGraph() || expected != "") && expected != strconv.Quote(cur.PolicyHash) {
-			writeError(w, 412, "Task changed, review the current AI routes")
+		if expected := r.Header.Get("If-Match"); (cur.ResearchGraph() || cur.FinancialDeployment() || expected != "") && expected != strconv.Quote(cur.PolicyHash) {
+			writeError(w, 412, "Review the current Task permissions before activation")
 			return
 		}
 		if err := cur.CheckResearchGraph(); err != nil {
 			writeError(w, 412, err.Error())
 			return
+		}
+		if cur.GoalDomain != tasks.GoalMining {
+			quick, pre := r.URL.Query().Get("quick") == "1", r.URL.Query().Get("preapprove") == "1"
+			if quick || pre {
+				if r.Header.Get("If-Match") != strconv.Quote(cur.PolicyHash) || review.Policy != cur.PolicyHash || quick && pre {
+					writeError(w, 412, "Review current Task permissions")
+					return
+				}
+				if pre {
+					if _, ok := h.requireStepUpCtxBound(w, r, token, "task-activate", taskID, review.Policy); !ok {
+						return
+					}
+					c.result(200, map[string]bool{"approved": true}, eng.PreapproveBot(ctx, review, tokenHash(token)))
+					return
+				}
+				task, err = eng.QuickStart(ctx, review, tokenHash(token))
+				if errors.Is(err, tasks.ErrReviewRequired) {
+					strict, e := eng.StrictConfirmation(ctx)
+					c.result(200, map[string]bool{"review": true, "strict": strict}, e)
+					return
+				}
+				c.result(200, map[string]any{"task": task}, err)
+				return
+			}
 		}
 		if cur.Constraints.HasMiningLimits() {
 			if cur.Status != tasks.StatusPaused || cur.MiningLimitReached() {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/fased-ai/fased-app/internal/tradeaccounts"
 	"os"
 	"sync"
 	"sync/atomic"
@@ -663,6 +664,7 @@ func newSweepDispatch() *sweepDispatch {
 	b.wallet = custody.WalletPublic{ID: "a", PublicKey: "pk", Role: custody.RoleTrading, Custody: custody.CustodyNativeSigner}
 	b.wallet.RPC.Configured, b.wallet.RPC.Cluster, b.wallet.RPC.GenesisHash = true, "devnet", "genesis"
 	b.wallet.Policy.PolicyHash = "policy"
+	b.plan.SourceBinding = tradeaccounts.WalletDigest(b.wallet)
 	return b
 }
 

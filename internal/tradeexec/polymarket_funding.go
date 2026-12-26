@@ -93,14 +93,15 @@ func (s PredictionExecution) PrepareCredentials(ctx context.Context, id, network
 // cannot change the readiness of the same address on Polygon.
 type PredictionFixtures struct {
 	mu       sync.Mutex
-	approved map[string]bool
+	approved map[string]float64
 	redeemed map[string]bool
 }
 
-func (f *PredictionFixtures) Approved(id string, chain uint64) bool {
+func (f *PredictionFixtures) allowances(id string, chain uint64) (standard, negative, position float64) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return f.approved[fmt.Sprintf("%s:%d", id, chain)]
+	key := fmt.Sprintf("%s:%d", id, chain)
+	return f.approved[key], f.approved[key+":negative"], f.approved[key+":v3"]
 }
 func (f *PredictionFixtures) Redeemed(id, condition string) bool {
 	f.mu.Lock()
@@ -108,12 +109,16 @@ func (f *PredictionFixtures) Redeemed(id, condition string) bool {
 	return f.redeemed[id+":"+strings.ToLower(condition)]
 }
 
-func (s *VenueServices) ApprovePrediction(ctx context.Context, f *PredictionFixtures, id, network string, neg *bool, maxUSD float64, dry bool) (custody.PolymarketApprovalResult, error) {
+func (s *VenueServices) ApprovePrediction(ctx context.Context, f *PredictionFixtures, id string, req custody.PolymarketApprovalRequest) (custody.PolymarketApprovalResult, error) {
 	var out custody.PolymarketApprovalResult
-	request, chain, err := PredictionApprovalRequest(network, neg, maxUSD, dry)
+	request, chain, err := PredictionApprovalRequest(req)
+	neg, maxUSD, dry := req.IncludeNegRisk, float64(req.MaxApprovalUSD), req.DryRun
 	net := request.Network
 	if err != nil {
 		return out, err
+	}
+	if chain == 137 && neg == nil {
+		return out, fmt.Errorf("%w: explicit spender selection required", custody.ErrPolicyDenied)
 	}
 	cs, w, err := s.predictionSigner(ctx, id, dry)
 	if err != nil {
@@ -128,20 +133,29 @@ func (s *VenueServices) ApprovePrediction(ctx context.Context, f *PredictionFixt
 		return cs.ApprovePolymarketContracts(ctx, w.ID, request, "owner")
 	}
 	out = custody.PolymarketApprovalResult{WalletID: w.ID, Address: w.Address, Network: net, ChainID: chain}
-	out.Results, err = custody.PolymarketApprovalPreview(net, neg == nil || *neg)
+	out.Results, err = custody.PolymarketApprovalPreview(net, neg == nil || *neg, req.Scope)
 	if err != nil {
 		return out, err
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.approved == nil {
-		f.approved = make(map[string]bool)
+		f.approved = make(map[string]float64)
 	}
 	key := fmt.Sprintf("%s:%d", w.ID, chain)
+	if req.Scope == custody.PositionSpendingScope {
+		key += ":v3"
+	}
 	for i := range out.Results {
 		tx := &out.Results[i]
+		scope := key
+		if i >= 2 || chain == 137 && i > 0 {
+			scope += ":negative"
+		}
 		switch {
-		case f.approved[key]:
+		case tx.Kind == "usdc_approve" && f.approved[scope] > 0 && f.approved[scope] != maxUSD:
+			return custody.PolymarketApprovalResult{}, custody.ErrPolicyDenied
+		case f.approved[scope] == maxUSD || (tx.Kind == "ctf_set_approval_for_all" && f.approved[scope] > 0):
 			tx.State = "already_approved"
 			out.Skipped++
 		case dry:
@@ -153,7 +167,10 @@ func (s *VenueServices) ApprovePrediction(ctx context.Context, f *PredictionFixt
 		}
 	}
 	if !dry {
-		f.approved[key] = true
+		f.approved[key] = maxUSD
+		if neg == nil || *neg {
+			f.approved[key+":negative"] = maxUSD
+		}
 	}
 	return out, nil
 }
@@ -166,8 +183,8 @@ func (s *VenueServices) RedeemPrediction(ctx context.Context, f *PredictionFixtu
 		return out, err
 	}
 	condition = request.ConditionID
-	if !strings.HasPrefix(condition, "0x") || len(condition) != 66 {
-		return out, errors.New("conditionId must be a 32-byte 0x-prefixed hex value")
+	if !strings.HasPrefix(condition, "0x") || len(condition) != 66 && !(chain == 137 && len(condition) == 64) {
+		return out, errors.New("conditionId must be a 31- or 32-byte 0x-prefixed hex value")
 	}
 	if _, err = hex.DecodeString(condition[2:]); err != nil {
 		return out, err
@@ -185,8 +202,13 @@ func (s *VenueServices) RedeemPrediction(ctx context.Context, f *PredictionFixtu
 		return cs.RedeemPolymarketPosition(ctx, w.ID, request, "owner")
 	}
 	out = custody.PolymarketRedeemResult{WalletID: w.ID, Address: w.Address, Network: net, ChainID: chain, ConditionID: condition, NegRisk: neg, Contract: predictions.PolygonCTF, State: "simulated"}
-	if neg {
-		out.Contract = predictions.MainnetNegRiskAdapter
+	if chain == 137 {
+		out.Contract, _, err = custody.PolygonRedemption(request)
+		if err != nil {
+			return out, err
+		}
+	} else if neg {
+		out.Contract = predictions.AmoyNegRiskAdapter
 	}
 	if !dry {
 		out.State = "confirmed"
@@ -201,12 +223,23 @@ func (s *VenueServices) RedeemPrediction(ctx context.Context, f *PredictionFixtu
 	return out, nil
 }
 
-func PredictionApprovalRequest(network string, neg *bool, maxUSD float64, dry bool) (custody.PolymarketApprovalRequest, uint64, error) {
-	net, chain, err := predictions.NetworkChainID(network)
-	return custody.PolymarketApprovalRequest{Network: net, IncludeNegRisk: neg, MaxApprovalUSD: maxUSD, DryRun: dry}, chain, err
+func PredictionApprovalRequest(req custody.PolymarketApprovalRequest) (custody.PolymarketApprovalRequest, uint64, error) {
+	net, chain, err := predictions.NetworkChainID(req.Network)
+	if err == nil {
+		_, err = req.MaxApprovalUSD.Atoms()
+	}
+	if chain == 137 && (req.Network != "polygon" || req.IncludeNegRisk == nil || req.Scope != custody.PolygonSpendingScope && req.Scope != custody.PositionSpendingScope || req.Scope == custody.PositionSpendingScope && *req.IncludeNegRisk) || chain == 80002 && req.Scope != "" {
+		err = custody.ErrPolicyDenied
+	}
+	req.Network = net
+	return req, chain, err
 }
 
 func PredictionRedeemRequest(network, condition string, neg bool, yes, no string, dry bool) (custody.PolymarketRedeemRequest, uint64, error) {
 	net, chain, err := predictions.NetworkChainID(network)
-	return custody.PolymarketRedeemRequest{Network: net, ConditionID: strings.ToLower(strings.TrimSpace(condition)), NegRisk: neg, YesAmountAtoms: strings.TrimSpace(yes), NoAmountAtoms: strings.TrimSpace(no), DryRun: dry}, chain, err
+	req := custody.PolymarketRedeemRequest{Network: net, ConditionID: strings.ToLower(strings.TrimSpace(condition)), NegRisk: neg, YesAmountAtoms: strings.TrimSpace(yes), NoAmountAtoms: strings.TrimSpace(no), DryRun: dry}
+	if chain == 137 {
+		_, _, err = custody.PolygonRedemption(req)
+	}
+	return req, chain, err
 }

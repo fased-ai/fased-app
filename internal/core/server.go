@@ -41,6 +41,7 @@ type Server struct {
 	taskCancel       context.CancelFunc
 	taskDone         chan struct{}
 	backgroundOnce   sync.Once
+	backgroundMu     sync.Mutex
 	closeOnce        sync.Once
 	closeErr         error
 	deferBackground  bool
@@ -163,6 +164,7 @@ func prepareServer(ctx context.Context, dir, listen, publicOrigin string, assets
 		ipc.Close()
 		return nil, err
 	}
+	store.pauseForRestore = server.pauseForRestore
 	handler.agentFixture = fixture
 	server.agentFixture = fixture
 	server.deferBackground = deferBackground
@@ -551,12 +553,37 @@ func (s *Server) Close(ctx context.Context) error {
 	s.closeOnce.Do(func() {
 		// Wait for an in-progress start, or prevent a deferred start after shutdown.
 		s.backgroundOnce.Do(func() {})
+		s.Store.closing.Store(true)
 		s.closeErr = s.closeResources(ctx)
 	})
 	return s.closeErr
 }
 
-func (s *Server) closeResources(ctx context.Context) error {
+// Join periodic producers before replacing any database. Serialize against shutdown.
+func (s *Server) pauseForRestore() func() {
+	s.backgroundMu.Lock()
+	active := s.taskCancel != nil
+	var updater *SelfUpdateController
+	if h, ok := s.HTTP.Handler.(*HTTPHandler); ok {
+		updater = h.selfUpdate.Load()
+	}
+	s.stopBackground()
+	return func() {
+		defer s.backgroundMu.Unlock()
+		if s.Store.db == nil || s.serverCtx.Err() != nil || s.Store.closing.Load() {
+			return
+		}
+		if active {
+			s.startAgentTasks()
+			s.Store.startTasksEngine(s.serverCtx)
+		}
+		if updater != nil {
+			s.ConfigureSelfUpdate(updater.cfg)
+		}
+	}
+}
+
+func (s *Server) stopBackground() {
 	s.selfUpdateMu.Lock()
 	suCancel := s.selfUpdateCancel
 	suDone := s.selfUpdateDone
@@ -573,6 +600,11 @@ func (s *Server) closeResources(ctx context.Context) error {
 		s.taskCancel()
 		<-s.taskDone
 	}
+}
+func (s *Server) closeResources(ctx context.Context) error {
+	s.backgroundMu.Lock()
+	s.stopBackground()
+	s.backgroundMu.Unlock()
 	// Cancel long-lived request contexts (e.g. SSE streams) immediately so
 	// HTTP.Shutdown does not stall waiting for streaming responses to end.
 	if s.serverCancel != nil {

@@ -233,7 +233,8 @@ func TestH5VenueMutationAdmission(t *testing.T) {
 		want   int
 	}{
 		{"GET", nil, 405}, {"PUT", map[string]any{"name": "wrong"}, 405}, {"PATCH", map[string]any{}, 400},
-		{"PATCH", map[string]any{"label": "ignored", "name": "approved", "policy": map[string]any{"maxOrderUsd": 25}, "builderFeeApproved": true}, 200},
+		{"PATCH", map[string]any{"label": "ignored", "name": "approved", "policy": map[string]any{"maxOrderUsd": 25}, "builderFeeApproved": true}, 400},
+		{"PATCH", map[string]any{"name": "approved", "policy": map[string]any{"maxOrderUsd": 25}}, 200},
 		{"PATCH", map[string]any{"name": " ", "label": "ignored", "builderFeeApproved": false}, 400},
 	} {
 		code, _ := doPR5G1Req(t, tc.method, url, ts.URL, token, csrf, "", tc.body)
@@ -243,7 +244,7 @@ func TestH5VenueMutationAdmission(t *testing.T) {
 	}
 	s.accounts.Invalidate()
 	got, err := s.accounts.Lookup(rec.ID)
-	if err != nil || got.Name != "approved" || !got.BuilderFeeApproved || got.Policy.MaxOrderUSD != 25 {
+	if err != nil || got.Name != "approved" || got.BuilderFeeApproved || got.Policy.MaxOrderUSD != 25 {
 		t.Fatalf("inconsistent policy and consent %v", err)
 	}
 	if code, _ := doPR5G1Req(t, "DELETE", url, ts.URL, token, "", "", nil); code != 403 {

@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"sync"
 	"testing"
+
+	"github.com/fased-ai/fased-app/internal/hyperliquid"
 )
 
 func fixtureRecord() Record {
@@ -546,5 +548,33 @@ func TestActivationRecovery(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestSpotBalanceSurvivesAccountReload(t *testing.T) {
+	dir := t.TempDir()
+	b := OpenBook(dir)
+	r := Record{VenueAccountPublic: VenueAccountPublic{ID: "hl", Venue: "hyperliquid", AccountType: "hyperliquid_api", Network: "testnet"}}
+	if err := b.Add(r); err != nil {
+		t.Fatal(err)
+	}
+	a := r.VenueAccountPublic
+	a.SpotBalances = []hyperliquid.SpotBalance{{Coin: "USDC", Total: "42"}}
+	if _, err := b.Balance(r, a); err != nil {
+		t.Fatal(err)
+	}
+	a.SpotBalances[0].Total = "999"
+	for _, book := range []*Book{b, OpenBook(dir)} {
+		got, err := book.Lookup("hl")
+		if err != nil || len(got.SpotBalances) != 1 || got.SpotBalances[0].Total != "42" || got.AccountValueUSD != 0 {
+			t.Fatal("lost spot or changed perps", err)
+		}
+	}
+	a.SpotBalances = nil
+	if _, err := b.Balance(r, a); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := OpenBook(dir).Lookup("hl"); err != nil || len(got.SpotBalances) != 0 {
+		t.Fatal("stale spot", err)
 	}
 }

@@ -911,7 +911,7 @@ func (s *Turns) resolveApproval(ctx context.Context, approvalID, decision, note 
 			} else {
 				args := tc.ArgsJSON
 				switch ap.ToolName {
-				case "draft_lab_script", "draft_trade_order", "draft_task_control", "edit_workflow_graph", "draft_event_trigger", "draft_hub_install":
+				case "draft_live_trade_order", "draft_lab_script", "draft_trade_order", "draft_task_control", "edit_workflow_graph", "draft_event_trigger", "draft_hub_install":
 					args = ap.PayloadJSON
 				}
 				res, execErr = entry.Execute(execCtx, thread.ProfileID, json.RawMessage(args))

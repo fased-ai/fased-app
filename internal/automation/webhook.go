@@ -217,7 +217,11 @@ func (s *Service) RetryWebhook(ctx context.Context, id string) (string, error) {
 		return "", errors.New("another review claimed this delivery")
 	}
 	n.DeliveryStatus = ""
-	parts[idx] = s.sendNotice(ctx, cfg, n)
+	if ctx.Err() != nil || !s.allowedChannels(ctx, n, nil).Webhook {
+		parts[idx] = "webhook-permission-changed"
+	} else {
+		parts[idx] = s.sendNotice(ctx, cfg, n)
+	}
 	if parts[idx] == key {
 		parts[idx] = "webhook-rate-limited-again"
 	}

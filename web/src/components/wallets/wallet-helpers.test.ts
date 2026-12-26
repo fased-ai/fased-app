@@ -524,3 +524,96 @@ it("keeps an explicit watch selection separate from check-all", async () => {
   await checkWatchedWallets(core, []);
   expect(bodies).toEqual([{}, { ids: ["one"] }, { ids: [] }]);
 });
+
+it("shows unified USDC separately from perps without changing equity", async () => {
+  const { unifiedUSDC } = await import("../../wallets");
+  const account = {
+    accountMode: "unifiedAccount",
+    spotBalances: [{ coin: "USDC", total: "42.55", hold: "2" }],
+  };
+  expect(unifiedUSDC(account)).toBe(42.55);
+  expect(unifiedUSDC({ ...account, accountMode: "default" })).toBeNull();
+  expect(unifiedUSDC({ ...account, spotBalances: [] })).toBeNull();
+  expect(
+    unifiedUSDC({
+      ...account,
+      spotBalances: [{ coin: "USDC", total: "", hold: "0" }],
+    }),
+  ).toBeNull();
+});
+
+it("distinguishes shared and separate Hyperliquid USDC without adding collateral", async () => {
+  const { hyperliquidFunds } = await import("../../wallets");
+  for (const network of ["testnet", "mainnet"]) {
+    const a = {
+      network,
+      accountMode: "default",
+      spotBalances: [{ coin: "USDC", total: "42", hold: "2" }],
+      accountValueUsd: 33,
+      withdrawableUsd: 31,
+    };
+    expect(hyperliquidFunds(a)).toMatchObject({
+      shared: false,
+      transfer: true,
+      total: 42,
+      free: 40,
+    });
+    for (const accountMode of ["unifiedAccount", "portfolioMargin"]) {
+      expect(hyperliquidFunds({ ...a, accountMode })).toMatchObject({
+        shared: true,
+        transfer: false,
+        total: 42,
+        free: 40,
+      });
+    }
+    expect(
+      hyperliquidFunds({ ...a, accountMode: "", spotBalances: [] }),
+    ).toMatchObject({ transfer: false, total: null, free: null });
+  }
+});
+
+it("offers owner funding only for a distinct main address and known network", async () => {
+  const { hyperliquidOwnerFunding } = await import("../../wallets");
+  const mainAddress = "0x" + "ab".repeat(20),
+    agentAddress = "0x" + "12".repeat(20);
+  const account = { mainAddress, agentAddress, network: "testnet" };
+  expect(hyperliquidOwnerFunding(account)?.url).toBe(
+    "https://app.hyperliquid-testnet.xyz/drip",
+  );
+  expect(hyperliquidOwnerFunding({ ...account, network: "mainnet" })?.url).toBe(
+    "https://app.hyperliquid.xyz/trade",
+  );
+  for (const change of [
+    { network: "" },
+    { mainAddress: "" },
+    { mainAddress: "0x" + "0".repeat(40) },
+    { agentAddress: "0x" + "AB".repeat(20) },
+  ]) {
+    expect(hyperliquidOwnerFunding({ ...account, ...change })).toBeNull();
+  }
+});
+
+it("limits Hyperliquid bridges to a Mainnet owner and keeps the approval slot on rotation", async () => {
+  const { hyperliquidOwnerFunding, hyperliquidAgentName } =
+    await import("../../wallets");
+  const a = {
+    mainAddress: "0x" + "ab".repeat(20),
+    network: "testnet",
+    agentAddress: "0x" + "12".repeat(20),
+    name: "A very long account name",
+  };
+  expect(hyperliquidOwnerFunding(a)?.bridges).toBe(false);
+  expect(hyperliquidOwnerFunding({ ...a, network: "mainnet" })?.bridges).toBe(
+    true,
+  );
+  expect(
+    hyperliquidOwnerFunding({
+      ...a,
+      network: "mainnet",
+      vaultAddress: "0x" + "34".repeat(20),
+    }),
+  ).toBeNull();
+  expect(hyperliquidAgentName({ ...a, agentName: "Fased-1111111111" })).toBe(
+    "Fased-1111111111",
+  );
+});

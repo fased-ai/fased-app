@@ -85,16 +85,22 @@ func (s *HyperliquidAdapter) ReadBalance(ctx context.Context, rec tradeaccounts.
 		acct.OpenPositions = len(state.Positions)
 		acct.OpenOrders = len(state.OpenOrders)
 		acct.SpotBalances = state.SpotBalances
+		// Optional presentation metadata. A missing mode must never change risk inputs.
+		modeCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		acct.AccountMode, _ = cli.FetchAccountMode(modeCtx, queryAddr)
+		cancel()
 		acct.BalanceFetchedAt = now
 
-		builderAddr, _, required := s.builderTerms(ctx, acct)
-		acct.BuilderAddress = builderAddr
+		builderAddr, rate, required := s.builderTerms(ctx, acct)
+		acct.BuilderAddress, acct.BuilderFeeRatePct = builderAddr, rate
+		acct.BuilderFeeApproved, acct.ApprovedBuilderFeeTenthsBps = false, 0
 		if builderAddr != "" {
 			if approvedTenths, mErr := cli.FetchMaxBuilderFee(ctx, nonEmpty(strings.TrimSpace(acct.MainAddress), queryAddr), builderAddr); mErr == nil {
 				acct.ApprovedBuilderFeeTenthsBps = approvedTenths
 				acct.BuilderFeeApproved = approvedTenths >= required
 			}
 		}
+		acct.AgentApproved = false
 		if strings.TrimSpace(acct.AgentAddress) != "" && strings.TrimSpace(acct.MainAddress) != "" {
 			if agents, aErr := cli.FetchExtraAgents(ctx, acct.MainAddress); aErr == nil {
 				nowMs := s.Now().UTC().UnixMilli()
@@ -103,6 +109,7 @@ func (s *HyperliquidAdapter) ReadBalance(ctx context.Context, rec tradeaccounts.
 					if strings.EqualFold(strings.TrimSpace(ag.Address), strings.TrimSpace(acct.AgentAddress)) &&
 						(ag.ValidUntil == 0 || ag.ValidUntil > nowMs) {
 						approved = true
+						acct.AgentName = ag.Name
 						break
 					}
 				}
@@ -732,8 +739,8 @@ func (s *HyperliquidAdapter) Enroll(ctx context.Context, rec *tradeaccounts.Reco
 		}
 		rec.VaultAddress = canonVault
 	}
-	if rec.MainAddress == "" && rec.AgentAddress == "" && strings.TrimSpace(req.AgentPrivateKey) == "" && !req.GenerateAgentKey {
-		return errors.New("Hyperliquid main address, agent 0x address, or agent private key required")
+	if !validHyperliquidOwner(*rec) {
+		return errors.New("a valid Hyperliquid main wallet distinct from the agent is required")
 	}
 	if strings.TrimSpace(req.AgentPrivateKey) != "" || req.GenerateAgentKey {
 		cs, csErr := s.CustodyBackend()
@@ -774,8 +781,6 @@ func (s *HyperliquidAdapter) Enroll(ctx context.Context, rec *tradeaccounts.Reco
 	if sched := onchain.EffectiveHyperliquidBuilderFee(rec.Network, s.ActiveFeeTier(ctx)); sched.Enabled {
 		rec.BuilderAddress = sched.BuilderAddress
 		rec.BuilderFeeRatePct = sched.MaxFeeRatePct
-	} else {
-		rec.BuilderFeeRatePct = "0.03%"
 	}
 
 	return nil
@@ -783,7 +788,7 @@ func (s *HyperliquidAdapter) Enroll(ctx context.Context, rec *tradeaccounts.Reco
 
 func (s *HyperliquidAdapter) BuilderPayload(created tradeaccounts.VenueAccountPublic) map[string]any {
 	var approvePayload map[string]any
-	if created.AccountType == "hyperliquid_api" && created.BuilderAddress != "" {
+	if created.AccountType == "hyperliquid_api" && created.Network == "mainnet" && created.BuilderAddress != "" {
 		approvePayload, _ = hyperliquid.BuildApproveBuilderFeePayload(created.Network, created.BuilderAddress, created.BuilderFeeRatePct, uint64(s.Now().UnixMilli()))
 	}
 	return approvePayload

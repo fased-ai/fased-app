@@ -1,7 +1,7 @@
 import { useChatSession } from "./useChatSession";
 import { ChatToolbar } from "./ChatToolbar";
 import { useChatComposer } from "./useChatComposer";
-import { Suspense } from "react";
+import { Suspense, useEffect } from "react";
 import { lazyWithRetry } from "../../lib/chunk-recovery";
 import { createMemoryV2, type AgentProfileV2 } from "../../agents-v2";
 import {
@@ -14,7 +14,7 @@ import {
   X,
 } from "../../icons";
 import { useUI } from "../../ui-preferences";
-import { useWorkspace } from "../../workspace";
+import { useWorkspace, useOverlayToasts } from "../../workspace";
 import { ConnectAgentModal } from "../ConnectAgentModal";
 import { Dialog } from "../shared";
 import { WorkspaceTelemetry } from "../WorkspaceTelemetry";
@@ -81,6 +81,24 @@ function ChatWorkspaceInner({
   const session = useChatSession(profile);
   const { undoToast, memoryNoteDraft } = session;
   const chatComposer = useChatComposer(session, profile, profiles);
+
+  const { overlayQueue, dismissOverlay } = useOverlayToasts();
+  const messages = session.v2.detail?.messages;
+  useEffect(() => {
+    for (const alert of overlayQueue) {
+      if (
+        alert.approvalId &&
+        messages?.some((m) =>
+          m.approvals?.some(
+            (a) =>
+              a.id === alert.approvalId &&
+              (a.status === "approved" || a.status === "rejected"),
+          ),
+        )
+      )
+        dismissOverlay(alert.id);
+    }
+  }, [messages, overlayQueue, dismissOverlay]);
 
   const pendingApprovals = session.v2.threads.reduce(
     (sum, item) => sum + (item.pendingApprovals ?? 0),
@@ -451,6 +469,8 @@ function ChatWorkspaceInner({
               )}
 
             <ChatComposer
+              key={session.threadDraftKey}
+              historyCount={session.v2.detail?.messages?.length ?? 0}
               value={session.composerValue}
               loading={session.v2.loading}
               streaming={session.v2.streaming}

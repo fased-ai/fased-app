@@ -1,6 +1,5 @@
 import { customEndpoint } from "../../ai-connection";
 import { cliProbe } from "../../components/CLISetup";
-import type { Provider } from "../../state";
 import { useUI } from "../../ui-preferences";
 import { useEffect, useRef, useState } from "react";
 import { useWorkspace } from "../../workspace";
@@ -298,7 +297,9 @@ export function useProviderSetup(startNew: boolean) {
     ?.methods.some((m) => m.id === "sign-in");
   const servers =
     root?.catalog?.providers.find((p) => p.id === "local")?.servers ?? [];
-  const server = servers.find((s) => s.endpoint === endpoint);
+  const server = servers.find(
+    (s) => s.endpoint === serverPreset && s.endpoint === endpoint,
+  );
   const apiMode =
     view?.credentialModes?.includes(provider as CredentialMode) ?? false;
   const needsPassphrase = view?.ref
@@ -309,14 +310,6 @@ export function useProviderSetup(startNew: boolean) {
       ? !!callback.trim()
       : signIn.state === "callback-ready"
     : false;
-  const statusText = view?.ref
-    ? `${uiText(view.disabled ? "Disabled" : view.planPaused ? "Paused" : view.locked ? "Locked" : "Connected")} · ${uiText(core.connection?.location === "remote" ? "Remote server" : "This computer")}`
-    : uiText(
-        root && !view && selected && selected !== "new"
-          ? "Unavailable"
-          : "No connection saved",
-      );
-
   async function pasteCallback() {
     try {
       const text = await navigator.clipboard?.readText?.();
@@ -332,7 +325,6 @@ export function useProviderSetup(startNew: boolean) {
       return;
     }
     selectionChosen.current = true;
-    const hadConnections = !!(root?.ref || root?.connections?.length);
     setBusy(true);
     setError("");
     const secret = passphrase,
@@ -485,46 +477,6 @@ export function useProviderSetup(startNew: boolean) {
         : await core.request<Connection>("ai/connection");
       setView(refreshed);
       window.dispatchEvent(new Event("ai-connection-changed"));
-      if (
-        !hadConnections &&
-        (action === "save" ||
-          action === "sign-in-complete" ||
-          action === "cli-connect")
-      ) {
-        const activeProfile = agents.activeProfile;
-        const added =
-          refreshed.connections?.find((a) => a.ref === next.ref) ??
-          (refreshed.ref === next.ref ? refreshed : next);
-        if (
-          activeProfile &&
-          activeProfile.provider === "none" &&
-          added?.ref &&
-          added.provider &&
-          !added.locked
-        ) {
-          const models =
-            added.catalog?.models ?? refreshed.catalog?.models ?? [];
-          const firstModel =
-            models.find(
-              (m) =>
-                m.connectionRef === added.ref && m.selectable && m.recommended,
-            )?.id ??
-            models.find((m) => m.connectionRef === added.ref && m.selectable)
-              ?.id ??
-            models.find((m) => m.provider === added.provider && m.recommended)
-              ?.id ??
-            "";
-          void agents
-            .updateProfile(activeProfile.id, {
-              name: activeProfile.name,
-              persona: activeProfile.persona,
-              provider: added.provider as Provider,
-              connectionRef: added.ref,
-              model: firstModel,
-            })
-            .catch(() => {});
-        }
-      }
     } catch (e) {
       setError(e instanceof Error ? e.message : "Credential operation failed");
       if (action === "sign-in-complete") {
@@ -725,7 +677,6 @@ export function useProviderSetup(startNew: boolean) {
     server,
     needsPassphrase,
     signInReady,
-    statusText,
   };
 }
 export type ProviderSetup = ReturnType<typeof useProviderSetup>;

@@ -100,7 +100,7 @@ test("ordinary mobile Providers scrolls all brands and returns to its saved acco
   );
   await lower.click();
   await expect(lower).toHaveAttribute("aria-pressed", "true");
-  await expect(providers.locator(".connection-status")).toContainText("Locked");
+  await expect(lower.getByRole("img", { name: "Locked" })).toBeVisible();
   const bounds = await providers.evaluate((el) => {
     const list = el.querySelector(".providers-list")!.getBoundingClientRect();
     const editor = el
@@ -571,6 +571,7 @@ test("Host CLI subscription detection, connect, and device-code auth modal", asy
       savedAccount = {
         ...baseConnection,
         ref: "acct-cli-openai-1",
+        capabilities: { chat: true },
         binary: "codex",
         name: body.name || "Codex CLI",
         provider: body.provider || "openai",
@@ -584,6 +585,8 @@ test("Host CLI subscription detection, connect, and device-code auth modal", asy
         model: "gpt-5.4",
         catalog: {
           ...baseConnection.catalog,
+          fetchedAt: now,
+          expiresAt: now + 3600,
           state: "ready",
           models: [
             {
@@ -632,7 +635,11 @@ test("Host CLI subscription detection, connect, and device-code auth modal", asy
   await expect
     .poll(() => postedActions.find((a) => a.action === "cli-connect"))
     .toEqual({ action: "cli-connect", provider: "openai" });
-  await expect(editor.getByRole("status")).toContainText("Connected");
+  await expect(
+    editor
+      .locator('[data-account="acct-cli-openai-1"]')
+      .getByRole("img", { name: "Connected" }),
+  ).toBeVisible();
 
   await editor
     .getByRole("button", { name: "Add another account", exact: true })
@@ -705,7 +712,11 @@ test("Host CLI subscription detection, connect, and device-code auth modal", asy
       ref: "acct-cli-openai-1",
       disabled: true,
     });
-  await expect(editor.getByRole("status")).toContainText("Disabled");
+  await expect(
+    editor
+      .locator('[data-account="acct-cli-openai-1"]')
+      .getByRole("img", { name: "Disabled" }),
+  ).toBeVisible();
 });
 
 test("unified Settings Providers inline toggle and 3-step Add provider wizard work end-to-end", async ({
@@ -874,9 +885,11 @@ test("unified Settings Providers inline toggle and 3-step Add provider wizard wo
   await expect
     .poll(() => postedActions.find((a) => a.action === "set-enabled"))
     .toEqual({ action: "set-enabled", ref: "acct-wiz-1", disabled: true });
-  await expect(dataHub.locator(".settings-providers-detail")).toContainText(
-    "Disabled",
-  );
+  await expect(
+    dataHub
+      .locator('[data-account="acct-wiz-1"]')
+      .getByRole("img", { name: "Disabled" }),
+  ).toBeVisible();
 });
 
 test("Add provider wizard Step 3 renders Codex shadowHome and launchArgs and shows them in Settings detail", async ({
@@ -1031,8 +1044,15 @@ test("Add provider wizard Step 3 renders Codex shadowHome and launchArgs and sho
   const detail = dataHub.locator(".settings-providers-detail");
   await expect(detail).not.toContainText("~/.codex-fased/work");
   await detail.getByRole("button", { name: "Connection details" }).click();
-  await expect(detail).toContainText("~/.codex-fased/work");
-  await expect(detail).toContainText("--enable web_search_request");
+  await expect(
+    page.getByRole("dialog", { name: "Connection details" }),
+  ).toBeVisible();
+  await expect(page.getByRole("dialog")).not.toContainText(
+    "~/.codex-fased/work",
+  );
+  await expect(page.getByRole("dialog")).not.toContainText(
+    "--enable web_search_request",
+  );
 });
 
 for (const device of [false, true]) {
@@ -1358,7 +1378,7 @@ test("registered provider appears in Settings and Add provider without a custom 
   await hub.getByRole("button", { name: "Connection details" }).click();
   await expect(details.getByText(/sample.test/)).toBeVisible();
   await expect(
-    details.getByText(/Scheduled use needs separate approval/),
+    details.getByTitle("Scheduled use needs separate approval"),
   ).toBeVisible();
   await page.keyboard.press("Escape");
   await hub.getByRole("button", { name: "Add provider", exact: true }).click();
@@ -1370,7 +1390,7 @@ test("registered provider appears in Settings and Add provider without a custom 
   await expect(wizard.getByRole("button", { name: /Sample AI/ })).toBeVisible();
 });
 
-test("Endpoint wizard separates unavailable providers and resets credentials on destination change", async ({
+test("Endpoint wizard offers named presets and resets credentials on destination change", async ({
   page,
 }) => {
   await stop();
@@ -1388,13 +1408,14 @@ test("Endpoint wizard separates unavailable providers and resets credentials on 
     .click();
   const w = page.getByRole("dialog", { name: "Add provider", exact: true });
   await w.getByRole("button", { name: "Show more" }).click();
-  await w.getByText("Unavailable", { exact: true }).click();
   await expect(w.getByText(/Venice/)).toBeVisible();
-  await expect(w.getByRole("button", { name: /Private GPU/ })).toBeVisible();
-  await w.getByRole("button", { name: /OpenAI-compatible endpoint/ }).click();
+  await expect(w.getByRole("button", { name: /Private server/ })).toBeVisible();
+  await w.getByRole("button", { name: /Custom API/ }).click();
   for (let step = 0; step < 2; step++)
     await w.getByRole("button", { name: "Next", exact: true }).click();
   const base = w.getByPlaceholder("https://api.example.com/v1");
+  await base.fill("https://api.venice.ai/api/v1");
+  await expect(w.getByLabel("API key", { exact: true })).toBeVisible();
   await base.fill("https://first.example/v1");
   const key = w.getByLabel("API key (optional)", { exact: true });
   await key.fill("fake-key");

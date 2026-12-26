@@ -2,6 +2,7 @@ import { useState, type FormEvent } from "react";
 import { ArrowLeftRight } from "../../icons";
 import { Dialog } from "../shared";
 import {
+  hyperliquidOwnerFunding,
   prepareHyperliquidBridgeDeposit,
   quoteHyperliquidBridge,
   type CoreRequestOnly,
@@ -36,9 +37,7 @@ export function HyperliquidBridgeModal({
   const [destination, setDestination] = useState<"hypercore" | "hyperevm">(
     "hypercore",
   );
-  const [destinationAddress, setDestinationAddress] = useState(
-    defaultAccount?.mainAddress || defaultAccount?.agentAddress || "",
-  );
+  const destinationAddress = defaultAccount?.mainAddress ?? "";
   const [provider] = useState<"relay">("relay");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -47,6 +46,8 @@ export function HyperliquidBridgeModal({
   );
   const [review, setReview] = useState<WalletReview | null>(null);
 
+  if (!defaultAccount || !hyperliquidOwnerFunding(defaultAccount)?.bridges)
+    return null;
   async function handleQuote(e: FormEvent) {
     e.preventDefault();
     setBusy(true);
@@ -55,6 +56,7 @@ export function HyperliquidBridgeModal({
     setReview(null);
     try {
       const res = await quoteHyperliquidBridge(core, {
+        network: "mainnet",
         sourceWalletId: sourceWalletId || undefined,
         sourceAsset,
         amountHuman: amountHuman.trim(),
@@ -78,6 +80,7 @@ export function HyperliquidBridgeModal({
     setError("");
     try {
       const res = await prepareHyperliquidBridgeDeposit(core, {
+        network: "mainnet",
         sourceWalletId,
         sourceAsset,
         amountHuman: quote.amountHuman,
@@ -99,10 +102,17 @@ export function HyperliquidBridgeModal({
   }
 
   return (
-    <Dialog title={t("Bridge & Fund Hyperliquid")} onClose={onClose}>
+    <Dialog title={`Solana → Hyperliquid · ${t("Mainnet")}`} onClose={onClose}>
       <div className="wt-wmodal-stack">
         {error && <div className="wt-notice-err">{error}</div>}
-        <form className="wt-wform" onSubmit={(e) => void handleQuote(e)}>
+        <form
+          onChange={() => {
+            setQuote(null);
+            setReview(null);
+          }}
+          className="wt-wform"
+          onSubmit={(e) => void handleQuote(e)}
+        >
           {wallets.length > 0 && (
             <label className="wt-field">
               <span>{t("Source Solana wallet")}</span>
@@ -157,14 +167,14 @@ export function HyperliquidBridgeModal({
             </label>
             <label className="wt-field">
               <span>{t("Bridge route")}</span>
-              <input value="Relay Intent (~18s)" readOnly />
+              <input value="Relay" readOnly />
             </label>
           </div>
           <label className="wt-field">
             <span>{t("Hyperliquid 0x address")}</span>
             <input
               value={destinationAddress}
-              onChange={(e) => setDestinationAddress(e.target.value)}
+              readOnly
               placeholder="0x..."
               required
             />
@@ -183,7 +193,7 @@ export function HyperliquidBridgeModal({
             </div>
             <div className="wt-review-kv">
               <span>{t("Estimated receive")}</span>
-              <strong className="f-mono">{`${quote.receiveUsdc} USDC`}</strong>
+              <strong className="f-mono">{`${quote.receiveUsdc} ${quote.destination === "hyperevm" ? "HYPE" : "USDC"}`}</strong>
             </div>
             <div className="wt-review-kv">
               <span>{t("Bridge + gas fee")}</span>

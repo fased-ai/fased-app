@@ -17,7 +17,17 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+
+	"github.com/fased-ai/fased-app/internal/permissions"
 )
+
+// OwnerAccess requires a live, device-bound owner session and request.
+// The caller still checks origin, CSRF and operation-specific grants.
+func OwnerAccess(r *http.Request, authenticated bool) bool {
+	return permissions.Evaluate(permissions.OwnerAccess, permissions.Evidence{
+		permissions.Session: permissions.Check(authenticated), permissions.Activity: permissions.Check(r.Context().Err() == nil),
+	}).Effect == permissions.Allow
+}
 
 // SetSecurityHeaders applies Fased's default strict browser CSP, isolation, and framing headers.
 func SetSecurityHeaders(w http.ResponseWriter) {

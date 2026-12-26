@@ -148,3 +148,16 @@ func TestCodexAccountModelsReplaceStaticHints(t *testing.T) {
 		}
 	}
 }
+
+func TestLocalCatalogFollowsServerInventory(t *testing.T) {
+	v := AIConnectionView{Ref: "local-1", Provider: "local", AuthMethod: "local", LiveCallsEnabled: true}
+	d := ModelDiscovery{State: "ready", FetchedAt: 1800000000, ExpiresAt: 1800000600, Models: []DiscoveredModel{{ID: "qwen2.5-0.5b-instruct", OwnedBy: "local"}}}
+	c := DiscoveredProviderCatalog(v, d, d.FetchedAt)
+	if len(c.Models) != 1 || c.Models[0].ID != d.Models[0].ID || !c.Models[0].Selectable {
+		t.Fatalf("expected only the installed model, got %d choices", len(c.Models))
+	}
+	d.Models = nil
+	if len(DiscoveredProviderCatalog(v, d, d.FetchedAt).Models) != 0 {
+		t.Fatal("empty server advertised uninstalled models")
+	}
+}

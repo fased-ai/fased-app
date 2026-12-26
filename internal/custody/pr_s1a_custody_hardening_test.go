@@ -244,7 +244,7 @@ func TestPRS1AEVMCapsAllowlistGasCrossChainAndArchived(t *testing.T) {
 			PrimaryType: "ClobAuth",
 		},
 		{
-			Domain:      venuecrypto.EIP712Domain{Name: "Polymarket CTF Exchange", Version: "1", ChainID: big.NewInt(137), VerifyingContract: "0x4bFb41d5B3570DeFd03C39a9A4D8dE6Bd8B8982E"},
+			Domain:      venuecrypto.EIP712Domain{Name: "Polymarket CTF Exchange", Version: "2", ChainID: big.NewInt(137), VerifyingContract: venuecrypto.CTFExchange},
 			PrimaryType: "Order",
 		},
 	}
@@ -254,6 +254,8 @@ func TestPRS1AEVMCapsAllowlistGasCrossChainAndArchived(t *testing.T) {
 		}
 	}
 	blockedDomains := []EVMSignTypedDataRequest{
+		{Domain: venuecrypto.EIP712Domain{Name: "Polymarket CTF Exchange", Version: "1", ChainID: big.NewInt(137), VerifyingContract: polymarketPolygonCTFExchange}, PrimaryType: "Order"},
+		{Domain: venuecrypto.EIP712Domain{Name: "Polymarket CTF Exchange", Version: "2", ChainID: big.NewInt(137), VerifyingContract: venuecrypto.PositionExchange}, PrimaryType: "Order"},
 		{Domain: venuecrypto.EIP712Domain{Name: "USD Coin", Version: "2", ChainID: big.NewInt(1), VerifyingContract: "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48"}, PrimaryType: "Permit"},
 		{Domain: venuecrypto.EIP712Domain{Name: "Permit2", Version: "1", ChainID: big.NewInt(42161), VerifyingContract: "0x000000000022d473030f116ddee9f6b43ac78ba3"}, PrimaryType: "PermitSingle"},
 		{Domain: venuecrypto.EIP712Domain{Name: "Seaport", Version: "1.6", ChainID: big.NewInt(1), VerifyingContract: "0x0000000000000068f116a894984e2db1123eb395"}, PrimaryType: "OrderComponents"},

@@ -228,3 +228,77 @@ func TestInterruptedRestoreSeal(t *testing.T) {
 		})
 	}
 }
+
+func TestPass3SnapshotPath(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "backup #1 %20 '")
+	svc, err := NewService(Config{DataDir: dir, FixtureMode: true, KEKSource: m31KEKSource{key: bytes.Repeat([]byte{2}, 32)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+	var b bytes.Buffer
+	bundle, err := svc.ExportCustodyBackup(t.Context(), &b, CustodyBackupOptions{}, "fixture")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer clear(bundle.MasterKey)
+	path := filepath.Join(dir, "snapshot #1.sqlite")
+	if err = os.WriteFile(path, b.Bytes(), 0600); err != nil {
+		t.Fatal(err)
+	}
+	key, _, err := verifyStagedCustodyDB(t.Context(), path, bundle.MasterKey)
+	clear(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = ExcludeVaultKeysFromSnapshot(t.Context(), path); err != nil {
+		t.Fatal(err)
+	}
+	var maxBytes int64
+	if err = svc.db.QueryRow("PRAGMA journal_size_limit").Scan(&maxBytes); err != nil || maxBytes <= 0 {
+		t.Fatalf("unbounded journal %d: %v", maxBytes, err)
+	}
+}
+
+func TestPass3CoordinatedRecovery(t *testing.T) {
+	ctx := t.Context()
+	cfg := Config{DataDir: t.TempDir(), FixtureMode: true, KEKSource: m31KEKSource{key: bytes.Repeat([]byte{4}, 32)}}
+	open := func() *Service {
+		s, err := NewService(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { s.Close() })
+		return s
+	}
+	s := open()
+	const orig, next = "original-test-only", "changed-test-only"
+	if err := s.ConfigureOwnerAuth(ctx, orig); err != nil {
+		t.Fatal(err)
+	}
+	dirs := []string{t.TempDir(), cfg.DataDir}
+	called := false
+	commit := func() error { called = true; return nil }
+	if _, err := RecoverOwnersOffline(ctx, []string{t.TempDir()}, next, true, commit); err == nil || called {
+		t.Fatal("missing explicit signer admitted")
+	}
+	if _, err := RecoverOwnersOffline(ctx, dirs, next, true, commit); err == nil || called {
+		t.Fatal("busy signer allowed Core reset")
+	}
+	s.Close()
+	if _, err := RecoverOwnersOffline(ctx, dirs, next, true, func() error { return errors.New("busy Core") }); err == nil {
+		t.Fatal("Core error ignored")
+	}
+	s = open()
+	if ok, err := s.verifyOwnerPassword(ctx, orig); !ok || err != nil {
+		t.Fatal("signer failed to roll back", err)
+	}
+	s.Close()
+	if updated, err := RecoverOwnersOffline(ctx, dirs, next, true, commit); err != nil || !updated || !called {
+		t.Fatal("paired recovery", err)
+	}
+	s = open()
+	if ok, err := s.verifyOwnerPassword(ctx, next); !ok || err != nil {
+		t.Fatal("new password rejected", err)
+	}
+}

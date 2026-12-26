@@ -61,7 +61,7 @@ func (s *Catalog) TestDataPlugin(ctx context.Context, id string) (DataPluginView
 	latency := int64(4)
 	if !s.Fixture() {
 		var key string
-		if tested.SealedAPIKey != nil {
+		if tested.SealedAPIKey != nil && !tested.publicHL() {
 			key, err = s.Unseal(id, "apiKey", tested.SealedAPIKey)
 		}
 		if err == nil && ctx.Err() == nil {
@@ -125,10 +125,33 @@ func (s *Catalog) probe(ctx context.Context, p Record, key string) string {
 	return ""
 }
 
+func (p Record) publicHL() bool {
+	return p.ID == "hyperliquid" && p.BuiltIn && p.Category == PluginCatExchanges
+}
+
 func validProbeReply(p Record, contentType string, body []byte) bool {
 	sample := bytes.TrimSpace(body)
 	if len(sample) == 0 {
 		return false
+	}
+	if p.publicHL() {
+		var book struct {
+			Coin   string
+			Levels [][]struct{ Px string }
+		}
+		if json.Unmarshal(sample, &book) != nil || book.Coin != "BTC" || len(book.Levels) != 2 {
+			return false
+		}
+		for _, side := range book.Levels {
+			if len(side) == 0 {
+				return false
+			}
+			px, err := strconv.ParseFloat(side[0].Px, 64)
+			if err != nil || !(px > 0) {
+				return false
+			}
+		}
+		return true
 	}
 	if p.Category == PluginCatRPCs {
 		var rpc struct {
@@ -186,6 +209,18 @@ func validProbeReply(p Record, contentType string, body []byte) bool {
 }
 
 func probeRequest(ctx context.Context, p Record, key string, now time.Time) (*http.Request, error) {
+	if p.publicHL() {
+		endpoint := strings.TrimRight(p.Endpoint, "/")
+		if !strings.HasSuffix(endpoint, "/info") {
+			endpoint += "/info"
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(`{"type":"l2Book","coin":"BTC"}`))
+		if err != nil || req.URL.Hostname() == "" {
+			return nil, errors.New("invalid plugin endpoint")
+		}
+		req.Header.Set("Content-Type", "application/json")
+		return req, nil
+	}
 	method := http.MethodGet
 	var body io.Reader
 	if p.Category == PluginCatRPCs {

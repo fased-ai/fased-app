@@ -190,6 +190,9 @@ func (s *Service) RegisterHyperliquidAgentKey(ctx context.Context, req Hyperliqu
 	if err != nil {
 		return HyperliquidKeyPublic{}, err
 	}
+	if strings.EqualFold(derivedAddr, mainAddr) {
+		return HyperliquidKeyPublic{}, errors.New("agent key must differ from main wallet")
+	}
 	if strings.TrimSpace(req.AgentAddress) != "" {
 		canonWant, aErr := venuecrypto.ValidateEthereumAddress(strings.TrimSpace(req.AgentAddress))
 		if aErr != nil {

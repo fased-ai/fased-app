@@ -186,20 +186,19 @@ func TestWave7MultiVenueAccountsWithdrawalGuardAndHyperliquidBridge(t *testing.T
 		t.Fatalf("SECURITY FAILURE: raw CEX credentials leaked in response: %s", rawGood)
 	}
 
-	// 4. Patch venue policy + builderFeeApproved.
+	// 4. A policy update must not grant builder consent.
 	patchResp := doV2JSONRequest(t, http.MethodPatch, ts.URL+"/api/v1/wallets/venues/"+hlOut.Account.ID, ts.URL, token, csrf, `{
-		"policy": {"approvalMode":"semi_auto","maxOrderUsd":1500,"maxDailyVolumeUsd":8000,"maxDailyLossUsd":300,"maxLeverage":10,"marginMode":"isolated","allowTasks":true,"frozen":false},
-		"builderFeeApproved": true
+		"policy": {"approvalMode":"semi_auto","maxOrderUsd":1500,"maxDailyVolumeUsd":8000,"maxDailyLossUsd":300,"maxLeverage":10,"marginMode":"isolated","allowTasks":true,"frozen":false}
 	}`, "application/json")
 	rawPatch, _ := io.ReadAll(patchResp.Body)
 	patchResp.Body.Close()
-	if patchResp.StatusCode != http.StatusOK || !strings.Contains(string(rawPatch), `"builderFeeApproved":true`) {
+	if patchResp.StatusCode != http.StatusOK || strings.Contains(string(rawPatch), `"builderFeeApproved":true`) {
 		t.Fatalf("PATCH venue policy failed: %d %s", patchResp.StatusCode, rawPatch)
 	}
 
 	// 5. Solana -> Hyperliquid USDC/SOL Funding Bridge Quote: rejects <$5, quotes 250 USDC cleanly.
 	minErr := doV2JSONRequest(t, http.MethodPost, ts.URL+"/api/v1/wallets/bridge/hyperliquid/quote", ts.URL, token, csrf, `{
-		"sourceAsset":"USDC","amountHuman":"3.50","destination":"hypercore","destinationAddress":"0x2222222222222222222222222222222222222222"
+		"network":"mainnet","sourceAsset":"USDC","amountHuman":"3.50","destination":"hypercore","destinationAddress":"0x2222222222222222222222222222222222222222"
 	}`, "application/json")
 	minErr.Body.Close()
 	if minErr.StatusCode != http.StatusBadRequest {
@@ -207,7 +206,7 @@ func TestWave7MultiVenueAccountsWithdrawalGuardAndHyperliquidBridge(t *testing.T
 	}
 
 	bridgeOK := doV2JSONRequest(t, http.MethodPost, ts.URL+"/api/v1/wallets/bridge/hyperliquid/quote", ts.URL, token, csrf, `{
-		"sourceAsset":"USDC","amountHuman":"250","destination":"hypercore","destinationAddress":"0x2222222222222222222222222222222222222222","provider":"relay"
+		"network":"mainnet","sourceAsset":"USDC","amountHuman":"250","destination":"hypercore","destinationAddress":"0x2222222222222222222222222222222222222222","provider":"relay"
 	}`, "application/json")
 	rawBridge, _ := io.ReadAll(bridgeOK.Body)
 	bridgeOK.Body.Close()

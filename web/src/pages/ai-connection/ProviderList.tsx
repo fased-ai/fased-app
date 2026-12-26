@@ -1,4 +1,4 @@
-import { accountLabel, connectionMethod } from "../../provider-signin-ui";
+import { accountLabel, catalogExpired } from "../../provider-signin-ui";
 
 import { RefreshCw, Plus, Search, LockKeyhole } from "../../icons";
 
@@ -8,6 +8,8 @@ const brands: Record<string, string> = {
   anthropic: "Claude",
   google: "Google AI",
   local: "Local AI",
+  "private-gpu": "Private server",
+  compatible: "Custom API",
 };
 export function ProviderList({
   providerSetup,
@@ -109,6 +111,17 @@ export function ProviderList({
             </button>
           ))}
       {accounts.map((a) => {
+        const state = a.disabled
+          ? "Disabled"
+          : a.locked
+            ? "Locked"
+            : a.planPaused
+              ? "Paused"
+              : a.catalog?.state === "failed" ||
+                  catalogExpired(a) ||
+                  a.capabilities?.chat === false
+                ? "Unavailable"
+                : "Connected";
         const accountButton = (
           <button
             key={a.ref}
@@ -131,18 +144,27 @@ export function ProviderList({
             )}
             <span className="provider-account-copy">
               {accountLabel(a) || brands[p.id] || p.name}
-              <small>
-                {p.family &&
-                  `${providerSetup.uiText(catalog.get(a.provider ?? "")?.route || "")} · `}
-                {accountLabel(a) &&
-                  accountLabel(a) !== (brands[p.id] || p.name) &&
-                  accountLabel(a) !== p.name &&
-                  (brands[p.id] || p.name) + " · "}
-                {providerSetup.uiText(connectionMethod(a))}
-
-                {a.disabled ? ` · ${providerSetup.uiText("Disabled")}` : ""}
-              </small>
+              {p.family && (
+                <small>
+                  {providerSetup.uiText(
+                    catalog.get(a.provider ?? "")?.route || "",
+                  )}
+                </small>
+              )}
             </span>
+            <span
+              className="cli-status-dot"
+              data-state={
+                state === "Connected"
+                  ? "ready"
+                  : state === "Unavailable"
+                    ? "error"
+                    : "disabled"
+              }
+              role="img"
+              aria-label={providerSetup.uiText(state)}
+              title={providerSetup.uiText(state)}
+            ></span>
             {a.locked && <LockKeyhole size={14} />}
           </button>
         );

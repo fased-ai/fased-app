@@ -11,7 +11,6 @@ import { Pause, Play, RefreshCw, Zap } from "../../icons";
 
 import { listDeskJournal, type JournalEntry } from "../../quantlab-desk";
 import {
-  activateUniversalTask,
   isHubDraft,
   listUniversalTasks,
   pauseUniversalTask,
@@ -228,15 +227,12 @@ export function TradeTasksPane() {
                   type="button"
                   className="icon-button"
                   disabled={busy}
-                  title={isActive ? t("Pause") : t("Resume")}
-                  aria-label={isActive ? t("Pause") : t("Resume")}
+                  title={isActive ? t("Pause") : t("Review")}
+                  aria-label={isActive ? t("Pause") : t("Review")}
                   onClick={() =>
-                    void perform(() =>
-                      (isActive ? pauseUniversalTask : activateUniversalTask)(
-                        core,
-                        tk.id,
-                      ),
-                    )
+                    isActive
+                      ? void perform(() => pauseUniversalTask(core, tk.id))
+                      : navigate("tasks")
                   }
                 >
                   {isActive ? (

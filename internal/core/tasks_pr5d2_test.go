@@ -258,9 +258,9 @@ func TestPR5D2WorkflowPendingApprovalPulsesAndTelegramApprove(t *testing.T) {
 	eligibilityFeed(t, s, true)
 	eligibilityVenue(t, s, true)
 	liveTask, err := eng.CreateTask(ctx, tasks.Task{
-		Name:           "Live Approval Workflow",
-		GoalDomain:     tasks.GoalTrading,
-		Status:         tasks.StatusActive,
+		Name:       "Live Approval Workflow",
+		GoalDomain: tasks.GoalTrading,
+		Status:     tasks.StatusDraft, Constraints: tasks.TaskConstraints{MaxRuns: 5, MaxSpendUSD: 250},
 		ScheduleKind:   tasks.ScheduleInterval,
 		ScheduleSpec:   tasks.ScheduleSpec{IntervalSec: 300},
 		ExecMode:       tasks.ExecStandalone,
@@ -274,7 +274,7 @@ func TestPR5D2WorkflowPendingApprovalPulsesAndTelegramApprove(t *testing.T) {
 			Version: 1,
 			Nodes: []tasks.WorkflowNode{
 				{ID: "t1", Kind: tasks.NodeKindTrigger, Subtype: "interval", Label: "Tick", X: 20, Y: 40},
-				{ID: "a1", Kind: tasks.NodeKindAction, Subtype: "trade_order", Label: "Order", X: 240, Y: 40, Config: map[string]any{"side": "buy", "notionalUsd": 250.0, "orderType": "market"}},
+				{ID: "a1", Kind: tasks.NodeKindAction, Subtype: "trade_order", Label: "Order", X: 240, Y: 40, Config: map[string]any{"side": "buy", "notionalUsd": 250.0, "entryPrice": 60013.0, "orderType": "market"}},
 			},
 			Edges: []tasks.WorkflowEdge{
 				{ID: "e1", Source: "t1", Target: "a1", Condition: tasks.EdgeAlways},
@@ -285,6 +285,7 @@ func TestPR5D2WorkflowPendingApprovalPulsesAndTelegramApprove(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	liveTask = activateFinancialFixture(t, eng, liveTask.ID)
 	run, err := eng.RunTaskNow(ctx, liveTask.ID, tasks.RunInput{TriggerSource: "manual"})
 	if err != nil || run.Status != "pending_approval" {
 		t.Fatalf("expected pending_approval run, got %+v err=%v", run, err)

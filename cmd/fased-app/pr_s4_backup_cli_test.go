@@ -53,6 +53,11 @@ func TestPRS4CLIFullEncryptedBackupVerifyRestoreAndLockGuard(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	roles := []byte(`{"Instance":"synthetic","Roles":{"chat":{"connectionRef":"selected","model":"local"},"fast":{"ask":true},"deep":{"ask":true}}}`)
+	if err := os.WriteFile(filepath.Join(srcData, "ai-roles.json"), roles, 0600); err != nil {
+		t.Fatal(err)
+	}
+
 	// 1. CLI `backup --full --generate-recovery-key` writes .fasedbackup.
 	archivePath := filepath.Join(t.TempDir(), "full-cli.fasedbackup")
 	var out, errOut bytes.Buffer
@@ -139,6 +144,9 @@ func TestPRS4CLIFullEncryptedBackupVerifyRestoreAndLockGuard(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dstData, "address-book.json")); err != nil {
 		t.Fatalf("expected restored address-book.json: %v", err)
+	}
+	if got, err := os.ReadFile(filepath.Join(dstData, "ai-roles.json")); err != nil || !bytes.Equal(got, roles) {
+		t.Fatalf("AI preferences missing or changed after restore: %v", err)
 	}
 	restoredCust, err := custody.NewService(custody.Config{DataDir: dstSigner, AllowInsecureDevKEK: true})
 	if err != nil {

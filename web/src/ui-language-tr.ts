@@ -1,6 +1,30 @@
 // Turkish (tr) UI copy for Fased Core catalog keys.
 // Product UI copy only; never translate user records, model outputs, or receipts.
 export const trCopy: Record<string, string> = {
+  "All positions": "Tüm pozisyonlar",
+  "Live orders unavailable": "Canlı emirler kullanılamıyor",
+  "3 spenders · per spender": "3 sözleşme · sözleşme başına",
+  "Legacy bridge": "Eski köprü",
+  Faucet: "Musluk",
+  "Owner funding": "Sahip fonları",
+  "Owner wallet": "Sahip cüzdanı",
+  "Check trading access in Exchanges":
+    "Borsalarda işlem erişimini kontrol edin",
+  "One start approved for this session \u00b7 up to 1 hour":
+    "Bu oturumda tek başlatma onaylandı · en fazla 1 saat",
+  "Masked \u00b7 one request \u00b7 $0": "Maskeli · tek istek · $0",
+  "Send once": "Bir kez gönder",
+  Headline: "Başlık",
+  "Manual \u00b7 $0": "Elle · $0",
+  "6 runs \u00b7 24h \u00b7 $0": "6 çalıştırma · 24 saat · $0",
+  "Wait one interval before starting": "Başlamadan önce bir aralık bekle",
+  Revision: "Sürüm",
+  "Approve one start \u00b7 up to 1 hour":
+    "Tek başlatmayı onayla · en fazla 1 saat",
+  Shared: "Ortak bakiye",
+  "Perps available": "Sürekli vadeli kullanılabilir",
+  "Perps equity": "Sürekli vadeli öz sermaye",
+  "Unheld USDC": "Blokesiz USDC",
   Preference: "Tercih",
   "Grant attached": "İzin bağlı",
   "Review these assignments before continuing. No replacement will be selected.":
@@ -12,13 +36,14 @@ export const trCopy: Record<string, string> = {
   "Checking linked work…": "Bağlantılar kontrol ediliyor…",
   "No matching providers": "Eşleşen sağlayıcı yok",
   "Other providers": "Diğer sağlayıcılar",
+  "Google account": "Google hesabı",
   "Google Cloud project ID": "Google Cloud proje kimliği",
   "Closed bars": "Kapanmış mumlar",
   "AI analysis": "Yapay zekâ analizi",
   "AI classification": "Yapay zekâ sınıflandırması",
   "AI generation": "Yapay zekâ ile üretim",
   "Add node": "Düğüm ekle",
-  "Local evidence only · 6 runs · 24 hours · no paid inference":
+  "Local · 6 runs · 24h · $0":
     "Yalnızca yerel veriler · 6 çalıştırma · 24 saat · ücretli çıkarım yok",
   "Fased Chat uses an Anthropic API key with separate billing.":
     "Fased sohbeti ayrı ücretlendirilen bir Anthropic API anahtarı kullanır.",
@@ -79,6 +104,7 @@ export const trCopy: Record<string, string> = {
     "Abonelik süresi bilinmiyor. Görevler kapalı ve denenmedi. Hızlı işlem, arka plan ve derin inceleme ayrı onay ister.",
   "Quota used and reset time": "Kullanılan kota ve sıfırlama zamanı",
   "Model list valid until": "Model listesinin geçerlilik sonu",
+  "Permissions → Data": "İzinler → Veriler",
   "Chat test failed": "Sohbet testi başarısız",
   "Chat verified": "Sohbet doğrulandı",
   "Sign in with another ChatGPT account":
@@ -3275,7 +3301,7 @@ export const trCopy: Record<string, string> = {
   "Order cancelled": "Emir iptal edildi",
   "Checking Polygon…": "Polygon kontrol ediliyor…",
   "Low POL gas": "Düşük POL gazı",
-  "Insufficient USDC.e": "Yetersiz USDC.e",
+  "Insufficient pUSD": "Yetersiz pUSD",
   "Swap USDC → USDC.e": "USDC → USDC.e takas et",
   "Approvals Ready": "Onaylar Hazır",
   "Approvals needed": "Onay gerekli",

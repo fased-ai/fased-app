@@ -165,22 +165,28 @@ export function CLISetup({
           status.supportsDevice && (
             <button
               type="button"
-              className="primary"
+              className={status.authenticated ? "secondary" : "primary"}
               disabled={busy}
+              aria-label={t(
+                status.authenticated
+                  ? "Sign in with another ChatGPT account"
+                  : "Sign in with device code",
+              )}
               onClick={onLogin}
             >
-              {status.authenticated
-                ? t("Sign in with another ChatGPT account")
-                : t("Sign in with device code")}
+              {t(status.authenticated ? "Switch" : "Sign in")}
             </button>
           )}
         <button
           type="button"
           className="secondary"
           disabled={busy}
+          aria-label={
+            manual ? t("Use existing installation") : t("Check again")
+          }
           onClick={onProbe}
         >
-          {manual ? t("Use existing installation") : t("Check again")}
+          {manual ? t("Use existing installation") : t("Refresh")}
         </button>
       </div>
     </>
@@ -225,26 +231,22 @@ export function ConnectionMethods({
         <button
           type="button"
           disabled={disabled}
+          aria-label={google ? t("Google account") : undefined}
           aria-pressed={method === "cli"}
           onClick={() => choose("cli")}
         >
-          {t(
-            google
-              ? "Google account"
-              : provider === "openai"
-                ? "Sign in"
-                : "Connected app",
-          )}
+          {t(google || provider === "openai" ? "Sign in" : "Connected app")}
         </button>
       )}
       {oauth && (!runtime || google) && (
         <button
           type="button"
           disabled={disabled}
+          aria-label={google ? t("Google Cloud project") : undefined}
           aria-pressed={method === "sign-in"}
           onClick={() => choose("sign-in")}
         >
-          {t(google ? "Google Cloud project" : "Sign in")}
+          {t(google ? "Project" : "Sign in")}
         </button>
       )}
       <button

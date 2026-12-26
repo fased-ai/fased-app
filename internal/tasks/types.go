@@ -84,11 +84,12 @@ const (
 
 // ScheduleSpec captures schedule parameters matching ScheduleKind.
 type ScheduleSpec struct {
-	IntervalSec int64  `json:"intervalSec,omitempty"`
-	CronExpr    string `json:"cronExpr,omitempty"`
-	RunAt       int64  `json:"runAt,omitempty"`
-	EventFilter string `json:"eventFilter,omitempty"`
-	RoundPhase  string `json:"roundPhase,omitempty"` // commit | reveal | settle
+	WaitFirstInterval bool   `json:"waitFirstInterval,omitempty"`
+	IntervalSec       int64  `json:"intervalSec,omitempty"`
+	CronExpr          string `json:"cronExpr,omitempty"`
+	RunAt             int64  `json:"runAt,omitempty"`
+	EventFilter       string `json:"eventFilter,omitempty"`
+	RoundPhase        string `json:"roundPhase,omitempty"` // commit | reveal | settle
 }
 
 // ExecutionBinding links a task to a wallet, supported execution target or alert channel.
@@ -211,6 +212,8 @@ func (c TaskConstraints) EffectiveMacroGuard() MacroGuardConfig {
 
 // Task is the authoritative universal task unit across Mining, Trading, News, and Ops.
 type Task struct {
+	// FinancialReview is a read projection only. Admission always derives it from the saved binding and graph.
+	FinancialReview  bool             `json:"financialReview,omitempty"`
 	ID               string           `json:"id"`
 	Name             string           `json:"name"`
 	GoalDomain       GoalDomain       `json:"goalDomain"`
@@ -519,7 +522,7 @@ func (t Task) HasLiveWalletBinding() bool {
 
 // NeedsOwnerStepUpToActivate reports whether activating this task requires owner step-up.
 func (t Task) NeedsOwnerStepUpToActivate() bool {
-	if t.Tainted || t.ResearchGraph() {
+	if t.Tainted || t.ResearchGraph() || t.FinancialDeployment() {
 		return true
 	}
 	if t.ApprovalPolicy == ApprovalAuto && (t.HasLiveWalletBinding() || t.GoalDomain == GoalMining || t.GoalDomain == GoalTrading) {
@@ -698,6 +701,9 @@ func NormalizeAndValidate(t *Task) error {
 	if !ValidScheduleKind(t.ScheduleKind) {
 		return fmt.Errorf("invalid scheduleKind %q", t.ScheduleKind)
 	}
+	if t.ScheduleSpec.WaitFirstInterval && (t.GoalDomain != GoalResearch || t.ScheduleKind != ScheduleInterval) {
+		return errors.New("delayed start requires an interval research task")
+	}
 	if t.ScheduleKind == ScheduleInterval && t.ScheduleSpec.IntervalSec <= 0 {
 		t.ScheduleSpec.IntervalSec = 60
 	}
@@ -770,6 +776,7 @@ func NormalizeAndValidate(t *Task) error {
 	if len(t.Attachments.SkillIDs) > 16 {
 		return errors.New("too many attached skills (max 16)")
 	}
+	t.FinancialReview = t.FinancialDeployment()
 	t.PolicyHash = ComputeTaskPolicyHash(*t)
 	return nil
 }
@@ -883,6 +890,64 @@ func (t Task) checkReportRoute() error {
 	return nil
 }
 
+// Financial deployments must have both an exposure limit and an end.
+// A read-only wallet lookup and a Paper order do not authorize funds.
+func (t Task) FinancialDeployment() bool {
+	if t.GoalDomain == GoalMining {
+		return false
+	}
+	if t.WorkflowGraph == nil || len(t.WorkflowGraph.Nodes) == 0 {
+		return t.GoalDomain == GoalTrading && t.ExecutionBinding.OrderAccount() != "paper" ||
+			t.GoalDomain == GoalPortfolio && t.ApprovalPolicy == ApprovalAuto && strings.EqualFold(strings.TrimSpace(t.Attachments.StrategyID), "auto-sweep")
+	}
+	for _, n := range t.WorkflowGraph.Nodes {
+		if n.Kind != NodeKindAction {
+			continue
+		}
+		switch strings.ToLower(strings.TrimSpace(n.Subtype)) {
+		case SubtypePolymarketOrder:
+			mode, _ := n.Config["executionMode"].(string)
+			if strings.EqualFold(strings.TrimSpace(mode), "live") {
+				return true
+			}
+		case "wallet_sweep":
+			if t.ApprovalPolicy == ApprovalAuto {
+				return true
+			}
+		case "trade_order", "twap_order", "grid_ladder", "dca_buy":
+			if t.ExecutionBinding.OrderAccount() != "paper" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (s *Store) checkAuthority(ctx context.Context, t Task) error {
+	if t.FinancialDeployment() {
+		c := t.Constraints
+		if !(c.MaxSpendUSD > 0) || (c.ExpiresAt <= 0 && c.MaxRuns <= 0 && t.ScheduleKind != ScheduleOnce) {
+			return errors.New("set a positive USD cap and an expiry or run limit before activating a financial task")
+		}
+	}
+	if s.checkAI == nil || t.ExecMode == ExecStandalone || t.ResearchGraph() {
+		return nil
+	}
+	for _, n := range t.GraphOrDefault().Nodes {
+		if n.Kind != NodeKindAIGovernor || strings.EqualFold(strings.TrimSpace(n.Subtype), SubtypeNewsThesis) {
+			continue
+		}
+		ref, model, err := t.AISelection(n)
+		if err == nil {
+			err = s.checkAI(ctx, ref, model)
+		}
+		if err != nil {
+			return fmt.Errorf("AI node %s: %w", n.ID, err)
+		}
+	}
+	return nil
+}
+
 func (s *Store) issueGrant(ctx context.Context, t *Task, review *Control) error {
 	if err := t.checkReportRoute(); err != nil {
 		return err
@@ -892,7 +957,14 @@ func (s *Store) issueGrant(ctx context.Context, t *Task, review *Control) error 
 		if review == nil || !review.ownerPanel {
 			return errors.New("research requires owner activation review")
 		}
-		scope, err := s.researchScope(*t)
+		var target ResearchTarget
+		if review.quickSession != "" {
+			target = s.localResearchTarget
+		}
+		if err := s.checkResearchConstraints(*t); err != nil {
+			return err
+		}
+		scope, err := s.researchRoutes(*t, target)
 		if err != nil {
 			return err
 		}
@@ -900,6 +972,15 @@ func (s *Store) issueGrant(ctx context.Context, t *Task, review *Control) error 
 	}
 	if t.GoalDomain == GoalMining {
 		return nil
+	}
+	if t.runLimitReached() {
+		return errors.New("task run limit reached, review the run budget")
+	}
+	if t.FinancialDeployment() && (review == nil || !review.ownerPanel) {
+		return errors.New("review financial access in Tasks before activation")
+	}
+	if err := s.checkAuthority(ctx, *t); err != nil {
+		return err
 	}
 	if t.expired(s.now().Unix()) {
 		return errors.New("task expired")
@@ -938,6 +1019,12 @@ func (e *Engine) CheckDeployment(ctx context.Context, t Task) error {
 	}
 	if t.Status != StatusActive {
 		return nil
+	}
+	if t.PolicyHash == "" || t.PolicyHash != ComputeTaskPolicyHash(t) || t.Attachments.GrantID == "" {
+		return errors.New("task grant changed, review again")
+	}
+	if err := e.store.checkAuthority(ctx, t); err != nil {
+		return err
 	}
 	for id := range t.scripts() {
 		if e.store.scriptSource == nil {

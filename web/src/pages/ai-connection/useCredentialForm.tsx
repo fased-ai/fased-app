@@ -91,7 +91,7 @@ export function useCredentialForm(providerSetup: ProviderSetup) {
                         value={providerSetup.cliName}
                         maxLength={80}
                         autoComplete="off"
-                        placeholder={providerSetup.cliStatus.label}
+                        placeholder={providerSetup.providerName}
                         onChange={(e) =>
                           providerSetup.setCliName(e.target.value)
                         }

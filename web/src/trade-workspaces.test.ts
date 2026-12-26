@@ -843,3 +843,11 @@ it("3.10 keeps calendar, liquidity, badges and task layers in one drawing state 
   ])
     expect(writes[0][1]).toContain(layer);
 });
+
+import { tradeExecutionLabel } from "./trade-engine";
+it("labels the selected ticket independently of other connected accounts", () => {
+  expect(tradeExecutionLabel("paper", undefined)).toBe("Paper mode");
+  expect(tradeExecutionLabel("venue:hl", "testnet")).toBe("Testnet");
+  expect(tradeExecutionLabel("venue:hl", "mainnet")).toBe("Live execution");
+  expect(tradeExecutionLabel("venue:stale", undefined)).toBe("Unavailable");
+});

@@ -150,16 +150,17 @@ func providerEntries() []ProviderEntry {
 }
 
 type AccountCapabilities struct {
-	Runtime       string `json:"runtime"`
-	Discovery     string `json:"discovery"`
-	Expiry        string `json:"expiry"`
-	Destination   string `json:"destination"`
-	Chat          bool   `json:"chat"`
-	TaskCandidate bool   `json:"taskCandidate"`
-	Reason        string `json:"reason,omitempty"`
-	TaskReason    string `json:"taskReason,omitempty"`
-	Pricing       string `json:"pricing"`
-	Usage         string `json:"usage"`
+	Runtime           string `json:"runtime"`
+	Discovery         string `json:"discovery"`
+	Expiry            string `json:"expiry"`
+	Destination       string `json:"destination"`
+	Chat              bool   `json:"chat"`
+	TaskCandidate     bool   `json:"taskCandidate"`
+	ResearchCandidate bool   `json:"researchCandidate"`
+	Reason            string `json:"reason,omitempty"`
+	TaskReason        string `json:"taskReason,omitempty"`
+	Pricing           string `json:"pricing"`
+	Usage             string `json:"usage"`
 }
 
 // These memberships use API-key transport but have no per-token tariff.
@@ -272,6 +273,7 @@ func accountCapabilities(v AIConnectionView) AccountCapabilities {
 			}
 		}
 	}
+	c.ResearchCandidate = c.TaskCandidate && researchConnection(v)
 	if !c.TaskCandidate {
 		c.TaskReason = c.Reason
 		if c.TaskReason == "" {

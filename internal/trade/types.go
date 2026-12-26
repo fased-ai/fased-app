@@ -111,15 +111,17 @@ type FastLaneTelemetry struct {
 
 // AccountScope records the server-side eligibility result before market reads.
 type AccountScope struct {
-	MaxDailyVolumeUSD, MaxDailyLossUSD float64
-	Network                            string
-	PolicyID                           string
+	MaxOrderUSD, MaxDailyVolumeUSD, MaxDailyLossUSD float64
+	Network                                         string
+	PolicyID                                        string
 }
 
 // OrderRequest defines a unified multi-strategy order request across paper and gated live accounts.
 type OrderRequest struct {
 	PaperModel string `json:"paperModel,omitempty"`
-	// Bound by the server before market reads. HTTP cannot supply either field.
+	// Server-side evidence only. Never accept scope or limits from HTTP.
+	TaskMaxUSD      float64         `json:"-"`
+	TaskLossUSD     float64         `json:"-"`
 	ExpectedPolicy  string          `json:"-"`
 	ExpectedNetwork string          `json:"-"`
 	Venue           string          `json:"venue"`
@@ -177,6 +179,9 @@ type OrderPlan struct {
 	StopLegs map[string]string `json:"stopLegs,omitempty"`
 	// Only the live execution receipt can bind a plan to a network and
 	// subaccount. A display feed alone cannot identify historical orders.
+	WalletPolicy      string            `json:"walletPolicy,omitempty"`
+	TaskMaxUSD        float64           `json:"taskMaxUsd,omitempty"`
+	TaskLossUSD       float64           `json:"taskLossUsd,omitempty"`
 	ExecutionNetwork  string            `json:"executionNetwork,omitempty"`
 	SubmittedAt       int64             `json:"submittedAt,omitempty"`
 	AmendmentDay      int64             `json:"amendmentDay,omitempty"`
@@ -818,17 +823,20 @@ func NormalizeOrderRequest(req OrderRequest) (OrderRequest, error) {
 	}
 
 	out := OrderRequest{
-		ExpectedNetwork: req.ExpectedNetwork, ExpectedPolicy: req.ExpectedPolicy,
-		Venue:         venue,
-		MarketVenue:   strings.ToLower(strings.TrimSpace(req.MarketVenue)),
-		Symbol:        symbol,
-		Interval:      iv,
-		Mode:          mode,
-		Strategy:      strategy,
-		Side:          side,
-		Quantity:      req.Quantity,
-		AccountID:     accountID,
-		ExecutionMode: execMode, PaperModel: model,
+		ExpectedNetwork: req.ExpectedNetwork,
+		ExpectedPolicy:  req.ExpectedPolicy,
+		TaskMaxUSD:      req.TaskMaxUSD,
+		TaskLossUSD:     req.TaskLossUSD,
+		Venue:           venue,
+		MarketVenue:     strings.ToLower(strings.TrimSpace(req.MarketVenue)),
+		Symbol:          symbol,
+		Interval:        iv,
+		Mode:            mode,
+		Strategy:        strategy,
+		Side:            side,
+		Quantity:        req.Quantity,
+		AccountID:       accountID,
+		ExecutionMode:   execMode, PaperModel: model,
 		Source:          source,
 		BotID:           strings.TrimSpace(req.BotID),
 		AgentID:         strings.TrimSpace(req.AgentID),
@@ -1079,4 +1087,17 @@ func isFinitePositive(v float64) bool {
 
 func isFiniteNonNeg(v float64) bool {
 	return !math.IsNaN(v) && !math.IsInf(v, 0) && v >= 0
+}
+
+// ValidWalletActor keeps owner, scheduled and agent identities disjoint.
+func (q OrderRequest) ValidWalletActor() bool {
+	switch q.Mode {
+	case ModeBot:
+		return strings.TrimSpace(q.BotID) != "" && q.BotID == strings.TrimSpace(q.BotID) && q.AgentID == "" && q.Source != SourceAIAgent
+	case ModeAIAgent:
+		return strings.TrimSpace(q.AgentID) != "" && q.AgentID == strings.TrimSpace(q.AgentID) && q.BotID == "" && q.Source != SourceBot
+	case "", ModeManual, ModeSemiAuto:
+		return q.BotID == "" && q.AgentID == "" && q.Source != SourceAIAgent && q.Source != SourceBot
+	}
+	return false
 }

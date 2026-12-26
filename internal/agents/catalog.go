@@ -765,7 +765,7 @@ func Catalog() []AgentToolSpec {
 		{
 			Name:        "draft_live_trade_order",
 			Tier:        ToolTierAction,
-			Description: "Propose a live trade order on a configured Hyperliquid or Solana account (subject to global kill switch, risk policy, and explicit owner approval).",
+			Description: "Propose an immediate market or limit order for owner approval. Conditional, protective or multi-step requests only save an inactive Task. For rules based on indicators, events or timing use draft_task_v2. Never omit a condition.",
 			Parameters: objectParameters(map[string]any{
 				"venue":           map[string]any{"type": "string", "description": "hyperliquid or solana."},
 				"accountId":       map[string]any{"type": "string", "description": "Configured live execution accountId (e.g. venue:... or wlt_...)."},

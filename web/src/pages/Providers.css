@@ -410,25 +410,6 @@
 .wt .provider-editor .agent-actions .agent-actions {
   display: contents;
 }
-.wt .ai-permissions .dialog-body {
-  display: grid;
-  gap: 12px;
-}
-.wt .ai-permissions fieldset {
-  border: 0;
-  padding: 0;
-  display: flex;
-  gap: 5px;
-  flex-wrap: wrap;
-}
-.wt .ai-permissions legend {
-  margin-bottom: 6px;
-  color: var(--wt-muted);
-}
-.wt .ai-permissions button[aria-pressed="true"] {
-  background: var(--wt-text);
-  color: var(--wt-bg);
-}
 @media (max-width: 768px) {
   .wt .providers-layout > .providers-list.settings-providers-list {
     gap: 4px;
@@ -511,4 +492,11 @@
   .wt .providers-list .provider-account {
     min-height: 34px;
   }
+}
+.wt .provider-account .cli-status-dot {
+  margin-inline-start: auto;
+  flex-shrink: 0;
+}
+.wt .provider-account .cli-status-dot[data-state="error"] {
+  background: var(--wt-danger-fill);
 }

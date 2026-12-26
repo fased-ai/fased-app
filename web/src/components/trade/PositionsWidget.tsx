@@ -1,3 +1,4 @@
+import { hyperliquidFunds, formatUSDC } from "../../wallets";
 import {
   useMemoFillRows,
   useMemoOrderHistoryRows,
@@ -562,6 +563,14 @@ export function PositionsWidget({
     selectedVenueAccount?.venue?.trim().toLowerCase() || "hyperliquid";
   const selectedVenueName = venueDisplayName(selectedVenueId);
   const selectedVenueShort = selectedVenueId === "lighter" ? "Lighter" : "HL";
+  const funds =
+    selectedVenueAccount?.accountType === "hyperliquid_api"
+      ? hyperliquidFunds(selectedVenueAccount)
+      : null;
+  const spotLabel = (coin: string) =>
+    selectedVenueShort +
+    " " +
+    (funds?.shared && coin === "USDC" ? t("Shared") : t("Spot"));
   const venueOrderIds = new Set<string>();
   for (const o of venueOrders) {
     const oid = String(o.orderId || "").trim();
@@ -655,7 +664,7 @@ export function PositionsWidget({
   const balancesCount =
     (paperAccount ? 1 : 0) +
     paperSpotBalances.length +
-    (isSelectedVenueApi ? 1 : 0) +
+    (isSelectedVenueApi && !funds?.shared ? 1 : 0) +
     spotBalances.length +
     (solanaBalance ? 1 + (solanaBalance.tokens?.length ?? 0) : 0);
   const fillsCount = venueFills.length + paperFills.length + solanaFills.length;
@@ -1248,7 +1257,7 @@ export function PositionsWidget({
           psb.unrealizedPnlUsd,
         ]);
       }
-      if (isSelectedVenueApi && selectedVenueAccount) {
+      if (isSelectedVenueApi && selectedVenueAccount && !funds?.shared) {
         balRows.push([
           "USDC",
           selectedVenueAccount.network === "testnet"
@@ -1262,7 +1271,7 @@ export function PositionsWidget({
       for (const sb of spotBalances) {
         balRows.push([
           sb.coin,
-          `${selectedVenueShort} Spot`,
+          spotLabel(sb.coin),
           sb.total,
           sb.hold || "0",
           "",
@@ -1598,9 +1607,17 @@ export function PositionsWidget({
           data-testid="dock-account-stats"
         >
           <span className="trd-dock-stat">
-            <span className="subtle">{t("Equity")}</span>
+            <span className="subtle">
+              {funds?.shared
+                ? t("Shared")
+                : funds?.transfer
+                  ? t("Perps equity")
+                  : t("Equity")}
+            </span>
             <strong className="mono">
-              {formatCurrencyUSD(accountStats.equity)}
+              {funds?.shared
+                ? formatUSDC(funds.total)
+                : formatCurrencyUSD(accountStats.equity)}
             </strong>
           </span>
           <span className="trd-dock-stat">
@@ -1632,7 +1649,9 @@ export function PositionsWidget({
                         : ""
                   }`}
                 >
-                  {accountStats.marginRatioPct.toFixed(1)}%
+                  {funds?.shared
+                    ? "—"
+                    : accountStats.marginRatioPct.toFixed(1) + "%"}
                 </strong>
               </span>
             </>
@@ -1642,7 +1661,7 @@ export function PositionsWidget({
               {accountStats.mode === "solana" ? t("SOL Value") : t("Avail")}
             </span>
             <strong className="mono">
-              {formatCurrencyUSD(accountStats.avail)}
+              {funds?.shared ? "—" : formatCurrencyUSD(accountStats.avail)}
             </strong>
           </span>
           {accountStats.mode !== "solana" && (
@@ -1650,7 +1669,7 @@ export function PositionsWidget({
               <span className="trd-dock-stat">
                 <span className="subtle">{t("Cross Lev")}</span>
                 <strong className="mono">
-                  {accountStats.crossLev.toFixed(2)}x
+                  {funds?.shared ? "—" : accountStats.crossLev.toFixed(2) + "x"}
                 </strong>
               </span>
               <span className="trd-dock-stat">
@@ -3002,54 +3021,57 @@ export function PositionsWidget({
                   </tr>
                 ))}
 
-                {isSelectedVenueApi && selectedVenueAccount && (
-                  <tr
-                    key="hl-perp-usdc-balance"
-                    data-testid="hl-perp-usdc-balance"
-                  >
-                    <td className="mono">
-                      <strong>USDC</strong>
-                    </td>
-                    <td className="mono">
-                      {selectedVenueAccount.network === "testnet"
-                        ? `${selectedVenueShort} Perp (Testnet)`
-                        : `${selectedVenueShort} Perp`}
-                    </td>
-                    <td className="is-num mono">
-                      {formatCurrencyUSD(
-                        selectedVenueAccount.accountValueUsd ?? 0,
-                      )}
-                    </td>
-                    <td className="is-num mono subtle">
-                      {`${t("Avail")} ${formatCurrencyUSD(selectedVenueAccount.withdrawableUsd ?? 0)}`}
-                    </td>
-                    <td className="is-num mono subtle">
-                      {`${t("Margin")} ${formatCurrencyUSD(selectedVenueAccount.marginUsedUsd ?? 0)}`}
-                    </td>
-                    <td className="is-num">
-                      {onOpenHlFunding && (
-                        <div className="trd-dock-row-actions">
-                          <button
-                            type="button"
-                            className="trade-mini-btn"
-                            data-testid="dock-hl-transfer-btn"
-                            onClick={() => onOpenHlFunding("transfer")}
-                          >
-                            {t("Transfer")}
-                          </button>
-                          <button
-                            type="button"
-                            className="trade-mini-btn"
-                            data-testid="dock-hl-fund-btn"
-                            onClick={() => onOpenHlFunding("deposit")}
-                          >
-                            {t("Deposit / Withdraw")}
-                          </button>
-                        </div>
-                      )}
-                    </td>
-                  </tr>
-                )}
+                {isSelectedVenueApi &&
+                  selectedVenueAccount &&
+                  !funds?.shared && (
+                    <tr
+                      key="hl-perp-usdc-balance"
+                      data-testid="hl-perp-usdc-balance"
+                    >
+                      <td className="mono">
+                        <strong>USDC</strong>
+                      </td>
+                      <td className="mono">
+                        {selectedVenueAccount.network === "testnet"
+                          ? `${selectedVenueShort} Perp (Testnet)`
+                          : `${selectedVenueShort} Perp`}
+                      </td>
+                      <td className="is-num mono">
+                        {formatCurrencyUSD(
+                          selectedVenueAccount.accountValueUsd ?? 0,
+                        )}
+                      </td>
+                      <td className="is-num mono subtle">
+                        {`${t("Avail")} ${formatCurrencyUSD(selectedVenueAccount.withdrawableUsd ?? 0)}`}
+                      </td>
+                      <td className="is-num mono subtle">
+                        {`${t("Margin")} ${formatCurrencyUSD(selectedVenueAccount.marginUsedUsd ?? 0)}`}
+                      </td>
+                      <td className="is-num">
+                        {onOpenHlFunding && (
+                          <div className="trd-dock-row-actions">
+                            <button
+                              type="button"
+                              className="trade-mini-btn"
+                              data-testid="dock-hl-transfer-btn"
+                              disabled={!funds?.transfer}
+                              onClick={() => onOpenHlFunding("transfer")}
+                            >
+                              {t("Transfer")}
+                            </button>
+                            <button
+                              type="button"
+                              className="trade-mini-btn"
+                              data-testid="dock-hl-fund-btn"
+                              onClick={() => onOpenHlFunding("deposit")}
+                            >
+                              {t("Owner funding")}
+                            </button>
+                          </div>
+                        )}
+                      </td>
+                    </tr>
+                  )}
 
                 {spotBalances.map((sb) => (
                   <tr
@@ -3059,7 +3081,7 @@ export function PositionsWidget({
                     <td className="mono">
                       <strong>{sb.coin}</strong>
                     </td>
-                    <td className="mono">{`${selectedVenueShort} Spot`}</td>
+                    <td className="mono">{spotLabel(sb.coin)}</td>
                     <td className="is-num mono">{sb.total}</td>
                     <td className="is-num mono subtle">
                       {Number(sb.hold || "0") > 0
@@ -3067,7 +3089,22 @@ export function PositionsWidget({
                         : "—"}
                     </td>
                     <td className="is-num subtle">—</td>
-                    <td className="is-num subtle">—</td>
+                    <td className="is-num subtle">
+                      {funds?.shared &&
+                      sb.coin === "USDC" &&
+                      onOpenHlFunding ? (
+                        <button
+                          type="button"
+                          className="trade-mini-btn"
+                          data-testid="dock-hl-fund-btn"
+                          onClick={() => onOpenHlFunding("deposit")}
+                        >
+                          {t("Owner funding")}
+                        </button>
+                      ) : (
+                        "—"
+                      )}
+                    </td>
                   </tr>
                 ))}
 

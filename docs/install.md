@@ -118,9 +118,6 @@ fased backup verify --from "$HOME/fased.fasedbackup"
 # Restore into an empty, private directory with the writer stopped
 fased restore --from "$HOME/fased.fasedbackup" --data-dir "$HOME/fased-restored"
 
-# Hardened Linux VPS backup
-sudo fased backup --data-dir /var/lib/fased-app --full --out /root/fased.fasedbackup
-
 # Uninstall (keeps wallets & data by default)
 fased uninstall
 sudo fased uninstall --hardened
@@ -132,6 +129,80 @@ fased uninstall --purge
 See [Updates](updates.md) for automatic update windows and CLI upgrades.
 
 ---
+
+### Hardened Linux backup and recovery
+
+For the default systemd installation, use a root maintenance shell on a trusted server. The ordinary Local command cannot open the separate signer's protected file. Keep the original service directories and encrypted credentials intact. Use a private passphrase file on temporary storage (root only, mode 0600), keep a separate offline copy of the passphrase, and never put its contents in a command. Allow space for a temporary custody snapshot. These commands assume an idle server with no pending update. Record which updater triggers were active and wait for any running update to finish.
+
+**Prepare the maintenance session** for either operation. Use the installed executable and existing encrypted systemd credentials. Stop if any command fails.
+
+```bash
+set -eu
+umask 077
+app=/var/lib/fased-app
+signer=/var/lib/fased-signer
+archive=/root/fased.fasedbackup
+pass=/run/fased-backup.pass
+test "$(stat -c %u:%a "$pass")" = 0:600
+systemctl stop fased-updater.timer fased-updater.path
+test "$(systemctl show -p ActiveState --value fased-updater.service)" = inactive
+systemctl stop fased-app fased-signer
+protected_cli() {
+  systemd-run --quiet --wait --pipe --collect --setenv=HOME=/root \
+    -p LoadCredentialEncrypted=fased-signer-kek:/etc/credstore.encrypted/fased-signer-kek \
+    -p LoadCredentialEncrypted=fased-provider-task-key:/etc/credstore.encrypted/fased-provider-task-key \
+    /usr/local/bin/fased-app "$@"
+}
+```
+
+**Create and verify** a new archive. The snapshot keeps the original signer ownership unchanged. A nonempty SQLite WAL means the copy may be incomplete. Stop and investigate without deleting the WAL.
+
+```bash
+(
+  test ! -e "$archive"
+  vault=$signer/signer-vault
+  test ! -s "$vault/custody.sqlite-wal"
+  test ! -s "$vault/custody.sqlite-journal"
+  stage=$(mktemp -d /root/fased-backup.XXXXXXXX)
+  trap 'rm -f -- "$stage/signer-vault/"{custody.sqlite,custody.sqlite-wal,custody.sqlite-shm,signer-master.key.sealed}; rmdir "$stage/signer-vault" "$stage"' EXIT
+  install -d -m 700 "$stage/signer-vault"
+  for name in custody.sqlite signer-master.key.sealed; do
+    src=$vault/$name
+    test -f "$src"
+    test ! -L "$src"
+    test "$(stat -c %U:%h "$src")" = fased-signer:1
+    install -m 600 "$src" "$stage/signer-vault/$name"
+  done
+  protected_cli backup --full --include-custody --data-dir "$app" \
+    --signer-data-dir "$stage" --passphrase-file "$pass" --out "$archive"
+)
+/usr/local/bin/fased-app backup verify --from "$archive" --passphrase-file "$pass" --json
+```
+
+Check that `valid` and `custodyIncluded` are true. After a backup, proceed directly to restart. Store the verified encrypted archive offline, separate from its passphrase.
+
+**Restore only during recovery.** Use the preparation above and verify the archive first. Preserve the old directories separately. Use empty targets with the service accounts, systemd units and credentials already provisioned. Never run this against a populated target. The privileged restore creates a root-owned lock and sealed envelope. Return those two files to the signer before starting it.
+
+```bash
+test ! -e "$app"
+test ! -e "$signer"
+install -d -o fased-app -g fased-app -m 700 "$app"
+install -d -o fased-signer -g fased-signer -m 700 "$signer"
+protected_cli restore --from "$archive" --passphrase-file "$pass" \
+  --data-dir "$app" --signer-data-dir "$signer"
+chown --no-dereference fased-signer:fased-signer \
+  "$signer/signer-vault/signer.lock" "$signer/signer-vault/signer-master.key.sealed"
+```
+
+**Restart and check** before resuming activity.
+
+```bash
+systemctl start fased-signer fased-app
+systemctl is-active fased-signer fased-app
+curl --retry 10 --retry-connrefused --retry-delay 1 -fsS http://127.0.0.1:7331/api/v1/health
+```
+
+Confirm the original instance ID, signer readiness, expected wallets and application records. Recheck permissions and connected accounts before enabling automation. Restore only previously active updater triggers. Remove the temporary passphrase file once the offline recovery factors are secure. If recovery fails, keep writers stopped and preserve both generations.
 
 ## Troubleshooting
 

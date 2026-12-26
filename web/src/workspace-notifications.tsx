@@ -270,6 +270,7 @@ export function WorkspaceNotificationsProvider({
           opts.durationMs,
         );
         const item: OverlayNotificationItem = {
+          approvalId: opts.approvalId,
           id,
           source: opts.source,
           style: effectiveStyle,

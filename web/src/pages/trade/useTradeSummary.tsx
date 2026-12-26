@@ -1,3 +1,4 @@
+import { hyperliquidFunds, formatUSDC } from "../../wallets";
 import {
   ACTIVE_TRADE_VENUES,
   ALL_CHART_VENUES,
@@ -143,9 +144,6 @@ export function useTradeSummary(
       ? Array.from(new Set([...enabled, ...ALL_CHART_VENUES]))
       : [...ALL_CHART_VENUES];
   }, [session.enabledExchanges]);
-  const hasLiveAccount = session.accounts.some(
-    (a) => a.executionMode === "live",
-  );
   const openPositionsTotal = session.selectedVenueAccount
     ? session.venuePositions.length
     : openPaperPositions.length;
@@ -182,11 +180,22 @@ export function useTradeSummary(
   const activeBotsCount = session.bots.filter(
     (b) => b.status === "running",
   ).length;
-  const equityDisplay = session.selectedVenueAccount
-    ? formatCurrencyUSD(session.selectedVenueAccount.accountValueUsd || 0)
-    : paperAccount
-      ? formatCurrencyUSD(paperAccount.equityUsd)
-      : "—";
+  const funds =
+    session.selectedVenueAccount?.venue.toLowerCase() === "hyperliquid"
+      ? hyperliquidFunds(session.selectedVenueAccount)
+      : null;
+  const equityLabel = funds?.shared
+    ? "Shared"
+    : funds?.transfer
+      ? "Perps equity"
+      : "Equity";
+  const equityDisplay = funds?.shared
+    ? formatUSDC(funds.total)
+    : session.selectedVenueAccount
+      ? formatCurrencyUSD(session.selectedVenueAccount.accountValueUsd || 0)
+      : paperAccount
+        ? formatCurrencyUSD(paperAccount.equityUsd)
+        : "—";
 
   return {
     handleToggleFeeds,
@@ -196,10 +205,11 @@ export function useTradeSummary(
     isZeroState,
     feedsActive,
     chartVenueChoices,
-    hasLiveAccount,
+
     openPositionsTotal,
     openOrdersTotal,
     activeBotsCount,
+    equityLabel,
     equityDisplay,
   };
 }

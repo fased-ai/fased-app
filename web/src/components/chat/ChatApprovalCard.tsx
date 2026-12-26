@@ -165,7 +165,6 @@ export function ChatApprovalCard({
                     if (await onDecide(approval.id, "reject", ""))
                       launchChatPrompt({
                         profileId: agents.profileId || "trading-analyst",
-                        draftOnly: true,
                         prompt: JSON.stringify({
                           request:
                             "Preview this revised FasedScript with draft_lab_script",

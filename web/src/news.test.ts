@@ -91,6 +91,7 @@ import {
   STRATEGY_WORKFLOW_TEMPLATES,
 } from "./components/trade/strategy-workflow-templates";
 import {
+  polymarketQuote,
   approvePolymarketContracts,
   cancelPolymarketOrder,
   derivePolymarketL2Creds,
@@ -338,9 +339,39 @@ describe("news helpers and API wrappers", () => {
     await cancelPolymarketOrder(core, "pm_ord_1", "su_tok_2");
     await syncPolymarketOrders(core, "evm-1", "polygon");
     await fetchPolymarketReadiness(core, "evm-1", "polygon", true, true);
+    for (const maxApprovalUsd of [
+      0,
+      -1,
+      Number.NaN,
+      Infinity,
+      1e-7,
+      1.0000001,
+      1e18,
+    ]) {
+      await expect(
+        approvePolymarketContracts(core, {
+          walletId: "evm-1",
+          network: "amoy",
+          maxApprovalUsd,
+          dryRun: true,
+        }),
+      ).rejects.toThrow();
+    }
+    await expect(
+      approvePolymarketContracts(core, {
+        walletId: "evm-1",
+        network: "polygon",
+        maxApprovalUsd: 25,
+      }),
+    ).rejects.toThrow();
     await approvePolymarketContracts(
       core,
-      { walletId: "evm-1", network: "polygon", includeNegRisk: true },
+      {
+        walletId: "evm-1",
+        network: "amoy",
+        includeNegRisk: true,
+        maxApprovalUsd: 25.123456,
+      },
       "su_tok_3",
     );
 
@@ -377,9 +408,9 @@ describe("news helpers and API wrappers", () => {
         "POST",
         {
           walletId: "evm-1",
-          network: "polygon",
+          network: "amoy",
           includeNegRisk: true,
-          maxApprovalUsd: undefined,
+          maxApprovalUsd: 25.123456,
           dryRun: undefined,
         },
         undefined,
@@ -1172,4 +1203,20 @@ it("opens the current symbol as a manual News draft without a retired workflow",
   } finally {
     vi.unstubAllGlobals();
   }
+});
+
+it("matches the Polygon share lot and taker fee before approval", () => {
+  const b = {
+    version: "v2",
+    tickSize: 0.01,
+    minOrderSize: 5,
+    fees: { r: 0.05, e: 1, to: true },
+  } as const;
+  expect(polymarketQuote(b, "25.123456", 0.5)).toEqual({
+    shares: 50.24,
+    fee: 0.628,
+    totalAtoms: 25748000,
+  });
+  expect(polymarketQuote(b, "50", 0.501)).toBeNull();
+  expect(polymarketQuote({ ...b, fees: undefined }, "50", 0.5)).toBeNull();
 });

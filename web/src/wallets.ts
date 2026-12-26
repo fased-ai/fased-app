@@ -1017,6 +1017,81 @@ export interface VenueAccountPolicy {
   liveTradingEnabled?: boolean;
 }
 
+// Display only. This is neither withdrawable collateral nor additional equity.
+type HyperliquidBalanceSource = Pick<
+  VenueAccountPublic,
+  "accountMode" | "spotBalances"
+>;
+export function hyperliquidAgentName(
+  acct: Pick<VenueAccountPublic, "name" | "agentAddress" | "agentName">,
+) {
+  return (
+    acct.agentName ||
+    (new TextEncoder().encode(acct.name).length <= 16
+      ? acct.name
+      : "Fased-" + acct.agentAddress?.slice(-10))
+  );
+}
+export function hyperliquidOwnerFunding(
+  account: Pick<
+    VenueAccountPublic,
+    "network" | "mainAddress" | "agentAddress" | "vaultAddress"
+  >,
+) {
+  const main = account.mainAddress?.trim().toLowerCase();
+  if (
+    account.vaultAddress?.trim() ||
+    !main ||
+    !/^0x[a-f0-9]{40}$/.test(main) ||
+    /^0x0+$/.test(main) ||
+    main === account.agentAddress?.trim().toLowerCase()
+  )
+    return null;
+  switch (account.network) {
+    case "testnet":
+      return {
+        bridges: false,
+        testnet: true,
+        url: "https://app.hyperliquid-testnet.xyz/drip",
+      };
+    case "mainnet":
+      return {
+        bridges: true,
+        testnet: false,
+        url: "https://app.hyperliquid.xyz/trade",
+      };
+    default:
+      return null;
+  }
+}
+
+export function hyperliquidFunds(account: HyperliquidBalanceSource) {
+  const mode = account.accountMode;
+  const shared = mode === "unifiedAccount" || mode === "portfolioMargin";
+  const transfer = ["disabled", "default", "dexAbstraction"].includes(
+    mode ?? "",
+  );
+  const row = account.spotBalances?.find((s) => s.coin === "USDC");
+  const read = (raw?: string) =>
+    raw?.trim() && Number.isFinite(Number(raw)) ? Number(raw) : null;
+  const total = read(row?.total),
+    hold = read(row?.hold);
+  const free =
+    total !== null && hold !== null && hold >= 0 && total >= hold
+      ? total - hold
+      : null;
+  return { shared, transfer, total, free };
+}
+export function formatUSDC(value: number | null) {
+  return value === null
+    ? "—"
+    : value.toLocaleString(undefined, { maximumFractionDigits: 6 }) + " USDC";
+}
+export function unifiedUSDC(account: HyperliquidBalanceSource) {
+  const funds = hyperliquidFunds(account);
+  return funds.shared ? funds.total : null;
+}
+
 export interface HyperliquidSpotBalance {
   coin: string;
   token?: number;
@@ -1153,6 +1228,7 @@ export interface VenueAccountPublic {
   mainAddress?: string;
   agentAddress?: string;
   agentApproved?: boolean;
+  agentName?: string;
   vaultAddress?: string;
   lighterAccountIndex?: number;
   lighterApiKeyIndex?: number;
@@ -1162,6 +1238,7 @@ export interface VenueAccountPublic {
   lighterUserTier?: string;
   lighterUserTierName?: string;
   lighterSubAccounts?: LighterSubAccountSummary[];
+  accountMode?: string;
   spotBalances?: HyperliquidSpotBalance[];
   maskedKey?: string;
   hasCredentials: boolean;
@@ -1284,6 +1361,7 @@ export interface CreateVenueAccountRequest {
 }
 
 export interface HyperliquidBridgeQuoteRequest {
+  network: "mainnet";
   sourceWalletId?: string;
   sourceAsset: "USDC" | "SOL";
   amountHuman: string;
@@ -2285,6 +2363,7 @@ export async function quoteHyperliquidBridge(
 export async function prepareHyperliquidBridgeDeposit(
   core: CoreRequestOnly,
   req: {
+    network: "mainnet";
     sourceWalletId: string;
     sourceAsset: "USDC" | "SOL";
     amountHuman: string;

@@ -107,3 +107,28 @@ func TestSpotOnlyEligibility(t *testing.T) {
 		}
 	}
 }
+
+func TestPaperBindingRequiresReviewedPolicy(t *testing.T) {
+	for _, policy := range []string{"", "paper", "previous-live-policy"} {
+		b, err := (Service{}).Bind(t.Context(), trade.OrderRequest{AccountID: "paper", ExecutionMode: trade.ExecutionModePaper, ExpectedPolicy: policy})
+		if policy == "previous-live-policy" {
+			if err == nil || b.PolicyID != "" {
+				t.Fatal("paper accepted a mismatched prior policy")
+			}
+		} else if err != nil || b.PolicyID != "paper" {
+			t.Fatal(policy, b, err)
+		}
+	}
+}
+
+func TestPermissionActorAtVenue(t *testing.T) {
+	v := VenueAccountPublic{Network: "testnet", Policy: VenueAccountPolicy{AllowTasks: true, ApprovalMode: custody.ApprovalBoundedAuto, MaxOrderUSD: 10, MaxDailyVolumeUSD: 15}}
+	q := trade.OrderRequest{Mode: trade.ModeBot, BotID: "approved"}
+	if err := v.ValidateOrder(q, 1); err != nil {
+		t.Fatal(err)
+	}
+	q.AgentID = "another"
+	if v.ValidateOrder(q, 1) == nil {
+		t.Fatal("ambiguous actor admitted")
+	}
+}

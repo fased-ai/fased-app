@@ -331,18 +331,33 @@ WHERE id = 1`,
 // fased-signer is stopped (enforced by acquiring the vault lock). Returns (false, nil) when no
 // signer vault or enrolled owner password exists under signerDataDir.
 func RecoverOwnerPasswordOffline(ctx context.Context, signerDataDir, newPassword string) (bool, error) {
+	return RecoverOwnersOffline(ctx, []string{signerDataDir}, newPassword, false, func() error { return nil })
+}
+
+// RecoverOwnersOffline holds each enrolled vault lock and uncommitted verifier
+// until Core accepts recovery. A busy signer cannot leave Core changed.
+func RecoverOwnersOffline(ctx context.Context, dirs []string, newPassword string, requireSigner bool, replaceCore func() error) (bool, error) {
 	if !validOwnerPassword(newPassword, ownerMinLocalPassChars) {
 		return false, fmt.Errorf("owner password must be between %d and %d bytes", ownerMinLocalPassChars, ownerMaxPassBytes)
 	}
-	cleanDir := strings.TrimSpace(signerDataDir)
+	if len(dirs) == 0 {
+		if requireSigner {
+			return false, errors.New("no enrolled signer in specified directory")
+		}
+		return false, replaceCore()
+	}
+	next := func() (bool, error) {
+		return RecoverOwnersOffline(ctx, dirs[1:], newPassword, requireSigner, replaceCore)
+	}
+	cleanDir := strings.TrimSpace(dirs[0])
 	if cleanDir == "" {
-		return false, nil
+		return next()
 	}
 	vaultDir := filepath.Join(cleanDir, vaultDirName)
 	dbPath := filepath.Join(vaultDir, custodyDBName)
 	if _, err := os.Stat(dbPath); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return false, nil
+			return next()
 		}
 		return false, err
 	}
@@ -363,13 +378,16 @@ func RecoverOwnerPasswordOffline(ctx context.Context, signerDataDir, newPassword
 	var existingSalt, existingHash []byte
 	err = db.QueryRowContext(ctx, `SELECT owner_pw_salt, owner_pw_hash FROM signer_meta WHERE id = 1`).Scan(&existingSalt, &existingHash)
 	if errors.Is(err, sql.ErrNoRows) {
-		return false, nil
+		return next()
 	}
 	if err != nil {
 		return false, err
 	}
+	if len(existingSalt) == 0 && len(existingHash) == 0 {
+		return next()
+	}
 	if len(existingSalt) != 16 || len(existingHash) != 32 {
-		return false, nil
+		return false, errors.New("invalid signer owner verifier")
 	}
 
 	salt, err := vault.RandomBytes(16)
@@ -383,13 +401,24 @@ func RecoverOwnerPasswordOffline(ctx context.Context, signerDataDir, newPassword
 	derived := vault.DeriveKey(newPassword, salt, kdfT, kdfM, kdfP)
 	defer clear(derived)
 
-	if _, err := db.ExecContext(ctx, `
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `
 UPDATE signer_meta
 SET owner_pw_salt = ?, owner_pw_hash = ?, owner_pw_time = ?, owner_pw_memory = ?, owner_pw_threads = ?
 WHERE id = 1`,
 		salt, derived, kdfT, kdfM, kdfP,
 	); err != nil {
 		return false, err
+	}
+	if _, err = RecoverOwnersOffline(ctx, dirs[1:], newPassword, false, replaceCore); err != nil {
+		return false, err
+	}
+	if err = tx.Commit(); err != nil {
+		return false, fmt.Errorf("Core password changed but signer commit failed; retry offline recovery with the same password: %w", err)
 	}
 	return true, nil
 }

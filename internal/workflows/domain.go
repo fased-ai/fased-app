@@ -245,11 +245,20 @@ func (s Runtime) Sweep(ctx context.Context, walletID string, task tasks.Task) (t
 		}, nil
 	}
 
+	if task.GoalDomain != tasks.GoalMining {
+		if cluster := task.ExecutionBinding.Cluster; cluster != "" && cluster != plan.SourceCluster {
+			return tasks.RunOutput{}, fmt.Errorf("sweep environment changed")
+		}
+		plan.TaskLimitUSD = task.Constraints.MaxSpendUSD
+	}
 	authorize := func(ctx context.Context) error {
 		if task.GoalDomain == tasks.GoalMining {
 			return nil
 		}
-		if strings.TrimPrefix(task.ExecutionBinding.WalletHandle, "@wallet:") != walletID {
+		if task.Constraints.MaxSpendLamports > 0 && plan.SweepLamports > task.Constraints.MaxSpendLamports {
+			return fmt.Errorf("sweep exceeds task lamport limit")
+		}
+		if plan.WalletID != walletID || task.ExecutionBinding.AccountID != "" || strings.TrimPrefix(task.ExecutionBinding.WalletHandle, "@wallet:") != walletID {
 			return fmt.Errorf("sweep wallet binding changed")
 		}
 		return s.requireGrant(ctx, task)

@@ -1475,3 +1475,15 @@ func TestM3HeliusDailyAlert(t *testing.T) {
 		t.Error("expected one notification per project and UTC day")
 	}
 }
+
+func TestPermissionCancelledDelivery(t *testing.T) {
+	var s Service
+	called := false
+	s.SetNotifyHook(func(context.Context, Notification) string { called = true; return "sent" })
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	s.dispatchOutbound(ctx, Notification{}, true, false, nil)
+	if called {
+		t.Fatal("cancelled delivery sent to Telegram")
+	}
+}

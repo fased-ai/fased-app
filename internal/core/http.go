@@ -115,8 +115,24 @@ func (h *HTTPHandler) SetRequirePassword(v bool) {
 func (h *HTTPHandler) SetProxySharedSecret(secret string) {
 	h.proxySharedSecret = strings.TrimSpace(secret)
 }
+
+type restoreReaderKey struct{}
+
 func (h *HTTPHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	httpapi.SetSecurityHeaders(w)
+	if h.store != nil {
+		if h.store.restorePending.Load() || !h.store.maintenance.TryRLock() {
+			writeError(w, http.StatusServiceUnavailable, "restore maintenance")
+			return
+		}
+		if r.URL.Path == "/api/v1/system/restore" && r.Method == http.MethodPost {
+			release := sync.OnceFunc(h.store.maintenance.RUnlock)
+			defer release()
+			r = r.WithContext(context.WithValue(r.Context(), restoreReaderKey{}, release))
+		} else {
+			defer h.store.maintenance.RUnlock()
+		}
+	}
 	if h.remoteIngress && !h.legacyRemoteAccess(r.Context()) && r.Context().Value(remoteIdentityKey{}) == nil {
 		if r.Host == h.publicHost || (r.Context().Value(privateIPCKey{}) != true && (!h.hosts[r.Host] || r.Method != http.MethodGet || r.URL.Path != "/api/v1/health" || !h.checkLoopbackPeerUID(r, true))) {
 			writeError(w, 403, "Private Tailscale access required")
@@ -430,7 +446,7 @@ func (h *HTTPHandler) sessionAPI(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	token := h.resolveStreamSession(r)
-	if !h.ownerSession(r, token) {
+	if !httpapi.OwnerAccess(r, h.ownerSession(r, token)) {
 		writeError(w, 401, "owner authentication required")
 		return
 	}

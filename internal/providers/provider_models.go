@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -143,9 +144,26 @@ func (s *Connections) RefreshProviderModels(ctx context.Context, ref string, rt 
 	state.discovery = ModelDiscovery{State: "loading"}
 	s.State.Mu.Unlock()
 
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	timeout := 10 * time.Second
+	if v.Provider == "google" && v.Binary == "antigravity" {
+		timeout = 15 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
+	var complete chan researchCatalog
+	if v.Provider == "google" && v.AuthMethod == "cli" && v.Binary == "antigravity" && v.LiveCallsEnabled && !v.TestOnly {
+		if id := googleBinding(s.Dir, v); id != "" {
+			complete = make(chan researchCatalog, 1)
+			go func() { complete <- discoverGoogleResearch(ctx, s.Dir, id) }()
+		}
+	}
+	// Independent credentials. Failed desktop discovery must not erase Task availability.
 	result := s.discover(ctx, v, rt)
+	var research researchCatalog
+	if complete != nil {
+		research = <-complete
+		research.until = s.Now().Add(ProviderModelCacheTTL).Unix()
+	}
 	if ctx.Err() != nil {
 		result = ModelDiscovery{State: "failed"}
 	}
@@ -157,6 +175,7 @@ func (s *Connections) RefreshProviderModels(ctx context.Context, ref string, rt 
 		return current, platform.Conflict
 	}
 	state.discovery = result
+	state.researchCatalog = research
 	state.cachedDiscovery = false
 	if result.State == "failed" {
 		// Allow one early retry, then resume the normal catalog interval.
@@ -339,6 +358,10 @@ func DiscoveredProviderCatalog(v AIConnectionView, d ModelDiscovery, now int64) 
 			m.Policy = DynamicModelPolicy(provider, entry.ID, "cli")
 		}
 		record, listed := records[entry.ID]
+		// Local presets describe possible installs. Only the server knows its inventory.
+		if provider == "local" && !listed && d.State == "ready" {
+			continue
+		}
 		switch {
 		case entry.Currency != "" && entry.Currency != "USD":
 			m.Policy = nil
@@ -861,4 +884,28 @@ func (s *Connections) RefreshStaleProviderModels(ctx context.Context) time.Durat
 		cancel()
 	}
 	return max(time.Second, time.Unix(next, 0).Sub(s.Now()))
+}
+
+type researchCatalog struct {
+	identity string
+	models   []string
+	until    int64
+}
+
+func (v *AIConnectionView) applyResearchModels(ids, disabled []string) {
+	for _, id := range ids {
+		if !ValidProviderModelID(id) || slices.Contains(disabled, id) {
+			continue
+		}
+		v.ResearchModels = append(v.ResearchModels, ProviderModel{ID: id, Name: id, ConnectionRef: v.Ref, Method: v.AuthMethod, Provider: v.Provider, Availability: "available", Selectable: true})
+	}
+	v.Capabilities.ResearchCandidate = len(v.ResearchModels) > 0
+}
+func (v AIConnectionView) researchModel(id string) bool {
+	for _, m := range v.ResearchModels {
+		if m.ID == id && m.Selectable && m.ConnectionRef == v.Ref && m.Method == v.AuthMethod && m.Provider == v.Provider {
+			return true
+		}
+	}
+	return false
 }

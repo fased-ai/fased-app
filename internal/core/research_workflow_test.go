@@ -73,6 +73,7 @@ func TestResearchJourneys(t *testing.T) {
 				parent = kind
 			}
 			calls := 0
+			provider := "local"
 			rt.Ask = func(_ context.Context, job tasks.Task, instructions, data string, _ map[string]any) (workflows.Answer, error) {
 				calls++
 				if strings.Contains(data, "expired-observation") {
@@ -93,13 +94,26 @@ func TestResearchJourneys(t *testing.T) {
 					t.Fatal("wrong route")
 				}
 				fields := []string{`"alternative":"trend","uncertainty":"limited history"`, `"signal":"neutral","confidence":0.7`, `"format":"report"`}
-				return workflows.Answer{Provider: "local", Model: job.Attachments.AIModel, Text: `{"text":"evidence reviewed","sources":[1],"abstain":false,` + fields[calls-1] + `}`, InputTokens: 40, OutputTokens: 12}, nil
+				return workflows.Answer{Provider: provider, Model: job.Attachments.AIModel, Text: `{"text":"evidence reviewed","sources":[1],"abstain":false,` + fields[calls-1] + `}`, InputTokens: 40, OutputTokens: 12}, nil
 			}
 			out, err := rt.RunGraph(ctx, job, input)
 			var result struct{ Research map[string]any }
 			if err != nil || json.Unmarshal([]byte(out.ResultJSON), &result) != nil || len(result.Research) != 3 || calls != 3 || out.TokensIn != 120 || out.SignalEmitted || out.ThresholdHit {
 				t.Fatal(out, err)
 			}
+			// A second node cannot silently substitute a cloud response on a local grant.
+			calls = 0
+			ask := rt.Ask
+			rt.Ask = func(ctx context.Context, j tasks.Task, inst, data string, schema map[string]any) (workflows.Answer, error) {
+				if j.Attachments.AIProvider == "second" {
+					provider = "openai"
+				}
+				return ask(ctx, j, inst, data, schema)
+			}
+			if res, err := rt.RunGraph(ctx, job, input); err == nil || calls != 3 || res.SignalEmitted {
+				t.Fatal("accepted a different provider on the local grant", calls, err)
+			}
+
 		})
 	}
 }
@@ -414,5 +428,40 @@ func TestResearchIsolation(t *testing.T) {
 				t.Error("unsafe or late output accepted")
 			}
 		})
+	}
+}
+
+func TestResearchManualExample(t *testing.T) {
+	s := fixtureStore(t)
+	rt := s.workflows()
+	rt.Intel = nil // An example must never fall back to live news.
+	job := tasks.Task{GoalDomain: tasks.GoalResearch, ExecMode: tasks.ExecAI, Attachments: tasks.TaskAttachments{AIProvider: "one", AIModel: "fast"}, WorkflowGraph: &tasks.WorkflowGraph{Version: 1, Nodes: []tasks.WorkflowNode{
+		{ID: "input", Kind: tasks.NodeKindData, Subtype: "sample", Config: map[string]any{"headline": "A fictional lighthouse reopened."}},
+		{ID: "read", Kind: tasks.NodeKindAIGovernor, Subtype: "generation"},
+		{ID: "review", Kind: tasks.NodeKindAIGovernor, Subtype: "generation", Config: map[string]any{"provider": "two", "model": "deep"}},
+	}, Edges: []tasks.WorkflowEdge{{ID: "a", Source: "input", Target: "read", Condition: tasks.EdgeOnSuccess}, {ID: "b", Source: "read", Target: "review", Condition: tasks.EdgeOnSuccess}}}}
+	calls := 0
+	rt.Ask = func(_ context.Context, job tasks.Task, _, data string, _ map[string]any) (workflows.Answer, error) {
+		calls++
+		if !strings.Contains(data, "fictional lighthouse") {
+			t.Fatal("missing sample")
+		}
+		r := workflows.Answer{Model: "fast", Provider: "google", IncludedAccount: "one", InputTokens: 8, OutputTokens: 3, Text: `{"text":"reopened","format":"report","abstain":false,"sources":[1]}`}
+		if calls == 2 {
+			if job.Attachments.AIProvider != "two" || !strings.Contains(data, "reopened") {
+				t.Fatal("lost local pin or context")
+			}
+			r.Provider = "local"
+			r.IncludedAccount = ""
+			r.Model = "deep"
+		}
+		return r, nil
+	}
+	if out, e := rt.RunGraph(t.Context(), job, tasks.RunInput{TriggerSource: "manual"}); e != nil || out.Status != "completed" || calls != 2 {
+		t.Fatal(e, out.Status, calls)
+	}
+	job.WorkflowGraph.Nodes = append(job.WorkflowGraph.Nodes, tasks.WorkflowNode{ID: "news", Kind: tasks.NodeKindData, Subtype: "world_intel"})
+	if job.CheckResearchGraph() == nil {
+		t.Fatal("live data admitted")
 	}
 }

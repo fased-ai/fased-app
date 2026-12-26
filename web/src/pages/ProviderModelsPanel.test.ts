@@ -124,7 +124,7 @@ it("shows friendly Chat accounts without changing references or Task eligibility
   expect(html).toContain("ChatGPT 2");
   expect(html).toContain("Locked");
   expect(html).toContain("Research");
-  expect(html).toContain("Subscription");
+  expect(html).not.toMatch(/Subscription|This computer|Google account/);
   expect(render(true)).not.toContain("Long technical diagnostic");
 });
 it("shows enabled versus discovered models and never offers an expired Google switch", () => {

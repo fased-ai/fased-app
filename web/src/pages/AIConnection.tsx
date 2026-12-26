@@ -2,8 +2,8 @@ import { ConnectionMethods } from "../components/CLISetup";
 import { useState } from "react";
 import { Settings2 } from "../icons";
 import { AccessReview } from "./ai-connection/AccessReview";
-import { connectionMethod } from "../provider-signin-ui";
-import { AIPrivacy } from "./AIPrivacy";
+
+import { useWorkspace } from "../workspace";
 import { RolePreferences } from "./AIRoles";
 import { ProviderList } from "./ai-connection/ProviderList";
 import { ProviderAuthDialogs } from "./ai-connection/ProviderAuthDialogs";
@@ -24,6 +24,7 @@ export function AIConnectionSettings({
   startNew = false,
   embedded = false,
 }: { startNew?: boolean; embedded?: boolean } = {}) {
+  const { openSettingsModal } = useWorkspace();
   const providerSetup = useProviderSetup(startNew);
   const { root, view, signIn, cliAuth } = providerSetup;
   const [details, setDetails] = useState("");
@@ -62,9 +63,10 @@ export function AIConnectionSettings({
           <div className="panel-heading provider-toolbar">
             <h3>
               {providerSetup.uiText(
-                view?.binary === "codex"
+                providerSetup.provider === "openai" || view?.binary === "codex"
                   ? "ChatGPT"
-                  : view?.binary === "antigravity"
+                  : providerSetup.provider === "google" ||
+                      view?.binary === "antigravity"
                     ? "Google AI"
                     : providerSetup.providerName,
               )}
@@ -78,16 +80,22 @@ export function AIConnectionSettings({
               </span>
             )}
             {view?.ref && (
-              <p
-                className="connection-status"
-                role={providerSetup.editOpen || signIn ? undefined : "status"}
-              >
-                {providerSetup.statusText}
-              </p>
-            )}
-            {view?.ref && (
               <div className="provider-action-bar">
-                <AIPrivacy connectionRef={view.ref} model={view.model || ""} />
+                <button
+                  type="button"
+                  className="wt-icon-btn"
+                  aria-label={providerSetup.uiText("Permissions")}
+                  title={providerSetup.uiText("Permissions")}
+                  onClick={() =>
+                    openSettingsModal("permissions", {
+                      connectionRef: view.ref || "",
+                      model: view.model || "",
+                      purpose: "chat",
+                    })
+                  }
+                >
+                  <Shield size={15} />
+                </button>
                 {view.capabilities &&
                   providerSetup.catalogProvider?.capabilities && (
                     <button
@@ -244,9 +252,6 @@ export function AIConnectionSettings({
                 onClose={() => providerSetup.setEditOpen(false)}
               >
                 <div className="dialog-body">
-                  <p className="connection-status" role="status">
-                    {providerSetup.statusText}
-                  </p>
                   {providerSetup.error && (
                     <p role="alert">
                       {providerSetup.uiText(providerSetup.error)}
@@ -286,70 +291,55 @@ export function AIConnectionSettings({
                 onClose={() => setDetails("")}
               >
                 <div className="dialog-body">
-                  <p>
-                    {providerSetup.uiText(connectionMethod(view))} ·{" "}
-                    {view.capabilities.destination}
-                  </p>
-                  {view?.ref &&
-                    (view.binaryPath ||
-                      view.configDir ||
-                      view.shadowHome ||
-                      view.launchArgs) && (
-                      <dl className="settings-detail-kv">
-                        {view.binaryPath && (
-                          <div>
-                            <dt>{providerSetup.uiText("Binary path")}</dt>
-                            <dd>{view.binaryPath}</dd>
+                  <dl className="settings-detail-kv">
+                    {[
+                      ["Provider", view.capabilities.destination],
+                      [
+                        "Chat",
+                        view.capabilities.chat ? "Available" : "Unavailable",
+                      ],
+                      [
+                        "Tasks",
+                        view.capabilities.taskCandidate
+                          ? "Available"
+                          : "Unavailable",
+                      ],
+                      [
+                        "Research",
+                        view.capabilities.researchCandidate
+                          ? "Available"
+                          : "Unavailable",
+                      ],
+                      ["Pricing", view.capabilities.pricing],
+                      ["Usage", view.capabilities.usage],
+                      [
+                        "Last checked",
+                        view.catalog?.fetchedAt
+                          ? new Date(
+                              view.catalog.fetchedAt * 1000,
+                            ).toLocaleTimeString()
+                          : "",
+                      ],
+                    ].map(
+                      ([key, value]) =>
+                        value && (
+                          <div key={key}>
+                            <dt>{providerSetup.uiText(key)}</dt>
+                            <dd
+                              title={providerSetup.uiText(
+                                (key === "Tasks"
+                                  ? view.capabilities?.taskReason
+                                  : key === "Chat"
+                                    ? view.capabilities?.reason
+                                    : "") || value,
+                              )}
+                            >
+                              {providerSetup.uiText(value)}
+                            </dd>
                           </div>
-                        )}
-                        {view.configDir && (
-                          <div>
-                            <dt>{providerSetup.uiText("Config directory")}</dt>
-                            <dd>{view.configDir}</dd>
-                          </div>
-                        )}
-                        {view.shadowHome && (
-                          <div>
-                            <dt>{providerSetup.uiText("Shadow home path")}</dt>
-                            <dd>{view.shadowHome}</dd>
-                          </div>
-                        )}
-                        {view.launchArgs && (
-                          <div>
-                            <dt>{providerSetup.uiText("Launch arguments")}</dt>
-                            <dd>{view.launchArgs}</dd>
-                          </div>
-                        )}
-                      </dl>
+                        ),
                     )}
-                  <p>
-                    {providerSetup.uiText("Chat")} ·{" "}
-                    {providerSetup.uiText(
-                      view.capabilities.reason || "Available",
-                    )}
-                  </p>
-                  <p>
-                    {providerSetup.uiText("Tasks")} ·{" "}
-                    {providerSetup.uiText(
-                      view.capabilities.taskReason ||
-                        "Eligible for setup · requires a grant",
-                    )}
-                  </p>
-                  <p>
-                    {providerSetup.uiText("Usage")} ·{" "}
-                    {providerSetup.uiText(view.capabilities.usage)} ·{" "}
-                    {providerSetup.uiText("Pricing")} ·{" "}
-                    {providerSetup.uiText(view.capabilities.pricing)}
-                  </p>
-                  {view.catalog?.fetchedAt ? (
-                    <p>
-                      {providerSetup.uiText("Last checked")} ·{" "}
-                      {new Date(view.catalog.fetchedAt * 1000).toLocaleString(
-                        undefined,
-                        { dateStyle: "medium", timeStyle: "long" },
-                      )}
-                    </p>
-                  ) : null}
+                  </dl>
                 </div>
               </Dialog>
             )}

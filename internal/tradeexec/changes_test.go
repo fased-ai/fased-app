@@ -800,3 +800,14 @@ func TestD4ManualOrderPreparation(t *testing.T) {
 		t.Fatal("invalid order reached account binding")
 	}
 }
+
+func TestBuilderTermsRejectStaleTestnetMetadata(t *testing.T) {
+	h := HyperliquidAdapter{VenueServices: &VenueServices{Now: time.Now, ActiveFeeTier: func(context.Context) string { return "standard" }}}
+	acct := tradeaccounts.VenueAccountPublic{AccountType: "hyperliquid_api", Network: "testnet", BuilderAddress: "0x1111111111111111111111111111111111111111", BuilderFeeRatePct: "0.03%"}
+	if b, _, f := h.builderTerms(t.Context(), acct); b != "" || f != 0 {
+		t.Errorf("testnet got builder %q rate %d", b, f)
+	}
+	if h.BuilderPayload(acct) != nil {
+		t.Error("testnet offered builder approval")
+	}
+}

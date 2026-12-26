@@ -31,6 +31,7 @@ type VenueAccountPublic struct {
 	Network                       string                      `json:"network,omitempty"`
 	MainAddress                   string                      `json:"mainAddress,omitempty"`
 	AgentAddress                  string                      `json:"agentAddress,omitempty"`
+	AgentName                     string                      `json:"agentName,omitempty"`
 	AgentApproved                 bool                        `json:"agentApproved,omitempty"`
 	VaultAddress                  string                      `json:"vaultAddress,omitempty"`
 	LighterAccountIndex           int64                       `json:"lighterAccountIndex,omitempty"`
@@ -47,6 +48,7 @@ type VenueAccountPublic struct {
 	IntegratorFeeApproved         bool                        `json:"integratorFeeApproved,omitempty"`
 	IntegratorFeeRatePct          string                      `json:"integratorFeeRatePct,omitempty"`
 	IntegratorMakerFeeRatePct     string                      `json:"integratorMakerFeeRatePct,omitempty"`
+	AccountMode                   string                      `json:"accountMode,omitempty"`
 	SpotBalances                  []hyperliquid.SpotBalance   `json:"spotBalances,omitempty"`
 	MaskedKey                     string                      `json:"maskedKey,omitempty"`
 	HasCredentials                bool                        `json:"hasCredentials"`

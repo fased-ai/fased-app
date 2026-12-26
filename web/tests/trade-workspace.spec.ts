@@ -1164,24 +1164,13 @@ test("Hyperliquid Testnet, Subaccount/Spot & L1 Controls parity (PR 5B.2)", asyn
   await expect(connectDlg).toBeHidden();
 
   await expect(page.getByTestId("hl-perp-spot-btn")).toBeVisible();
-  await expect(page.getByTestId("hl-arb-deposit-withdraw-btn")).toBeVisible();
+  await expect(page.getByTestId("hl-arb-deposit-withdraw-btn")).toHaveCount(0);
+  await expect(
+    page.getByRole("link", { name: "Faucet", exact: true }),
+  ).toHaveAttribute("href", "https://app.hyperliquid-testnet.xyz/drip");
   await expect(page.getByTestId("hl-generate-agent-btn")).toBeVisible();
   await expect(page.getByTestId("hl-approve-agent-btn")).toBeVisible();
   await expect(page.getByTestId("hl-subaccounts-btn")).toBeVisible();
-
-  // Verify shared Hyperliquid Funding Modal (Perp<->Spot, Arbitrum Deposit >= 5 USDC, L1 Withdraw locked to Main 0x).
-  await page.getByTestId("hl-arb-deposit-withdraw-btn").click();
-  await expect(page.getByTestId("hl-funding-form")).toBeVisible();
-  await page.getByTestId("hl-fund-tab-withdraw").click();
-  const withdrawDest = page.getByTestId("hl-withdraw-dest-input");
-  await expect(withdrawDest).toHaveAttribute("readonly", "");
-  await expect(withdrawDest).toHaveValue(
-    "0x1111111111111111111111111111111111111111",
-  );
-  await page.getByTestId("hl-withdraw-custom-dest-toggle").check();
-  await expect(withdrawDest).not.toHaveAttribute("readonly", "");
-  await page.getByRole("button", { name: "Close", exact: true }).click();
-  await expect(page.getByTestId("hl-funding-form")).toBeHidden();
 
   // The imported address has no signer key. Verify actual discovery excludes
   // it before supplying a separate authorized account response for the UI.
@@ -2805,6 +2794,20 @@ test("PR 6A: top-bar Portfolio pill, Order History dock tab, and per-wallet Main
 
   // 4. Per-wallet Live Trading card lives in #wallets/api (not global Settings -> Security).
   await page.goto(`${url}/#wallets/api`);
+  // Only the mocked Mainnet owner gets bridge controls. Never submit.
+  await page.getByTestId("hl-arb-deposit-withdraw-btn").click();
+  await expect(page.getByTestId("hl-funding-form")).toBeVisible();
+  await page.getByTestId("hl-fund-tab-withdraw").click();
+  const withdrawDest = page.getByTestId("hl-withdraw-dest-input");
+  await expect(withdrawDest).toHaveAttribute("readonly", "");
+  await expect(withdrawDest).toHaveValue(
+    "0x1111111111111111111111111111111111111111",
+  );
+  await page.getByTestId("hl-withdraw-custom-dest-toggle").check();
+  await expect(withdrawDest).not.toHaveAttribute("readonly", "");
+  await page.getByRole("button", { name: "Close", exact: true }).click();
+  await expect(page.getByTestId("hl-funding-form")).toBeHidden();
+
   if (isMobile) {
     await page.getByRole("tab", { name: "Limits & Safety" }).click();
   }

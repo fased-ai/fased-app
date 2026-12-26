@@ -1037,3 +1037,11 @@
   padding: 0 8px;
   font-size: 11px;
 }
+
+/* Keep the bottom composer and its scheduling controls clickable. */
+.wt:has(.cht-composer):not(:has(.trd-shell)):not(:has(.fased-mine-root))
+  :is(.f-ntf-toast-stack, .f-ntf-pill-host) {
+  top: 68px;
+  bottom: auto;
+  flex-direction: column;
+}

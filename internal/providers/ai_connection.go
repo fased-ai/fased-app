@@ -53,6 +53,7 @@ type AIConnectionCommand struct {
 	Passphrase     string       `json:"passphrase,omitempty"`
 }
 type AIConnectionView struct {
+	ResearchModels                []ProviderModel     `json:"researchModels,omitempty"`
 	Roles                         Roles               `json:"roles,omitempty"`
 	RoleError                     bool                `json:"roleError,omitempty"`
 	Capabilities                  AccountCapabilities `json:"capabilities"`
@@ -135,6 +136,7 @@ type ProviderCredential struct {
 	planFailure      string
 	superseded       map[string]bool
 	discovery        ModelDiscovery
+	researchCatalog  researchCatalog
 	modelRefresh     uint64
 	retryDiscoveryAt int64
 	cachedDiscovery  bool
@@ -356,7 +358,17 @@ func (s *Connections) LockAIConnection() {
 }
 func (s *Connections) aiConnectionLocked(refs ...string) (v AIConnectionView, err error) {
 	var disabledModels []string
-	defer func() { v.Capabilities = accountCapabilities(v) }()
+	defer func() {
+		v.Capabilities = accountCapabilities(v)
+		if v.Provider == "google" && v.AuthMethod == "cli" && v.Binary == "antigravity" && !v.TestOnly && v.LiveCallsEnabled && !v.Locked && !v.PlanPaused && !v.Disabled {
+			if a := s.State.Accounts[v.Ref]; a != nil {
+				d := a.researchCatalog
+				if d.identity != "" && d.until > s.Now().Unix() && d.identity == googleBinding(s.Dir, v) {
+					v.applyResearchModels(d.models, disabledModels)
+				}
+			}
+		}
+	}()
 	v = AIConnectionView{CredentialMode: "test", AdmissionPolicy: ModelPolicy(), Provider: "openai", Model: FixtureAIModel, Locked: true, TestOnly: true, InputMicrousdPerToken: 1, OutputMicrousdPerToken: 4}
 	defer func() {
 		v.PersistentTaskAccessAvailable = s.persistentTaskAccessAvailable

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"math/big"
 	"net/http"
 	"net/url"
 	"sort"
@@ -164,6 +165,7 @@ func (c *PolymarketClient) FetchUserPositions(ctx context.Context, walletID, add
 		Data []struct {
 			ProxyWallet   string  `json:"proxy_wallet"`
 			TokenID       string  `json:"token_id"`
+			PositionID    string  `json:"position_id"`
 			ConditionID   string  `json:"condition_id"`
 			CurrentSize   float64 `json:"current_size"`
 			AvgPrice      float64 `json:"avg_price"`
@@ -210,6 +212,19 @@ func (c *PolymarketClient) FetchUserPositions(ctx context.Context, walletID, add
 		if evSlug != "" {
 			mktURL = "https://polymarket.com/event/" + evSlug
 		}
+		if item.PositionID != "" {
+			id, ok := new(big.Int).SetString(item.PositionID, 10)
+			if !ok || id.Sign() <= 0 || id.BitLen() > 256 || item.OutcomeIndex < 0 || item.OutcomeIndex > 1 || int(id.Uint64()&255) != item.OutcomeIndex {
+				item.Redeemable = false
+			} else {
+				condition := fmt.Sprintf("0x%062x", id.Rsh(id, 8))
+				if item.ConditionID != "" && !strings.EqualFold(item.ConditionID, condition) && !strings.EqualFold(item.ConditionID, condition+"00") {
+					item.Redeemable = false
+				}
+				item.ConditionID = condition
+			}
+			item.TokenID = item.PositionID
+		}
 		pos := PolymarketPosition{
 			WalletID:        strings.TrimSpace(walletID),
 			ProxyWallet:     strings.TrimSpace(item.ProxyWallet),
@@ -220,11 +235,11 @@ func (c *PolymarketClient) FetchUserPositions(ctx context.Context, walletID, add
 			EventSlug:       evSlug,
 			Outcome:         nonEmptyStr(item.Outcome, "YES"),
 			OutcomeIndex:    item.OutcomeIndex,
-			CurrentSize:     round4(item.CurrentSize),
+			CurrentSize:     item.CurrentSize,
 			AvgPrice:        round4(item.AvgPrice),
 			CurrentPrice:    round4(item.CurrentPrice),
 			EntryCostUSD:    round2(item.EntryCostUSDC),
-			EntryFeesUSD:    round4(item.EntryFeesUSDC),
+			EntryFeesUSD:    item.EntryFeesUSDC,
 			CurrentValueUSD: round2(item.CurrentValue),
 			UnrealizedPnL:   round2(item.UnrealizedPnL),
 			RealizedPnL:     round2(item.RealizedPnL),

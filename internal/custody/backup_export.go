@@ -138,8 +138,7 @@ func (s *Service) ExportCustodyBackup(ctx context.Context, dstSQLite io.Writer, 
 	_ = os.Remove(tmpPath)
 	defer func() { _ = os.Remove(tmpPath) }()
 
-	escaped := strings.ReplaceAll(tmpPath, "'", "''")
-	if _, err := s.db.ExecContext(ctx, fmt.Sprintf(`VACUUM INTO '%s'`, escaped)); err != nil {
+	if _, err := s.db.ExecContext(ctx, "VACUUM INTO ?", tmpPath); err != nil {
 		s.mu.Unlock()
 		clear(masterCopy)
 		return CustodyBackupBundle{}, fmt.Errorf("snapshot custody.sqlite: %w", err)
@@ -176,7 +175,7 @@ func verifyStagedCustodyDB(ctx context.Context, dbPath string, rawMasterKey []by
 	if len(rawMasterKey) != masterKeyBytes {
 		return nil, CustodyBackupMeta{}, errors.New("signer master key must be 32 bytes")
 	}
-	checkDB, err := sql.Open("sqlite", dbPath)
+	checkDB, err := sql.Open("sqlite", sqliteURI(dbPath)+"?mode=ro")
 	if err != nil {
 		return nil, CustodyBackupMeta{}, err
 	}
@@ -517,7 +516,7 @@ func restoreResponse(client *http.Client, req *http.Request) (CustodyBackupMeta,
 // ExcludeVaultKeysFromSnapshot is only for a private, staged copy. Rebuild
 // the file before export so removed values cannot remain on free pages.
 func ExcludeVaultKeysFromSnapshot(ctx context.Context, path string) (err error) {
-	db, err := sql.Open("sqlite", path)
+	db, err := sql.Open("sqlite", sqliteURI(path)+"?mode=rw")
 	if err != nil {
 		return err
 	}

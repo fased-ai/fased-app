@@ -1,5 +1,5 @@
 import { SchedulePrompt } from "./SchedulePrompt";
-import { AIPrivacy } from "../../pages/AIPrivacy";
+import { DataAccessLink } from "../DataPermissions";
 
 import { type FormEvent } from "react";
 import { ArrowUp, Mic, MicOff, Plug, Square, Zap } from "../../icons";
@@ -10,6 +10,7 @@ import type { ChatModelDraft } from "../../workspace";
 
 export function ChatComposer({
   value,
+  historyCount,
   loading,
   streaming,
   toolsEnabled,
@@ -28,6 +29,7 @@ export function ChatComposer({
   onStopStreaming,
 }: {
   value: string;
+  historyCount: number;
   loading: boolean;
   streaming: boolean;
   toolsEnabled: boolean;
@@ -84,7 +86,11 @@ export function ChatComposer({
           onPick={(pin) => onModelSelect(pin)}
           onReset={() => onModelSelect(undefined)}
         />
-        <AIPrivacy connectionRef={activeConnectionRef} model={activeModel} />
+        <DataAccessLink
+          connectionRef={activeConnectionRef}
+          model={activeModel}
+          context={{ message: value, historyCount, toolsEnabled }}
+        />
         <button
           type="button"
           className={`cht-tools-chip ${toolsEnabled ? "is-on" : ""}`}

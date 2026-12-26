@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"errors"
+	"math"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -226,6 +227,13 @@ func TestSprint1BUSDCapsWeeklyLossFailClosedAndBridgeVaultGuard(t *testing.T) {
 		t.Fatalf("expected Vault AllowBridgeDeposit to fail allowlist, got %v", err)
 	}
 
+	for _, invalid := range []float64{0.0000001, 1e18, -1} {
+		bad := trader.Policy
+		bad.MaxDailyUSD = invalid
+		if _, e := svc.UpdatePolicy(ctx, trader.ID, bad, true, trader.Policy.PolicyHash, "owner"); e == nil {
+			t.Fatalf("accepted unrepresentable daily cap %g", invalid)
+		}
+	}
 	// Configure trader with MaxDailyUSD=100, DailyLossCapUSD=80, MaxWeeklyUSD=120, AutoConfirmManual=true, AutoApproveMaxUSD=50.
 	pol := trader.Policy
 	pol.ApprovalMode = ApprovalBoundedAuto
@@ -711,6 +719,39 @@ func TestPublicScopeNoRetiredOwnerAction(t *testing.T) {
 	for _, action := range []string{"panic-evacuate", "export-raw-key"} {
 		if act, _ := NormalizeOwnerScope(action, "fixture"); act != "" {
 			t.Errorf("retired owner action still available: %s", action)
+		}
+	}
+}
+
+func TestUSDLimitPrecision(t *testing.T) {
+	for _, tc := range []struct {
+		v    float64
+		want uint64
+	}{{0, 0}, {0.000001, 1}, {1.000001, 1000001}, {25.123456, 25123456}, {0.0000001, 1}, {1.0000001, 1000001}} {
+		got, e := usdMicros(tc.v, true)
+		if e != nil || got != tc.want {
+			t.Errorf("estimate %v got %d %v", tc.v, got, e)
+		}
+	}
+	for _, v := range []float64{1e-7, 1e18, -1, math.NaN(), math.Inf(1)} {
+		for _, p := range []WalletPolicy{{MaxDailyUSD: v}, {DailyLossCapUSD: v}, {MaxWeeklyUSD: v}} {
+			if _, e := policyMicros(p); e == nil {
+				t.Errorf("accepted invalid cap %v", v)
+			}
+		}
+	}
+}
+
+func TestPass2USDPriceFreshness(t *testing.T) {
+	now := time.Unix(1800000000, 0)
+	rt := &rpcRuntime{}
+	rt.recordSOLPrice(100, now)
+	if rt.cachedSOLPrice(now) != 100 {
+		t.Fatal("current price missing")
+	}
+	for _, at := range []time.Time{now.Add(-time.Second), now.Add(solPriceCacheTTL)} {
+		if rt.cachedSOLPrice(at) != 0 {
+			t.Error("accepted expired or future-dated valuation")
 		}
 	}
 }

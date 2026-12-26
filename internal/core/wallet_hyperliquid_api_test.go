@@ -263,7 +263,7 @@ func TestP4HyperliquidBridgeRejectsLiFiAndBindsAmountProvider(t *testing.T) {
 		{"+Inf", "relay"},
 		{"25", "lifi"},
 	} {
-		if _, qErr := st.funds.QuoteHyperliquidBridge(ctx, walletsvc.HyperliquidBridgeQuoteRequest{
+		if _, qErr := st.funds.QuoteHyperliquidBridge(ctx, walletsvc.HyperliquidBridgeQuoteRequest{Network: "mainnet",
 			SourceWalletID:     devTrader.ID,
 			SourceAsset:        "USDC",
 			AmountHuman:        tc.amt,
@@ -289,7 +289,7 @@ func TestP4HyperliquidBridgeRejectsLiFiAndBindsAmountProvider(t *testing.T) {
 		body := `{"steps":[{"items":[{"data":{"depositAddress":"` + quotedAddr + `"}}]}],"details":{"currencyOut":{"amountFormatted":"24.92"},"timeEstimate":18},"fees":{"relayer":{"amountUsd":"0.05"},"gas":{"amountUsd":"0.03"}}}`
 		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(strings.NewReader(body))}, nil
 	})
-	probe := walletsvc.HyperliquidBridgeQuoteRequest{SourceWalletID: "missing", SourceAsset: "USDC", AmountHuman: "8.000001", DestinationAddress: destEVM}
+	probe := walletsvc.HyperliquidBridgeQuoteRequest{Network: "mainnet", SourceWalletID: "missing", SourceAsset: "USDC", AmountHuman: "8.000001", DestinationAddress: destEVM}
 	if _, err = st.funds.QuoteHyperliquidBridge(ctx, probe); err == nil || len(relayAmounts) != 0 {
 		t.Error("missing wallet fell back to a different quote source")
 	}
@@ -306,7 +306,7 @@ func TestP4HyperliquidBridgeRejectsLiFiAndBindsAmountProvider(t *testing.T) {
 	if _, err = st.funds.QuoteHyperliquidBridge(ctx, probe); err != nil || len(relayAmounts) != 1 || relayAmounts[0] != "8000001" {
 		t.Errorf("wrong relay atomic amount %v %v", relayAmounts, err)
 	}
-	qRes, err := st.funds.QuoteHyperliquidBridge(ctx, walletsvc.HyperliquidBridgeQuoteRequest{
+	qRes, err := st.funds.QuoteHyperliquidBridge(ctx, walletsvc.HyperliquidBridgeQuoteRequest{Network: "mainnet",
 		SourceWalletID:     devTrader.ID,
 		SourceAsset:        "USDC",
 		AmountHuman:        "25",
@@ -318,7 +318,7 @@ func TestP4HyperliquidBridgeRejectsLiFiAndBindsAmountProvider(t *testing.T) {
 		t.Fatalf("expected valid Relay quote, got %+v err=%v", qRes, err)
 	}
 	// Wrong amount ("26" != "25") MUST be rejected without consuming the "25" quote!
-	if _, mErr := st.funds.PrepareHyperliquidBridgeDeposit(ctx, walletsvc.HyperliquidBridgePrepareRequest{
+	if _, mErr := st.funds.PrepareHyperliquidBridgeDeposit(ctx, walletsvc.HyperliquidBridgePrepareRequest{Network: "mainnet",
 		SourceWalletID:     devTrader.ID,
 		SourceAsset:        "USDC",
 		AmountHuman:        "26",
@@ -329,7 +329,7 @@ func TestP4HyperliquidBridgeRejectsLiFiAndBindsAmountProvider(t *testing.T) {
 	}); !errors.Is(mErr, custody.ErrPolicyDenied) {
 		t.Fatalf("expected mismatched amount rejected with ErrPolicyDenied, got %v", mErr)
 	}
-	if _, okErr := st.funds.PrepareHyperliquidBridgeDeposit(ctx, walletsvc.HyperliquidBridgePrepareRequest{
+	if _, okErr := st.funds.PrepareHyperliquidBridgeDeposit(ctx, walletsvc.HyperliquidBridgePrepareRequest{Network: "mainnet",
 		SourceWalletID:     devTrader.ID,
 		SourceAsset:        "USDC",
 		AmountHuman:        "25",
@@ -341,7 +341,7 @@ func TestP4HyperliquidBridgeRejectsLiFiAndBindsAmountProvider(t *testing.T) {
 		t.Fatalf("expected bound amount prepare to succeed, got %v", okErr)
 	}
 	// Replay must fail closed.
-	if _, repErr := st.funds.PrepareHyperliquidBridgeDeposit(ctx, walletsvc.HyperliquidBridgePrepareRequest{
+	if _, repErr := st.funds.PrepareHyperliquidBridgeDeposit(ctx, walletsvc.HyperliquidBridgePrepareRequest{Network: "mainnet",
 		SourceWalletID:     devTrader.ID,
 		SourceAsset:        "USDC",
 		AmountHuman:        "25",
@@ -355,12 +355,19 @@ func TestP4HyperliquidBridgeRejectsLiFiAndBindsAmountProvider(t *testing.T) {
 	// Exercise the public envelopes with the same fixed relay and signer.
 	ts, token, csrf := startV2HTTPTestServer(t, st)
 	base := ts.URL + "/api/v1/wallets/bridge/hyperliquid/"
+	for _, network := range []string{"", "testnet"} {
+		denied := probe
+		denied.Network = network
+		if status, _ := doPR5G1Req(t, "POST", base+"quote", ts.URL, token, csrf, "", denied); status != 400 {
+			t.Fatalf("Relay allowed %q", network)
+		}
+	}
 	code, body := doPR5G1Req(t, "POST", base+"quote", ts.URL, token, csrf, "", probe)
 	var quote walletsvc.HyperliquidBridgeQuoteResponse
 	if code != 200 || json.Unmarshal(body, &quote) != nil || !quote.DepositReady || quote.DepositAddress != quotedAddr {
 		t.Fatalf("quote: %d %s", code, body)
 	}
-	deposit := walletsvc.HyperliquidBridgePrepareRequest{SourceWalletID: devTrader.ID, SourceAsset: probe.SourceAsset, AmountHuman: probe.AmountHuman, Destination: quote.Destination, DestinationAddress: destEVM, DepositAddress: quote.DepositAddress, Provider: quote.Provider}
+	deposit := walletsvc.HyperliquidBridgePrepareRequest{Network: "mainnet", SourceWalletID: devTrader.ID, SourceAsset: probe.SourceAsset, AmountHuman: probe.AmountHuman, Destination: quote.Destination, DestinationAddress: destEVM, DepositAddress: quote.DepositAddress, Provider: quote.Provider}
 	code, body = doPR5G1Req(t, "POST", base+"prepare", ts.URL, token, csrf, "", deposit)
 	var out struct {
 		Review custody.WalletReview `json:"review"`

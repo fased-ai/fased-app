@@ -140,6 +140,11 @@ func (s Runtime) RunGraph(ctx context.Context, task tasks.Task, input tasks.RunI
 	nodeByID := make(map[string]tasks.WorkflowNode, len(ordered))
 	inEdges := make(map[string][]tasks.WorkflowEdge, len(ordered))
 	for _, n := range ordered {
+		if !research && task.ExecMode != tasks.ExecStandalone && n.Kind == tasks.NodeKindAIGovernor && !isNewsAIGovernorSubtype(n.Subtype) {
+			if _, _, err := task.AISelection(n); err != nil {
+				return tasks.RunOutput{Status: "failed", DecisionSummary: err.Error(), RecommendPause: true, PauseReason: err.Error()}, err
+			}
+		}
 		nodeByID[n.ID] = n
 	}
 	if task.WorkflowGraph != nil {
@@ -234,6 +239,15 @@ func (s Runtime) RunGraph(ctx context.Context, task tasks.Task, input tasks.RunI
 			}
 		}
 
+		if research {
+			if err := input.CheckResearchLease(ctx); err != nil {
+				return tasks.RunOutput{}, err
+			}
+		} else if input.RunID != "" && task.Attachments.GrantID != "" && (node.Kind == tasks.NodeKindAction || (frame == nil && task.GoalDomain != tasks.GoalMining)) {
+			if err := s.requireGrant(ctx, task); err != nil {
+				return finalOut, err
+			}
+		}
 		st := wfNodeState{executed: true, condPassed: true}
 
 		switch node.Kind {
@@ -269,6 +283,13 @@ func (s Runtime) RunGraph(ctx context.Context, task tasks.Task, input tasks.RunI
 				break
 			}
 			switch strings.ToLower(strings.TrimSpace(node.Subtype)) {
+			case "sample":
+				if !research || input.TriggerSource != "manual" {
+					return tasks.RunOutput{}, errors.New("example requires manual research")
+				}
+				title, _ := node.Config["headline"].(string)
+				st.evidence = []observation{{Source: "sample", ID: "example", Observed: s.Now().Unix(), Text: title, Unit: "urgency_fraction", Value: 0}}
+				trace.Summary = "Manual example"
 			case "world_intel":
 				var evs []worldintel.IntelEvent
 				viaMCP := research && node.Config["mcpRead"] == "get_world_intel" && input.TriggerSource == "scheduler"
@@ -569,9 +590,6 @@ func (s Runtime) RunGraph(ctx context.Context, task tasks.Task, input tasks.RunI
 
 		case tasks.NodeKindAIGovernor:
 			if node.ResearchNode() {
-				if err := input.CheckResearchLease(ctx); err != nil {
-					return tasks.RunOutput{}, err
-				}
 				rec, err := s.research(ctx, task, node, inEdges[node.ID], nodeStates, records, &finalOut)
 				if leaseErr := input.CheckResearchLease(ctx); leaseErr != nil {
 					return tasks.RunOutput{}, leaseErr
@@ -726,11 +744,7 @@ func (s Runtime) RunGraph(ctx context.Context, task tasks.Task, input tasks.RunI
 				return finalOut, err
 			}
 			actionSub := strings.ToLower(strings.TrimSpace(node.Subtype))
-			if input.RunID != "" && task.Attachments.GrantID != "" {
-				if err := s.requireGrant(ctx, task); err != nil {
-					return finalOut, err
-				}
-			}
+
 			// All order nodes share rejection, waiting and signal semantics.
 			orderResult := func(kind string, plan *trade.OrderPlan, approvalID string, reused bool, rErr error) error {
 				if errors.Is(rErr, trade.ErrExecutionUncertain) {
@@ -908,7 +922,11 @@ func (s Runtime) RunGraph(ctx context.Context, task tasks.Task, input tasks.RunI
 				if bias == "short" || bias == "sell" {
 					orderSide = trade.SideSell
 				}
-				qty := totalUSD / math.Max(mid, 1e-6)
+				if cap := task.Constraints.MaxSpendUSD; cap > 0 && totalUSD > cap {
+					finalOut.Status, finalOut.ActionTaken = "failed", node.Subtype+"_failed"
+					return finalOut, errors.New("order outside task spend limit")
+				}
+				qty := boundedQuantity(totalUSD, math.Max(mid, 1e-6))
 				venue := nonEmpty(configString(effectiveCfg, "venue"), nonEmpty(task.ExecutionBinding.Venue, "hyperliquid"))
 				sym := nonEmpty(configString(effectiveCfg, "symbol"), nonEmpty(task.ExecutionBinding.Symbol, "BTC"))
 				plan, approvalID, reused, rErr := s.RouteOrder(ctx, task, input.RunID, node.ID, trade.OrderRequest{
@@ -963,7 +981,11 @@ func (s Runtime) RunGraph(ctx context.Context, task tasks.Task, input tasks.RunI
 					return finalOut, pxErr
 				}
 				totalUSD := amtUSD * float64(maxOrders)
-				qty := totalUSD / refPrice
+				if cap := task.Constraints.MaxSpendUSD; cap > 0 && totalUSD > cap {
+					finalOut.Status, finalOut.ActionTaken = "failed", node.Subtype+"_failed"
+					return finalOut, errors.New("order outside task spend limit")
+				}
+				qty := boundedQuantity(totalUSD, refPrice)
 				cadenceSec := int(task.ScheduleSpec.IntervalSec)
 				if cadenceSec < 60 {
 					cadenceSec = 60
@@ -1033,7 +1055,11 @@ func (s Runtime) RunGraph(ctx context.Context, task tasks.Task, input tasks.RunI
 					finalOut.ActionTaken = "twap_order_failed"
 					return finalOut, pxErr
 				}
-				qty := totalUSD / refPrice
+				if cap := task.Constraints.MaxSpendUSD; cap > 0 && totalUSD > cap {
+					finalOut.Status, finalOut.ActionTaken = "failed", node.Subtype+"_failed"
+					return finalOut, errors.New("order outside task spend limit")
+				}
+				qty := boundedQuantity(totalUSD, refPrice)
 				sliceCadenceSec := max(60, (durationMin*60)/slices)
 				graphContext["twapPlan"] = map[string]any{
 					"symbol":      sym,
@@ -1104,7 +1130,11 @@ func (s Runtime) RunGraph(ctx context.Context, task tasks.Task, input tasks.RunI
 							return finalOut, pxErr
 						}
 					}
-					qty := notionalUSD / refPrice
+					if cap := task.Constraints.MaxSpendUSD; cap > 0 && notionalUSD > cap {
+						finalOut.Status, finalOut.ActionTaken = "failed", "trade_order_failed"
+						return finalOut, errors.New("order outside task spend limit")
+					}
+					qty := boundedQuantity(notionalUSD, refPrice)
 					req := trade.OrderRequest{
 						Venue:      venue,
 						Symbol:     sym,
@@ -1115,7 +1145,7 @@ func (s Runtime) RunGraph(ctx context.Context, task tasks.Task, input tasks.RunI
 						StoryID:    contextString(graphContext, "storyId"),
 						ClusterKey: contextString(graphContext, "clusterKey"),
 					}
-					if orderType == trade.StrategyLimit {
+					if orderType == trade.StrategyLimit || task.Constraints.MaxSpendUSD > 0 {
 						req.EntryPrice = refPrice
 					}
 					if frame != nil && frame.replay {
@@ -1327,4 +1357,13 @@ func (s Runtime) resolveWorkflowRefPrice(ctx context.Context, venue, sym, interv
 		}
 	}
 	return 0, fmt.Errorf("missing reference price for %s %s; add a market_candle node or verify market feed", venue, sym)
+}
+
+// Keep the rounded quantity inside the reviewed notional, even at an exact spend cap.
+func boundedQuantity(amount, price float64) float64 {
+	qty := amount / price
+	if qty*price > amount {
+		return math.Nextafter(qty, 0)
+	}
+	return qty
 }

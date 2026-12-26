@@ -407,12 +407,18 @@ func (h *BridgeHost) serve(w http.ResponseWriter, r *http.Request, lease *Lease)
 			WriteRPCError(w, req.ID, -32602, err.Error())
 			return
 		}
+		for _, resource := range Resources {
+			if resource.URI == uri {
+				payload = toolDisclosure(resource.tool, payload)
+				break
+			}
+		}
 		encoded, err := json.Marshal(payload)
 		if err != nil {
 			WriteRPCError(w, req.ID, -32603, "resource encoding failed")
 			return
 		}
-		text := (&FieldPolicy{Remote: true}).JSON(string(encoded))
+		text := (&FieldPolicy{Remote: true, sharedMemory: uri == "fased://memories" && h.Projections[uri] != nil}).JSON(string(encoded))
 		if lease != nil && isUntrustedMCPResource(uri) {
 			lease.Tainted.Store(true)
 			if lease.threadID != "" {
@@ -493,7 +499,7 @@ func (h *BridgeHost) callScoped(w http.ResponseWriter, r *http.Request, id any, 
 			WriteRPCResult(w, id, mcpToolErrorResult(err.Error()))
 			return
 		}
-		WriteRPCResult(w, id, mcpToolSuccessResult(result))
+		WriteRPCResult(w, id, mcpToolSuccessResult(toolDisclosure(name, result)))
 		return
 	}
 	if e.Preview == nil {

@@ -109,7 +109,7 @@ func (s *Service) settleReviewTxLocked(ctx context.Context, tx *sql.Tx, entry Le
  WHERE wallet_id=? AND cluster=? AND day_utc=? AND asset_key='usd:daily'`, entry.WalletID, cluster, day).Scan(&usd); err != nil {
 			return err
 		}
-		if usd != 0 && usd != uint64(math.Round(rev.EstimatedUSD*1_000_000)) {
+		if scaled := math.Round(rev.EstimatedUSD * 1_000_000); usd != 0 && (scaled >= 1<<63 || usd != uint64(scaled)) {
 			return errors.New("ambiguous legacy USD reservation")
 		}
 	}

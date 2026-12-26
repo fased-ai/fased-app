@@ -32,8 +32,8 @@ const (
 	PolygonAmoyChainID    uint64 = 80002
 
 	// Canonical Polymarket CTF Exchange verifying contracts on Polygon Mainnet & Amoy Testnet.
-	MainnetCTFExchange        = "0x4bFb41d5B3570DeFd03C39a9A4D8dE6Bd8B8982E"
-	MainnetNegRiskCTFExchange = "0xC5d563A36AE78145C45a50134d48A1215220f80a"
+	MainnetCTFExchange        = venuecrypto.CTFExchange
+	MainnetNegRiskCTFExchange = venuecrypto.NegativeCTFExchange
 	AmoyCTFExchange           = "0xdFE02Eb6733538f8Ea35D585af8DE5958AD99E40"
 	AmoyNegRiskCTFExchange    = "0xC5d563A36AE78145C45a50134d48A1215220f80a"
 
@@ -50,6 +50,9 @@ type BookLevel struct {
 
 // MarketBook holds hydrated Polymarket CLOB V2 book pricing and verbatim resolution metadata.
 type MarketBook struct {
+	Version string      `json:"version,omitempty"`
+	Fees    *MarketFees `json:"fees,omitempty"`
+
 	MarketID         string      `json:"marketId"`
 	ConditionID      string      `json:"conditionId,omitempty"`
 	Slug             string      `json:"slug,omitempty"`
@@ -104,6 +107,11 @@ type RuleAuditResult struct {
 
 // OrderRequest describes a Paper or Custody V2 Live Polymarket CLOB V2 order.
 type OrderRequest struct {
+	ExpectedAsset   string `json:"expectedAsset,omitempty"`
+	ExpectedVersion string `json:"expectedVersion,omitempty"`
+	ExpectedSpend   string `json:"expectedSpend,omitempty"`
+
+	Builder          string  `json:"-"`
 	MarketID         string  `json:"marketId"`
 	Slug             string  `json:"slug,omitempty"`
 	Question         string  `json:"question,omitempty"`
@@ -139,6 +147,7 @@ type OrderRecord struct {
 	LimitPrice        float64         `json:"limitPrice"`
 	Shares            float64         `json:"shares"`
 	NotionalUSD       float64         `json:"notionalUsd"`
+	FeeEstimateUSD    float64         `json:"feeEstimateUsd,omitempty"`
 	FeeUSD            float64         `json:"feeUsd"`
 	BuilderCode       string          `json:"builderCode,omitempty"`
 	BuilderHeaderMode string          `json:"builderHeaderMode,omitempty"` // public_code | none
@@ -370,6 +379,9 @@ func (c *PolymarketClient) FetchMarketBook(ctx context.Context, marketID, slug s
 		return MarketBook{}, err
 	}
 	book := normalizeGammaMarket(gammaMarket, now)
+	if book.Version == "v1" || book.Version == "v2" {
+		book.Fees = c.marketFees(ctx, book)
+	}
 	if book.YesTokenID != "" {
 		if bid, ask, bids, asks, bErr := c.fetchCLOBBookDepth(ctx, book.YesTokenID); bErr == nil {
 			book.YesBestBid = bid
@@ -412,29 +424,31 @@ func (c *PolymarketClient) putCache(key string, book MarketBook, now time.Time) 
 }
 
 type gammaMarketPayload struct {
-	ID               string `json:"id"`
-	ConditionID      string `json:"conditionId"`
-	Slug             string `json:"slug"`
-	Question         string `json:"question"`
-	Description      string `json:"description"`
-	ResolutionSource string `json:"resolutionSource"`
-	EndDate          string `json:"endDate"`
-	EndDateISO       string `json:"endDateIso"`
-	Closed           bool   `json:"closed"`
-	Active           bool   `json:"active"`
-	AcceptingOrders  *bool  `json:"acceptingOrders"`
-	NegRisk          bool   `json:"negRisk"`
-	UMAStatus        string `json:"umaResolutionStatus"`
-	OrderPriceMin    any    `json:"orderPriceMinTickSize"`
-	OrderMinSize     any    `json:"orderMinSize"`
-	Outcomes         any    `json:"outcomes"`
-	ClobTokenIDs     any    `json:"clobTokenIds"`
-	OutcomePrices    any    `json:"outcomePrices"`
-	Liquidity        any    `json:"liquidity"`
-	LiquidityNum     any    `json:"liquidityNum"`
-	Volume24hr       any    `json:"volume24hr"`
-	BestBid          any    `json:"bestBid"`
-	BestAsk          any    `json:"bestAsk"`
+	Version          string   `json:"version"`
+	PositionIDs      []string `json:"positionIds"`
+	ID               string   `json:"id"`
+	ConditionID      string   `json:"conditionId"`
+	Slug             string   `json:"slug"`
+	Question         string   `json:"question"`
+	Description      string   `json:"description"`
+	ResolutionSource string   `json:"resolutionSource"`
+	EndDate          string   `json:"endDate"`
+	EndDateISO       string   `json:"endDateIso"`
+	Closed           bool     `json:"closed"`
+	Active           bool     `json:"active"`
+	AcceptingOrders  *bool    `json:"acceptingOrders"`
+	NegRisk          bool     `json:"negRisk"`
+	UMAStatus        string   `json:"umaResolutionStatus"`
+	OrderPriceMin    any      `json:"orderPriceMinTickSize"`
+	OrderMinSize     any      `json:"orderMinSize"`
+	Outcomes         any      `json:"outcomes"`
+	ClobTokenIDs     any      `json:"clobTokenIds"`
+	OutcomePrices    any      `json:"outcomePrices"`
+	Liquidity        any      `json:"liquidity"`
+	LiquidityNum     any      `json:"liquidityNum"`
+	Volume24hr       any      `json:"volume24hr"`
+	BestBid          any      `json:"bestBid"`
+	BestAsk          any      `json:"bestAsk"`
 }
 
 func isAllDigits(s string) bool {
@@ -605,6 +619,13 @@ func complementBookDepth(yesBids, yesAsks []BookLevel) (noBids, noAsks []BookLev
 
 func normalizeGammaMarket(m gammaMarketPayload, now time.Time) MarketBook {
 	tokens := parseStringSliceAny(m.ClobTokenIDs)
+	switch m.Version {
+	case "v2":
+		tokens = append([]string(nil), m.PositionIDs...)
+	case "v1", "":
+	default:
+		tokens = nil
+	}
 	prices := parseFloatSliceAny(m.OutcomePrices)
 	labels := parseStringSliceAny(m.Outcomes)
 	// Gamma arrays are aligned by index. Never infer a binary order from
@@ -674,6 +695,7 @@ func normalizeGammaMarket(m gammaMarketPayload, now time.Time) MarketBook {
 		liqUSD = parseFloatAny(m.Liquidity)
 	}
 	return MarketBook{
+		Version:          m.Version,
 		MarketID:         nonEmptyStr(m.ID, m.Slug),
 		ConditionID:      strings.TrimSpace(m.ConditionID),
 		Slug:             strings.TrimSpace(m.Slug),
@@ -848,6 +870,21 @@ func BuildOrderIntent(req OrderRequest, book MarketBook, makerAddr string, now t
 	if err != nil {
 		return venuecrypto.PolymarketOrderIntent{}, venuecrypto.EIP712Domain{}, [32]byte{}, 0, err
 	}
+	version := "1"
+	if chainID == 137 {
+		switch book.Version {
+		case "v1":
+			version = "2"
+		case "v2":
+			version = "3"
+			contract = venuecrypto.PositionExchange
+		default:
+			if !book.Fixture {
+				return venuecrypto.PolymarketOrderIntent{}, venuecrypto.EIP712Domain{}, [32]byte{}, 0, errors.New("unsupported market protocol")
+			}
+			version = "2"
+		}
+	}
 	canonContract, err := venuecrypto.ValidateEthereumAddress(contract)
 	if err != nil {
 		return venuecrypto.PolymarketOrderIntent{}, venuecrypto.EIP712Domain{}, [32]byte{}, 0, err
@@ -875,6 +912,13 @@ func BuildOrderIntent(req OrderRequest, book MarketBook, makerAddr string, now t
 	shares := req.NotionalUSD / limitPx
 	usdcAtoms := uint64(math.Round(req.NotionalUSD * 1e6))
 	shareAtoms := uint64(math.Round(shares * 1e6))
+	if chainID == 137 {
+		usdcAtoms, shareAtoms, err = polygonAmounts(req.NotionalUSD, limitPx, book)
+		if err != nil {
+			return venuecrypto.PolymarketOrderIntent{}, venuecrypto.EIP712Domain{}, [32]byte{}, 0, err
+		}
+		shares = float64(shareAtoms) / 1e6
+	}
 	if usdcAtoms == 0 || shareAtoms == 0 {
 		return venuecrypto.PolymarketOrderIntent{}, venuecrypto.EIP712Domain{}, [32]byte{}, 0, errors.New("order size too small for 6-decimal precision")
 	}
@@ -908,9 +952,17 @@ func BuildOrderIntent(req OrderRequest, book MarketBook, makerAddr string, now t
 		Side:          sideInt,
 		SignatureType: uint8(sigType),
 	}
+	if chainID == 137 {
+		intent.Expiration = 0
+		intent.Timestamp = uint64(now.UnixMilli())
+		if req.Builder != "" {
+			if _, err := decodeBuilder(req.Builder, &intent.Builder); err != nil {
+				return intent, venuecrypto.EIP712Domain{}, [32]byte{}, 0, err
+			}
+		}
+	}
 	domain := venuecrypto.EIP712Domain{
-		Name:              "Polymarket CTF Exchange",
-		Version:           "1",
+		Name: "Polymarket CTF Exchange", Version: version,
 		ChainID:           big.NewInt(int64(chainID)),
 		VerifyingContract: canonContract,
 	}
@@ -952,7 +1004,13 @@ func (c *PolymarketClient) SubmitSignedOrder(ctx context.Context, intent venuecr
 		"owner":     strings.TrimSpace(l2Creds.APIKey),
 		"orderType": "GTC",
 	}
-	if strings.TrimSpace(builderCode) != "" {
+	if intent.ChainID == 137 {
+		if _, err := venuecrypto.PolymarketOrderStructHash(intent); err != nil {
+			return "", err
+		}
+		orderBody["order"] = map[string]any{"salt": json.Number(intent.Salt), "maker": intent.Maker, "signer": intent.Signer, "tokenId": intent.TokenID, "makerAmount": intent.MakerAmount, "takerAmount": intent.TakerAmount, "expiration": "0", "side": sideStr, "signatureType": intent.SignatureType, "timestamp": strconv.FormatUint(intent.Timestamp, 10), "metadata": fmt.Sprintf("0x%x", intent.Metadata), "builder": fmt.Sprintf("0x%x", intent.Builder), "signature": sigHex}
+		orderBody["deferExec"] = false
+	} else if strings.TrimSpace(builderCode) != "" {
 		orderBody["builderCode"] = strings.TrimSpace(builderCode)
 	}
 	raw, _ := json.Marshal(orderBody)
@@ -982,10 +1040,14 @@ func (c *PolymarketClient) SubmitSignedOrder(ctx context.Context, intent venuecr
 		return "", fmt.Errorf("polymarket clob submit HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(respRaw)))
 	}
 	var out struct {
-		OrderID string `json:"orderID"`
-		ID      string `json:"id"`
+		Success  *bool  `json:"success"`
+		ErrorMsg string `json:"errorMsg"`
+		OrderID  string `json:"orderID"`
+		ID       string `json:"id"`
 	}
-	_ = json.Unmarshal(respRaw, &out)
+	if json.Unmarshal(respRaw, &out) != nil || out.Success != nil && !*out.Success || out.ErrorMsg != "" || nonEmptyStr(out.OrderID, out.ID) == "" {
+		return "", errors.New("CLOB did not acknowledge order")
+	}
 	return nonEmptyStr(out.OrderID, out.ID), nil
 }
 

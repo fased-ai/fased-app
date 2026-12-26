@@ -295,9 +295,13 @@ func (h *HTTPHandler) handleVenueAccountsAPI(w http.ResponseWriter, r *http.Requ
 			if !h.decodeMutation(w, r, token, true, 16*1024, &in) {
 				return
 			}
+			if in.BuilderFeeApproved != nil {
+				writeError(w, 400, "verify builder approval through Hyperliquid")
+				return
+			}
 			in.Name = cmp.Or(in.Name, in.Label)
 			// Label-only rename: no custody step-up required (exact parity with Solana & EVM wallet rename).
-			if in.Policy == nil && in.BuilderFeeApproved == nil {
+			if in.Policy == nil {
 				if in.Name == nil {
 					writeError(w, 400, "policy or name update required")
 					return
@@ -329,7 +333,7 @@ func (h *HTTPHandler) handleVenueAccountsAPI(w http.ResponseWriter, r *http.Requ
 			writeJSON(w, 200, map[string]any{"deleted": true, "id": id})
 			return
 		}
-		updated, err := h.store.UpdateVenueAccountPolicy(callCtx, rec, *cmp.Or(in.Policy, &rec.Policy), in.BuilderFeeApproved, in.Name)
+		updated, err := h.store.UpdateVenueAccountPolicy(callCtx, rec, *cmp.Or(in.Policy, &rec.Policy), nil, in.Name)
 		if err != nil {
 			if errors.Is(err, custody.ErrOwnerAuthRequired) || errors.Is(err, custody.ErrVaultLocked) || errors.Is(err, custody.ErrProtectedKEKUnavailable) {
 				writeCustodyError(w, err)

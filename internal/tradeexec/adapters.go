@@ -175,7 +175,10 @@ func (s *LighterAdapter) ResetAccountState() {
 }
 
 func EnrollAccount(ctx context.Context, hl *HyperliquidAdapter, lt *LighterAdapter, req CreateVenueAccountRequest) (tradeaccounts.VenueAccountPublic, error) {
-	rec, err := tradeaccounts.NewRecord(req.Name, req.Venue, req.AccountType, req.Network, req.Policy, req.WithdrawalsEnabled, req.BuilderFeeApproved)
+	if req.BuilderFeeApproved {
+		return tradeaccounts.VenueAccountPublic{}, errors.New("verify builder approval through Hyperliquid")
+	}
+	rec, err := tradeaccounts.NewRecord(req.Name, req.Venue, req.AccountType, req.Network, req.Policy, req.WithdrawalsEnabled, false)
 	if err != nil {
 		return tradeaccounts.VenueAccountPublic{}, err
 	}

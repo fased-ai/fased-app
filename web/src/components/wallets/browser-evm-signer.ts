@@ -129,7 +129,7 @@ function providerPriority(rdns: string, p: BrowserEthereumProvider): number {
 }
 
 export async function discoverBrowserEvmProviders(
-  timeoutMs = 60,
+  timeoutMs = 180,
 ): Promise<DiscoveredEvmProvider[]> {
   if (typeof window === "undefined") return [];
   const seen = new Set<BrowserEthereumProvider>();
@@ -310,30 +310,13 @@ async function readAccountsQuietly(
 }
 
 export async function pickBrowserEvmProvider(
-  expectedAddress?: string,
+  _expectedAddress?: string,
 ): Promise<DiscoveredEvmProvider | null> {
   const providers = await discoverBrowserEvmProviders();
   if (providers.length === 0) return null;
   if (providers.length === 1) return providers[0];
 
-  const want = (expectedAddress || "").trim().toLowerCase();
-  if (want) {
-    const probed = await Promise.all(
-      providers.map(async (entry) => ({
-        entry,
-        accounts: await readAccountsQuietly(entry.provider),
-      })),
-    );
-    const exactMatch = probed.find((item) =>
-      item.accounts.some((addr) => addr.trim().toLowerCase() === want),
-    );
-    if (exactMatch) return exactMatch.entry;
-
-    const anyConnected = probed.find((item) => item.accounts.length > 0);
-    if (anyConnected) return anyConnected.entry;
-  }
-
-  return providers[0];
+  throw new Error("Choose a browser wallet before signing");
 }
 
 export function splitEip712Signature(sigHex: string): {

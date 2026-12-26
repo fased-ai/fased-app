@@ -17,6 +17,9 @@ func (s *HyperliquidAdapter) PrepareHyperliquidUsdClassTransfer(pCtx context.Con
 	if rErr != nil {
 		return custody.EVMSignTypedDataRequest{}, nil, rErr
 	}
+	if modeErr := s.checkSeparateBalances(pCtx, rec); modeErr != nil {
+		return custody.EVMSignTypedDataRequest{}, nil, modeErr
+	}
 	amtNorm, aErr := venuecrypto.NormalizeHyperliquidDecimal(strings.TrimSpace(req.Amount))
 	if aErr != nil {
 		return custody.EVMSignTypedDataRequest{}, nil, aErr
@@ -39,19 +42,11 @@ func (s *HyperliquidAdapter) PrepareHyperliquidApproveAgent(pCtx context.Context
 	if rErr != nil {
 		return custody.EVMSignTypedDataRequest{}, nil, rErr
 	}
-	agentAddr := nonEmpty(strings.TrimSpace(req.AgentAddress), strings.TrimSpace(rec.AgentAddress))
-	canonAgent, aErr := venuecrypto.ValidateEthereumAddress(agentAddr)
-	if aErr != nil {
-		return custody.EVMSignTypedDataRequest{}, nil, errors.New("valid agentAddress required for approveAgent")
+	canonAgent, agentName, bindErr := registeredAgent(rec, req)
+	if bindErr != nil {
+		return custody.EVMSignTypedDataRequest{}, nil, bindErr
 	}
-	agentName := nonEmpty(strings.TrimSpace(req.AgentName), "FasedAgent")
-	// Hyperliquid L1 enforces a strict 16-byte max on approveAgent.agentName.
-	if len(agentName) > 16 {
-		agentName = strings.TrimSpace(agentName[:16])
-		if agentName == "" {
-			agentName = "FasedAgent"
-		}
-	}
+	req.AgentAddress = canonAgent
 	fixedReq := req
 	if fixedReq.Nonce == 0 {
 		fixedReq.Nonce = uint64(s.Now().UTC().UnixMilli())
@@ -201,17 +196,49 @@ func signApproveBuilderFee(network, builder, rate string, nonce uint64) (custody
 
 func (s *HyperliquidAdapter) builderTerms(ctx context.Context, acct tradeaccounts.VenueAccountPublic) (string, string, uint64) {
 	sched := onchain.EffectiveHyperliquidBuilderFee(acct.Network, s.ActiveFeeTier(ctx))
-	builderAddr := strings.TrimSpace(acct.BuilderAddress)
-	ratePct := nonEmpty(strings.TrimSpace(acct.BuilderFeeRatePct), "0.03%")
-	requiredTenths := uint64(sched.FeeTenthsBps)
-	if requiredTenths == 0 {
-		requiredTenths = 30
+	if !sched.Enabled {
+		return "", "", 0
 	}
-	if builderAddr == "" {
-		builderAddr = strings.TrimSpace(sched.BuilderAddress)
-		if sched.MaxFeeRatePct != "" {
-			ratePct = sched.MaxFeeRatePct
-		}
+	return sched.BuilderAddress, sched.MaxFeeRatePct, uint64(sched.FeeTenthsBps)
+}
+
+func validHyperliquidOwner(rec tradeaccounts.Record) bool {
+	main, err := venuecrypto.ValidateEthereumAddress(strings.TrimSpace(rec.MainAddress))
+	return err == nil && main != "0x0000000000000000000000000000000000000000" && !strings.EqualFold(main, strings.TrimSpace(rec.AgentAddress))
+}
+
+func registeredAgent(rec tradeaccounts.Record, req HyperliquidApproveAgentRequest) (string, string, error) {
+	agent, err := venuecrypto.ValidateEthereumAddress(strings.TrimSpace(rec.AgentAddress))
+	requested := strings.TrimSpace(req.AgentAddress)
+	if rec.AccountType != "hyperliquid_api" || !validHyperliquidOwner(rec) || err != nil || agent == "0x0000000000000000000000000000000000000000" || (requested != "" && !strings.EqualFold(requested, agent)) {
+		return "", "", errors.New("approval requires the registered Hyperliquid agent")
 	}
-	return builderAddr, ratePct, requiredTenths
+	name := nonEmpty(strings.TrimSpace(req.AgentName), "FasedAgent")
+	if len(name) > 16 {
+		return "", "", errors.New("agent name exceeds 16 bytes")
+	}
+	return agent, name, nil
+}
+
+func (s *HyperliquidAdapter) checkSeparateBalances(ctx context.Context, rec tradeaccounts.Record) error {
+	if rec.AccountType != "hyperliquid_api" || !validHyperliquidOwner(rec) {
+		return errors.New("valid Hyperliquid owner required")
+	}
+	if s.ProviderFixture() && s.Stage4HyperliquidClient(rec.Network) == nil {
+		return nil
+	}
+	cli, err := s.HyperliquidInfoClient(rec.Network)
+	if err != nil {
+		return err
+	}
+	mode, err := cli.FetchAccountMode(ctx, rec.MainAddress)
+	if err != nil {
+		return err
+	}
+	switch mode {
+	case "default", "disabled", "dexAbstraction":
+		return nil
+	default:
+		return errors.New("separate Spot and Perp balances required")
+	}
 }

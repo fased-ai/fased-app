@@ -6,12 +6,14 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/fased-ai/fased-app/internal/custody"
 	"github.com/fased-ai/fased-app/internal/marketdata"
+	"github.com/fased-ai/fased-app/internal/permissions"
 	"github.com/fased-ai/fased-app/internal/trade"
 	"github.com/fased-ai/fased-app/internal/venuecrypto"
 )
@@ -44,6 +46,18 @@ func isVenueSpotSymbol(venue, symbol string) bool {
 	return ok
 }
 
+// Discovery and execution must agree on which actor may use a venue account.
+func (rec VenueAccountPublic) automatic(req trade.OrderRequest) bool {
+	p := rec.Policy
+	grant := req.Mode == trade.ModeBot && p.AllowTasks || req.Mode == trade.ModeAIAgent && p.AllowAgents
+	finiteCaps := p.MaxOrderUSD > 0 && p.MaxDailyVolumeUSD > 0 && !math.IsInf(p.MaxOrderUSD, 0) && !math.IsInf(p.MaxDailyVolumeUSD, 0)
+	return permissions.Evaluate(permissions.WalletAutomation, permissions.Evidence{
+		permissions.Account: permissions.Check(!rec.WithdrawalsEnabled && !p.Frozen),
+		permissions.Policy:  permissions.Check(p.ApprovalMode == custody.ApprovalBoundedAuto && (req.ReduceOnly || finiteCaps)),
+		permissions.Grant:   permissions.Check(grant && req.ValidWalletActor()),
+	}).Effect == permissions.Allow
+}
+
 // ValidateOrder enforces per-account capital, pair, freeze, and withdrawal-safety
 // guardrails on every order targeting a connected venue:ven_* account.
 func (rec VenueAccountPublic) ValidateOrder(req trade.OrderRequest, estUSD float64) error {
@@ -61,10 +75,10 @@ func (rec VenueAccountPublic) ValidateOrder(req trade.OrderRequest, estUSD float
 		if rec.WithdrawalsEnabled {
 			return fmt.Errorf("venue account %q has withdrawals enabled — autonomous orders are blocked", rec.Name)
 		}
-		if rec.Policy.ApprovalMode != custody.ApprovalBoundedAuto || (req.Mode == trade.ModeBot && !rec.Policy.AllowTasks) || (req.Mode == trade.ModeAIAgent && !rec.Policy.AllowAgents) {
+		if !rec.automatic(req) {
 			return fmt.Errorf("%w: venue account does not authorize this automation mode", custody.ErrPolicyDenied)
 		}
-		if !req.ReduceOnly && (!(rec.Policy.MaxOrderUSD > 0) || !(rec.Policy.MaxDailyVolumeUSD > 0) || !(estUSD > 0) || math.IsInf(estUSD, 0)) {
+		if !req.ReduceOnly && (!(estUSD > 0) || math.IsInf(estUSD, 0)) {
 			return fmt.Errorf("%w: automation requires positive order and daily limits and a verified notional", custody.ErrPolicyDenied)
 		}
 	}
@@ -263,4 +277,31 @@ func (p VenueAccountPolicy) SignerAssets() []string {
 		out = append(out, clean)
 	}
 	return out
+}
+
+// swapLimit mirrors signer admission using public evidence only. Mint and
+// program checks still use the signer's decoded transaction, never a ticker.
+func swapLimit(w custody.WalletPublic, q trade.OrderRequest) float64 {
+	c, p := w.Connections, w.Policy
+	if !c.AllowTradeBots || p.ApprovalMode != custody.ApprovalBoundedAuto || !slices.Contains(c.AllowedVenues, q.Venue) || !slices.Contains(p.Operations, "jupiter.swap") || !(p.AutoApproveMaxUSD > 0) || math.IsInf(p.AutoApproveMaxUSD, 0) {
+		return 0
+	}
+	limit := p.AutoApproveMaxUSD
+	if p.DailyLossCapUSD > 0 {
+		limit = min(limit, p.DailyLossCapUSD)
+	}
+	if q.Mode == trade.ModeAIAgent && slices.Contains(c.AgentIDs, q.AgentID) {
+		return limit
+	}
+	if q.Mode == trade.ModeBot {
+		for _, g := range c.SkillGrants {
+			if g.SkillID == q.BotID {
+				if !g.ScheduledAllowed || !slices.Contains(g.Actions, "jupiter.swap") || math.IsInf(g.MaxPerTxUSD, 0) {
+					return 0
+				}
+				return min(limit, g.MaxPerTxUSD)
+			}
+		}
+	}
+	return 0
 }

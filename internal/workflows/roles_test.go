@@ -23,4 +23,17 @@ func TestAIRoleGraphDispatch(t *testing.T) {
 	if err != nil || len(calls) != 2 || calls[0] != "first/fast" || calls[1] != "second/deep" {
 		t.Fatalf("routes: %v %v", calls, err)
 	}
+	calls = nil
+	delete(job.WorkflowGraph.Nodes[2].Config, "model")
+	if _, err := runtime.RunGraph(t.Context(), job, tasks.RunInput{}); err == nil || len(calls) != 0 {
+		t.Errorf("partial route consumed upstream inference: %v %v", calls, err)
+	}
+	job.WorkflowGraph.Nodes[2].Config["model"] = "deep"
+	for _, key := range []string{"prompt", "model", "recipient", "walletHandle", "venue", "symbol", "failClosed", "notionalUsd", "entryPrice", "side"} {
+		calls = nil
+		job.WorkflowGraph.Edges[1].PayloadMap = map[string]string{key: "answer"}
+		if _, err := runtime.RunGraph(t.Context(), job, tasks.RunInput{}); err == nil || len(calls) != 0 {
+			t.Errorf("accepted dynamic %s", key)
+		}
+	}
 }

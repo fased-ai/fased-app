@@ -51,6 +51,10 @@ CREATE TRIGGER update_pause_instance BEFORE UPDATE OF setup,revision,password_sa
 WHEN (SELECT phase FROM update_pause WHERE id=1)='paused' BEGIN SELECT RAISE(ABORT,'core metadata paused for update'); END;`
 
 type Store struct {
+	maintenance     sync.RWMutex
+	restorePending  atomic.Bool
+	pauseForRestore func() func()
+
 	stage4Mu    sync.RWMutex
 	stage4      *stage4Runtime
 	intelReload chan struct{} // guarded by busNotifyMu
@@ -273,9 +277,6 @@ func openStoreWithTaskSecrets(dir string, secrets providersecrets.Source) (_ *St
 		}
 	}
 	if schema == 0 {
-		if _, err = db.ExecContext(ctx, "PRAGMA synchronous=OFF;"); err != nil {
-			return nil, err
-		}
 		tx, err := db.BeginTx(ctx, nil)
 		if err != nil {
 			return nil, err

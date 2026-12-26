@@ -125,6 +125,9 @@ test("T3Code streaming chat, Tier-1 tool execution, inline swap approval cards, 
     timeout: 12000,
   });
 
+  await expect(
+    page.locator(".f-ntf-action-card").filter({ hasText: "Approval required" }),
+  ).toHaveCount(0);
   // Delete active thread and confirm it disappears from rail.
   await page
     .getByRole("button", { name: "Delete conversation", exact: true })
@@ -266,16 +269,16 @@ test("Non-OpenAI provider surfaces its own model in Chat composer without OpenAI
 
   const composerForm = page.locator("form.cht-composer");
   const replyModel = composerForm.getByLabel("Reply model", { exact: true });
-  await expect(replyModel).toContainText("google/gemini-3.8-flash");
+  await expect(replyModel).toContainText("Local only");
   await expect(replyModel).not.toContainText("openai");
 
   await replyModel.click();
-  await expect(
-    page
-      .getByRole("dialog", { name: "Choose model" })
-      .getByText("Gemini 3.8 Flash", { exact: true })
-      .first(),
-  ).toBeVisible();
+  await page
+    .getByRole("dialog", { name: "Choose model" })
+    .getByRole("button", { name: "Gemini 3.8 Flash", exact: true })
+    .click();
+  await expect(replyModel).toContainText("google/gemini-3.8-flash");
+  await expect(replyModel).not.toContainText("openai");
 });
 
 test("Agent Settings Rules & Memory CRUD, Enter-to-reject feedback, and 5s Archive/Delete Undo work end-to-end", async ({
@@ -780,7 +783,7 @@ test("Model defaults persist and supply a Chat role shortcut", async ({
   ).toContainText("Gemini 3.8 Flash", { timeout: 12000 });
   await providers.getByRole("button", { name: "Model defaults" }).click();
   const modal = page.getByRole("dialog", { name: "Model defaults" });
-  const chat = modal.getByRole("group", { name: "Chat / Code" });
+  const chat = modal.getByRole("group", { name: "Chat", exact: true });
   await chat.locator(".ai-model-trigger").click();
   await page
     .getByRole("button", { name: "Gemini 3.8 Flash", exact: true })
@@ -791,7 +794,7 @@ test("Model defaults persist and supply a Chat role shortcut", async ({
   const saved = page.waitForResponse((r) =>
     r.url().endsWith("/agents/v2/ai-roles"),
   );
-  await modal.getByRole("button", { name: "Save defaults" }).click();
+  await modal.getByRole("button", { name: "Save", exact: true }).click();
   expect((await saved).status()).toBe(200);
   await expect(modal).toHaveCount(0);
   await page.goto(url + "/#chat");
@@ -801,25 +804,23 @@ test("Model defaults persist and supply a Chat role shortcut", async ({
   await expect(
     page.getByRole("dialog", { name: "Choose model" }),
   ).toBeVisible();
-  await page.getByRole("button", { name: /Chat \/ Code/ }).click();
+  await page.getByRole("button", { name: /^Chat/ }).click();
   await expect(composer.locator(".ai-model-trigger")).toContainText(
     "google/gemini-3.8-flash",
   );
-  await composer.getByRole("button", { name: "Privacy mode" }).click();
-  const privacy = page.locator(".ai-disclosure");
-  await privacy
-    .getByRole("button", { name: "Redacted cloud", exact: true })
-    .click();
-  await privacy.getByRole("button", { name: "Review disclosure" }).click();
-  await expect(privacy.getByRole("status")).toContainText("openrouter.ai");
-  await privacy.getByRole("button", { name: "Approve for one hour" }).click();
-  await expect(privacy.getByRole("status")).toContainText("Approved until");
-  await privacy
-    .getByRole("button", { name: "Local only", exact: true })
-    .click();
-  await privacy.getByRole("button", { name: "Review disclosure" }).click();
-  await privacy.getByRole("button", { name: "Confirm local only" }).click();
-  await expect(privacy.getByRole("status")).toContainText(
-    "Local only confirmed",
-  );
+  await composer.getByLabel("Message", { exact: true }).fill("Review only");
+  await composer.getByRole("button", { name: "Permissions" }).click();
+  const privacy = page.getByRole("dialog", { name: /Permissions/ });
+  await privacy.locator("summary").click();
+  await expect(privacy.getByText("Review only", { exact: true })).toBeVisible();
+  await expect(privacy).toContainText("Masked");
+  await privacy.getByRole("button", { name: "Preview" }).click();
+  await expect(privacy).toContainText("openrouter.ai");
+  await privacy.getByRole("button", { name: "Allow · 1h" }).click();
+  const grant = privacy.getByRole("button", {
+    name: /gemini-3.8-flash.*Chat.*Masked/,
+  });
+  await grant.click();
+  await privacy.getByRole("button", { name: "Revoke", exact: true }).click();
+  await expect(grant).toHaveCount(0);
 });

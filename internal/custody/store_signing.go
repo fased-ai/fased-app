@@ -477,15 +477,26 @@ func (s *Service) executePreparedReview(ctx context.Context, walletID, reviewID,
 		}
 	}
 	var usdReservedMicro uint64
-	hasUSDCap := w.Policy.MaxDailyUSD > 0 || w.Policy.MaxWeeklyUSD > 0 || w.Policy.DailyLossCapUSD > 0
+	caps, capErr := policyMicros(w.Policy)
+	if capErr != nil {
+		_ = tx.Rollback()
+		s.mu.Unlock()
+		return LedgerEntry{}, capErr
+	}
+	hasUSDCap := caps != (usdLimits{})
 	if hasUSDCap {
 		if review.EstimatedUSD <= 0 && !internalOwnSPL && isOutgoingValueOp(review.Operation) && review.AmountRaw > 0 {
 			_ = tx.Rollback()
 			s.mu.Unlock()
 			return LedgerEntry{}, fmt.Errorf("%w: outgoing %s requires non-zero USD valuation when USD caps are configured", ErrPolicyDenied, review.Operation)
 		}
-		if review.EstimatedUSD > 0 {
-			usdMicro := uint64(math.Round(review.EstimatedUSD * 1_000_000))
+		if review.EstimatedUSD != 0 {
+			usdMicro, amountErr := usdMicros(review.EstimatedUSD, true)
+			if amountErr != nil {
+				_ = tx.Rollback()
+				s.mu.Unlock()
+				return LedgerEntry{}, amountErr
+			}
 			if usdMicro > 0 {
 				const usdKey = "usd:daily"
 				if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO daily_asset_usage(wallet_id, cluster, asset_key, day_utc, spent_raw, reserved_raw) VALUES (?, ?, ?, ?, 0, 0)`, w.ID, entryCluster, usdKey, day); err != nil {
@@ -499,30 +510,23 @@ func (s *Service) executePreparedReview(ctx context.Context, walletID, reviewID,
 					s.mu.Unlock()
 					return LedgerEntry{}, err
 				}
-				if usdSpent > math.MaxUint64-usdReserved || usdSpent+usdReserved > math.MaxUint64-usdMicro {
+				if usdReserved > math.MaxInt64 || usdSpent > math.MaxInt64-usdReserved || usdSpent+usdReserved > math.MaxInt64-usdMicro {
 					_ = tx.Rollback()
 					s.mu.Unlock()
 					return LedgerEntry{}, fmt.Errorf("%w: daily USD reservation overflow", ErrPolicyDenied)
 				}
 				nextDailyUSD := usdSpent + usdReserved + usdMicro
-				if w.Policy.MaxDailyUSD > 0 {
-					capMicro := uint64(math.Round(w.Policy.MaxDailyUSD * 1_000_000))
-					if capMicro > 0 && nextDailyUSD > capMicro {
-						_ = tx.Rollback()
-						s.mu.Unlock()
-						return LedgerEntry{}, fmt.Errorf("%w: daily USD cap ($%.2f) exhausted during atomic reservation", ErrPolicyDenied, w.Policy.MaxDailyUSD)
-					}
+				if caps.daily > 0 && nextDailyUSD > caps.daily {
+					_ = tx.Rollback()
+					s.mu.Unlock()
+					return LedgerEntry{}, fmt.Errorf("%w: daily USD cap ($%.6f) exhausted during atomic reservation", ErrPolicyDenied, w.Policy.MaxDailyUSD)
 				}
-				if w.Policy.DailyLossCapUSD > 0 {
-					lossCapMicro := uint64(math.Round(w.Policy.DailyLossCapUSD * 1_000_000))
-					if lossCapMicro > 0 && nextDailyUSD > lossCapMicro {
-						_ = tx.Rollback()
-						s.mu.Unlock()
-						return LedgerEntry{}, fmt.Errorf("%w: daily loss cap ($%.2f) exhausted during atomic reservation", ErrPolicyDenied, w.Policy.DailyLossCapUSD)
-					}
+				if caps.loss > 0 && nextDailyUSD > caps.loss {
+					_ = tx.Rollback()
+					s.mu.Unlock()
+					return LedgerEntry{}, fmt.Errorf("%w: daily loss cap ($%.6f) exhausted during atomic reservation", ErrPolicyDenied, w.Policy.DailyLossCapUSD)
 				}
-				if w.Policy.MaxWeeklyUSD > 0 {
-					weekCapMicro := uint64(math.Round(w.Policy.MaxWeeklyUSD * 1_000_000))
+				if caps.weekly > 0 {
 					weekStartDay := time.Unix(nowSec, 0).UTC().AddDate(0, 0, -6).Format("2006-01-02")
 					var weekTotal uint64
 					if err := tx.QueryRowContext(ctx, `SELECT COALESCE(SUM(spent_raw + reserved_raw), 0) FROM daily_asset_usage WHERE wallet_id = ? AND cluster = ? AND asset_key = ? AND day_utc >= ?`, w.ID, entryCluster, usdKey, weekStartDay).Scan(&weekTotal); err != nil {
@@ -530,7 +534,7 @@ func (s *Service) executePreparedReview(ctx context.Context, walletID, reviewID,
 						s.mu.Unlock()
 						return LedgerEntry{}, err
 					}
-					if weekTotal > math.MaxUint64-usdMicro || (weekCapMicro > 0 && weekTotal+usdMicro > weekCapMicro) {
+					if weekTotal > math.MaxInt64-usdMicro || weekTotal+usdMicro > caps.weekly {
 						_ = tx.Rollback()
 						s.mu.Unlock()
 						return LedgerEntry{}, fmt.Errorf("%w: rolling 7-day USD cap ($%.2f) exhausted during atomic reservation", ErrPolicyDenied, w.Policy.MaxWeeklyUSD)

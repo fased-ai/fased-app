@@ -36,6 +36,22 @@ const PRIMARY_PROVIDERS = [
   "local",
 ] as const;
 
+// Presets only fill the existing compatible account form. They never grant access.
+const apiPresets: Record<string, string> = {
+  DeepSeek: "https://api.deepseek.com/v1",
+  GLM: "https://api.z.ai/api/paas/v4",
+  MiniMax: "https://api.minimax.io/v1",
+  Mistral: "https://api.mistral.ai/v1",
+  Groq: "https://api.groq.com/openai/v1",
+  Cerebras: "https://api.cerebras.ai/v1",
+  Fireworks: "https://api.fireworks.ai/inference/v1",
+  Together: "https://api.together.ai/v1",
+  DeepInfra: "https://api.deepinfra.com/v1/openai",
+  Venice: "https://api.venice.ai/api/v1",
+  Chutes: "https://llm.chutes.ai/v1",
+  "NEAR AI": "https://cloud-api.near.ai/v1",
+};
+
 export function AddProviderWizard({
   onClose,
   onAdded,
@@ -168,6 +184,7 @@ export function AddProviderWizard({
 
   function selectProvider(nextProvider: string) {
     setProvider(nextProvider);
+    setLabel("");
     setCliBinary("");
     setBinaryPath("");
     setConfigDir("");
@@ -302,6 +319,9 @@ export function AddProviderWizard({
       await handleStartCLIAuth();
   }
 
+  const optionalKey =
+    provider === "compatible" &&
+    !Object.values(apiPresets).includes(endpoint.trim().replace(/\/+$/, ""));
   const canSubmit = (() => {
     if (busy || !root) return false;
     if (method === "cli") {
@@ -321,7 +341,7 @@ export function AddProviderWizard({
     if (custom)
       return (
         endpoint.trim().startsWith("https://") &&
-        (provider === "compatible" || !!key) &&
+        (optionalKey || !!key.trim()) &&
         (!needsPassphrase || passphrase.length >= 12)
       );
     if (method === "local") {
@@ -395,7 +415,15 @@ export function AddProviderWizard({
                           aria-hidden="true"
                         />
                       )}
-                      <span>{t(p.name)}</span>
+                      <span>
+                        {t(
+                          p.id === "private-gpu"
+                            ? "Private server"
+                            : p.id === "compatible"
+                              ? "Custom API"
+                              : p.name,
+                        )}
+                      </span>
                     </span>
                     {familyId === p.id ? (
                       <Check size={14} aria-hidden="true" />
@@ -427,40 +455,46 @@ export function AddProviderWizard({
                           " · " + (accountLabel(account) || index + 1)}
                       </button>
                     ))}
-                  <p className="field-note">
-                    {core.connection?.location === "remote"
-                      ? t("Remote server")
-                      : t("This computer")}{" "}
-                    · ChatGPT
-                  </p>
                   <button
                     type="button"
                     className="primary"
                     disabled={busy || !!root?.cliAuth}
                     onClick={() => void handleStartCLIAuth()}
-                    data-testid="codex-device-login"
-                  >
-                    {t(
+                    aria-label={t(
                       savedCodex.length
                         ? "Add another account"
                         : "Sign in with device code",
                     )}
+                    data-testid="codex-device-login"
+                  >
+                    {t(savedCodex.length ? "Add" : "Sign in")}
                   </button>
                 </div>
               )}
-            {showMore && (
-              <details>
-                <summary>{t("Unavailable")}</summary>
-                <p>
-                  DeepSeek · Zhipu / GLM · MiniMax · Mistral · Groq · Cerebras ·
-                  Fireworks · Together · DeepInfra
-                </p>
-                <p>Venice · Chutes · Phala · NEAR AI · Tinfoil</p>
-                <p>
-                  Local Whisper · AWS Bedrock · Google Vertex AI · Azure OpenAI
-                </p>
-              </details>
-            )}
+            {showMore &&
+              catalogProviders.some((p) => p.id === "compatible") && (
+                <div
+                  className="wizard-provider-grid"
+                  role="group"
+                  aria-label={t("API key")}
+                >
+                  {Object.entries(apiPresets).map(([name, base]) => (
+                    <button
+                      type="button"
+                      key={name}
+                      className="wizard-provider-card"
+                      onClick={() => {
+                        selectProvider("compatible");
+                        setLabel(name);
+                        setEndpoint(base);
+                        setStep(2);
+                      }}
+                    >
+                      {name}
+                    </button>
+                  ))}
+                </div>
+              )}
             {primaryCatalog.extra.length > 0 && (
               <div>
                 <button
@@ -654,11 +688,7 @@ export function AddProviderWizard({
                   </label>
                 )}
                 <label>
-                  {t(
-                    provider === "compatible"
-                      ? "API key (optional)"
-                      : "API key",
-                  )}
+                  {t(optionalKey ? "API key (optional)" : "API key")}
                   <input
                     type="password"
                     autoComplete="off"

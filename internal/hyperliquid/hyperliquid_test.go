@@ -682,3 +682,32 @@ func TestWave6HyperliquidBuilderCodesAndApprovePayload(t *testing.T) {
 		t.Fatalf("unexpected approveBuilderFee payload: %+v err=%v", approve, err)
 	}
 }
+
+func TestHyperliquidSubAccountNetworks(t *testing.T) {
+	owner := "0x1111111111111111111111111111111111111111"
+	sub := "0x2222222222222222222222222222222222222222"
+	for network, host := range map[string]string{"testnet": "api.hyperliquid-testnet.xyz", "mainnet": "api.hyperliquid.xyz"} {
+		body := "null"
+		c, err := NewControlledClient(network, roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			var req struct{ Type, User string }
+			if r.URL.Host != host || r.URL.Path != "/info" || json.NewDecoder(r.Body).Decode(&req) != nil || req.Type != "subAccounts" || req.User != owner {
+				t.Fatal("wrong read route", r.URL.Host)
+			}
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
+		}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rows, err := c.FetchSubAccounts(t.Context(), owner); err != nil || len(rows) != 0 {
+			t.Fatal("empty list", err)
+		}
+		body = `[{"name":"demo","subAccountUser":"` + sub + `","master":"` + owner + `","clearinghouseState":{"marginSummary":{"accountValue":"100"}}}]`
+		if rows, err := c.FetchSubAccounts(t.Context(), owner); err != nil || len(rows) != 1 || rows[0].AccountValue != "100" {
+			t.Fatal("valid subaccount", err)
+		}
+		body = strings.ReplaceAll(body, owner, sub)
+		if _, err := c.FetchSubAccounts(t.Context(), owner); err == nil {
+			t.Fatal("foreign master")
+		}
+	}
+}

@@ -608,6 +608,21 @@ export interface TradeAccountOption {
   builderAddress?: string;
 }
 
+export function tradeExecutionLabel(id: string, network?: string) {
+  if (id === "paper") return "Paper mode";
+  switch (network?.trim().toLowerCase()) {
+    case "devnet":
+      return "Devnet";
+    case "testnet":
+      return "Testnet";
+    case "mainnet":
+    case "mainnet-beta":
+      return "Live execution";
+    default:
+      return "Unavailable";
+  }
+}
+
 // Retain a stale ID in the caller for display. Only explicit, matching routes can submit.
 export function selectedTradeAccount(
   accounts: TradeAccountOption[],

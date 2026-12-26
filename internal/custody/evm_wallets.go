@@ -11,7 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math"
+
 	"math/big"
 	"net/http"
 	"net/url"
@@ -257,16 +257,16 @@ func PolymarketApproveProofDigest(walletID string, req PolymarketApprovalRequest
 	if req.IncludeNegRisk != nil {
 		incNeg = *req.IncludeNegRisk
 	}
-	maxUSD := req.MaxApprovalUSD
-	if math.IsNaN(maxUSD) || math.IsInf(maxUSD, 0) || maxUSD < 0 {
-		maxUSD = 0
+	atoms, err := req.MaxApprovalUSD.Atoms()
+	if err != nil {
+		return ""
 	}
 	payload := strings.Join([]string{
-		"fased-custody-polymarket-approve:v1",
+		"fased-custody-polymarket-approve:v2", req.Scope,
 		strings.TrimSpace(walletID),
 		strings.ToLower(strings.TrimSpace(req.Network)),
 		strconv.FormatBool(incNeg),
-		strconv.FormatFloat(maxUSD, 'f', 6, 64),
+		strconv.FormatFloat(float64(atoms)/1e6, 'f', 6, 64),
 	}, "|")
 	sum := sha256.Sum256([]byte(payload))
 	return hex.EncodeToString(sum[:])
@@ -275,7 +275,7 @@ func PolymarketApproveProofDigest(walletID string, req PolymarketApprovalRequest
 // PolymarketRedeemProofDigest binds a "polymarket-redeem" owner proof to exact condition and outcome amounts.
 func PolymarketRedeemProofDigest(walletID string, req PolymarketRedeemRequest) string {
 	payload := strings.Join([]string{
-		"fased-custody-polymarket-redeem:v1",
+		"fased-custody-polymarket-redeem:v2",
 		strings.TrimSpace(walletID),
 		strings.ToLower(strings.TrimSpace(req.Network)),
 		strings.ToLower(strings.TrimSpace(req.ConditionID)),
@@ -332,16 +332,16 @@ func ValidateAllowedEVMTypedData(domain venuecrypto.EIP712Domain, primaryType st
 		}
 		return nil
 
-	case name == "Polymarket CTF Exchange" && version == "1":
+	case name == "Polymarket CTF Exchange":
 		if pt != "Order" {
 			return fmt.Errorf("%w: Polymarket CTF Exchange primaryType %q is not allowlisted", ErrPolicyDenied, pt)
 		}
 		validContract := false
 		switch cid {
 		case 137:
-			validContract = strings.EqualFold(vc, polymarketPolygonCTFExchange) || strings.EqualFold(vc, polymarketPolygonNegRiskExch)
+			validContract = version == "2" && (strings.EqualFold(vc, venuecrypto.CTFExchange) || strings.EqualFold(vc, venuecrypto.NegativeCTFExchange)) || version == "3" && strings.EqualFold(vc, venuecrypto.PositionExchange)
 		case 80002:
-			validContract = strings.EqualFold(vc, polymarketAmoyCTFExchange) || strings.EqualFold(vc, polymarketAmoyNegRiskExch)
+			validContract = version == "1" && (strings.EqualFold(vc, polymarketAmoyCTFExchange) || strings.EqualFold(vc, polymarketAmoyNegRiskExch))
 		}
 		if !validContract {
 			return fmt.Errorf("%w: Polymarket CTF Exchange (chainId=%d, contract=%q) is not allowlisted", ErrPolicyDenied, cid, vc)
@@ -1080,12 +1080,21 @@ func (s *Service) adjustEVMTokenDailyUsageLocked(ctx context.Context, walletID s
 	if s.db == nil {
 		return errors.New("custody store closed")
 	}
+	return adjustEVMTokenDailyUsage(ctx, s.db, walletID, chainID, tokenContract, day, deltaRaw, deltaTx)
+}
+func adjustEVMTokenDailyUsage(ctx context.Context, q sqlExecQuerier, walletID string, chainID uint64, tokenContract, day string, deltaRaw *big.Int, deltaTx int) error {
 	cLower := strings.ToLower(strings.TrimSpace(tokenContract))
 	var curStr string
 	var curCnt int
-	_ = s.db.QueryRowContext(ctx, `SELECT spent_raw, tx_count FROM evm_token_daily_usage WHERE wallet_id = ? AND chain_id = ? AND token_contract = ? AND day_utc = ?`,
+	err := q.QueryRowContext(ctx, `SELECT spent_raw, tx_count FROM evm_token_daily_usage WHERE wallet_id = ? AND chain_id = ? AND token_contract = ? AND day_utc = ?`,
 		walletID, chainID, cLower, day).Scan(&curStr, &curCnt)
-	curRaw, _ := parseBigUintOrZero(curStr)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	curRaw, err := parseBigUintOrZero(curStr)
+	if err != nil {
+		return err
+	}
 	nextRaw := new(big.Int).Add(curRaw, deltaRaw)
 	if nextRaw.Sign() < 0 {
 		nextRaw = big.NewInt(0)
@@ -1094,7 +1103,7 @@ func (s *Service) adjustEVMTokenDailyUsageLocked(ctx context.Context, walletID s
 	if nextCnt < 0 {
 		nextCnt = 0
 	}
-	_, err := s.db.ExecContext(ctx, `
+	_, err = q.ExecContext(ctx, `
 INSERT INTO evm_token_daily_usage (wallet_id, chain_id, token_contract, day_utc, spent_raw, tx_count)
 VALUES (?, ?, ?, ?, ?, ?)
 ON CONFLICT(wallet_id, chain_id, token_contract, day_utc) DO UPDATE SET

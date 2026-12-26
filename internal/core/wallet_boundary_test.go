@@ -87,10 +87,11 @@ func TestWalletTaskSweep(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	task, err = eng.CreateTask(ctx, tasks.Task{ID: task.ID, Name: "Sweep", GoalDomain: tasks.GoalPortfolio, Status: tasks.StatusActive, ApprovalPolicy: tasks.ApprovalAuto, ExecutionBinding: tasks.ExecutionBinding{WalletHandle: source.Handle}, Attachments: tasks.TaskAttachments{StrategyID: "auto-sweep"}})
+	task, err = eng.CreateTask(ctx, tasks.Task{ID: task.ID, Name: "Sweep", GoalDomain: tasks.GoalPortfolio, Constraints: tasks.TaskConstraints{MaxRuns: 1, MaxSpendUSD: 300}, Status: tasks.StatusDraft, ApprovalPolicy: tasks.ApprovalAuto, ExecutionBinding: tasks.ExecutionBinding{WalletHandle: source.Handle}, Attachments: tasks.TaskAttachments{StrategyID: "auto-sweep"}})
 	if err != nil {
 		t.Fatal(err)
 	}
+	task = activateFinancialFixture(t, eng, task.ID)
 	check("wallet_auto_sweep", 1)
 }
 

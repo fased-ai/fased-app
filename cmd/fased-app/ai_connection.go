@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/fased-ai/fased-app/internal/core"
+	"github.com/fased-ai/fased-app/internal/providers"
 	"golang.org/x/term"
 )
 
@@ -23,6 +24,7 @@ func aiConnectionCommand(args []string, in *os.File, out, errOut io.Writer) erro
 		return e
 	}
 	dir := f.String("data-dir", base, "private instance directory")
+	tasksLogin := f.Bool("google-tasks", false, "sign in to Google for Tasks or verify an existing binding in a fresh isolated login")
 	stdin := f.Bool("request-stdin", false, "one strict credential command from a private pipe; never arguments")
 	remote := f.Bool("remote", false, "connect to the active remote instance over private HTTPS")
 	urlFlag := f.String("url", "", "explicit remote instance URL (requires --remote and --instance-id)")
@@ -34,6 +36,9 @@ func aiConnectionCommand(args []string, in *os.File, out, errOut io.Writer) erro
 	passphraseStdin := f.Bool("passphrase-stdin", false, "read remote vault passphrase from private stdin")
 	if e = f.Parse(args); e != nil {
 		return e
+	}
+	if *tasksLogin && (*remote || *stdin || *signIn != "" || in == nil || !term.IsTerminal(int(in.Fd())) || out != os.Stdout || errOut != os.Stderr || !term.IsTerminal(int(os.Stderr.Fd())) || !term.IsTerminal(int(os.Stdout.Fd()))) {
+		return errors.New("Google Tasks requires a local terminal without remote or piped input")
 	}
 	if f.NArg() != 0 {
 		return errors.New("use read-only status, --request-stdin, or --remote --sign-in; never pass secrets as arguments")
@@ -118,6 +123,11 @@ func aiConnectionCommand(args []string, in *os.File, out, errOut io.Writer) erro
 	}
 	if e != nil {
 		return e
+	}
+	if *tasksLogin {
+		login, stop := context.WithTimeout(context.Background(), 8*time.Minute)
+		defer stop()
+		return providers.EnrollGoogleTasks(login, *dir, v.Connections)
 	}
 	return json.NewEncoder(out).Encode(v)
 }

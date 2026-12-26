@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/fased-ai/fased-app/internal/auth"
+	"github.com/fased-ai/fased-app/internal/permissions"
 )
 
 type BridgeHost struct {
@@ -230,7 +231,16 @@ func (b *Bridge) handleMCP(w http.ResponseWriter, r *http.Request) {
 	turnID := strings.Trim(strings.TrimPrefix(r.URL.Path, "/mcp"), "/")
 	lease := b.resolveLease(turnID)
 	sessions := r.Header.Values("Mcp-Session-Id")
-	if lease == nil || !lease.HasTools() || !lease.authorized(r) || len(sessions) > 1 || len(sessions) == 1 && sessions[0] != lease.ID || lease.runCheck != nil && lease.runCheck(r.Context()) != nil {
+	session := lease != nil && lease.authorized(r) && (len(sessions) == 0 || len(sessions) == 1 && sessions[0] == lease.ID)
+	tools := session && lease.HasTools()
+	// Never consult the Task lease on behalf of an unauthenticated caller.
+	active := tools && (lease.runCheck == nil || lease.runCheck(r.Context()) == nil)
+	d := permissions.Evaluate(permissions.ToolAccess, permissions.Evidence{
+		permissions.Session:  permissions.Check(session),
+		permissions.Tools:    permissions.Check(tools),
+		permissions.Activity: permissions.Check(active),
+	})
+	if d.Effect != permissions.Allow {
 		http.Error(w, "CLI MCP bridge authorization required", http.StatusUnauthorized)
 		return
 	}
@@ -444,6 +454,7 @@ func (b *Bridge) ExecuteLeaseTool(reqCtx context.Context, lease *Lease, toolName
 		}
 	}
 
+	res = toolDisclosure(toolName, res)
 	if tcPersisted {
 		if execErr != nil {
 			tc.Status = "error"

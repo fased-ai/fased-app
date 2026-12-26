@@ -1170,3 +1170,96 @@ func TestAIRoleTaskPinsSurviveRestart(t *testing.T) {
 		}
 	}
 }
+
+func TestPermissionsFinancialLifetime(t *testing.T) {
+	ctx := t.Context()
+	e, err := NewEngine(Config{DataDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	for _, tc := range []struct {
+		name  string
+		c     TaskConstraints
+		allow bool
+	}{
+		{"unlimited", TaskConstraints{}, false},
+		{"no spending limit", TaskConstraints{MaxRuns: 1}, false},
+		{"no lifetime", TaskConstraints{MaxSpendUSD: 5}, false},
+		{"one run", TaskConstraints{MaxRuns: 1, MaxSpendUSD: 5}, true},
+		{"until deadline", TaskConstraints{ExpiresAt: time.Now().Unix() + 600, MaxSpendUSD: 5}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			task, err := e.CreateTask(ctx, Task{Name: tc.name, GoalDomain: GoalTrading, Status: StatusDraft, ExecMode: ExecStandalone, ApprovalPolicy: ApprovalAuto, ExecutionBinding: ExecutionBinding{AccountID: "venue:desk", Venue: "lighter", Cluster: "testnet"}, Constraints: tc.c})
+			if err != nil {
+				t.Fatal(err)
+			}
+			review, _, err := e.ReviewControl(ctx, Control{TaskID: task.ID, Action: "activate"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			current, err := e.ActivateReviewed(ctx, review)
+			if (err == nil) != tc.allow {
+				t.Fatalf("grant decision: %v", err)
+			}
+			if tc.allow {
+				changed := current
+				changed.Constraints.MaxSpendUSD++
+				if e.CheckDeployment(ctx, changed) == nil {
+					t.Error("accepted changed spending policy")
+				}
+				if _, err = e.Pause(ctx, task.ID, "owner"); err != nil {
+					t.Fatal(err)
+				}
+				if _, err = e.ActivateReviewed(ctx, review); err == nil {
+					t.Error("reused previous activation review")
+				}
+			}
+		})
+	}
+}
+func TestPermissionsRouteLossRestart(t *testing.T) {
+	ctx := t.Context()
+	available := true
+	cfg := Config{DataDir: t.TempDir(), CheckAI: func(_ context.Context, ref, model string) error {
+		if !available || ref != "original" || model != "pinned" {
+			return fmt.Errorf("included usage unavailable")
+		}
+		return nil
+	}}
+	e, err := NewEngine(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	draft, err := e.CreateTask(ctx, Task{Name: "Scheduled", GoalDomain: GoalNews, ExecMode: ExecAI, Status: StatusDraft, Attachments: TaskAttachments{AIProvider: "original", AIModel: "pinned"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	active, err := e.Activate(ctx, draft.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.Close()
+	available = false
+	e, err = NewEngine(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = e.RunTaskNow(ctx, draft.ID, RunInput{TriggerSource: "scheduler", queuedPolicy: active.PolicyHash}); err == nil {
+		t.Error("lost route still ran")
+	}
+	paused, err := e.GetTask(ctx, draft.ID)
+	if err != nil || paused.Status != StatusPaused {
+		t.Errorf("lost authority did not pause: %v %v", paused.Status, err)
+	}
+	e.Close()
+	available = true
+	e, err = NewEngine(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	if _, err = e.ActiveGrant(ctx, draft.ID, active.PolicyHash); err == nil {
+		t.Fatal("restart revived grant")
+	}
+}

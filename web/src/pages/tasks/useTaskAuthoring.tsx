@@ -23,9 +23,16 @@ import {
 export function useTaskAuthoring(session: TaskSession, taskData: TaskData) {
   async function handleCreateTask(input: Partial<UniversalTask>) {
     const { workflowGraph, ...createPayload } = input;
-    const created = await createUniversalTask(session.reqCore, createPayload);
+    let created = await createUniversalTask(session.reqCore, createPayload);
     if (workflowGraph && workflowGraph.nodes.length > 0) {
-      await saveTaskGraph(session.reqCore, created.id, workflowGraph);
+      created = (
+        await saveTaskGraph(
+          session.reqCore,
+          created.id,
+          workflowGraph,
+          created.policyHash,
+        )
+      ).task;
     }
     if (session.composerState?.draftMemoryId) {
       await session.reqCore
@@ -41,6 +48,7 @@ export function useTaskAuthoring(session: TaskSession, taskData: TaskData) {
     session.setActiveTab(
       workflowGraph && workflowGraph.nodes.length > 0 ? "workflows" : "tasks",
     );
+    return created;
   }
 
   async function handleUpdateTask(id: string, input: Partial<UniversalTask>) {

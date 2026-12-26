@@ -26,7 +26,7 @@ func fixtureIntent() venuecrypto.PolymarketOrderIntent {
 		TokenID:       "21742633143463906290569050155826241533067272736897614950488156847949938836455",
 		MakerAmount:   "50000000",
 		TakerAmount:   "100000000",
-		Expiration:    1796900900,
+		Timestamp:     1796900900000,
 		Nonce:         0,
 		FeeRateBps:    0,
 		Side:          0,
@@ -91,6 +91,12 @@ func TestDeriveCancelAndSyncL2LiveHTTP(t *testing.T) {
 			})
 		case r.Method == http.MethodPost && r.URL.Path == "/order":
 			raw, _ := io.ReadAll(r.Body)
+			var msg struct {
+				Order map[string]any `json:"order"`
+			}
+			if json.Unmarshal(raw, &msg) != nil || msg.Order["timestamp"] != "1796900900000" || msg.Order["salt"] != float64(123456) || msg.Order["expiration"] != "0" || msg.Order["builder"] != "0x"+strings.Repeat("0", 64) || msg.Order["metadata"] == nil || msg.Order["taker"] != nil || msg.Order["feeRateBps"] != nil || msg.Order["nonce"] != nil {
+				t.Error("wrong Polygon wire order")
+			}
 			if r.Header.Get("POLY_API_KEY") == "live-key-1" && r.Header.Get("POLY_SIGNATURE") != "" && strings.Contains(string(raw), `"owner":"live-key-1"`) {
 				sawSubmitL2 = true
 			}

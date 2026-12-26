@@ -173,6 +173,46 @@ describe("FasedStreamClient and CrosshairBus", () => {
   });
 
   it.each(["ws", "sse"])(
+    "refreshes Task status after %s reconnect even without a new event",
+    async (mode) => {
+      const target = new EventTarget();
+      vi.stubGlobal("window", target);
+      const refresh = vi.fn();
+      target.addEventListener("fased:workspace-refresh", refresh);
+      let disconnect = () => {};
+      const client = new FasedStreamClient({
+        createWebSocket: (url, protocols) => new MockWebSocket(url, protocols),
+        isWails: () => mode === "sse",
+        resolveWSURL: () => "ws://127.0.0.1:8080/api/v1/stream",
+      });
+      client.setCore({
+        mode: "ready",
+        request: vi.fn().mockResolvedValue({ ticket: "local" }),
+        streamGet: async (_, opts) =>
+          new Promise<void>((resolve) => {
+            disconnect = resolve;
+            opts.onEvent({ event: "ready", data: "{}" });
+          }),
+      });
+      client.subscribe("tasks", vi.fn());
+      await vi.advanceTimersByTimeAsync(250);
+      if (mode === "ws") {
+        const socket = MockWebSocket.instances[0];
+        socket.triggerOpen();
+        disconnect = () => socket.triggerClose();
+      }
+      await vi.advanceTimersByTimeAsync(250);
+      expect(refresh).not.toHaveBeenCalled();
+      disconnect();
+      await vi.advanceTimersByTimeAsync(600);
+      if (mode === "ws") MockWebSocket.instances[1].triggerOpen();
+      await vi.advanceTimersByTimeAsync(250);
+      expect(refresh).toHaveBeenCalledTimes(1);
+      client.dispose();
+    },
+  );
+
+  it.each(["ws", "sse"])(
     "coalesces %s gaps into one workspace refresh without replay",
     async (mode) => {
       const target = new EventTarget();
