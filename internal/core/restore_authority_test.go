@@ -19,7 +19,7 @@ import (
 
 func TestRestoredAuthorityIsInactive(t *testing.T) {
 	ctx := t.Context()
-	src, err := OpenStore(t.TempDir())
+	src, err := OpenStore(fixtureDir(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -46,7 +46,7 @@ func TestRestoredAuthorityIsInactive(t *testing.T) {
 	if _, _, err = src.CreateFullEncryptedBackupStream(ctx, &buf, FullBackupOptions{Passphrase: pass}, "owner"); err != nil {
 		t.Fatal(err)
 	}
-	dst, err := OpenStore(t.TempDir())
+	dst, err := OpenStore(fixtureDir(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -75,7 +75,7 @@ func TestRestoredAuthorityIsInactive(t *testing.T) {
 	}
 }
 func TestRestoreBusyReaderLeavesOriginal(t *testing.T) {
-	s, err := OpenStore(t.TempDir())
+	s, err := OpenStore(fixtureDir(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -93,7 +93,7 @@ func TestRestoreBusyReaderLeavesOriginal(t *testing.T) {
 	if _, err = s.db.Exec("PRAGMA busy_timeout=30; UPDATE instance SET revision=revision+1"); err != nil {
 		t.Fatal(err)
 	}
-	src, err := OpenStore(t.TempDir())
+	src, err := OpenStore(fixtureDir(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -117,7 +117,7 @@ func TestRestoreBusyReaderLeavesOriginal(t *testing.T) {
 }
 
 func TestInterruptedRestoreRequiresRecovery(t *testing.T) {
-	dir := t.TempDir()
+	dir := fixtureDir(t)
 	dst := filepath.Join(dir, "core.sqlite")
 	if os.Getenv("FASED_TEST_INTERRUPT") != "" {
 		t.Fatal("child process only")
@@ -170,7 +170,7 @@ func TestInterruptRestoreChild(t *testing.T) {
 
 func TestRestoreRemoteRequiresNewDeviceBinding(t *testing.T) {
 	ctx := t.Context()
-	s, err := OpenStore(t.TempDir())
+	s, err := OpenStore(fixtureDir(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -188,7 +188,7 @@ func TestRestoreRemoteRequiresNewDeviceBinding(t *testing.T) {
 	if _, _, err = s.CreateFullEncryptedBackupStream(ctx, &buf, FullBackupOptions{Passphrase: pass}, "owner"); err != nil {
 		t.Fatal(err)
 	}
-	dst, err := OpenStore(t.TempDir())
+	dst, err := OpenStore(fixtureDir(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -226,7 +226,7 @@ func TestRestoreRemoteRequiresNewDeviceBinding(t *testing.T) {
 }
 
 func TestRecoveryNeedsExistingCore(t *testing.T) {
-	dir := t.TempDir()
+	dir := fixtureDir(t)
 	if err := RecoverPassword(t.Context(), dir, "synthetic-password"); err == nil {
 		t.Fatal("recovered empty directory")
 	}
@@ -236,7 +236,7 @@ func TestRecoveryNeedsExistingCore(t *testing.T) {
 }
 
 func TestRestoreDisarmsOptionalModules(t *testing.T) {
-	dir := t.TempDir()
+	dir := fixtureDir(t)
 	for _, tc := range []struct{ name, seed, check string }{
 		{"agents.sqlite", `CREATE TABLE approvals(status TEXT); INSERT INTO approvals VALUES('pending'), ('approved'); CREATE TABLE tool_calls(status TEXT); INSERT INTO tool_calls VALUES('awaiting_approval'),('completed');`,
 			`SELECT (SELECT count(*) FROM approvals WHERE status='expired')=1 AND (SELECT count(*) FROM approvals WHERE status='approved')=1 AND (SELECT count(*) FROM tool_calls WHERE status='rejected')=1 AND (SELECT count(*) FROM tool_calls WHERE status='completed')=1`},
@@ -258,7 +258,7 @@ func TestRestoreDisarmsOptionalModules(t *testing.T) {
 			if err = db.Close(); err != nil {
 				t.Fatal(err)
 			}
-			if err = PrepareRestoredState(t.Context(), new(backup.Restore), dir, t.TempDir(), []string{tc.name}); err != nil {
+			if err = PrepareRestoredState(t.Context(), new(backup.Restore), dir, fixtureDir(t), []string{tc.name}); err != nil {
 				t.Fatal(err)
 			}
 			db, err = sql.Open("sqlite", sqliteutil.FileURI(path, "mode=ro"))
