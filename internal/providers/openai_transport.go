@@ -1,6 +1,7 @@
 package providers
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -167,4 +168,40 @@ type openAIResponseBody struct {
 func (b *openAIResponseBody) Close() error {
 	b.cancel()
 	return b.ReadCloser.Close()
+}
+
+// LoopbackModel binds direct, keyless probes and completions to the local
+// provider policy. Callers cannot select a path, origin or request headers.
+type LoopbackModel struct{ credential localprovider.Credential }
+
+func NewLoopbackModel(endpoint string) (LoopbackModel, error) {
+	raw, err := localprovider.NewCredential(endpoint, "")
+	if err != nil {
+		return LoopbackModel{}, errors.New("localEndpoint must be a valid loopback /v1 URL (e.g. http://127.0.0.1:11434/v1)")
+	}
+	c, err := localprovider.ParseCredential(raw)
+	return LoopbackModel{credential: c}, err
+}
+
+func (m LoopbackModel) Models(ctx context.Context, wire http.RoundTripper) (*http.Response, error) {
+	if wire == nil {
+		wire = &http.Transport{TLSHandshakeTimeout: 4 * time.Second, ResponseHeaderTimeout: 6 * time.Second, IdleConnTimeout: 15 * time.Second}
+	}
+	return m.request(ctx, wire, http.MethodGet, "/v1/models", nil)
+}
+
+func (m LoopbackModel) Complete(ctx context.Context, wire http.RoundTripper, body []byte) (*http.Response, error) {
+	if wire == nil {
+		wire = &http.Transport{TLSHandshakeTimeout: 5 * time.Second, ResponseHeaderTimeout: 25 * time.Second, IdleConnTimeout: 30 * time.Second}
+	}
+	return m.request(ctx, wire, http.MethodPost, "/v1/chat/completions", bytes.NewReader(body))
+}
+
+func (m LoopbackModel) request(ctx context.Context, wire http.RoundTripper, method, path string, body io.Reader) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, method, localprovider.Origin+path, body)
+	if err != nil {
+		return nil, err
+	}
+	t := localprovider.Transport{Enabled: true, Wire: wire}
+	return t.RoundTrip(localprovider.Bind(req, m.credential))
 }

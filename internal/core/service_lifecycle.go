@@ -2,6 +2,9 @@ package core
 
 import (
 	"context"
+	"errors"
+	"os"
+	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -74,6 +77,39 @@ func (slot *serviceSlot[T]) load(s *Store, open func(serviceInputs) (*T, error),
 	return rt, nil
 }
 
+// existing checks persisted controls without provisioning an unused engine.
+// Only absence means there is nothing to read. An open failure must reach the
+// caller so authorization cannot treat an unreadable stop as a clear one.
+func (slot *serviceSlot[T]) existing(s *Store, name string, open func() (*T, error)) (*T, error) {
+	if s.closing.Load() {
+		return nil, venuecrypto.ErrUnavailable
+	}
+	if slot.current.Load() == nil {
+		if s.dir == "" {
+			return nil, nil
+		}
+		info, err := os.Lstat(filepath.Join(s.dir, name, name+".sqlite"))
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		if !info.Mode().IsRegular() || info.Size() == 0 {
+			return nil, venuecrypto.ErrUnavailable
+		}
+	}
+	return open()
+}
+
+// Wait for an opening peer without recursively constructing it. This closes
+// the gap between Trade replaying a fill and Tasks publishing its receiver.
+func (slot *serviceSlot[T]) published() *T {
+	slot.mu.Lock()
+	defer slot.mu.Unlock()
+	return slot.current.Load()
+}
+
 func (slot *serviceSlot[T]) detach() *T {
 	slot.mu.Lock()
 	defer slot.mu.Unlock()
@@ -100,4 +136,21 @@ func (s *Store) beginVenueWork() context.Context {
 	}
 	s.venueWork.Add(1)
 	return s.venueCtx
+}
+
+// serviceHook tracks one subscription on the evaluator goroutine. Passing nil detaches it.
+func serviceHook[T any](set func(*T, func()), changed func()) func(*T) {
+	var current *T
+	return func(next *T) {
+		if next == current {
+			return
+		}
+		if current != nil {
+			set(current, nil)
+		}
+		current = next
+		if next != nil {
+			set(next, changed)
+		}
+	}
 }

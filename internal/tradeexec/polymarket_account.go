@@ -440,6 +440,17 @@ func (s PredictionExecution) SearchPolymarketMarkets(ctx context.Context, query 
 	return rt.Client.SearchGammaMarkets(ctx, query, limit)
 }
 
+// PredictionHistory grants Journal only the public fill query for this sync.
+type PredictionHistory func(context.Context, string, int) ([]predictions.PolymarketTradeFill, error)
+
+func (s PredictionExecution) OpenHistory() (PredictionHistory, error) {
+	rt, err := s.Runtime()
+	if err != nil || rt == nil || rt.Client == nil {
+		return nil, errors.New("Polymarket trade history unavailable")
+	}
+	return rt.Client.FetchUserTrades, nil
+}
+
 type PredictionRuntime struct {
 	Client   *predictions.PolymarketClient
 	Store    *predictions.Store

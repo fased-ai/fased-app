@@ -29,7 +29,7 @@ func TestPermissionIndexIncludesOlderSchedules(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	rows, err := e.ReadPermissions(ctx)
+	rows, err := e.ReadPermissions(ctx, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -75,7 +75,7 @@ func TestPermissionIndexComparesSharedSchedules(t *testing.T) {
 	}
 	read := func() map[string]TaskPermission {
 		t.Helper()
-		rows, err := e.ReadPermissions(t.Context())
+		rows, err := e.ReadPermissions(t.Context(), "", "")
 		if err != nil || len(rows) != 3 {
 			t.Fatal(rows, err)
 		}
@@ -96,6 +96,23 @@ func TestPermissionIndexComparesSharedSchedules(t *testing.T) {
 	}
 	if !a.Routes[0].Inherited || c.Routes[0].Inherited || c.Routes[0].Ref != "other" {
 		t.Fatal("incorrect route origin", rows)
+	}
+	for _, tc := range []struct {
+		ref, model string
+		count      int
+	}{
+		{"acct", "local1", 2}, {"acct", "", 2}, {"other", "local1", 1}, {"acct", "local2", 0},
+	} {
+		impact, err := e.ReadPermissions(t.Context(), tc.ref, tc.model)
+		if err != nil || len(impact) != tc.count {
+			t.Fatalf("wrong scoped impact: %v %d", err, len(impact))
+		}
+		for _, p := range impact {
+			expected := rows[p.ID]
+			if !p.Grant || len(p.Routes) == 0 || p.Routes[0].Ref != tc.ref || p.EffectiveUntil != expected.EffectiveUntil || p.BlockedBy != expected.BlockedBy || p.Limit != expected.Limit {
+				t.Fatal("review differs from effective permissions")
+			}
+		}
 	}
 	e.Close()
 	shared = false

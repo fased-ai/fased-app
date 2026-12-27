@@ -286,6 +286,16 @@ func TestPass3CoordinatedRecovery(t *testing.T) {
 		t.Fatal("busy signer allowed Core reset")
 	}
 	s.Close()
+	marker := filepath.Join(cfg.DataDir, vaultDirName, custodyDBName) + ".restoring"
+	if err := os.Mkdir(marker, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := RecoverOwnersOffline(ctx, dirs, next, true, commit); err == nil || called {
+		t.Fatal("interrupted signer restore allowed owner change")
+	}
+	if err := os.Remove(marker); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := RecoverOwnersOffline(ctx, dirs, next, true, func() error { return errors.New("busy Core") }); err == nil {
 		t.Fatal("Core error ignored")
 	}
@@ -312,11 +322,21 @@ func TestRestoreRefusesNewerSignerSchema(t *testing.T) {
 	key := append([]byte(nil), svc.masterKey...)
 	defer clear(key)
 	path := filepath.Join(svc.dir, custodyDBName)
+	if err := svc.ConfigureOwnerAuth(t.Context(), "synthetic-initial"); err != nil {
+		t.Fatal(err)
+	}
 	if _, err = svc.db.Exec("PRAGMA user_version=999"); err != nil {
 		t.Fatal(err)
 	}
 	if err = svc.Close(); err != nil {
 		t.Fatal(err)
+	}
+	_, err = RecoverOwnersOffline(t.Context(), []string{cfg.DataDir}, "synthetic-replacement", true, func() error {
+		t.Fatal("Core reset attempted with unsupported signer schema")
+		return nil
+	})
+	if err == nil {
+		t.Fatal("recovered newer signer schema")
 	}
 	if _, err = VerifyCustodySnapshotWithMasterKey(t.Context(), path, key); err == nil {
 		t.Error("accepted newer signer backup")

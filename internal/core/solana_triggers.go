@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/fased-ai/fased-app/internal/custody"
-	"github.com/fased-ai/fased-app/internal/providers"
 	"github.com/fased-ai/fased-app/internal/trade"
 	"github.com/fased-ai/fased-app/internal/tradeexec"
 	"github.com/fased-ai/fased-app/internal/wallets"
@@ -24,12 +23,12 @@ func (s *Store) solanaExecution() tradeexec.SolanaExecution {
 		Fixture:       func() bool { return s.providerFixture && s.marketDataTransport == nil },
 		Tokens:        s.solTokens, AccountReader: s.walletAccountReader,
 		CheckQuota: func(ctx context.Context) error {
-			if dec, err := s.CheckServiceQuota(ctx, "jupiter"); err == nil && !dec.Allowed {
+			if dec, err := s.Quotas.CheckServiceQuota(ctx, "jupiter"); err == nil && !dec.Allowed {
 				return errors.New("Jupiter API quota exceeded: " + dec.Reason)
 			}
 			return nil
 		},
-		RecordUsage:  func(ctx context.Context) { _, _ = s.RecordServiceUsage(ctx, "jupiter", 0, 1) },
+		RecordUsage:  func(ctx context.Context) { _, _ = s.Quotas.RecordServiceUsage(ctx, "jupiter", 0, 1) },
 		CheckNetwork: s.funds.CheckMainnetCustodyAllowed,
 		SOLPrice:     s.funds.SOLPriceUSD,
 		Price: func(ctx context.Context, cs custody.Backend, w custody.WalletPublic, mint string) float64 {
@@ -69,7 +68,7 @@ func (s *Store) evaluateSolanaTriggers(ctx context.Context, ts *trade.Service) (
 	})
 	sum, err := exec.Evaluate(ctx, ts, priceLookup)
 	if err != nil && !errors.Is(err, context.Canceled) {
-		coreLogger.Warn("solana triggers sweep held", "err", providers.SanitizeDiagValue(err.Error(), 200))
+		warnBackground("solana triggers sweep held", err)
 	}
 	_, readErr := exec.Reconcile(ctx, ts)
 	return sum, errors.Join(err, readErr)

@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"errors"
+	"github.com/fased-ai/fased-app/internal/providers"
 	"io"
 	"net/http"
 	"strings"
@@ -96,7 +97,7 @@ func TestHyperliquidMultiAccountsAndFillsFundingPortfolio(t *testing.T) {
 	st.recordSolanaRPCUsage("https://api.mainnet-beta.solana.com", "getAssetsByOwner", 10)
 	st.recordEVMRPCUsage("https://arb-mainnet.g.alchemy.com/v2/super-secret-evm-key", "balance", 3)
 	st.recordEVMRPCUsage("https://ethereum-rpc.publicnode.com", "watch", 2)
-	quotas, qErr := st.ListServiceQuotas(ctx)
+	quotas, qErr := st.Quotas.ListServiceQuotas(ctx)
 	if qErr != nil {
 		t.Fatalf("ListServiceQuotas: %v", qErr)
 	}
@@ -107,7 +108,7 @@ func TestHyperliquidMultiAccountsAndFillsFundingPortfolio(t *testing.T) {
 				t.Fatalf("unexpected ByHost attribution: %+v", q.ByHost)
 			}
 			for hostKey := range q.ByHost {
-				if hostKey == "super-secret-123" || hostKey != sanitizeRPCHostLabel(hostKey) {
+				if hostKey == "super-secret-123" || hostKey != providers.RPCHostLabel(hostKey) {
 					t.Fatalf("secret or unsanitized host in ByHost: %q", hostKey)
 				}
 			}
@@ -118,7 +119,7 @@ func TestHyperliquidMultiAccountsAndFillsFundingPortfolio(t *testing.T) {
 				t.Fatalf("unexpected evm_rpc ByHost attribution: %+v", q.ByHost)
 			}
 			for hostKey := range q.ByHost {
-				if hostKey == "super-secret-evm-key" || hostKey != sanitizeRPCHostLabel(hostKey) {
+				if hostKey == "super-secret-evm-key" || hostKey != providers.RPCHostLabel(hostKey) {
 					t.Fatalf("secret or unsanitized host in evm_rpc ByHost: %q", hostKey)
 				}
 			}

@@ -200,7 +200,7 @@ func TestTaxCSVAccuracyAndServiceQuotasRuntimeEnforcement(t *testing.T) {
 	}
 
 	// Verify runtime ServiceQuota pause blocks Helius balance calls when FailClosed=true!
-	if _, err := s.UpsertServiceQuota(ctx, ServiceQuotaRule{
+	if _, err := s.Quotas.UpsertServiceQuota(ctx, ServiceQuotaRule{
 		ServiceID:  "helius",
 		Category:   "data_api",
 		Label:      "Helius",
@@ -209,7 +209,7 @@ func TestTaxCSVAccuracyAndServiceQuotasRuntimeEnforcement(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	dec, err := s.CheckServiceQuota(ctx, "helius")
+	dec, err := s.Quotas.CheckServiceQuota(ctx, "helius")
 	if err != nil || dec.Allowed || !dec.FailClosed {
 		t.Fatalf("expected paused FailClosed helius quota decision, got %+v err=%v", dec, err)
 	}

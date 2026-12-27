@@ -27,98 +27,73 @@ func (s *Store) tradeService() (*trade.Service, error) {
 	if s == nil {
 		return nil, errors.New("workspace store unavailable")
 	}
-	s.tradeMu.Lock()
-	if s.closing.Load() {
-		s.tradeMu.Unlock()
-		return nil, errors.New("workspace store closed")
-	}
-	if s.tradeSvc != nil {
-		svc := s.tradeSvc
-		s.tradeMu.Unlock()
-		return svc, nil
-	}
-	changes := s.orderChanges()
-	wf := s.workflows()
-	history := marketdata.HistoryReader(s.marketDataService)
-	live := marketdata.LoadedFeed(s.marketData.current.Load)
-	svc, err := trade.NewService(trade.Config{
-		DataDir:            s.dir,
-		FixtureMode:        s.providerFixture,
-		Now:                s.now,
-		MarketReader:       history.Standard,
-		DepthReader:        history.Depth,
-		BookReader:         live.Top,
-		FastLaneReader:     s.hl.HyperliquidFastLaneTelemetry,
-		FundingRateReader:  live.FundingBPS,
-		ExternalKillActive: s.isExternalKillActiveForTrade,
-		PauseTrading: func(ctx context.Context, reason string) error {
-			eng, err := s.existingTasksEngine()
-			if err != nil || eng == nil {
-				return err
-			}
-			return eng.PauseTrading(ctx, reason)
-		},
-		ExecutionProfile: func() string {
-			if rt := s.stage4Runtime(); rt != nil {
-				return string(rt.profile)
-			}
-			return "off"
-		},
-		BindAccount:  s.tradeAccounts().OrderScope,
-		LiveExecutor: s.liveRouter().Execute,
+	return s.tradeSlot.load(s, func(in serviceInputs) (*trade.Service, error) {
+		changes := s.orderChanges()
+		wf := s.workflows()
+		history := marketdata.HistoryReader(s.marketDataService)
+		live := marketdata.LoadedFeed(s.marketData.current.Load)
+		return trade.NewService(trade.Config{
+			DataDir:            in.dir,
+			FixtureMode:        s.providerFixture,
+			Now:                in.now,
+			MarketReader:       history.Standard,
+			DepthReader:        history.Depth,
+			BookReader:         live.Top,
+			FastLaneReader:     s.hl.HyperliquidFastLaneTelemetry,
+			FundingRateReader:  live.FundingBPS,
+			ExternalKillActive: s.isExternalKillActiveForTrade,
+			PauseTrading: func(ctx context.Context, reason string) error {
+				eng, err := s.existingTasksEngine()
+				if err != nil || eng == nil {
+					return err
+				}
+				return eng.PauseTrading(ctx, reason)
+			},
+			ExecutionProfile: func() string {
+				if rt := s.stage4Runtime(); rt != nil {
+					return string(rt.profile)
+				}
+				return "off"
+			},
+			BindAccount:  s.tradeAccounts().OrderScope,
+			LiveExecutor: s.liveRouter().Execute,
 
-		OnVerifiedFill:      func(ctx context.Context, e trade.Effect) bool { return e.Deliver(ctx, s.loadedTasksEngine()) },
-		LiveModifier:        changes.Modify,
-		LiveCanceler:        changes.Cancel,
-		ScriptRevision:      wf.BotRevision,
-		ScriptEvaluator:     wf.ScriptBot,
-		AgentEvaluator:      wf.AgentBot,
-		LookupPrediction:    s.predictionExecution().Lookup,
-		OnTradeNotification: s.recordTradeNotification,
-		SymbolAliasResolver: live.Aliases,
-		OnPaperFill: func(ctx context.Context, fill trade.PaperFill) error {
-			// Either service can open first. Never recursively open Tasks
-			// while Trade is replaying receipts during construction.
-			eng := s.loadedTasksEngine()
-			if eng == nil {
-				return trade.ErrExecutionUncertain
-			}
-			return fill.Deliver(ctx, eng)
-		},
-		OnPaperPositionClosed: func(ctx context.Context, pos trade.PaperPosition, exitPrice float64, reason string) error {
-			return s.journalSources().RecordPaperClose(ctx, pos, exitPrice, reason, func(ctx context.Context, id string, amount int64, note string) error {
+			OnVerifiedFill:      func(ctx context.Context, e trade.Effect) bool { return e.Deliver(ctx, s.loadedTasksEngine()) },
+			LiveModifier:        changes.Modify,
+			LiveCanceler:        changes.Cancel,
+			ScriptRevision:      wf.BotRevision,
+			ScriptEvaluator:     wf.ScriptBot,
+			AgentEvaluator:      wf.AgentBot,
+			LookupPrediction:    s.predictionExecution().Lookup,
+			OnTradeNotification: s.recordTradeNotification,
+			SymbolAliasResolver: live.Aliases,
+			OnPaperFill: func(ctx context.Context, fill trade.PaperFill) error {
+				// Either service can open first. Never recursively open Tasks
+				// while Trade is replaying receipts during construction.
 				eng := s.loadedTasksEngine()
 				if eng == nil {
 					return trade.ErrExecutionUncertain
 				}
-				return eng.RecordPaperSettlement(ctx, tasks.PaperSettlement{TaskID: id, PositionID: pos.ID, ClosedAt: pos.ClosedAt, MicroUSD: amount, Summary: note})
-			})
-		},
-	})
-	if err != nil {
-		s.tradeMu.Unlock()
-		return nil, err
-	}
-	s.tradeSvc = svc
-	s.tradeMu.Unlock()
-	if s.closing.Load() {
-		return nil, errors.New("workspace store closed")
-	}
-	s.notifyReactiveBus()
-	return svc, nil
+				return fill.Deliver(ctx, eng)
+			},
+			OnPaperPositionClosed: func(ctx context.Context, pos trade.PaperPosition, exitPrice float64, reason string) error {
+				return s.journalSources().RecordPaperClose(ctx, pos, exitPrice, reason, func(ctx context.Context, id string, amount int64, note string) error {
+					eng := s.loadedTasksEngine()
+					if eng == nil {
+						return trade.ErrExecutionUncertain
+					}
+					return eng.RecordPaperSettlement(ctx, tasks.PaperSettlement{TaskID: id, PositionID: pos.ID, ClosedAt: pos.ClosedAt, MicroUSD: amount, Summary: note})
+				})
+			},
+		})
+	}, s.notifyReactiveBus)
 }
 
 func (s *Store) loadedOrExistingTradeService() *trade.Service {
-	if existing := s.loadedTradeService(); existing != nil || s == nil {
-		return existing
-	}
-	if s.dir == "" || !stateExists(filepath.Join(s.dir, "trade", "trade.sqlite")) {
+	if s == nil {
 		return nil
 	}
-	svc, err := s.tradeService()
-	if err != nil {
-		return nil
-	}
+	svc, _ := s.tradeSlot.existing(s, "trade", s.tradeService)
 	return svc
 }
 
@@ -137,31 +112,9 @@ func (s *Store) recordTradeNotification(ctx context.Context, n trade.TradeNotifi
 	}))
 }
 
-func (s *Store) loadedOrExistingAutomationService() *automation.Service {
-	if s == nil {
-		return nil
-	}
-
-	if existing := s.automationSvc.current.Load(); existing != nil {
-		return existing
-	}
-	if s.dir == "" || !stateExists(filepath.Join(s.dir, "automation", "automation.sqlite")) {
-		return nil
-	}
-	svc, err := s.automationService()
-	if err != nil {
-		return nil
-	}
-	return svc
-}
-
 func (s *Store) isExternalKillActiveForTrade(ctx context.Context) bool {
-	if autoSvc := s.loadedOrExistingAutomationService(); autoSvc != nil {
-		if st, err := autoSvc.GetState(ctx); err == nil && st.KillSwitchActive {
-			return true
-		}
-	}
-	return false
+	svc, err := s.automationSvc.existing(s, "automation", s.automationService)
+	return err != nil || svc != nil && svc.IsKillSwitchActive(ctx)
 }
 
 func (s *Store) isCustodyGlobalFrozen(ctx context.Context) bool {
@@ -179,8 +132,8 @@ func (s *Store) isGlobalKillActive(ctx context.Context) bool {
 	if s.isExternalKillActiveForTrade(ctx) || s.isCustodyGlobalFrozen(ctx) {
 		return true
 	}
-	ts := s.loadedOrExistingTradeService()
-	return ts != nil && ts.IsKillSwitchActive(ctx)
+	ts, err := s.tradeSlot.existing(s, "trade", s.tradeService)
+	return err != nil || ts != nil && ts.IsKillSwitchActive(ctx)
 }
 
 // A workspace with no signer has no freeze to change. An existing, cold or
@@ -214,43 +167,34 @@ func (s *Store) changeGlobalStop(ctx context.Context, active bool, reason, actor
 	if err != nil {
 		return trade.KillState{}, nil, err
 	}
-	var ids, failed []string
-	state, err := ts.ChangeStop(ctx, active, reason, actor, func() error {
-		if active {
-			var taskErr error
-			ids, taskErr = s.syncTasksKill(ctx, true, reason, actor)
-			signerErr := tradeexec.SyncTradeFreeze(ctx, s.stopSigner, true, reason)
-			auto, autoErr := s.automationService()
-			if autoErr == nil {
-				_, autoErr = auto.SetState(ctx, automation.StateActionKill, reason, actor)
+	var ids []string
+	state, err := ts.ChangeStop(ctx, active, reason, actor,
+		trade.StopControl{Name: "tasks", Apply: func() error {
+			var e error
+			ids, e = s.syncTasksKill(ctx, active, reason, actor)
+			return e
+		}},
+		trade.StopControl{Name: "signer", Apply: func() error { return tradeexec.SyncTradeFreeze(ctx, s.stopSigner, active, reason) }},
+		trade.StopControl{Name: "automation", CheckResume: func() error {
+			auto, err := s.automationService()
+			if err != nil {
+				return err
 			}
-			if taskErr != nil {
-				failed = append(failed, "tasks")
-			}
-			if signerErr != nil {
-				failed = append(failed, "signer")
-			}
-			if autoErr != nil {
-				failed = append(failed, "automation")
-			}
-			return errors.Join(taskErr, signerErr, autoErr)
-		}
-		// Do not release any control until the trade service has checked each leg.
-		auto, err := s.automationService()
-		if err != nil {
+			_, err = auto.GetState(ctx)
 			return err
-		}
-		// The persisted trade latch still blocks task scheduling throughout resume.
-		if _, err = s.syncTasksKill(ctx, false, reason, actor); err != nil {
+		}, Apply: func() error {
+			auto, err := s.automationService()
+			if err != nil {
+				return err
+			}
+			action := automation.StateActionKill
+			if !active {
+				action = automation.StateActionUnkill
+			}
+			_, err = auto.SetState(ctx, action, reason, actor)
 			return err
-		}
-		if err = tradeexec.SyncTradeFreeze(ctx, s.stopSigner, false, reason); err != nil {
-			return err
-		}
-		_, err = auto.SetState(ctx, automation.StateActionUnkill, reason, actor)
-		return err
-	})
-	state.FailedControls = failed
+		}},
+	)
 	return state, ids, err
 }
 
@@ -714,18 +658,23 @@ func toolGetKillSwitchStatus(ctx context.Context, s *Store, _ string, rawArgs js
 	if err := decodeToolArgs(rawArgs, &struct{}{}); err != nil {
 		return nil, err
 	}
-	globalActive := s.isGlobalKillActive(ctx)
-	var tradeKill map[string]any
-	if ts := s.loadedOrExistingTradeService(); ts != nil {
-		if snap, err := s.tradeSnapshot(ctx, ts); err == nil {
-			tradeKill = map[string]any{
-				"stop":   snap.Stop,
-				"active": snap.KillSwitchActive,
-				"reason": snap.KillReason,
-			}
-		}
+	ts, err := s.tradeSlot.existing(s, "trade", s.tradeService)
+	if err != nil {
+		return nil, errors.New("trade stop status unavailable")
 	}
 	autoKill := s.isExternalKillActiveForTrade(ctx)
+	var tradeKill map[string]any
+	globalActive := autoKill
+	if ts == nil {
+		globalActive = globalActive || s.isCustodyGlobalFrozen(ctx)
+	} else {
+		snap, err := s.tradeSnapshot(ctx, ts)
+		if err != nil {
+			return nil, errors.New("trade stop status unavailable")
+		}
+		tradeKill = map[string]any{"stop": snap.Stop, "active": snap.KillSwitchActive, "reason": snap.KillReason}
+		globalActive = globalActive || snap.KillSwitchActive
+	}
 	return map[string]any{
 		"globalKillActive":     globalActive,
 		"automationKillActive": autoKill,

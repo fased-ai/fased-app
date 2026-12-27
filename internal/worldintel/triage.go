@@ -1,7 +1,6 @@
 package worldintel
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -10,9 +9,8 @@ import (
 	"math"
 	"net/http"
 	"strings"
-	"time"
 
-	"github.com/fased-ai/fased-app/internal/localprovider"
+	"github.com/fased-ai/fased-app/internal/providers"
 )
 
 const (
@@ -92,7 +90,7 @@ func TranslateLangName(code string) string {
 }
 
 // ValidateStage2Config normalizes and validates Stage2Config, enforcing loopback-only endpoints
-// via internal/localprovider when a direct loopback endpoint is configured.
+// via the provider transport when a direct loopback endpoint is configured.
 func ValidateStage2Config(in Stage2Config) (Stage2Config, error) {
 	out := in
 	if out.Stage1MinImportance <= 0 || out.Stage1MinImportance > 100 {
@@ -140,12 +138,10 @@ func ValidateStage2Config(in Stage2Config) (Stage2Config, error) {
 		if out.LocalModel == "" {
 			out.LocalModel = defaultLocalTriageModel
 		}
-		if _, err := localprovider.NewCredential(out.LocalEndpoint, ""); err != nil {
-			return Stage2Config{}, errors.New("localEndpoint must be a valid loopback /v1 URL (e.g. http://127.0.0.1:11434/v1)")
-		}
-	} else if out.LocalEndpoint != "" {
-		if _, err := localprovider.NewCredential(out.LocalEndpoint, ""); err != nil {
-			return Stage2Config{}, errors.New("localEndpoint must be a valid loopback /v1 URL (e.g. http://127.0.0.1:11434/v1)")
+	}
+	if out.LocalEndpoint != "" {
+		if _, err := providers.NewLoopbackModel(out.LocalEndpoint); err != nil {
+			return Stage2Config{}, err
 		}
 	}
 	return out, nil
@@ -397,30 +393,14 @@ func clampInt(v, lo, hi int) int {
 }
 
 // callLocalLoopbackCompletion executes a bounded chat completion strictly through
-// internal/localprovider.Transport (loopback 127.0.0.1/::1, no proxy, $0/token).
+// the provider transport (loopback 127.0.0.1/::1, no proxy, $0/token).
 func callLocalLoopbackCompletion(ctx context.Context, wire http.RoundTripper, endpoint, model, systemPrompt, userPrompt string, maxTokens int) (AICompleteResult, error) {
-	credBytes, err := localprovider.NewCredential(endpoint, "")
+	client, err := providers.NewLoopbackModel(endpoint)
 	if err != nil {
 		return AICompleteResult{}, err
-	}
-	cred, err := localprovider.ParseCredential(credBytes)
-	if err != nil {
-		return AICompleteResult{}, err
-	}
-	if wire == nil {
-		wire = &http.Transport{
-			Proxy:                 nil,
-			TLSHandshakeTimeout:   5 * time.Second,
-			ResponseHeaderTimeout: 25 * time.Second,
-			IdleConnTimeout:       30 * time.Second,
-		}
 	}
 	if maxTokens <= 0 {
 		maxTokens = 350
-	}
-	transport := &localprovider.Transport{
-		Enabled: true,
-		Wire:    wire,
 	}
 	payload := map[string]any{
 		"model":       model,
@@ -435,13 +415,7 @@ func callLocalLoopbackCompletion(ctx context.Context, wire http.RoundTripper, en
 	if err != nil {
 		return AICompleteResult{}, err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, localprovider.Origin+"/v1/chat/completions", bytes.NewReader(bodyBytes))
-	if err != nil {
-		return AICompleteResult{}, err
-	}
-	req = localprovider.Bind(req, cred)
-
-	resp, err := transport.RoundTrip(req)
+	resp, err := client.Complete(ctx, wire, bodyBytes)
 	if err != nil {
 		return AICompleteResult{}, err
 	}
@@ -482,7 +456,7 @@ func callLocalLoopbackCompletion(ctx context.Context, wire http.RoundTripper, en
 }
 
 // callLocalLoopbackTriage sends a Stage-2 news_thesis chat completion strictly through
-// internal/localprovider.Transport (loopback 127.0.0.1/::1, no proxy, $0/token).
+// the provider transport (loopback 127.0.0.1/::1, no proxy, $0/token).
 func callLocalLoopbackTriage(ctx context.Context, wire http.RoundTripper, cfg Stage2Config, story CanonicalStory, nowMs int64) (NewsAnalysis, error) {
 	res, err := callLocalLoopbackCompletion(
 		ctx,
@@ -526,32 +500,11 @@ func ProbeLocalLoopbackLLM(ctx context.Context, wire http.RoundTripper, endpoint
 	if model == "" {
 		model = defaultLocalTriageModel
 	}
-	credBytes, err := localprovider.NewCredential(ep, "")
-	if err != nil {
-		return LocalLLMProbeResult{}, errors.New("localEndpoint must be a valid loopback /v1 URL (e.g. http://127.0.0.1:11434/v1)")
-	}
-	cred, err := localprovider.ParseCredential(credBytes)
+	client, err := providers.NewLoopbackModel(ep)
 	if err != nil {
 		return LocalLLMProbeResult{}, err
 	}
-	if wire == nil {
-		wire = &http.Transport{
-			Proxy:                 nil,
-			TLSHandshakeTimeout:   4 * time.Second,
-			ResponseHeaderTimeout: 6 * time.Second,
-			IdleConnTimeout:       15 * time.Second,
-		}
-	}
-	transport := &localprovider.Transport{
-		Enabled: true,
-		Wire:    wire,
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, localprovider.Origin+"/v1/models", nil)
-	if err != nil {
-		return LocalLLMProbeResult{}, err
-	}
-	req = localprovider.Bind(req, cred)
-	resp, err := transport.RoundTrip(req)
+	resp, err := client.Models(ctx, wire)
 	if err != nil {
 		return LocalLLMProbeResult{}, err
 	}

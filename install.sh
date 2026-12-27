@@ -194,6 +194,15 @@ if [[ $action != install ]]; then
   fi
 fi
 
+check_release_window() {
+  local issued='@ISSUED_AT@' expires='@EXPIRES_AT@' now
+  if [[ $issued == 0 && $expires == 0 ]]; then return; fi
+  now=$(date -u +%s) || die 'Cannot check the system time.'
+  [[ $now =~ ^[0-9]+$ ]] && ((issued <= now && now < expires)) ||
+    die 'Installer outside its signed validity interval. Check the clock and download the current installer.'
+}
+check_release_window
+
 has_tty=0
 if { exec 3<>/dev/tty; } 2>/dev/null; then
   has_tty=1
@@ -313,6 +322,7 @@ if [[ $development_only == 0 && ${FASED_REQUIRE_ATTESTATION:-0} == 1 ]]; then
   gh attestation verify "$archive_path" --repo fased-ai/fased-app >/dev/null || die 'GitHub build provenance attestation verification failed.'
 fi
 
+check_release_window
 mkdir -p -m 0700 "$work/extract"
 if [[ $archive_ext == zip ]]; then
   ditto -xk "$archive_path" "$work/extract"

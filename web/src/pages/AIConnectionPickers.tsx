@@ -21,7 +21,14 @@ type Props = {
   onReset?: () => void;
 };
 function choices(a: Connection, restricted = false, research = false) {
-  if (research && a.researchModels?.length) return a.researchModels;
+  if (research && a.researchModels?.length)
+    return a.researchModels.filter(
+      (m) =>
+        !m.disabled &&
+        m.provider === a.provider &&
+        m.connectionRef === a.ref &&
+        m.method === a.authMethod,
+    );
   return a.catalog?.version === 1
     ? a.catalog.models.filter(
         (m) =>
@@ -93,7 +100,14 @@ export function ModelChoices({
     taskReady(a, research) || (sharing && taskReady(a));
   const rows = accounts
     .map((a) => {
-      const status = research && a.researchModels?.length ? "" : reason(a);
+      const status =
+        research &&
+        a.researchModels?.length &&
+        !a.locked &&
+        !a.disabled &&
+        !a.planPaused
+          ? ""
+          : reason(a);
       const models = choices(a, scheduled || research, research).filter((m) =>
         match([a.provider, label(a), m.name, m.id].join(" ")),
       );

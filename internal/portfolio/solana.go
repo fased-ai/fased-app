@@ -14,7 +14,6 @@ import (
 	"github.com/fased-ai/fased-app/internal/custody"
 	"github.com/fased-ai/fased-app/internal/onchain"
 	"github.com/fased-ai/fased-app/internal/soltokens"
-	"github.com/fased-ai/fased-app/internal/trade"
 	walletsvc "github.com/fased-ai/fased-app/internal/wallets"
 )
 
@@ -64,10 +63,7 @@ type WalletSolanaPnLResponse struct {
 	Fixture          bool                        `json:"fixture,omitempty"`
 }
 
-func ConfirmedWalletMarkers(mint, wallet string, effects []trade.Effect, limit int) SolanaSwapMarkersResponse {
-	return positionMarkers(mint, wallet, accounting.WalletBasis(mint, wallet, effects), limit)
-}
-func positionMarkers(mint, wallet string, pos accounting.WalletPosition, limit int) SolanaSwapMarkersResponse {
+func PositionMarkers(mint, wallet string, pos accounting.WalletPosition, limit int) SolanaSwapMarkersResponse {
 	out := SolanaSwapMarkersResponse{MissingBasis: pos.MissingBasis, Mint: mint, WalletID: wallet, ConfirmedOnly: true, CostBasisUSD: pos.CostBasisUSD, AvgEntryUSD: pos.CostBasisUSD, TotalBought: pos.TotalBought, TotalSold: pos.TotalSold, NetPosition: pos.NetPosition, RealizedPnLUSD: pos.RealizedPnLUSD}
 	moves := pos.Movements
 	if limit > 0 && len(moves) > limit {
@@ -247,7 +243,7 @@ func (s *Source) BuildWalletSolanaPnL(ctx context.Context, walletID string) (Wal
 				sym = m.Symbol
 			}
 		}
-		calc := positionMarkers(mint, wid, window.Basis(mint, wid), 0)
+		calc := PositionMarkers(mint, wid, window.Basis(mint, wid), 0)
 		if calc.Count == 0 && calc.NetPosition == 0 && calc.TotalBought == 0 && calc.TotalSold == 0 {
 			continue
 		}
@@ -376,21 +372,25 @@ func (s *Source) SwapMarkers(ctx context.Context, walletID, mintRaw string, limi
 			}
 			wallets = []custody.WalletPublic{w}
 		}
-		var effects []trade.Effect
+		var windows []accounting.WalletWindow
 		for _, w := range wallets {
 			window, _, err := accounting.ReadWallet(ctx, cs, w)
 			if err != nil {
 				return res, err
 			}
 			if w.RPC.Cluster != "mainnet-beta" {
-				res = positionMarkers(canonMint, wid, window.Basis(canonMint, wid), limit)
+				res = PositionMarkers(canonMint, wid, window.Basis(canonMint, wid), limit)
 				res.PriceState = "missing"
 				return res, nil
 			}
-			effects = append(effects, window.Effects()...)
+			windows = append(windows, window)
 		}
-		res = ConfirmedWalletMarkers(canonMint, wid, effects, limit)
-		if len(effects) > 0 {
+		window, err := accounting.CombineWallets(windows)
+		if err != nil {
+			return res, err
+		}
+		res = PositionMarkers(canonMint, wid, window.Basis(canonMint, wid), limit)
+		if len(window.Effects()) > 0 {
 			s.enrichMarkersWithUnrealized(ctx, canonMint, &res)
 		}
 	}

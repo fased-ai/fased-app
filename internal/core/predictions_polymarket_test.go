@@ -232,8 +232,8 @@ func TestE3PolymarketRequests(t *testing.T) {
 	for range 2 {
 		r = doV2JSONRequest(t, "POST", base+"orders/cancel", ts.URL, token, csrf, body, "application/json")
 		r.Body.Close()
-		if r.StatusCode != 200 {
-			t.Fatalf("cancel retry %d", r.StatusCode)
+		if got, ok, err := rt.Store.GetOrder(t.Context(), rec.ID); r.StatusCode != 400 || err != nil || !ok || got.Status != "filled_paper" {
+			t.Fatalf("cancel retry %d changed fill: %s %v", r.StatusCode, got.Status, err)
 		}
 	}
 	if _, err := toolPolymarketRuleAudit(t.Context(), s, "", json.RawMessage(`{"marketId":"poly_fed_cut","unexpected":true}`)); err == nil {

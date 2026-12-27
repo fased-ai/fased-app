@@ -5,9 +5,7 @@ import { gunzipSync, gzipSync } from "node:zlib";
 import { defineConfig } from "vitest/config";
 import react from "@vitejs/plugin-react";
 import type { Plugin } from "vite";
-import { catalog, trCatalog } from "./web/src/ui-language-catalog";
-
-const localeSlotByCode = { ru: 0, es: 1, zh: 2, ko: 3 } as const;
+import { dictionaries } from "./web/src/ui-language-catalog";
 
 function splitLocaleCatalogPlugin(): Plugin {
   const virtualPrefix = "virtual:fased-locale/";
@@ -25,17 +23,10 @@ function splitLocaleCatalogPlugin(): Plugin {
         return undefined;
       }
       const code = id.slice(resolvedPrefix.length);
-      if (code === "tr") {
-        return `export const locale = ${JSON.stringify(trCatalog)};`;
-      }
-      const slot = localeSlotByCode[code as keyof typeof localeSlotByCode];
-      if (slot === undefined) {
+      if (!Object.hasOwn(dictionaries, code)) {
         throw new Error(`Unsupported locale module: ${code}`);
       }
-      const out: Record<string, string> = {};
-      for (const [key, row] of Object.entries(catalog)) {
-        out[key] = row[slot];
-      }
+      const out = dictionaries[code as keyof typeof dictionaries];
       return `export const locale = ${JSON.stringify(out)};`;
     },
   };

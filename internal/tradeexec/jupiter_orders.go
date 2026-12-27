@@ -88,6 +88,7 @@ func (j JupiterOrders) Orders(ctx context.Context, maker, status string, recurri
 	if recurring {
 		product, op = "recurring", "getRecurringOrders"
 		q.Set("recurringType", "time")
+		q.Set("includeFailedTx", "false")
 	}
 	var out struct {
 		Orders []JupiterSnapshot `json:"orders"`

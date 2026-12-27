@@ -44,7 +44,7 @@ func TestAccountBoundaryDiscoveryOnly(t *testing.T) {
 			t.Fatalf("paper discovery: %d", r.Code)
 		}
 	}
-	if s.tradeSvc != nil {
+	if s.tradeSlot.current.Load() != nil {
 		t.Error("discovery started trading engine")
 	}
 	if s.custodySvc != nil {
@@ -163,7 +163,7 @@ func TestAccountBoundaryConcurrentReadAndClose(t *testing.T) {
 	if err = s.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if len(accounts.List(t.Context())) != 1 || s.custodySvc != nil || s.tradeSvc != nil {
+	if len(accounts.List(t.Context())) != 1 || s.custodySvc != nil || s.tradeSlot.current.Load() != nil {
 		t.Error("closed store reopened services")
 	}
 }
@@ -224,7 +224,7 @@ func TestAccountBoundaryCallerParity(t *testing.T) {
 			if (err == nil) != want {
 				t.Errorf("task review: %v", err)
 			}
-			if s.loadedTradeService() != nil {
+			if s.tradeSlot.published() != nil {
 				t.Error("discovery or review started execution")
 			}
 		})
@@ -293,7 +293,7 @@ func TestPermissionsConditionalChatDraft(t *testing.T) {
 		t.Fatal(err)
 	}
 	draft := result.(map[string]any)["task"].(tasks.Task)
-	if draft.Status != tasks.StatusDraft || draft.ApprovalPolicy != tasks.ApprovalManual || draft.HasLiveWalletBinding() || !strings.Contains(draft.GoalObjective, "65000") || draft.Attachments.GrantID != "" || draft.NextRunAt != 0 || s.loadedTradeService() != nil {
+	if draft.Status != tasks.StatusDraft || draft.ApprovalPolicy != tasks.ApprovalManual || draft.HasLiveWalletBinding() || !strings.Contains(draft.GoalObjective, "65000") || draft.Attachments.GrantID != "" || draft.NextRunAt != 0 || s.tradeSlot.published() != nil {
 		t.Fatalf("unexpected authority or lost condition: %s %s %d", draft.Status, draft.GoalObjective, draft.NextRunAt)
 	}
 }

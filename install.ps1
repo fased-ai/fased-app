@@ -317,6 +317,17 @@ if ($Action -ne 'install') {
   }
 }
 
+function Assert-ReleaseWindow {
+  $issued = [long]'@ISSUED_AT@'
+  $expires = [long]'@EXPIRES_AT@'
+  if ($issued -eq 0 -and $expires -eq 0) { return }
+  $now = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+  if ($now -lt $issued -or $now -ge $expires) {
+    Fail 'Installer outside its signed validity interval. Check the clock and download the current installer.'
+  }
+}
+Assert-ReleaseWindow
+
 if ([string]::IsNullOrEmpty($InstallProfile)) {
   $InstallProfile = 'local'
 }
@@ -486,6 +497,7 @@ try {
       Fail 'GitHub build provenance attestation verification failed.'
     }
   }
+  Assert-ReleaseWindow
   Add-Type -AssemblyName System.IO.Compression.FileSystem
   New-Item -ItemType Directory -Path $ExtractDir -Force | Out-Null
   $extractFull = [System.IO.Path]::GetFullPath($ExtractDir)

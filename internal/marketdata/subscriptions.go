@@ -69,63 +69,74 @@ func (s *Service) openChart(ctx context.Context, filters []Filter) (*ChartStream
 	if len(filters) == 0 {
 		return nil, errors.New("empty market subscription")
 	}
-	requested := append([]Filter(nil), filters...)
-	upstream := make([]Filter, 0, len(filters)*2)
+	// A pane may request the same source for several display styles. Keep
+	// distinct outputs but own just one source and one rollup per chart.
+	var requested, upstream []Filter
 	enabled := s.providerPolicy()
-	var liquidations []Filter
-	for i, f := range requested {
+	addSource := func(f Filter) {
+		if !slices.Contains(upstream, f) {
+			upstream = append(upstream, f)
+		}
+	}
+	for _, f := range filters {
+		if f.Type == "heatmap" {
+			f.Type = "orderbook"
+		}
+		if slices.Contains(requested, f) {
+			continue
+		}
+		requested = append(requested, f)
 		if f.Type == "liquidation" && f.Venue == "" {
 			sources := liquidationSources(enabled, NormalizeBaseAsset(f.Symbol))
 			if len(sources) == 0 {
 				return nil, ErrDisabled
 			}
-			liquidations = append(liquidations, sources...)
-			upstream = append(upstream, sources...)
+			for _, source := range sources {
+				addSource(source)
+			}
 			continue
 		}
 		if (f.Venue != "" || f.Type == "") && !enabled(f.Venue) {
 			return nil, ErrDisabled
 		}
-		if f.Type == "heatmap" {
-			f.Type = "orderbook"
-			requested[i] = f
-		}
-		upstream = append(upstream, f)
+		addSource(f)
 		switch f.Style {
 		case "", StyleStandard, StyleTick, StyleVolume:
 		default:
 			f.Style = StyleStandard
-			upstream = append(upstream, f)
+			addSource(f)
 		}
 	}
 	events, unsub := s.SubscribeMulti(upstream)
 	releases := []func(){unsub}
-	if len(liquidations) > 0 {
-		releases = append(releases, s.acquireLiquidations(liquidations))
-	}
-	acquired := make(map[shardKey]bool)
 	init, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	for _, f := range requested {
-		switch f.Type {
-		case "allmids":
-			releases = append(releases, s.AcquireAllMids(f.Venue))
-		case "liquidation":
-			if f.Venue != "" {
-				releases = append(releases, s.hub.acquire(init, f.Venue, f.Symbol))
-			}
-		default:
-			if f.Venue == "" || f.Symbol == "" {
-				continue
-			}
-			if f.Interval != "" {
-				releases = append(releases, s.cache.acquireInterval(f.Venue, f.Symbol, f.Interval))
-			}
-			k := canonicalShardKey(f.Venue, f.Symbol)
+	type lease struct {
+		shardKey
+		interval string
+	}
+	acquired := make(map[lease]bool)
+	for _, f := range upstream {
+		if f.Type == "allmids" {
+			k := lease{shardKey{venue: f.Venue}, ""}
 			if !acquired[k] {
 				acquired[k] = true
-				releases = append(releases, s.hub.acquire(init, f.Venue, f.Symbol))
+				releases = append(releases, s.AcquireAllMids(f.Venue))
 			}
+			continue
+		}
+		if f.Venue == "" || f.Symbol == "" {
+			continue
+		}
+		k := lease{canonicalShardKey(f.Venue, f.Symbol), f.Interval}
+		if f.Type != "liquidation" && k.interval != "" && !acquired[k] {
+			acquired[k] = true
+			releases = append(releases, s.cache.acquireInterval(f.Venue, f.Symbol, k.interval))
+		}
+		k.interval = ""
+		if !acquired[k] {
+			acquired[k] = true
+			releases = append(releases, s.hub.acquire(init, f.Venue, f.Symbol))
 		}
 	}
 	release := sync.OnceFunc(func() {

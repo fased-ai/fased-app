@@ -122,10 +122,8 @@ func openStore(dataDir string, nowFn func() time.Time, src providersecrets.Sourc
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	const schemaSQL = `
-CREATE TABLE IF NOT EXISTS inbound_alerts(id TEXT PRIMARY KEY, claimed_at INTEGER NOT NULL);
-CREATE INDEX IF NOT EXISTS inbound_alert_expiry ON inbound_alerts(claimed_at);
-CREATE TABLE IF NOT EXISTS control_state(
+	if err := sqliteutil.InitSingleton(ctx, db, "control_state", `
+CREATE TABLE control_state(
 	id INTEGER PRIMARY KEY CHECK(id=1),
 	paused INTEGER NOT NULL DEFAULT 0,
 	kill_switch_active INTEGER NOT NULL DEFAULT 0,
@@ -133,9 +131,16 @@ CREATE TABLE IF NOT EXISTS control_state(
 	updated_at INTEGER NOT NULL DEFAULT 0,
 	updated_by TEXT NOT NULL DEFAULT ''
 );
-INSERT OR IGNORE INTO control_state(id, paused, kill_switch_active, kill_switch_reason, updated_at, updated_by)
+INSERT INTO control_state(id, paused, kill_switch_active, kill_switch_reason, updated_at, updated_by)
 VALUES(1, 0, 0, '', 0, 'init');
-
+`); err != nil {
+		sqliteutil.UnregisterDB(db)
+		_ = db.Close()
+		return nil, err
+	}
+	const schemaSQL = `
+CREATE TABLE IF NOT EXISTS inbound_alerts(id TEXT PRIMARY KEY, claimed_at INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS inbound_alert_expiry ON inbound_alerts(claimed_at);
 CREATE TABLE IF NOT EXISTS triggers(
 	id TEXT PRIMARY KEY,
 	name TEXT NOT NULL,
@@ -338,10 +343,11 @@ func (st *store) setState(ctx context.Context, action, reason, actor string) (Co
 
 	cur.UpdatedAt = st.now().UTC().Unix()
 	cur.UpdatedBy = trimmedActor
-	if _, err := st.db.ExecContext(ctx,
-		`UPDATE control_state SET paused=?, kill_switch_active=?, kill_switch_reason=?, updated_at=?, updated_by=? WHERE id=1`,
+	var id int
+	if err := st.db.QueryRowContext(ctx,
+		`UPDATE control_state SET paused=?, kill_switch_active=?, kill_switch_reason=?, updated_at=?, updated_by=? WHERE id=1 RETURNING id`,
 		boolToInt(cur.Paused), boolToInt(cur.KillSwitchActive), cur.KillSwitchReason, cur.UpdatedAt, cur.UpdatedBy,
-	); err != nil {
+	).Scan(&id); err != nil {
 		return ControlState{}, err
 	}
 	return cur, nil

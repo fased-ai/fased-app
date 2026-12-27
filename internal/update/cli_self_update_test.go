@@ -427,6 +427,42 @@ func TestSelfUpdateFailClosedSignatureAndAutomaticRollback(t *testing.T) {
 		t.Fatalf("failed recovery reported as successful: %+v %v", res3, err3)
 	}
 
+	t.Run("recheck staged set after shutdown", func(t *testing.T) {
+		opts := failureOpts
+		opts.TargetDir, opts.DataDir = t.TempDir(), t.TempDir()
+		app := filepath.Join(opts.TargetDir, "fased-app")
+		for _, path := range []string{app, app + ".prev"} {
+			if err := os.WriteFile(path, priorApp, 0700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		var staged string
+		opts.VerifyStaged = func(_ context.Context, path string) error {
+			if filepath.Base(path) == "fased-signer.new" {
+				staged = path
+			}
+			return nil
+		}
+		opts.BeforeSwap = func(context.Context) (bool, error) {
+			return true, os.Truncate(staged, 1)
+		}
+		var resumed bool
+		opts.AfterRollback = func(_ context.Context, running bool) error {
+			resumed = running
+			return nil
+		}
+		opts.VerifyNew, opts.AfterSwap = nil, nil
+		result, err := SelfUpdateCLI(ctx, opts)
+		if err == nil || !strings.Contains(err.Error(), "staged") || result.Applied || !resumed {
+			t.Fatalf("changed staging must resume the original service: %+v %v", result, err)
+		}
+		for _, path := range []string{app, app + ".prev"} {
+			if b, err := os.ReadFile(path); err != nil || !bytes.Equal(b, priorApp) {
+				t.Fatalf("changed prior generation %s: %v", path, err)
+			}
+		}
+	})
+
 	// AllowLoopbackMirror rejects non-loopback hosts and mismatched CA certs.
 	if _, badHostErr := SelfUpdateCLI(ctx, CLISelfUpdateOptions{
 		CurrentVersion:      "0.6.0",

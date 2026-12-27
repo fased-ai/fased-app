@@ -20,8 +20,6 @@ import (
 	"github.com/fased-ai/fased-app/internal/providersecrets"
 )
 
-const doctorLowDiskBytes = 512 * 1024 * 1024
-
 type doctorReport struct {
 	Version        string                    `json:"version"`
 	OS             string                    `json:"os"`
@@ -144,31 +142,6 @@ func doctorCommand(args []string, out, errOut io.Writer) error {
 		rep.SignerDataDir = srvCfg.SignerDataDir
 	}
 
-	if info, statErr := os.Lstat(absData); statErr == nil && info.IsDir() {
-		rep.DataDirExists = true
-		if runtime.GOOS == "windows" || info.Mode().Perm()&0077 == 0 {
-			rep.DataDirPrivate = true
-		} else {
-			rep.Warnings = append(rep.Warnings, "data directory permissions are wider than 0700")
-			rep.Healthy = false
-		}
-	} else if !errors.Is(statErr, os.ErrNotExist) {
-		rep.Warnings = append(rep.Warnings, "data directory is not accessible")
-		rep.Healthy = false
-	}
-
-	diskProbePath := absData
-	if !rep.DataDirExists {
-		diskProbePath = filepath.Dir(absData)
-	}
-	if freeBytes, ok := diskFreeBytes(diskProbePath); ok {
-		rep.DiskFreeBytes = freeBytes
-		if freeBytes < doctorLowDiskBytes {
-			rep.Warnings = append(rep.Warnings, fmt.Sprintf("low free disk space (%d MiB available; recommend >= 512 MiB)", freeBytes/(1024*1024)))
-			rep.Healthy = false
-		}
-	}
-
 	rep.Databases = core.InspectStateSQLiteHealth(ctx, absData)
 	custodyCandidates := []struct {
 		label string
@@ -196,12 +169,10 @@ func doctorCommand(args []string, out, errOut io.Writer) error {
 		db.Name = cand.label
 		rep.Databases = append(rep.Databases, db)
 	}
-	for _, db := range rep.Databases {
-		if db.Exists && !db.Healthy {
-			rep.Warnings = append(rep.Warnings, fmt.Sprintf("%s integrity check failed (%s)", db.Name, db.QuickCheck))
-			rep.Healthy = false
-		}
-	}
+	storage := core.InspectStorage(absData, rep.Databases)
+	rep.DataDirExists, rep.DataDirPrivate, rep.DiskFreeBytes = storage.Exists, storage.Private, storage.FreeBytes
+	rep.Warnings = append(rep.Warnings, storage.Warnings...)
+	rep.Healthy = len(storage.Warnings) == 0
 
 	if paths, pErr := localinstall.DefaultPaths(); pErr == nil {
 		if _, lErr := localinstall.Load(paths); lErr == nil {

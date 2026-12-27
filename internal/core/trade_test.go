@@ -72,7 +72,7 @@ func TestTradeControllerBotStartReview(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s.tradeSvc = svc
+	s.tradeSlot.current.Store(svc)
 	bot, err := svc.CreateBot(ctx, trade.CreateBotRequest{Name: "Review", Kind: trade.BotKindAIAgent, AgentID: "test", Venue: "lighter", Symbol: "ETH", AccountID: "venue:example", ExecutionMode: trade.ExecutionModeLive, MaxNotionalUSD: 10})
 	if err != nil {
 		t.Fatal(err)
@@ -474,9 +474,7 @@ func TestBoundVenueOrderStream(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s.tradeMu.Lock()
-	s.tradeSvc = svc
-	s.tradeMu.Unlock()
+	s.tradeSlot.current.Store(svc)
 	const main = "0x1111111111111111111111111111111111111111"
 	const vault = "0x2222222222222222222222222222222222222222"
 	for _, p := range []struct{ id, vault string }{{"A", ""}, {"A", vault}, {"B", vault}} {
@@ -596,9 +594,7 @@ func TestStopLighterTerminalReceipt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s.tradeMu.Lock()
-	s.tradeSvc = svc
-	s.tradeMu.Unlock()
+	s.tradeSlot.current.Store(svc)
 	if _, err := svc.SubmitOrder(ctx, trade.OrderRequest{Venue: "lighter", Symbol: "BTC", AccountID: "venue:A", Side: trade.SideBuy, Strategy: trade.StrategyLimit, EntryPrice: 100, Quantity: 1, ExecutionMode: trade.ExecutionModeLive}); err != nil {
 		t.Fatal(err)
 	}
@@ -748,7 +744,7 @@ func TestK2DrawdownHTTP(t *testing.T) {
 	}
 	cold := func() {
 		t.Helper()
-		if _, err := os.Stat(filepath.Join(s.dir, "trade", "trade.sqlite")); !os.IsNotExist(err) || s.loadedTradeService() != nil {
+		if _, err := os.Stat(filepath.Join(s.dir, "trade", "trade.sqlite")); !os.IsNotExist(err) || s.tradeSlot.published() != nil {
 			t.Error("read or rejected valuation initialized trading")
 		}
 	}
@@ -796,7 +792,7 @@ func TestK2DrawdownExistingLedger(t *testing.T) {
 	if r.Code != 200 || json.Unmarshal(r.Body.Bytes(), &v) != nil || v.DailyPeakEquityUSD != 100 || v.DrawdownUSD != 100 {
 		t.Fatalf("missing persisted valuation: %+v", v)
 	}
-	if s.loadedTradeService() != nil {
+	if s.tradeSlot.published() != nil {
 		t.Error("GET started recovery on an unopened ledger")
 	}
 	db, err := sql.Open("sqlite", filepath.Join(s.dir, "trade", "trade.sqlite"))

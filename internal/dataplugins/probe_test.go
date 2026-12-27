@@ -290,6 +290,7 @@ func TestPublicHyperliquidProbe(t *testing.T) {
 		ok   bool
 	}{
 		{`{"coin":"BTC","levels":[[{"px":"100"}],[{"px":"101"}]]}`, true},
+		{`{"coin":"BTC","levels":[[{"px":"100"}],[{"px":"+Inf"}]]}`, false},
 		{`{"error":"unavailable"}`, false}, {`{"coin":"BTC","levels":[[],[]]}`, false}, {"Not Found", false},
 	} {
 		if validProbeReply(p, "application/json", []byte(tc.body)) != tc.ok {

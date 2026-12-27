@@ -60,6 +60,22 @@ func openStore(dataDir string, nowFn func() time.Time) (*store, error) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
+	now := nowFn().UTC()
+	nowSec := now.Unix()
+	if err := sqliteutil.InitSingleton(ctx, db, "trade_kill", `
+CREATE TABLE trade_kill(
+	id INTEGER PRIMARY KEY CHECK(id=1),
+	active INTEGER NOT NULL DEFAULT 0,
+	reason TEXT NOT NULL DEFAULT '',
+	updated_by TEXT NOT NULL DEFAULT 'system',
+	updated_at INTEGER NOT NULL
+);
+INSERT INTO trade_kill(id, active, reason, updated_by, updated_at) VALUES(1, 0, '', 'system', ?);
+`, nowSec); err != nil {
+		sqliteutil.UnregisterDB(db)
+		_ = db.Close()
+		return nil, err
+	}
 	const schemaSQL = `
 CREATE TABLE IF NOT EXISTS trade_plans(
 	id TEXT PRIMARY KEY,
@@ -111,14 +127,6 @@ CREATE TABLE IF NOT EXISTS trade_loss_receipts(
 CREATE TABLE IF NOT EXISTS trade_loss_state(
  id INTEGER PRIMARY KEY CHECK(id=1), cutover_ms INTEGER NOT NULL,
  carry_day TEXT NOT NULL, carry_e8 INTEGER NOT NULL CHECK(carry_e8>=-500000 AND carry_e8<500000)
-);
-
-CREATE TABLE IF NOT EXISTS trade_kill(
-	id INTEGER PRIMARY KEY CHECK(id=1),
-	active INTEGER NOT NULL DEFAULT 0,
-	reason TEXT NOT NULL DEFAULT '',
-	updated_by TEXT NOT NULL DEFAULT 'system',
-	updated_at INTEGER NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS trade_bots(
@@ -304,8 +312,6 @@ CREATE INDEX IF NOT EXISTS idx_paper_fills_created ON paper_fills (created_at DE
 		_ = db.Close()
 		return nil, err
 	}
-	now := nowFn().UTC()
-	nowSec := now.Unix()
 	// Mark a nonempty legacy opening balance exactly once, before seeding a
 	// fresh policy. A restart must never advance this reconciliation boundary.
 	if _, err := db.ExecContext(ctx, `INSERT OR IGNORE INTO trade_loss_state(id,cutover_ms,carry_day,carry_e8)
@@ -320,13 +326,6 @@ CREATE INDEX IF NOT EXISTS idx_paper_fills_created ON paper_fills (created_at DE
 	if _, err := db.ExecContext(ctx,
 		`INSERT OR IGNORE INTO trade_policy(id, payload_json, updated_at) VALUES(1, ?, ?)`,
 		string(defPolicyBytes), nowSec,
-	); err != nil {
-		_ = db.Close()
-		return nil, err
-	}
-	if _, err := db.ExecContext(ctx,
-		`INSERT OR IGNORE INTO trade_kill(id, active, reason, updated_by, updated_at) VALUES(1, 0, '', 'system', ?)`,
-		nowSec,
 	); err != nil {
 		_ = db.Close()
 		return nil, err
@@ -827,9 +826,6 @@ func (s *store) getKill(ctx context.Context) (KillState, error) {
 	err := s.readerDB().QueryRowContext(ctx, `SELECT active, reason, updated_by, updated_at FROM trade_kill WHERE id = 1`).Scan(
 		&activeInt, &k.Reason, &k.UpdatedBy, &k.UpdatedAt,
 	)
-	if errors.Is(err, sql.ErrNoRows) {
-		return KillState{}, nil
-	}
 	if err != nil {
 		return KillState{}, err
 	}
@@ -859,9 +855,10 @@ func (s *store) setKill(ctx context.Context, k KillState) error {
 				return err
 			}
 		}
-		_, err = tx.ExecContext(ctx, `UPDATE trade_kill SET active = ?, reason = ?, updated_by = ?, updated_at = ? WHERE id = 1`,
+		var id int
+		err = tx.QueryRowContext(ctx, `UPDATE trade_kill SET active = ?, reason = ?, updated_by = ?, updated_at = ? WHERE id = 1 RETURNING id`,
 			activeInt, k.Reason, k.UpdatedBy, k.UpdatedAt,
-		)
+		).Scan(&id)
 		if err != nil {
 			return err
 		}

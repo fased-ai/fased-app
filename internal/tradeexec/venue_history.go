@@ -59,7 +59,7 @@ func (s *HyperliquidAdapter) AddressFills(ctx context.Context, network, address 
 
 // VisitAccountFills binds each observed fill batch to its actual vault.
 // Stop on a primary reconciliation error. Subaccount discovery is best effort.
-func (s *HyperliquidAdapter) VisitAccountFills(ctx context.Context, rec tradeaccounts.Record, nowMs int64, visit func(trade.VenueOrderRef, string, []hyperliquid.UserFill, map[string]string) bool) error {
+func (s *HyperliquidAdapter) VisitAccountFills(ctx context.Context, rec tradeaccounts.Record, nowMs int64, ts *trade.Service, accept func(scope string, rows []JournalFill, missed int)) error {
 	addr, err := s.ResolveHyperliquidReadAddress(ctx, rec, "")
 	if err != nil {
 		return err
@@ -73,11 +73,19 @@ func (s *HyperliquidAdapter) VisitAccountFills(ctx context.Context, rec tradeacc
 	if !strings.EqualFold(addr, nonEmpty(rec.MainAddress, rec.AgentAddress)) {
 		ref.VaultAddress = addr
 	}
+	visit := func(scope string, batch []hyperliquid.UserFill) bool {
+		if err := ReconcileHLFills(ctx, ts, ref, batch, names); err != nil {
+			accept(scope, nil, len(batch))
+			return false
+		}
+		accept(scope, HyperliquidJournal(batch, names, nowMs), 0)
+		return true
+	}
 	fills, err := historyFills(ctx, cli, addr, nowMs, false)
 	if err != nil {
 		return err
 	}
-	if len(fills) > 0 && !visit(ref, rec.ID, fills, names) {
+	if len(fills) > 0 && !visit(rec.ID, fills) {
 		return nil
 	}
 	mainAddr := strings.TrimSpace(rec.MainAddress)
@@ -100,7 +108,7 @@ func (s *HyperliquidAdapter) VisitAccountFills(ctx context.Context, rec tradeacc
 		seen[key] = true
 		if fills, err := historyFills(ctx, cli, target, nowMs, false); err == nil && len(fills) > 0 {
 			ref.VaultAddress = target
-			visit(ref, rec.ID+":"+key, fills, names)
+			visit(rec.ID+":"+key, fills)
 		}
 	}
 	return nil

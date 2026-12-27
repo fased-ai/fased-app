@@ -68,6 +68,39 @@ test("renderDualTrackCliEntry refuses missing or uncontrolled targets", () => {
   );
 });
 
+test("signed installer rejects stale and future offers before download", () => {
+  const now = Math.floor(Date.now() / 1000);
+  for (const issuedAt of [now - 3600, now + 3600]) {
+    const config = {
+      version: "1.0.0",
+      targets: unixTargets,
+      issuedAt,
+      expiresAt: issuedAt + 600,
+    };
+    const script = renderDualTrackCliEntry(unixTemplate, config);
+    // A missing or late check must never trigger a real installation.
+    const result = spawnSync(
+      "bash",
+      ["-c", "curl() { exit 99; }\n" + script, "install.sh", "--local"],
+      {
+        env: { PATH: "/usr/bin:/bin", HOME: "/dev/null" },
+        encoding: "utf8",
+      },
+    );
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /outside its signed validity interval/);
+  }
+  assert.throws(
+    () =>
+      renderDualTrackCliEntry(unixTemplate, {
+        version: "1.0.0",
+        targets: unixTargets,
+        issuedAt: now,
+      }),
+    /validity interval/,
+  );
+});
+
 test("unified install.sh pins GitHub release archives, passes bash -n, and rejects bypass flags", () => {
   for (const [name, template] of [["install.sh", unixTemplate]]) {
     const unstamped = spawnSync("bash", ["-c", template, name, "--remote"]);

@@ -531,7 +531,7 @@ func (c *SelfUpdateController) runAutoUpdateLoop(ctx context.Context) {
 	externalMode := strings.TrimSpace(c.cfg.ExternalTriggerPath) != ""
 	if externalMode {
 		if syncErr := c.SyncPolicy(ctx); syncErr != nil {
-			coreLogger.Warn("failed to sync external update policy", "err", providers.SanitizeDiagValue(syncErr.Error(), 200))
+			warnBackground("failed to sync external update policy", syncErr)
 		}
 	}
 	wait := c.cfg.AutoInitialDelay
@@ -550,7 +550,7 @@ func (c *SelfUpdateController) runAutoUpdateLoop(ctx context.Context) {
 		}
 		if externalMode {
 			if syncErr := c.SyncPolicy(ctx); syncErr != nil {
-				coreLogger.Warn("failed to sync external update policy", "err", providers.SanitizeDiagValue(syncErr.Error(), 200))
+				warnBackground("failed to sync external update policy", syncErr)
 			}
 			continue
 		}
@@ -576,7 +576,7 @@ func (c *SelfUpdateController) runAutoUpdateLoop(ctx context.Context) {
 
 		view, err := c.ApplySync(ctx)
 		if err != nil {
-			coreLogger.Warn("background auto-update check failed", "err", providers.SanitizeDiagValue(err.Error(), 200))
+			warnBackground("background auto-update check failed", err)
 			wait = c.cfg.AutoErrorBackoff
 			continue
 		}
@@ -666,77 +666,13 @@ func (h *HTTPHandler) selfUpdateAPI(w http.ResponseWriter, r *http.Request, toke
 	}
 }
 
-// GuardReleaseHistory keeps the stable release floor with the installation,
-// outside restorable user data. Never lower it on failed activation. An exact
-// retry is allowed. The caller holds the writer lock through rollback.
+// GuardReleaseHistory binds the updater to the host's private storage and lock.
 func GuardReleaseHistory(dir string, offer update.DesktopManifest, sha string, apply bool) (func(), error) {
-	if dir == "" {
-		return nil, errors.New("release history requires installation directory")
+	files := update.HistoryFiles{
+		EnsureDir: EnsurePrivateDirectory,
+		Lock:      func(path string) (io.Closer, error) { return LockInstance(path) },
+		Read:      ReadPrivateFile,
+		Write:     WritePrivateJSON,
 	}
-	root := filepath.Join(dir, ".fased-release")
-	path := filepath.Join(root, "stable.json")
-	if !apply {
-		if _, err := os.Lstat(root); errors.Is(err, os.ErrNotExist) {
-			return nil, nil
-		} else if err != nil {
-			return nil, err
-		}
-	}
-	if err := EnsurePrivateDirectory(root); err != nil {
-		return nil, err
-	}
-	var lock *InstanceLock
-	if apply {
-		var err error
-		lock, err = LockInstance(filepath.Join(root, "apply.lock"))
-		if err != nil {
-			return nil, fmt.Errorf("release history lock: %w", err)
-		}
-		defer func() {
-			if lock != nil {
-				lock.Close()
-			}
-		}()
-	}
-	type floor struct {
-		Version string `json:"version"`
-		Digest  string `json:"sha256"`
-	}
-	next := floor{offer.Version, sha}
-	var prev floor
-	if info, err := os.Lstat(path); err == nil {
-		if info.Size() > 1024 {
-			return nil, errors.New("invalid release history size")
-		}
-		data, err := ReadPrivateFile(path)
-		if err != nil || update.StrictJSON(data, &prev) != nil || len(prev.Digest) != 64 {
-			return nil, errors.New("invalid release history")
-		}
-		newer, err := update.DesktopUpdateAvailable(prev.Version, offer)
-		if err != nil || (!newer && prev != next) {
-			return nil, errors.New("signed update conflicts with release history")
-		}
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return nil, err
-	}
-	if !apply {
-		return nil, nil
-	}
-	if prev != next {
-		if err := WritePrivateJSON(path, next); err != nil {
-			return nil, err
-		}
-		if runtime.GOOS != "windows" {
-			d, err := os.Open(root)
-			if err != nil {
-				return nil, err
-			}
-			if err = errors.Join(d.Sync(), d.Close()); err != nil {
-				return nil, err
-			}
-		}
-	}
-	held := lock
-	lock = nil
-	return func() { held.Close() }, nil
+	return files.GuardReleaseHistory(dir, offer, sha, apply)
 }

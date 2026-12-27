@@ -555,6 +555,28 @@ func (s *Connections) aiConnectionLocked(refs ...string) (v AIConnectionView, er
 	}
 	return v, nil
 }
+func (v AIConnectionView) accounts() []AIConnectionView {
+	if len(v.Connections) == 0 && v.Ref != "" {
+		return []AIConnectionView{v}
+	}
+	return v.Connections
+}
+
+// AgentAccounts exposes only the fields allowed in workspace status.
+func (s *Connections) AgentAccounts() []map[string]any {
+	out := []map[string]any{}
+	v, err := s.AIConnection()
+	if err == nil {
+		for _, c := range v.accounts() {
+			out = append(out, map[string]any{
+				"ref": c.Ref, "provider": c.Provider, "name": c.Name,
+				"authMethod": c.AuthMethod, "model": c.Model, "locked": c.Locked, "planPaused": c.PlanPaused,
+			})
+		}
+	}
+	return out
+}
+
 func (s *Connections) AIConnection(refs ...string) (AIConnectionView, error) {
 	roles, roleErr := s.Roles()
 	cached := s.LoadProviderModelCacheMap(context.Background())
@@ -842,7 +864,7 @@ func (s *Connections) changeAIConnection(ctx context.Context, c AIConnectionComm
 		if c.Ref == "" || !ValidProviderModelID(c.ModelID) || c.Disabled == nil || c.Key != "" || c.Passphrase != "" || c.Name != "" || v.Locked || v.Disabled || v.PlanPaused {
 			return v, platform.Conflict
 		}
-		for _, m := range v.Catalog.Models {
+		for _, m := range slices.Concat(v.Catalog.Models, v.ResearchModels) {
 			if m.ID != c.ModelID || m.ConnectionRef != c.Ref || m.Provider != v.Provider || m.Method != v.AuthMethod || (!m.Selectable && !m.Disabled) {
 				continue
 			}

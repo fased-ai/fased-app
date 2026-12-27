@@ -553,26 +553,68 @@ export async function evaluateTradeOrders(
   return core.request<TradeEvaluateSummary>("trade/evaluate", "POST", {});
 }
 
-export async function updateTradePolicy(
+type PortfolioRequest = CoreRequestOnly["request"] & {
+  sessionEpoch?: () => number;
+};
+const pendingPortfolio = new WeakMap<
+  PortfolioRequest,
+  {
+    epoch: number;
+    result: Promise<PortfolioDrawdownStatus>;
+  }
+>();
+
+async function changePortfolio<T>(
+  core: CoreRequestOnly,
+  write: () => Promise<T>,
+) {
+  pendingPortfolio.delete(core.request);
+  try {
+    return await write();
+  } finally {
+    pendingPortfolio.delete(core.request);
+  }
+}
+
+export function updateTradePolicy(
   core: CoreRequestOnly,
   policy: Partial<TradeRiskPolicy>,
 ): Promise<TradeRiskPolicy> {
-  return core.request<TradeRiskPolicy>("trade/policy", "PUT", policy);
+  return changePortfolio(core, () =>
+    core.request<TradeRiskPolicy>("trade/policy", "PUT", policy),
+  );
 }
 
-export async function fetchPortfolioDrawdown(
-  core: CoreRequestOnly,
-): Promise<PortfolioDrawdownStatus> {
-  return core.request<PortfolioDrawdownStatus>("trade/drawdown");
+// No settled equity snapshot is cached. Each new poll rechecks freshness.
+export function fetchPortfolioDrawdown({
+  request,
+}: {
+  request: PortfolioRequest;
+}): Promise<PortfolioDrawdownStatus> {
+  const epoch = request.sessionEpoch?.() ?? 0;
+  const active = pendingPortfolio.get(request);
+  if (active?.epoch === epoch) return active.result;
+  const result = request<PortfolioDrawdownStatus>("trade/drawdown")
+    .then((value) => {
+      if ((request.sessionEpoch?.() ?? 0) !== epoch)
+        throw new Error("Session changed");
+      if (pendingPortfolio.get(request)?.result !== result)
+        throw new Error("Portfolio read superseded");
+      return value;
+    })
+    .finally(() => {
+      if (pendingPortfolio.get(request)?.result === result)
+        pendingPortfolio.delete(request);
+    });
+  pendingPortfolio.set(request, { epoch, result });
+  return result;
 }
 
-export async function resetPortfolioDrawdown(
+export function resetPortfolioDrawdown(
   core: CoreRequestOnly,
 ): Promise<PortfolioDrawdownStatus> {
-  return core.request<PortfolioDrawdownStatus>(
-    "trade/drawdown/reset",
-    "POST",
-    {},
+  return changePortfolio(core, () =>
+    core.request<PortfolioDrawdownStatus>("trade/drawdown/reset", "POST", {}),
   );
 }
 

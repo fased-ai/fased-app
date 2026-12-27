@@ -342,3 +342,51 @@ it("names just the affected schedules, shows the earlier restriction and keeps P
   expect(task.details?.join(" ")).toContain("Home · m");
   expect(task.actions?.[0].label).toBe("Pause");
 });
+
+it("retains the winning restriction and deadline when a sharing change affects two Tasks", async () => {
+  const model = { connectionRef: "primary", model: "m", purpose: "governor" };
+  const job = {
+    name: "Morning",
+    status: "active",
+    routes: [model],
+    effectiveUntil: 2000000000,
+    limit: "sharing",
+    blockedBy: "sharing expiry",
+  };
+  const request = vi.fn(async (path: string) =>
+    path.startsWith("tasks?")
+      ? [
+          job,
+          {
+            ...job,
+            name: "Evening",
+            limit: "task",
+            effectiveUntil: 1999999999,
+            blockedBy: "task expiry",
+          },
+        ]
+      : [
+          {
+            ...model,
+            accountName: "Local",
+            approved: true,
+            until: "2099-01-01T00:00:00Z",
+            classes: {},
+          },
+        ],
+  );
+  const rows = await permissionRows(
+    {
+      mode: "ready",
+      instanceId: "local",
+      stream: vi.fn(),
+      request: request as import("./agents-v2").AgentV2CoreClient["request"],
+    },
+    "Data",
+  );
+  const details = rows[1].details!.join(" ");
+  expect(details).toContain("Sharing ends before run");
+  expect(details).toContain("Task ends before run");
+  for (const deadline of [2000000000, 1999999999])
+    expect(details).toContain(new Date(deadline * 1000).toLocaleString());
+});

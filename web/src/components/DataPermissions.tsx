@@ -1,6 +1,11 @@
 import type { Sharing } from "./PermissionsPanel";
 import { useState } from "react";
-import { affectedTasks, taskPermissions, type TaskPermission } from "../tasks";
+import {
+  taskAccessSummary,
+  affectedTasks,
+  taskPermissions,
+  type TaskPermission,
+} from "../tasks";
 import { Shield } from "../icons";
 import { useUI } from "../ui-preferences";
 import { useWorkspace } from "../workspace";
@@ -390,7 +395,9 @@ function SharingEditor({
               </span>
               {review.jobs.map((j) => (
                 <div key={j.id} className="perm-line">
-                  <span>{j.name}</span>
+                  <span>
+                    {j.name} · <small>{taskAccessSummary(j, t)}</small>
+                  </span>
                   {!!j.nextRunAt && (
                     <span>
                       {t("Next run")} ·{" "}

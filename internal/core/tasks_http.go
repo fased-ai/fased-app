@@ -7,15 +7,12 @@ import (
 	"fmt"
 	"math"
 	"net/http"
-	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/fased-ai/fased-app/internal/custody"
 	"github.com/fased-ai/fased-app/internal/httpapi"
-	"github.com/fased-ai/fased-app/internal/providers"
 	"github.com/fased-ai/fased-app/internal/tasks"
 	"github.com/fased-ai/fased-app/internal/trade"
 	"github.com/fased-ai/fased-app/internal/wenmining"
@@ -44,7 +41,7 @@ func (s *Store) tasksEngine() (*tasks.Engine, error) {
 		// Trade's constructor replays pending fills when it opens second.
 		// If Trade opened first (or is still opening), join its publication
 		// before replay. The receiver is already visible to verified fill delivery.
-		recoverTaskFills(context.Background(), s.loadedTradeService())
+		recoverTaskFills(context.Background(), s.tradeSlot.published())
 	})
 }
 
@@ -53,7 +50,7 @@ func recoverTaskFills(ctx context.Context, svc *trade.Service) {
 		return
 	}
 	if err := svc.RecoverPendingFills(ctx); err != nil {
-		coreLogger.Warn("pending fills require reconciliation", "err", providers.SanitizeDiagValue(err.Error(), 200))
+		warnBackground("pending fills require reconciliation", err)
 	}
 }
 
@@ -251,15 +248,7 @@ func (s *Store) startTaskEventBridge(ctx context.Context, eng *tasks.Engine) {
 // Reopen persisted work for safety checks without starting a scheduler or
 // creating a task database in a workspace that has never used tasks.
 func (s *Store) existingTasksEngine() (*tasks.Engine, error) {
-	if eng := s.loadedTasksEngine(); eng != nil {
-		return eng, nil
-	}
-	if _, err := os.Stat(filepath.Join(s.dir, "tasks", "tasks.sqlite")); errors.Is(err, os.ErrNotExist) {
-		return nil, nil
-	} else if err != nil {
-		return nil, err
-	}
-	return s.tasksEngine()
+	return s.taskSlot.existing(s, "tasks", s.tasksEngine)
 }
 
 func (s *Store) syncTasksKill(ctx context.Context, active bool, reason, actor string) ([]string, error) {
@@ -884,11 +873,7 @@ func (h *HTTPHandler) tasksAPI(w http.ResponseWriter, r *http.Request, token str
 
 // Check the method before origin, JSON and CSRF checks. Every rejection writes once.
 func (c taskHTTP) method(want string) bool {
-	if c.r.Method != want {
-		writeError(c.w, 405, "method not allowed")
-		return false
-	}
-	return want == http.MethodGet || c.h.v2Mutation(c.w, c.r, c.token, true)
+	return httpapi.RequireMethod(c.w, c.r, want) && (want == http.MethodGet || c.h.v2Mutation(c.w, c.r, c.token, true))
 }
 
 func (c taskHTTP) task(ctx context.Context, parts []string) {
@@ -983,7 +968,7 @@ func (c taskHTTP) read(ctx context.Context, id, section string) {
 			break
 		}
 		if q.Get("view") == "permissions" {
-			result, err = c.eng.ReadPermissions(ctx)
+			result, err = c.eng.ReadPermissions(ctx, "", "")
 			break
 		}
 		result, err = c.eng.ReadList(ctx, tasks.TaskFilter{
@@ -1136,41 +1121,33 @@ func (c taskHTTP) control(ctx context.Context, taskID, action string) {
 			writeTaskReadError(w, lookupErr)
 			return
 		}
-		if expected := r.Header.Get("If-Match"); (cur.ResearchGraph() || cur.FinancialDeployment() || expected != "") && expected != strconv.Quote(cur.PolicyHash) {
+		expected := r.Header.Get("If-Match")
+		if expected != "" && expected != strconv.Quote(cur.PolicyHash) {
 			writeError(w, 412, "Review the current Task permissions before activation")
 			return
 		}
-		if cur.ResearchGraph() && review.Policy != cur.PolicyHash {
-			writeError(w, 412, "Script changed. Save the draft and review it again.")
-			return
-		}
-		if err := cur.CheckResearchGraph(); err != nil {
+		query := r.URL.Query()
+		quick, pre := cur.GoalDomain != tasks.GoalMining && query.Get("quick") == "1", cur.GoalDomain != tasks.GoalMining && query.Get("preapprove") == "1"
+		if err := cur.CheckActivationReview(review, expected != "", quick, pre); err != nil {
 			writeError(w, 412, err.Error())
 			return
 		}
-		if cur.GoalDomain != tasks.GoalMining {
-			quick, pre := r.URL.Query().Get("quick") == "1", r.URL.Query().Get("preapprove") == "1"
-			if quick || pre {
-				if r.Header.Get("If-Match") != strconv.Quote(cur.PolicyHash) || review.Policy != cur.PolicyHash || quick && pre {
-					writeError(w, 412, "Review current Task permissions")
+		if quick || pre {
+			if pre {
+				if _, ok := h.requireStepUpCtxBound(w, r, token, "task-activate", taskID, review.Policy); !ok {
 					return
 				}
-				if pre {
-					if _, ok := h.requireStepUpCtxBound(w, r, token, "task-activate", taskID, review.Policy); !ok {
-						return
-					}
-					c.result(200, map[string]bool{"approved": true}, eng.PreapproveBot(ctx, review, tokenHash(token)))
-					return
-				}
-				task, err = eng.QuickStart(ctx, review, tokenHash(token))
-				if errors.Is(err, tasks.ErrReviewRequired) {
-					strict, e := eng.StrictConfirmation(ctx)
-					c.result(200, map[string]bool{"review": true, "strict": strict}, e)
-					return
-				}
-				c.result(200, map[string]any{"task": task}, err)
+				c.result(200, map[string]bool{"approved": true}, eng.PreapproveBot(ctx, review, tokenHash(token)))
 				return
 			}
+			task, err = eng.QuickStart(ctx, review, tokenHash(token))
+			if errors.Is(err, tasks.ErrReviewRequired) {
+				strict, e := eng.StrictConfirmation(ctx)
+				c.result(200, map[string]bool{"review": true, "strict": strict}, e)
+				return
+			}
+			c.result(200, map[string]any{"task": task}, err)
+			return
 		}
 		if cur.Constraints.HasMiningLimits() {
 			if cur.Status != tasks.StatusPaused || cur.MiningLimitReached() {

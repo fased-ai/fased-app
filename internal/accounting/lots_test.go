@@ -3,6 +3,8 @@ package accounting
 import (
 	"math"
 	"testing"
+
+	"github.com/fased-ai/fased-app/internal/trade"
 )
 
 func TestLotFeesAndReversals(t *testing.T) {
@@ -36,5 +38,23 @@ func TestInvalidAverageLotsLeaveBasisIntact(t *testing.T) {
 		if bad.Quantity != 0 || bad.Fees != 0 || good.Entry != 10 || good.Fees != 3 || good.Quantity != 2 {
 			t.Errorf("invalid qty %v changed basis: %+v %+v", qty, bad, good)
 		}
+	}
+}
+
+func TestWalletWindowCombine(t *testing.T) {
+	a := WalletWindow{rows: []trade.Effect{{ID: "one", AtMS: 20, Slot: 5}}}
+	single, err := CombineWallets([]WalletWindow{a})
+	if err != nil || len(single.rows) != 1 || &single.rows[0] != &a.rows[0] {
+		t.Fatal("single confirmed window reprocessed", err)
+	}
+	b := WalletWindow{rows: []trade.Effect{{ID: "two", AtMS: 10, Slot: 4}}}
+	merged, err := CombineWallets([]WalletWindow{a, b, a})
+	if err != nil || len(merged.rows) != 2 || merged.rows[0].ID != "two" {
+		t.Fatal("wrong merge", merged, err)
+	}
+	b.rows[0] = a.rows[0]
+	b.rows[0].Slot++
+	if _, err = CombineWallets([]WalletWindow{a, b}); err == nil {
+		t.Fatal("conflicting receipt accepted")
 	}
 }

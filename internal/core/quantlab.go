@@ -240,20 +240,12 @@ func quantLabPost[Input, Output any](
 	}
 }
 
-func researchService(s *Store, raw json.RawMessage, args any) (*quantlab.Service, error) {
-	if err := decodeToolArgs(raw, args); err != nil {
-		return nil, err
-	}
-	return s.quantLabService()
-}
-
 func recentResearchTrades(trades []quantlab.TradeFill) []quantlab.TradeFill {
 	return trades[max(0, len(trades)-10):]
 }
 
 func toolListLabScripts(ctx context.Context, s *Store, _ string, rawArgs json.RawMessage) (any, error) {
-	var args struct{}
-	svc, err := researchService(s, rawArgs, &args)
+	svc, _, err := openToolService[struct{}](s.quantLabService, rawArgs)
 	if err != nil {
 		return nil, err
 	}
@@ -265,8 +257,7 @@ func toolListLabScripts(ctx context.Context, s *Store, _ string, rawArgs json.Ra
 }
 
 func toolRunFasedScriptBacktest(ctx context.Context, s *Store, _ string, rawArgs json.RawMessage) (any, error) {
-	var args quantlab.ResearchInput
-	svc, err := researchService(s, rawArgs, &args)
+	svc, args, err := openToolService[quantlab.ResearchInput](s.quantLabService, rawArgs)
 	if err != nil {
 		return nil, err
 	}
@@ -299,13 +290,13 @@ func toolRunFasedScriptBacktest(ctx context.Context, s *Store, _ string, rawArgs
 }
 
 func toolRunFourGateValidation(ctx context.Context, s *Store, _ string, rawArgs json.RawMessage) (any, error) {
-	var args struct {
+	type input struct {
 		quantlab.ResearchInput
 		Seed           uint64 `json:"seed"`
 		Permutations   int    `json:"permutations"`
 		WFPermutations int    `json:"wfPermutations"`
 	}
-	svc, err := researchService(s, rawArgs, &args)
+	svc, args, err := openToolService[input](s.quantLabService, rawArgs)
 	if err != nil {
 		return nil, err
 	}
@@ -364,14 +355,14 @@ func toolRunFourGateValidation(ctx context.Context, s *Store, _ string, rawArgs 
 }
 
 func toolRunWalkForward(ctx context.Context, s *Store, _ string, rawArgs json.RawMessage) (any, error) {
-	var args struct {
+	type input struct {
 		quantlab.ResearchInput
 		Folds      int     `json:"folds"`
 		TrainRatio float64 `json:"trainRatio"`
 		Mode       string  `json:"mode"`
 		Objective  string  `json:"objective"`
 	}
-	svc, err := researchService(s, rawArgs, &args)
+	svc, args, err := openToolService[input](s.quantLabService, rawArgs)
 	if err != nil {
 		return nil, err
 	}
@@ -387,7 +378,7 @@ func toolRunWalkForward(ctx context.Context, s *Store, _ string, rawArgs json.Ra
 }
 
 func toolRunMonteCarlo(ctx context.Context, s *Store, _ string, rawArgs json.RawMessage) (any, error) {
-	var args struct {
+	type input struct {
 		quantlab.ResearchInput
 		Iterations       int     `json:"iterations"`
 		Method           string  `json:"method"`
@@ -395,7 +386,7 @@ func toolRunMonteCarlo(ctx context.Context, s *Store, _ string, rawArgs json.Raw
 		RuinThresholdPct float64 `json:"ruinThresholdPct"`
 		Seed             uint64  `json:"seed"`
 	}
-	svc, err := researchService(s, rawArgs, &args)
+	svc, args, err := openToolService[input](s.quantLabService, rawArgs)
 	if err != nil {
 		return nil, err
 	}

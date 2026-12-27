@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"regexp"
 	"runtime"
-	"slices"
 	"strings"
 )
 
@@ -93,33 +92,6 @@ func ProviderDefinitionFor(id string) (providerDefinition, bool) {
 		}
 	}
 	return providerDefinition{}, false
-}
-
-// QuotaDefault is a meter, never a grant to use a model or spend money.
-type QuotaDefault struct {
-	ID, Label, Unit      string
-	DailyUSD, MonthlyUSD float64
-	RPM                  int
-}
-
-func QuotaDefaults() []QuotaDefault {
-	// Preserve historical limits and the DeepSeek meter even without a native route.
-	priced := [...]QuotaDefault{
-		{"openai", "OpenAI", "usd", 20, 250, 60},
-		{"anthropic", "Anthropic", "usd", 20, 250, 60},
-		{"google", "Google Gemini", "usd", 15, 200, 60},
-		{"deepseek", "DeepSeek", "usd", 15, 200, 60},
-		{"xai", "xAI (Grok)", "usd", 15, 200, 60},
-		{"openrouter", "OpenRouter", "usd", 15, 200, 60},
-	}
-	out := make([]QuotaDefault, len(priced), len(priced)+len(definitions))
-	copy(out, priced[:])
-	for _, p := range definitions {
-		if !slices.ContainsFunc(priced[:], func(q QuotaDefault) bool { return q.ID == p.ID }) {
-			out = append(out, QuotaDefault{ID: p.ID, Label: p.Name, Unit: "credits"})
-		}
-	}
-	return out
 }
 
 type ProviderCapabilities struct {

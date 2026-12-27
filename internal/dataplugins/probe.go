@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"os"
@@ -147,7 +148,7 @@ func validProbeReply(p Record, contentType string, body []byte) bool {
 				return false
 			}
 			px, err := strconv.ParseFloat(side[0].Px, 64)
-			if err != nil || !(px > 0) {
+			if err != nil || !(px > 0) || math.IsInf(px, 1) {
 				return false
 			}
 		}
@@ -193,10 +194,9 @@ func validProbeReply(p Record, contentType string, body []byte) bool {
 		Data        json.RawMessage
 		GeckoSays   string `json:"gecko_says"`
 	}
-	if json.Unmarshal(sample, &result) != nil || result.Status == "error" || result.Error != nil && string(result.Error) != "null" {
-		return false
-	}
-	if result.Success != nil && !*result.Success || result.OK != nil && !*result.OK {
+	if json.Unmarshal(sample, &result) != nil || result.Status == "error" ||
+		result.Error != nil && string(result.Error) != "null" ||
+		result.Success != nil && !*result.Success || result.OK != nil && !*result.OK {
 		return false
 	}
 	if !strict || result.OK != nil {
@@ -209,28 +209,21 @@ func validProbeReply(p Record, contentType string, body []byte) bool {
 }
 
 func probeRequest(ctx context.Context, p Record, key string, now time.Time) (*http.Request, error) {
-	if p.publicHL() {
-		endpoint := strings.TrimRight(p.Endpoint, "/")
-		if !strings.HasSuffix(endpoint, "/info") {
-			endpoint += "/info"
-		}
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(`{"type":"l2Book","coin":"BTC"}`))
-		if err != nil || req.URL.Hostname() == "" {
-			return nil, errors.New("invalid plugin endpoint")
-		}
-		req.Header.Set("Content-Type", "application/json")
-		return req, nil
-	}
-	method := http.MethodGet
+	endpoint, method := p.Endpoint, http.MethodGet
 	var body io.Reader
-	if p.Category == PluginCatRPCs {
+	if p.publicHL() {
+		endpoint = strings.TrimSuffix(strings.TrimRight(endpoint, "/"), "/info") + "/info"
+		method = http.MethodPost
+		body = strings.NewReader(`{"type":"l2Book","coin":"BTC"}`)
+		key = "" // Never attach RPC credentials to a public order-book request.
+	} else if p.Category == PluginCatRPCs {
 		method = http.MethodPost
 		body = strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"getHealth"}`)
 		if p.Kind == "evm" {
 			body = strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"eth_blockNumber","params":[]}`)
 		}
 	}
-	req, err := http.NewRequestWithContext(ctx, method, p.Endpoint, body)
+	req, err := http.NewRequestWithContext(ctx, method, endpoint, body)
 	if err != nil || req.URL.Hostname() == "" {
 		return nil, errors.New("invalid plugin endpoint")
 	}

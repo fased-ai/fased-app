@@ -12,8 +12,6 @@ import (
 	"net/http"
 	"strings"
 	"time"
-
-	"github.com/fased-ai/fased-app/internal/news"
 )
 
 func modelProvider(m CurrentModel) string {
@@ -113,7 +111,7 @@ func ProviderJSON(ctx context.Context, rt http.RoundTripper, provider, method, p
 	if json.Unmarshal(raw, target) != nil {
 		return "", errors.New("provider JSON malformed")
 	}
-	return news.Hash(raw), nil
+	return modelDigest(raw), nil
 }
 func NativeFixtureResponse(r *http.Request, provider string) (*http.Response, error) {
 	if r.Method == "GET" {

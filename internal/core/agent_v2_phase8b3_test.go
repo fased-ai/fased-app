@@ -741,9 +741,7 @@ func TestCopilotOwnerConfirmation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s.tradeMu.Lock()
-	s.tradeSvc = svc
-	s.tradeMu.Unlock()
+	s.tradeSlot.current.Store(svc)
 	th, err := s.History.CreateThread(ctx, "operator", "Paper test", "", "")
 	if err != nil {
 		t.Fatal(err)

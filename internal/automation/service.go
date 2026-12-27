@@ -85,7 +85,7 @@ func NewService(cfg Config) (*Service, error) {
 	return &Service{
 		store:             st,
 		bus:               NewBus(),
-		webhookClient:     newWebhookHTTPClient(cfg.HTTPTransport),
+		webhookClient:     NotificationClient(cfg.HTTPTransport, 10*time.Second, 8*time.Second),
 		fixtureMode:       cfg.FixtureMode,
 		now:               nowFn,
 		cfg:               cfg,
@@ -182,6 +182,12 @@ func (s *Service) PublishStream(evt StreamEvent) {
 // GetState returns the persistent pause & kill-switch control state.
 func (s *Service) GetState(ctx context.Context) (ControlState, error) {
 	return s.store.getState(ctx)
+}
+
+// IsKillSwitchActive denies execution when a configured control is unreadable.
+func (s *Service) IsKillSwitchActive(ctx context.Context) bool {
+	state, err := s.GetState(ctx)
+	return err != nil || state.KillSwitchActive
 }
 
 // SetState updates persistent pause or kill-switch state and broadcasts/alerts on kill switch.

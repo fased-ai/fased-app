@@ -237,5 +237,9 @@ func (e *Engine) WithResearchReceipt(ctx context.Context, id, run string, consum
 			return err
 		}
 	}
+	// A completed one-run Task keeps its receipt when Stop cancels active jobs.
+	if e.killBlocked(ctx) {
+		return errors.New("kill switch active")
+	}
 	return consume(ctx, t, row)
 }

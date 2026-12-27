@@ -25,14 +25,14 @@ func (s *Store) openSolTokens(in serviceInputs) (*soltokens.Engine, error) {
 		APIKeyFunc:       s.feeds.JupiterAPIKey,
 		GoPlusAPIKeyFunc: func() string { k, _ := s.feeds.EnabledPluginKey("goplus"); return k },
 		QuotaCheck: func(source string) error {
-			dec, qErr := s.CheckServiceQuotaForSource(context.Background(), "jupiter", source)
+			dec, qErr := s.Quotas.CheckServiceQuotaForSource(context.Background(), "jupiter", source)
 			if qErr == nil && !dec.Allowed && (dec.FailClosed || strings.Contains(strings.ToLower(dec.Reason), "paused")) {
 				return errors.New("Jupiter API quota exceeded: " + dec.Reason)
 			}
 			return nil
 		},
 		QuotaRecord: func(source, host string, count int) {
-			s.RecordServiceUsageWithSourceAndHost(context.Background(), "jupiter", source, host, 0, int64(count))
+			s.Quotas.RecordServiceUsageWithSourceAndHost(context.Background(), "jupiter", source, host, 0, int64(count))
 		},
 		FixtureMode: in.fixture,
 		Now:         in.now,

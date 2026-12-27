@@ -127,10 +127,7 @@ func ReconcileHLFills(ctx context.Context, ts *trade.Service, ref trade.VenueOrd
 	var events []trade.Effect
 	var gap error
 	for _, f := range fills {
-		f.Coin = strings.ToUpper(strings.TrimSpace(f.Coin))
-		if name := names[f.Coin]; name != "" {
-			f.Coin = name
-		}
+		_, f.Coin = hyperliquidInstrument(f.Coin, names)
 		// A stream alias and its resolved pair would produce different effect
 		// keys. Wait for the scoped history lookup before posting this fill.
 		if strings.HasPrefix(f.Coin, "@") {
@@ -154,9 +151,7 @@ func ReconcileLighterFills(ctx context.Context, ts *trade.Service, id, network s
 			continue
 		}
 		name := names[f.MarketID]
-		if f.Symbol == "" || strings.HasPrefix(f.Symbol, "MARKET_") {
-			f.Symbol = name
-		}
+		f.Symbol = lighterInstrument(f.Symbol, name)
 		if name != "" && !strings.EqualFold(name, f.Symbol) {
 			gap = trade.ErrExecutionUncertain
 			continue
@@ -225,8 +220,8 @@ func lighterFeeRate(t lighter.AccountTrade, sell bool) float64 {
 	return t.TakerFee
 }
 
-// LighterJournalSide returns no side for an unrelated fill or self-trade.
-func LighterJournalSide(t lighter.AccountTrade, account int64) (string, float64) {
+// lighterJournalSide returns no side for an unrelated fill or self-trade.
+func lighterJournalSide(t lighter.AccountTrade, account int64) (string, float64) {
 	buy, sell := t.BidAccountID == account, t.AskAccountID == account
 	if buy == sell || account <= 0 {
 		return "", 0
@@ -244,4 +239,19 @@ func LighterJournalSide(t lighter.AccountTrade, account int64) (string, float64)
 		fee = notional * (rate / float64(venuecrypto.LighterFeeTick))
 	}
 	return side, fee
+}
+
+func hyperliquidInstrument(coin string, names map[string]string) (string, string) {
+	code := strings.ToUpper(strings.TrimSpace(coin))
+	if name := names[code]; name != "" {
+		return code, name
+	}
+	return code, code
+}
+
+func lighterInstrument(symbol, name string) string {
+	if symbol == "" || strings.HasPrefix(symbol, "MARKET_") {
+		return name
+	}
+	return symbol
 }

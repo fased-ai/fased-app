@@ -239,3 +239,23 @@ func TestD2ReplacementConflictAndRetry(t *testing.T) {
 		}
 	}
 }
+
+func TestCompletion2DeliveryFreshness(t *testing.T) {
+	now := time.Unix(1800000000, 0)
+	limit := now.Add(-30 * 24 * time.Hour).UnixMilli()
+	for _, tc := range []struct {
+		record Delivery
+		added  int
+		reason string
+	}{
+		{Delivery{}, 0, "never_backed_up"},
+		{Delivery{LastBackupAt: limit - 1, WalletCount: 1}, 1, "new_wallets"},
+		{Delivery{LastBackupAt: limit - 1, WalletCount: 2}, 0, "older_than_30d"},
+		{Delivery{LastBackupAt: limit, WalletCount: 2}, 0, "custody_not_backed_up"},
+		{Delivery{LastBackupAt: limit, WalletCount: 2, CustodyIncluded: true}, 0, ""},
+	} {
+		if added, reason := tc.record.Freshness(2, now); added != tc.added || reason != tc.reason {
+			t.Errorf("expected %d %q, got %d %q", tc.added, tc.reason, added, reason)
+		}
+	}
+}

@@ -162,3 +162,34 @@ it("shows enabled versus discovered models and never offers an expired Google sw
   expect(fresh.match(/type="checkbox"/g)).toHaveLength(2);
   expect(render(1)).not.toContain('type="checkbox"');
 });
+
+it("keeps disabled research models manageable without adding them to Chat", () => {
+  const ref = "google-1";
+  const item = {
+    connectionRef: ref,
+    provider: "google",
+    method: "cli",
+    availability: "available",
+    disabled: true,
+    selectable: false,
+    id: "research-only",
+    name: "Research model",
+  };
+  const view = {
+    ref,
+    provider: "google",
+    authMethod: "cli",
+    researchModels: [item],
+  } as Connection;
+  const html = renderToStaticMarkup(
+    createElement(ProviderModelsPanel, {
+      view,
+      busy: false,
+      provider: "google",
+      onRefresh: () => {},
+      onUnlock: () => {},
+    }),
+  );
+  expect(html).toContain("Enable Research model");
+  expect(html).not.toContain("Tasks · 1");
+});

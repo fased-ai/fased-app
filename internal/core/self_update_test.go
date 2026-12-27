@@ -1346,6 +1346,18 @@ func TestReleaseHistoryRetryAndLock(t *testing.T) {
 		}
 		release()
 	}
+	// A newer offer must not overwrite a damaged installation record.
+	invalid := []byte(`{"version":"0.8.0","sha256":"` + strings.Repeat("z", 64) + `"}`)
+	if err := os.WriteFile(filepath.Join(root, "stable.json"), invalid, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if release, err := GuardReleaseHistory(dir, offer, sha, true); err == nil {
+		release()
+		t.Error("invalid release history digest accepted")
+	}
+	if got, err := os.ReadFile(filepath.Join(root, "stable.json")); err != nil || string(got) != string(invalid) {
+		t.Error("damaged record overwritten")
+	}
 	if err := os.WriteFile(filepath.Join(root, "stable.json"), []byte("{"), 0600); err != nil {
 		t.Fatal(err)
 	}

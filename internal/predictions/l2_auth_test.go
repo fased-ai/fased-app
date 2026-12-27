@@ -178,7 +178,7 @@ func TestDeriveCancelAndSyncL2LiveHTTP(t *testing.T) {
 	if err != nil || !ok || got.VenueOrderID != "clob_ord_99" {
 		t.Fatalf("GetOrder: ok=%v got=%+v err=%v", ok, got, err)
 	}
-	upd, err := st.UpdateOrderStatus(t.Context(), saved.ID, "cancelled")
+	upd, err := st.TransitionOrder(t.Context(), saved, "cancelled", "")
 	if err != nil || upd.Status != "cancelled" {
 		t.Fatalf("UpdateOrderStatus: upd=%+v err=%v", upd, err)
 	}
@@ -222,7 +222,7 @@ func TestOrderBoundaryConcurrentFill(t *testing.T) {
 		if chain != 137 || wallet != "wallet" {
 			t.Fatal("lost binding")
 		}
-		_, err := st.TransitionOrder(ctx, rec, "filled_live")
+		_, err := st.TransitionOrder(ctx, rec, "filled_live", "")
 		return nil, err
 	}
 	if _, err := st.CancelOrder(ctx, rec.ID, cli, func(string) (context.Context, error) { return ctx, nil }, load); err == nil {
@@ -269,7 +269,7 @@ func TestOrderBoundaryCredentialMatch(t *testing.T) {
 			calls++
 			return &L2Credentials{ChainID: 137, Address: rec.SignerAddress}, nil
 		})
-		if err != nil || got.Status != "cancelled" {
+		if err != nil || got.Status != "cancel_pending" {
 			t.Fatal(got.Status, err)
 		}
 	}
@@ -294,5 +294,70 @@ func TestE3PredictionReviewReplacement(t *testing.T) {
 	client.putCache(req.MarketID+"|"+req.Slug, changed, now)
 	if audit, err := client.RecheckLive(req, book, now); !errors.Is(err, ErrRuleVeto) || audit.Code != "stale_review" {
 		t.Fatalf("replaced snapshot: %+v %v", audit, err)
+	}
+}
+
+func TestPredictionMissingAndIncompleteObservations(t *testing.T) {
+	creds := L2Credentials{APIKey: "key", Secret: base64.URLEncoding.EncodeToString([]byte("fixture-secret")), Passphrase: "pass", Address: fixtureIntent().Signer, ChainID: 137}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/data/orders":
+			io.WriteString(w, `{"message":"not an order list"}`)
+		case "/data/order/missing":
+			w.WriteHeader(404)
+		case "/data/order/throttled":
+			w.WriteHeader(429)
+		case "/data/order/wrong":
+			io.WriteString(w, `{"id":"another"}`)
+		default:
+			t.Errorf("unexpected order read %s", r.URL.Path)
+		}
+	}))
+	defer srv.Close()
+	client := NewPolymarketClient(ClientConfig{CLOBBase: srv.URL, HTTPClient: srv.Client()})
+	if _, err := client.FetchOpenOrders(t.Context(), creds); err == nil {
+		t.Error("accepted a missing list")
+	}
+	if got, err := client.FetchOrder(t.Context(), creds, "missing"); err != nil || got.ID != "" {
+		t.Error("missing order has no terminal proof")
+	}
+	for _, id := range []string{"throttled", "wrong", "a/b"} {
+		if _, err := client.FetchOrder(t.Context(), creds, id); err == nil {
+			t.Errorf("accepted %s", id)
+		}
+	}
+}
+
+func TestPredictionPartialRestart(t *testing.T) {
+	dir, ctx := t.TempDir(), t.Context()
+	s, e := OpenStore(dir)
+	if e != nil {
+		t.Fatal(e)
+	}
+	r, e := s.SaveOrder(ctx, OrderRecord{ExecutionMode: "live", Status: "submitted_live", WalletID: "w", Network: "polygon", VenueOrderID: "v", Shares: 5})
+	if e != nil {
+		t.Fatal(e)
+	}
+	partial, e := s.TransitionOrder(ctx, r, "submitted_live", "1.5")
+	if e != nil {
+		t.Fatal(e)
+	}
+	if _, e = s.TransitionOrder(ctx, r, "cancelled", "0"); e == nil {
+		t.Fatal("stale no-fill overwrote partial")
+	}
+	if _, e = s.TransitionOrder(ctx, partial, "cancel_pending", partial.MatchedShares); e != nil {
+		t.Fatal(e)
+	}
+	if e = s.Close(); e != nil {
+		t.Fatal(e)
+	}
+	s, e = OpenStore(dir)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer s.Close()
+	rows, e := s.PendingOrders(ctx, "w")
+	if e != nil || len(rows) != 1 || rows[0].Status != "cancel_pending" || rows[0].MatchedShares != "1.5" || rows[0].Shares != 5 {
+		t.Fatal("partial cancellation lost on reopen", e)
 	}
 }

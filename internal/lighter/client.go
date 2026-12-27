@@ -66,6 +66,16 @@ type Client struct {
 	nonces  map[string]int64
 }
 
+func venueClient(timeout time.Duration, opts netguard.Options) *http.Client {
+	return &http.Client{Timeout: timeout, Transport: netguard.NewSafeTransport(opts), CheckRedirect: netguard.RefuseRedirects}
+}
+
+// StreamClient uses the REST transport policy, with the handshake deadline
+// owned by the WebSocket dial context rather than a lifetime request timeout.
+func StreamClient() *http.Client {
+	return venueClient(0, netguard.Options{DialTimeout: 8 * time.Second, TLSHandshakeTimeout: 8 * time.Second, MaxIdleConns: 4})
+}
+
 // NewClient creates a production SSRF-safe Lighter REST client pinned to Mainnet (304) or Testnet (300).
 func NewClient(network string) (*Client, error) {
 	netNorm := strings.ToLower(strings.TrimSpace(network))
@@ -77,18 +87,6 @@ func NewClient(network string) (*Client, error) {
 	if err != nil {
 		return nil, err
 	}
-	tr := netguard.NewSafeTransport(netguard.Options{
-		DialTimeout:           3 * time.Second,
-		TLSHandshakeTimeout:   5 * time.Second,
-		ResponseHeaderTimeout: 8 * time.Second,
-		MaxIdleConns:          16,
-		MaxIdleConnsPerHost:   8,
-		IdleConnTimeout:       60 * time.Second,
-		TLSClientConfig: &tls.Config{
-			MinVersion:       tls.VersionTLS13,
-			CurvePreferences: []tls.CurveID{tls.X25519, tls.CurveP256, tls.CurveP384},
-		},
-	})
 	return &Client{
 		network:  netNorm,
 		baseURL:  baseURL,
@@ -97,11 +95,18 @@ func NewClient(network string) (*Client, error) {
 		staleTTL: defaultMarketsStaleTTL,
 		nowFn:    time.Now,
 		nonces:   make(map[string]int64),
-		http: &http.Client{
-			Transport:     tr,
-			Timeout:       12 * time.Second,
-			CheckRedirect: netguard.RefuseRedirects,
-		},
+		http: venueClient(12*time.Second, netguard.Options{
+			DialTimeout:           3 * time.Second,
+			TLSHandshakeTimeout:   5 * time.Second,
+			ResponseHeaderTimeout: 8 * time.Second,
+			MaxIdleConns:          16,
+			MaxIdleConnsPerHost:   8,
+			IdleConnTimeout:       60 * time.Second,
+			TLSClientConfig: &tls.Config{
+				MinVersion:       tls.VersionTLS13,
+				CurvePreferences: []tls.CurveID{tls.X25519, tls.CurveP256, tls.CurveP384},
+			},
+		}),
 	}, nil
 }
 

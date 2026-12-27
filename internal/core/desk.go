@@ -10,7 +10,6 @@ import (
 
 	"github.com/fased-ai/fased-app/internal/desk"
 	"github.com/fased-ai/fased-app/internal/httpapi"
-	"github.com/fased-ai/fased-app/internal/predictions"
 )
 
 func (s *Store) deskService() (*desk.Service, error) {
@@ -261,24 +260,17 @@ func toolListDeskLessons(ctx context.Context, s *Store, _ string, rawArgs json.R
 
 func (s *Store) journalSources() *desk.Sources {
 	return &desk.Sources{
-		Now:                    s.now,
-		TradeService:           s.tradeService,
-		Accounts:               s.accounts,
-		DeskService:            s.deskService,
-		Hl:                     &s.hl,
-		Lt:                     &s.lt,
-		MarketDataService:      s.marketDataService,
-		CustodyBackend:         s.custodyBackend,
-		SolTokens:              s.solTokens,
-		PredictionTargets:      s.funds.PredictionTargets,
-		FetchVenueAccountFills: s.FetchVenueAccountFills,
-		Fixture:                func(network string) bool { return s.providerFixture && s.stage4HyperliquidClient(network) == nil },
-		Predictions: func() (*predictions.PolymarketClient, error) {
-			rt, err := s.predictionsService()
-			if err != nil || rt == nil {
-				return nil, err
-			}
-			return rt.Client, nil
-		},
+		Now:               s.now,
+		TradeService:      s.tradeService,
+		Accounts:          s.accounts,
+		DeskService:       s.deskService,
+		Hl:                &s.hl,
+		Lt:                &s.lt,
+		MarketDataService: s.marketDataService,
+		CustodyBackend:    s.custodyBackend,
+		SolTokens:         s.solTokens,
+		PredictionTargets: s.funds.PredictionTargets,
+		Fixture:           func(network string) bool { return s.providerFixture && s.stage4HyperliquidClient(network) == nil },
+		Predictions:       s.predictionExecution().OpenHistory,
 	}
 }

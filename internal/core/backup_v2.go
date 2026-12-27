@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/subtle"
-	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -20,23 +19,7 @@ import (
 	"github.com/fased-ai/fased-app/internal/custody"
 	"github.com/fased-ai/fased-app/internal/providers"
 	"github.com/fased-ai/fased-app/internal/providersecrets"
-	"github.com/fased-ai/fased-app/internal/sqliteutil"
 )
-
-const (
-	backupStatusMetaKey = "backup_status_json"
-	backupStaleMaxAge   = 30 * 24 * time.Hour
-)
-
-// BackupMetaRecord persists the last verified backup metadata inside core.sqlite.
-type BackupMetaRecord struct {
-	LastBackupAt      int64  `json:"lastBackupAt"`
-	Mode              string `json:"mode"`
-	CustodyIncluded   bool   `json:"custodyIncluded"`
-	VaultKeysExcluded bool   `json:"vaultKeysExcluded,omitempty"`
-	WalletCount       int    `json:"walletCount"`
-	Version           string `json:"version"`
-}
 
 // BackupStatusView is returned by GET /api/v1/system/backup/status.
 type BackupStatusView struct {
@@ -208,31 +191,15 @@ func StageStateFilesForBackup(ctx context.Context, dataDir, stageDir string, inc
 	return backup.StageState(ctx, absData, stageDir, dbs, includeSealedJSONs, fallbackServerConfigPath, SnapshotSQLite)
 }
 
-func (s *Store) loadBackupMetaRecord(ctx context.Context) (BackupMetaRecord, bool) {
-	if s == nil || s.db == nil {
-		return BackupMetaRecord{}, false
-	}
-	var raw []byte
-	err := s.reader().QueryRowContext(ctx, `SELECT v FROM instance_security_meta WHERE k = ?`, backupStatusMetaKey).Scan(&raw)
-	if err != nil || len(raw) == 0 {
-		return BackupMetaRecord{}, false
-	}
-	var rec BackupMetaRecord
-	if json.Unmarshal(raw, &rec) != nil || rec.LastBackupAt <= 0 {
-		return BackupMetaRecord{}, false
-	}
-	return rec, true
-}
-
 // Capture inventory before the transfer, but publish freshness only after delivery.
-func fullBackupRecord(ctx context.Context, s *Store, manifest backup.ManifestV2) BackupMetaRecord {
+func fullBackupRecord(ctx context.Context, s *Store, manifest backup.ManifestV2) backup.Delivery {
 	walletCount := 0
 	if manifest.CustodyMeta != nil {
 		walletCount = manifest.CustodyMeta.SolanaWallets + manifest.CustodyMeta.EVMWallets + manifest.CustodyMeta.HyperliquidKeys + manifest.CustodyMeta.LighterKeys
 	} else {
 		walletCount, _, _, _ = s.funds.BackupInventory(ctx)
 	}
-	return BackupMetaRecord{
+	return backup.Delivery{
 		LastBackupAt:      s.now().UTC().UnixMilli(),
 		Mode:              "full",
 		CustodyIncluded:   manifest.CustodyVaultIncluded,
@@ -242,69 +209,30 @@ func fullBackupRecord(ctx context.Context, s *Store, manifest backup.ManifestV2)
 	}
 }
 
-func (s *Store) saveBackupMetaRecord(ctx context.Context, rec BackupMetaRecord) error {
-	raw, err := json.Marshal(rec)
-	if err == nil {
-		_, err = s.db.ExecContext(ctx, `INSERT OR REPLACE INTO instance_security_meta(k, v) VALUES(?, ?)`, backupStatusMetaKey, raw)
-	}
-	return err
-}
-
 // BuildBackupStatus computes backup freshness, wallet drift, and estimated archive size.
 func (s *Store) BuildBackupStatus(ctx context.Context) BackupStatusView {
-	view := BackupStatusView{}
-	walletCount, custodyAvail, custodyLocked, passkeyEnabled := s.funds.BackupInventory(ctx)
-	view.CurrentWalletCount = walletCount
-	view.CustodyAvailable = custodyAvail
-	view.CustodyLocked = custodyLocked
-	view.PasskeyEnabled = passkeyEnabled
-
+	var view BackupStatusView
+	view.CurrentWalletCount, view.CustodyAvailable, view.CustodyLocked, view.PasskeyEnabled = s.funds.BackupInventory(ctx)
 	if s != nil && strings.TrimSpace(s.dir) != "" {
-		dbPaths := append([]string{"core.sqlite", "agents.sqlite"}, DiscoverOptionalStateSQLitePaths(s.dir)...)
-		for _, rel := range dbPaths {
-			info, err := os.Lstat(filepath.Join(s.dir, filepath.FromSlash(rel)))
-			if err != nil || !info.Mode().IsRegular() {
-				continue
-			}
-			if isMarketDataPartitionRelPath(rel) {
-				view.MarketDataBytes += info.Size()
-			} else {
-				view.EstimatedBytes += info.Size()
-			}
-		}
-		for _, rel := range append(append([]string(nil), backup.NonSecretUserJSONFiles...), backup.SealedSecretJSONFiles...) {
+		files := append([]string{"core.sqlite", "agents.sqlite"}, DiscoverOptionalStateSQLitePaths(s.dir)...)
+		files = append(files, backup.NonSecretUserJSONFiles...)
+		files = append(files, backup.SealedSecretJSONFiles...)
+		for _, rel := range files {
 			if info, err := os.Lstat(filepath.Join(s.dir, filepath.FromSlash(rel))); err == nil && info.Mode().IsRegular() {
-				view.EstimatedBytes += info.Size()
+				if isMarketDataPartitionRelPath(rel) {
+					view.MarketDataBytes += info.Size()
+				} else {
+					view.EstimatedBytes += info.Size()
+				}
 			}
 		}
 	}
-
-	rec, ok := s.loadBackupMetaRecord(ctx)
-	if !ok {
-		view.StaleWarning = true
-		view.StaleReason = "never_backed_up"
-		return view
-	}
-	view.LastBackupAt = rec.LastBackupAt
-	view.LastBackupMode = rec.Mode
-	view.LastBackupCustody = rec.CustodyIncluded
-	view.LastBackupVersion = rec.Version
+	rec := backup.LastDelivery(ctx, s.reader())
+	view.LastBackupAt, view.LastBackupMode = rec.LastBackupAt, rec.Mode
+	view.LastBackupCustody, view.LastBackupVersion = rec.CustodyIncluded, rec.Version
 	view.LastWalletCount = rec.WalletCount
-	if walletCount > rec.WalletCount {
-		view.WalletsCreatedSince = walletCount - rec.WalletCount
-	}
-
-	age := s.now().UTC().Sub(time.UnixMilli(rec.LastBackupAt))
-	if view.WalletsCreatedSince > 0 {
-		view.StaleWarning = true
-		view.StaleReason = "new_wallets"
-	} else if age > backupStaleMaxAge {
-		view.StaleWarning = true
-		view.StaleReason = "older_than_30d"
-	} else if walletCount > 0 && !rec.CustodyIncluded {
-		view.StaleWarning = true
-		view.StaleReason = "custody_not_backed_up"
-	}
+	view.WalletsCreatedSince, view.StaleReason = rec.Freshness(view.CurrentWalletCount, s.now())
+	view.StaleWarning = view.StaleReason != ""
 	return view
 }
 
@@ -526,86 +454,38 @@ func (s *Store) IsFreshUnconfiguredLocal(ctx context.Context) bool {
 	return !s.hasNativeSigningWallet(ctx)
 }
 
-func (s *Store) closeNonCustodyEnginesLocked() {
-	_ = s.closeWorkspaceServices()
+func (s *Store) closeNonCustodyEnginesLocked() error {
+	if err := s.closeWorkspaceServices(); err != nil {
+		return fmt.Errorf("stop services before restore: %w", err)
+	}
 	s.AI.Discard()
 	s.clearStage4Runtime()
-	s.closeServiceQuotas()
+	if err := s.Quotas.Reload(); err != nil {
+		return err
+	}
 
 	// Reset in-memory JSON & wallet caches so restored files load cleanly on first access.
 	s.feeds.Invalidate()
 	s.accounts.Invalidate()
 
-	s.quotasMu.Lock()
-	s.quotasLoaded = false
-	s.quotasCache = nil
-	s.quotasDirty = false
-	s.quotasClosed = false
-	s.quotasMu.Unlock()
-
 	s.funds.Reset()
-
-}
-
-func (s *Store) closeRestoreDB() {
-	s.sessions.InvalidateExcept("")
-	sqliteutil.UnregisterDB(s.db)
-	if s.readDB != nil {
-		_ = s.readDB.Close()
-		s.readDB = nil
-	}
-	if s.db != nil {
-		_ = s.db.Close()
-		s.db = nil
-	}
+	return nil
 }
 
 func (s *Store) reopenRestoreDB(ctx context.Context) error {
 	dbPath := filepath.Join(s.dir, "core.sqlite")
-	newDB, err := sql.Open("sqlite", sqliteDSN(dbPath))
+	newDB, newInstanceID, err := openCoreDB(ctx, dbPath, false)
 	if err != nil {
 		return fmt.Errorf("reopen restored core.sqlite: %w", err)
-	}
-	newDB.SetMaxOpenConns(1)
-	if _, err := newDB.ExecContext(ctx, `PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA synchronous=FULL;`); err != nil {
-		_ = newDB.Close()
-		return err
-	}
-	var schema int
-	if err := newDB.QueryRowContext(ctx, "PRAGMA user_version").Scan(&schema); err != nil || schema > RemoteOwnerStateSchema {
-		newDB.Close()
-		return errors.New("incompatible restored Core schema")
-	}
-	if err := sqliteQuickCheck(ctx, newDB, "core.sqlite"); err != nil {
-		newDB.Close()
-		return err
-	}
-	if err := ensureInstanceKDFColumns(ctx, newDB); err != nil {
-		_ = newDB.Close()
-		return err
-	}
-	var newInstanceID string
-	if err := newDB.QueryRowContext(ctx, `SELECT instance_id FROM instance WHERE id = 1`).Scan(&newInstanceID); err != nil {
-		_ = newDB.Close()
-		return err
 	}
 	s.db = newDB
 	s.instanceID = newInstanceID
 	s.AI.Db = newDB
 	s.Tokens.Rebind(newDB)
 	if err := s.initCSRFSecret(ctx); err != nil {
-		s.closeRestoreDB()
-		return err
+		return errors.Join(err, s.closeCoreDB())
 	}
-	sqliteutil.RegisterDB(dbPath, s.db)
-	if rdb, rErr := sqliteutil.Open(dbPath, sqliteutil.OpenOptions{
-		ReadOnly:     true,
-		CacheSizeKB:  -4000,
-		MaxOpenConns: 4,
-		MaxIdleConns: 2,
-	}); rErr == nil {
-		s.readDB = rdb
-	}
+	s.readDB = registerCoreReader(dbPath, s.db)
 	s.hardenSQLiteFilePermissions()
 
 	return nil
@@ -723,37 +603,41 @@ func (s *Store) restoreExclusive(ctx context.Context, src io.Reader, passphrase,
 	if err := checkRestoreReaders(ctx, s.dir, summary.Files); err != nil {
 		return BackupRestoreResult{}, err
 	}
-	s.closeNonCustodyEnginesLocked()
-	s.closeRestoreDB()
-	err = plan.Apply(ctx, func() error {
-		if err := s.reopenRestoreDB(ctx); err != nil {
-			return err
-		}
-		if restoreCustody != nil {
-			if err := restoreCustody(); err != nil {
-				s.closeRestoreDB()
+	if err := s.closeNonCustodyEnginesLocked(); err != nil {
+		return BackupRestoreResult{}, err
+	}
+	if err = s.closeCoreDB(); err == nil {
+		err = plan.Apply(ctx, func() error {
+			if err := s.reopenRestoreDB(ctx); err != nil {
 				return err
 			}
-		}
-		return nil
-	})
+			if restoreCustody != nil {
+				if err := restoreCustody(); err != nil {
+					return errors.Join(err, s.closeCoreDB())
+				}
+			}
+			return nil
+		})
+	}
 	if err != nil {
+		if fence := backup.CheckRestoreComplete(filepath.Join(s.dir, "core.sqlite")); fence != nil {
+			return BackupRestoreResult{}, errors.Join(err, fence, s.closeCoreDB())
+		}
 		recovery, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 		defer cancel()
-		if fence := backup.CheckRestoreComplete(filepath.Join(s.dir, "core.sqlite")); fence != nil {
-			s.closeRestoreDB()
-			return BackupRestoreResult{}, errors.Join(err, fence)
+		ctx = recovery
+		if s.db == nil {
+			if reopenErr := s.reopenRestoreDB(ctx); reopenErr != nil {
+				return BackupRestoreResult{}, errors.Join(err, reopenErr)
+			}
 		}
-		if reopenErr := s.reopenRestoreDB(recovery); reopenErr != nil {
-			return BackupRestoreResult{}, errors.Join(err, reopenErr)
-		}
-		s.AI.ProbeTaskSecrets(recovery)
-		s.AI.RestoreOSProtectedConnections(recovery)
-		return BackupRestoreResult{}, err
 	}
 	s.syncEndpointInstanceID(s.instanceID)
 	s.AI.ProbeTaskSecrets(ctx)
 	s.AI.RestoreOSProtectedConnections(ctx)
+	if err != nil {
+		return BackupRestoreResult{}, err
+	}
 
 	return BackupRestoreResult{
 		Restored:        true,

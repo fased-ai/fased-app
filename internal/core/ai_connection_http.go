@@ -42,11 +42,11 @@ func (h *HTTPHandler) aiConnectionAPI(w http.ResponseWriter, r *http.Request, to
 		return
 	}
 	if c.Action == "review-access" {
-		if c.Ref == "" || c.Key != "" || c.Passphrase != "" {
+		if c.Ref == "" || c.Key != "" || c.Passphrase != "" || c.ModelID != "" && !providers.ValidProviderModelID(c.ModelID) {
 			writeError(w, 400, "select a saved connection")
 			return
 		}
-		review, err := h.providerAccess(r, c.Ref)
+		review, err := h.providerAccess(r, c.Ref, c.ModelID)
 		if err != nil {
 			writeError(w, 409, "Cannot check linked work. Refresh and try again.")
 			return
@@ -74,7 +74,7 @@ func (h *HTTPHandler) aiConnectionAPI(w http.ResponseWriter, r *http.Request, to
 }
 
 // Compose read-only owner data. No credentials, prompts or grant identifiers leave the domain.
-func (h *HTTPHandler) providerAccess(r *http.Request, ref string) (map[string]any, error) {
+func (h *HTTPHandler) providerAccess(r *http.Request, ref, model string) (map[string]any, error) {
 	ctx := r.Context()
 	s := h.store
 	v, err := s.AI.AIConnection(ref)
@@ -83,7 +83,7 @@ func (h *HTTPHandler) providerAccess(r *http.Request, ref string) (map[string]an
 	}
 	var roles, names []string
 	for role, pin := range v.Roles {
-		if pin.Ref == ref {
+		if pin.Ref == ref && (model == "" || pin.Model == model) {
 			roles = append(roles, role)
 		}
 	}
@@ -91,14 +91,20 @@ func (h *HTTPHandler) providerAccess(r *http.Request, ref string) (map[string]an
 	if err != nil {
 		return nil, err
 	}
-	ids := map[string]bool{}
+	ids := map[string]string{}
 	for _, p := range profiles {
 		if p.ConnectionRef == ref {
-			names = append(names, p.Name)
-			ids[p.ID] = true
+			selected := p.Model
+			if selected == "" {
+				selected = v.Model
+			}
+			ids[p.ID] = selected
+			if model == "" || selected == model {
+				names = append(names, p.Name)
+			}
 		}
 	}
-	chats, err := s.History.ProviderChats(ctx, ref, ids)
+	chats, err := s.History.ProviderChats(ctx, ref, model, v.Model, ids)
 	if err != nil {
 		return nil, err
 	}
@@ -108,7 +114,7 @@ func (h *HTTPHandler) providerAccess(r *http.Request, ref string) (map[string]an
 		return nil, err
 	}
 	if engine != nil {
-		result["tasks"], err = engine.ProviderTasks(ctx, ref)
+		result["tasks"], err = engine.ReadPermissions(ctx, ref, model)
 	}
 	return result, err
 }

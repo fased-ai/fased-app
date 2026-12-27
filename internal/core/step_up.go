@@ -457,11 +457,7 @@ func (h *HTTPHandler) passkeyLoginAPI(w http.ResponseWriter, r *http.Request) {
 	if !httpapi.RequireMethod(w, r, http.MethodPost) {
 		return
 	}
-	if h.instanceLocation == "local" && r.Context().Value(remoteIdentityKey{}) == nil && !h.checkLoopbackPeerUID(r, false) {
-		writeError(w, 403, "Local OS owner access required")
-		return
-	}
-	if !h.mutation(w, r) {
+	if !h.requireOwnerPeer(w, r) || !h.mutation(w, r) {
 		return
 	}
 	if okRate, wait := h.allowRateWait(r, "auth-login", 10); !okRate {

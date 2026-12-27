@@ -14,12 +14,21 @@ import (
 // Restore is a single verified file set. The caller holds the instance or
 // signer lock and closes affected databases before Apply.
 type Restore struct {
-	files []replacement
+	files  []replacement
+	absent []string
 }
 
 type replacement struct {
 	src, dst string
 	uid, gid int
+}
+
+var ErrRestoreConflict = errors.New("backup omits existing execution state, restore into an empty profile")
+
+// RequireAbsent keeps destination-only authority out of a different snapshot.
+// Check again after live services stop, before replacing the first file.
+func (r *Restore) RequireAbsent(path string) {
+	r.absent = append(r.absent, path)
 }
 
 func (r *Restore) Remove(path string) {
@@ -90,6 +99,11 @@ func syncRestoreDir(dir string) error {
 // ValidateTargets includes sidecars, seals and removals. Apply repeats the
 // checks when swapping files, even if a caller performed an earlier preflight.
 func (r *Restore) ValidateTargets() error {
+	for _, path := range r.absent {
+		if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("%w (%s)", ErrRestoreConflict, filepath.Base(path))
+		}
+	}
 	seen := make(map[string]bool, len(r.files))
 	for _, file := range r.files {
 		dst := filepath.Clean(file.dst)

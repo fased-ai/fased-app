@@ -79,7 +79,7 @@ func TestHeliusServiceQuotaRPMAndUsageWiring(t *testing.T) {
 	s := fixtureStore(t)
 
 	// 1. Verify MaxRequestsPerMin enforcement.
-	if _, err := s.UpsertServiceQuota(ctx, ServiceQuotaRule{
+	if _, err := s.Quotas.UpsertServiceQuota(ctx, ServiceQuotaRule{
 		ServiceID:         "helius",
 		Category:          "data_api",
 		Label:             "Helius Solana RPC & DAS",
@@ -89,17 +89,17 @@ func TestHeliusServiceQuotaRPMAndUsageWiring(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if dec, err := s.CheckServiceQuota(ctx, "helius"); err != nil || !dec.Allowed {
+	if dec, err := s.Quotas.CheckServiceQuota(ctx, "helius"); err != nil || !dec.Allowed {
 		t.Fatalf("expected 1st RPM check allowed, got %+v err=%v", dec, err)
 	}
-	_, _ = s.RecordServiceUsage(ctx, "helius", 0, 1)
-	_, _ = s.RecordServiceUsage(ctx, "helius", 0, 1)
-	if dec, err := s.CheckServiceQuota(ctx, "helius"); err != nil || dec.Allowed || !strings.Contains(dec.Reason, "RPM limit") {
+	_, _ = s.Quotas.RecordServiceUsage(ctx, "helius", 0, 1)
+	_, _ = s.Quotas.RecordServiceUsage(ctx, "helius", 0, 1)
+	if dec, err := s.Quotas.CheckServiceQuota(ctx, "helius"); err != nil || dec.Allowed || !strings.Contains(dec.Reason, "RPM limit") {
 		t.Fatalf("expected 3rd request blocked by MaxRequestsPerMin=2, got %+v err=%v", dec, err)
 	}
 
 	// 2. Raise RPM cap and verify real custody FetchBalance (DAS 10 cr) + ReadWalletAccountsRPC (1 cr) increment Helius credits!
-	if _, err := s.UpsertServiceQuota(ctx, ServiceQuotaRule{
+	if _, err := s.Quotas.UpsertServiceQuota(ctx, ServiceQuotaRule{
 		ServiceID:         "helius",
 		Category:          "data_api",
 		Label:             "Helius Solana RPC & DAS",
@@ -136,7 +136,7 @@ func TestHeliusServiceQuotaRPMAndUsageWiring(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	beforeRules, _ := s.ListServiceQuotas(ctx)
+	beforeRules, _ := s.Quotas.ListServiceQuotas(ctx)
 	var beforeCredits int64
 	for _, r := range beforeRules {
 		if r.ServiceID == "helius" {
@@ -149,7 +149,7 @@ func TestHeliusServiceQuotaRPMAndUsageWiring(t *testing.T) {
 	if _, err := svc.ReadWalletAccountsRPC(ctx, w.ID, []string{w.PublicKey}); err != nil {
 		t.Fatal(err)
 	}
-	afterRules, _ := s.ListServiceQuotas(ctx)
+	afterRules, _ := s.Quotas.ListServiceQuotas(ctx)
 	var afterCredits int64
 	for _, r := range afterRules {
 		if r.ServiceID == "helius" {
@@ -167,7 +167,7 @@ func TestDataAPIQuotasDefaultUnlimitedAndMeteringBreakdown(t *testing.T) {
 	ctx := t.Context()
 	s := fixtureStore(t)
 
-	rules, err := s.ListServiceQuotas(ctx)
+	rules, err := s.Quotas.ListServiceQuotas(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -187,7 +187,7 @@ func TestDataAPIQuotasDefaultUnlimitedAndMeteringBreakdown(t *testing.T) {
 
 	s.recordSolanaRPCUsage("https://api.mainnet-beta.solana.com", "getAssetsByOwner", 10)
 	s.recordEVMRPCUsage("https://ethereum-rpc.publicnode.com", "balance", 4)
-	after, err := s.ListServiceQuotas(ctx)
+	after, err := s.Quotas.ListServiceQuotas(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -213,7 +213,7 @@ func TestMiningQuotaReservesSignerAndDirectAttempts(t *testing.T) {
 	ctx := t.Context()
 	rule := ServiceQuotaRule{ServiceID: "helius", Category: "data_api", Label: "Solana", EngineLimits: map[string]int64{"mine": 11}, PausedEngines: []string{"mine"}}
 	set := func() {
-		if _, err := s.UpsertServiceQuota(ctx, rule); err != nil {
+		if _, err := s.Quotas.UpsertServiceQuota(ctx, rule); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -248,7 +248,7 @@ func TestMiningQuotaReservesSignerAndDirectAttempts(t *testing.T) {
 			t.Fatal("exhausted mining admitted")
 		}
 	}
-	list, _ := s.ListServiceQuotas(ctx)
+	list, _ := s.Quotas.ListServiceQuotas(ctx)
 	for _, q := range list {
 		if q.ServiceID == "helius" && (q.BySource["mine"] != 11 || q.BySource["balance"] != 1 || q.CreditsToday != 12) {
 			t.Fatalf("wrong allocation %v", q.BySource)
@@ -261,7 +261,7 @@ func TestMiningQuotaReservesSignerAndDirectAttempts(t *testing.T) {
 func TestMineSignerReconnect(t *testing.T) {
 	s := fixtureStore(t)
 	ctx := t.Context()
-	if _, err := s.UpsertServiceQuota(ctx, ServiceQuotaRule{ServiceID: "helius", Category: "data_api", Label: "Solana", MaxRequestsPerMin: 2, EngineLimits: map[string]int64{"mine": 2}}); err != nil {
+	if _, err := s.Quotas.UpsertServiceQuota(ctx, ServiceQuotaRule{ServiceID: "helius", Category: "data_api", Label: "Solana", MaxRequestsPerMin: 2, EngineLimits: map[string]int64{"mine": 2}}); err != nil {
 		t.Fatal(err)
 	}
 	var calls atomic.Int32
@@ -344,7 +344,7 @@ func TestMineSignerReconnect(t *testing.T) {
 	if _, err := read(); err == nil || !strings.Contains(err.Error(), "quota") || calls.Load() != 2 {
 		t.Fatalf("exhausted read: %v", err)
 	}
-	rules, err := s.ListServiceQuotas(ctx)
+	rules, err := s.Quotas.ListServiceQuotas(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -361,7 +361,7 @@ func TestMineSignerReconnect(t *testing.T) {
 
 func TestMiningRPMReservation(t *testing.T) {
 	s := fixtureStore(t)
-	_, err := s.UpsertServiceQuota(t.Context(), ServiceQuotaRule{ServiceID: "helius", Category: "data_api", Label: "Solana", MaxRequestsPerMin: 2})
+	_, err := s.Quotas.UpsertServiceQuota(t.Context(), ServiceQuotaRule{ServiceID: "helius", Category: "data_api", Label: "Solana", MaxRequestsPerMin: 2})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -386,7 +386,7 @@ func TestMiningRPMReservation(t *testing.T) {
 
 func TestMiningRPMConcurrentWalletCapacity(t *testing.T) {
 	s := fixtureStore(t)
-	if _, err := s.UpsertServiceQuota(t.Context(), ServiceQuotaRule{ServiceID: "helius", Category: "data_api", Label: "Solana", MaxRequestsPerMin: 20}); err != nil {
+	if _, err := s.Quotas.UpsertServiceQuota(t.Context(), ServiceQuotaRule{ServiceID: "helius", Category: "data_api", Label: "Solana", MaxRequestsPerMin: 20}); err != nil {
 		t.Fatal(err)
 	}
 	a, finishA, err := s.beginMiningRPC("", 0)
@@ -410,7 +410,7 @@ func TestMiningRPMConcurrentWalletCapacity(t *testing.T) {
 func TestProviderQuotaRegistryCoverage(t *testing.T) {
 	s := fixtureStore(t)
 	ctx := t.Context()
-	rules, err := s.ListServiceQuotas(ctx)
+	rules, err := s.Quotas.ListServiceQuotas(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -426,18 +426,18 @@ func TestProviderQuotaRegistryCoverage(t *testing.T) {
 			t.Errorf("%s has no AI quota", id)
 		}
 	}
-	r, err := s.RecordServiceUsage(ctx, "local", 0, 338)
+	r, err := s.Quotas.RecordServiceUsage(ctx, "local", 0, 338)
 	if err != nil || r.CreditsToday != 338 || r.RequestsToday != 1 || r.SpentTodayUSD != 0 {
 		t.Fatal("local usage not recorded", err)
 	}
 	r.DailyCreditBudget = 338
-	if _, err = s.UpsertServiceQuota(ctx, r); err != nil {
+	if _, err = s.Quotas.UpsertServiceQuota(ctx, r); err != nil {
 		t.Fatal(err)
 	}
-	if decision, err := s.CheckServiceQuota(ctx, "local"); err != nil || decision.Allowed {
+	if decision, err := s.Quotas.CheckServiceQuota(ctx, "local"); err != nil || decision.Allowed {
 		t.Fatal("spent local quota not enforced", err)
 	}
-	if decision, err := s.CheckServiceQuota(ctx, "openai"); err != nil || !decision.Allowed {
+	if decision, err := s.Quotas.CheckServiceQuota(ctx, "openai"); err != nil || !decision.Allowed {
 		t.Fatal("unrelated provider blocked", err)
 	}
 }
@@ -446,16 +446,17 @@ func TestWorkerQuotaUnavailable(t *testing.T) {
 	for _, bad := range []string{"directory", "corrupt"} {
 		t.Run(bad, func(t *testing.T) {
 			s := fixtureStore(t)
-			s.quotasMu.Lock()
-			s.quotasLoaded = false
-			path := s.serviceQuotasPath()
+			if err := s.Quotas.Reload(); err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(s.dir, "service-quotas.json")
 			var err error
 			if bad == "directory" {
 				err = os.Mkdir(path, 0700)
 			} else {
 				err = os.WriteFile(path, []byte("{"), 0600)
 			}
-			s.quotasMu.Unlock()
+
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -474,14 +475,14 @@ func TestWorkerQuotaDenial(t *testing.T) {
 			s := fixtureStore(t)
 			ctx := t.Context()
 			rule := ServiceQuotaRule{ServiceID: id, Category: "ai_provider", DailyCreditBudget: 12, Paused: true, FailoverService: "other"}
-			if _, err := s.UpsertServiceQuota(ctx, rule); err != nil {
+			if _, err := s.Quotas.UpsertServiceQuota(ctx, rule); err != nil {
 				t.Fatal(err)
 			}
 			if s.AI.CheckQuota(ctx, id) == nil {
 				t.Fatal("paused provider admitted")
 			}
 			rule.Paused = false
-			if _, err := s.UpsertServiceQuota(ctx, rule); err != nil {
+			if _, err := s.Quotas.UpsertServiceQuota(ctx, rule); err != nil {
 				t.Fatal(err)
 			}
 			if err := s.AI.CheckQuota(ctx, id); err != nil {
@@ -491,12 +492,9 @@ func TestWorkerQuotaDenial(t *testing.T) {
 			if s.AI.CheckQuota(ctx, id) == nil {
 				t.Fatal("exhausted provider admitted")
 			}
-			if err := s.flushServiceQuotas(); err != nil {
+			if err := s.Quotas.Reload(); err != nil {
 				t.Fatal(err)
 			}
-			s.quotasMu.Lock()
-			s.quotasLoaded = false
-			s.quotasMu.Unlock()
 			if s.AI.CheckQuota(ctx, id) == nil {
 				t.Fatal("quota lost after reload")
 			}
@@ -539,7 +537,7 @@ func TestCompletion2SavedPreference(t *testing.T) {
 func TestCompletion2QuotaCompatibility(t *testing.T) {
 	s := fixtureStore(t)
 	ctx := t.Context()
-	rules, err := s.ListServiceQuotas(ctx)
+	rules, err := s.Quotas.ListServiceQuotas(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -566,30 +564,30 @@ func TestCompletion2QuotaCompatibility(t *testing.T) {
 	if len(legacy) != 0 {
 		t.Fatal("missing historical meters", legacy)
 	}
-	r, err := s.RecordServiceUsage(ctx, "google", 2, 5)
+	r, err := s.Quotas.RecordServiceUsage(ctx, "google", 2, 5)
 	if err != nil {
 		t.Fatal(err)
 	}
 	r.MaxDailyUSD = 2
-	if _, err = s.UpsertServiceQuota(ctx, r); err != nil {
+	if _, err = s.Quotas.UpsertServiceQuota(ctx, r); err != nil {
 		t.Fatal(err)
 	}
 	if err = s.Close(); err != nil {
 		t.Fatal(err)
 	}
 	s = reopenFixtureStore(t, s.dir)
-	if d, err := s.CheckServiceQuota(ctx, "google"); err != nil || d.Allowed {
+	if d, err := s.Quotas.CheckServiceQuota(ctx, "google"); err != nil || d.Allowed {
 		t.Fatal("lost saved limit or usage", err)
 	}
 	// A failed persistence attempt must not silently remove the active limit.
-	if err = os.Mkdir(s.serviceQuotasPath()+".tmp", 0700); err != nil {
+	if err = os.Mkdir(filepath.Join(s.dir, "service-quotas.json")+".tmp", 0700); err != nil {
 		t.Fatal(err)
 	}
 	r.MaxDailyUSD = 20
-	if _, err = s.UpsertServiceQuota(ctx, r); err == nil {
+	if _, err = s.Quotas.UpsertServiceQuota(ctx, r); err == nil {
 		t.Fatal("write unexpectedly succeeded")
 	}
-	if d, err := s.CheckServiceQuota(ctx, "google"); err != nil || d.Allowed {
+	if d, err := s.Quotas.CheckServiceQuota(ctx, "google"); err != nil || d.Allowed {
 		t.Fatal("failed save relaxed the active limit", err)
 	}
 }
@@ -597,6 +595,22 @@ func TestCompletion2QuotaCompatibility(t *testing.T) {
 func BenchmarkCompletion2QuotaDefaults(b *testing.B) {
 	now := time.Now()
 	for b.Loop() {
-		defaultServiceQuotas(now)
+		providers.DefaultServiceQuotas(now)
+	}
+}
+
+func TestQuotaCloseReportsUnwrittenUsage(t *testing.T) {
+	s, err := OpenStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.Quotas.RecordServiceUsage(t.Context(), "google", 0, 2); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.Mkdir(filepath.Join(s.dir, "service-quotas.json")+".tmp", 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.Close(); err == nil {
+		t.Fatal("close reported success while metered usage was not saved")
 	}
 }

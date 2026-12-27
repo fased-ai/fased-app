@@ -430,3 +430,18 @@ func TestFeedHubGenerationPreventsRunningClobberOnStopRestart(t *testing.T) {
 		t.Fatalf("expected 0 active connections after idle settle, got %d", n)
 	}
 }
+
+func TestFeedHubOptionsIsolation(t *testing.T) {
+	endpoints := map[string]string{"  HYPERLIQUID  ": " ws://localhost/fixture "}
+	hub := newFeedHub(hubOptions{wsEndpoints: endpoints})
+	defer hub.Close()
+	endpoints["  HYPERLIQUID  "] = "replaced"
+	if hub.wsEndpoints[VenueHyperliquid] != "ws://localhost/fixture" || hub.emitInterval != 0 || hub.midsFlushWindow != 0 || hub.idleGrace != defaultFeedIdleGrace || hub.solanaPollFreq != defaultSolanaPricePollFreq {
+		t.Fatal("lost explicit feed or timing defaults")
+	}
+	plain := newFeedHub(hubOptions{})
+	defer plain.Close()
+	if plain.emitInterval != defaultFeedEmitInterval || plain.bookEmitWindow != defaultBookEmitInterval || plain.midsFlushWindow != defaultAllMidsFlushWindow {
+		t.Fatal("live defaults changed")
+	}
+}

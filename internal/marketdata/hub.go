@@ -50,24 +50,10 @@ func (vr *venueRunner) poke() {
 // FeedHub manages strictly lazy, reference-counted upstream exchange WebSocket
 // connections and feeds real-time ticks/depth/liquidations into FeedCache and Bus.
 type FeedHub struct {
-	fixtureMode       bool
-	cache             *FeedCache
-	bus               *Bus
-	now               func() time.Time
-	wsEndpoints       map[string]string
-	idleGrace         time.Duration
-	emitInterval      time.Duration
-	bookEmitWindow    time.Duration
-	midsFlushWindow   time.Duration
-	solanaPollFreq    time.Duration
-	solanaPriceFn     func(context.Context, string) (float64, bool)
-	hlCoinFn          func(context.Context, string, string) string
-	hlDexNamesFn      func(context.Context, string) []string
-	lighterMarketIDFn func(context.Context, string, string) (int, error)
-	onLighterStats    func(string, string, LighterMarketStats)
-	depthSnapshotFn   func(context.Context, string, string, bool) (OrderBookSnapshot, int64, error)
-	onReconnect       func(context.Context, string, []string, time.Time)
-	wsHTTP            *http.Client
+	hubOptions
+	bookEmitWindow  time.Duration
+	midsFlushWindow time.Duration
+	wsHTTP          *http.Client
 
 	rootCtx    context.Context
 	rootCancel context.CancelFunc
@@ -104,20 +90,14 @@ func newFeedHub(opts hubOptions) *FeedHub {
 	if opts.now == nil {
 		opts.now = time.Now
 	}
-	idle := opts.idleGrace
-	if idle <= 0 {
-		idle = defaultFeedIdleGrace
+	if opts.idleGrace <= 0 {
+		opts.idleGrace = defaultFeedIdleGrace
 	}
-	emitIv := opts.emitInterval
-	if emitIv < 0 {
-		emitIv = defaultFeedEmitInterval
+	if opts.emitInterval < 0 || (opts.emitInterval == 0 && len(opts.wsEndpoints) == 0) {
+		opts.emitInterval = defaultFeedEmitInterval
 	}
-	if opts.emitInterval == 0 && len(opts.wsEndpoints) == 0 {
-		emitIv = defaultFeedEmitInterval
-	}
-	solPoll := opts.solanaPollFreq
-	if solPoll <= 0 {
-		solPoll = defaultSolanaPricePollFreq
+	if opts.solanaPollFreq <= 0 {
+		opts.solanaPollFreq = defaultSolanaPricePollFreq
 	}
 	var copiedOverrides map[string]string
 	if len(opts.wsEndpoints) > 0 {
@@ -129,36 +109,23 @@ func newFeedHub(opts hubOptions) *FeedHub {
 	rootCtx, rootCancel := context.WithCancel(context.Background())
 	bookWin := time.Duration(0)
 	midsWin := time.Duration(0)
-	if emitIv > 0 {
+	if opts.emitInterval > 0 {
 		bookWin = defaultBookEmitInterval
 		midsWin = defaultAllMidsFlushWindow
 	}
+	opts.wsEndpoints = copiedOverrides
 	return &FeedHub{
-		fixtureMode:       opts.fixtureMode,
-		cache:             opts.cache,
-		bus:               opts.bus,
-		now:               opts.now,
-		wsEndpoints:       copiedOverrides,
-		idleGrace:         idle,
-		emitInterval:      emitIv,
-		bookEmitWindow:    bookWin,
-		midsFlushWindow:   midsWin,
-		solanaPollFreq:    solPoll,
-		solanaPriceFn:     opts.solanaPriceFn,
-		hlCoinFn:          opts.hlCoinFn,
-		hlDexNamesFn:      opts.hlDexNamesFn,
-		lighterMarketIDFn: opts.lighterMarketIDFn,
-		onLighterStats:    opts.onLighterStats,
-		depthSnapshotFn:   opts.depthSnapshotFn,
-		onReconnect:       opts.onReconnect,
-		wsHTTP:            newUpstreamWSHttpClient(),
-		rootCtx:           rootCtx,
-		rootCancel:        rootCancel,
-		venues:            make(map[string]*venueRunner),
-		lastEmit:          make(map[string]time.Time),
-		bookPending:       make(map[string]*pendingBookEmit),
-		midsDirty:         make(map[string]map[string]float64),
-		midsTimers:        make(map[string]*time.Timer),
+		hubOptions:      opts,
+		bookEmitWindow:  bookWin,
+		midsFlushWindow: midsWin,
+		wsHTTP:          newUpstreamWSHttpClient(),
+		rootCtx:         rootCtx,
+		rootCancel:      rootCancel,
+		venues:          make(map[string]*venueRunner),
+		lastEmit:        make(map[string]time.Time),
+		bookPending:     make(map[string]*pendingBookEmit),
+		midsDirty:       make(map[string]map[string]float64),
+		midsTimers:      make(map[string]*time.Timer),
 	}
 }
 

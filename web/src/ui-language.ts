@@ -9,37 +9,15 @@ export const languages = {
   tr: "Türkçe",
 } as const;
 export type Language = keyof typeof languages;
-export type LocaleRow = readonly [string, string, string, string];
-export type LocaleCatalog = Record<string, LocaleRow>;
-
 type NonEnglishLanguage = Exclude<Language, "en">;
-type TupleLanguage = Exclude<NonEnglishLanguage, "tr">;
-const localeIndex: Record<TupleLanguage, 0 | 1 | 2 | 3> = {
-  ru: 0,
-  es: 1,
-  zh: 2,
-  ko: 3,
-};
 const loadedLocales = new Map<NonEnglishLanguage, Record<string, string>>();
 const loadingPromises = new Map<NonEnglishLanguage, Promise<void>>();
 
 export function registerCatalog(
-  rows: LocaleCatalog,
-  trDict?: Record<string, string>,
+  rows: Record<NonEnglishLanguage, Record<string, string>>,
 ): void {
-  for (const [lang, idx] of Object.entries(localeIndex) as [
-    TupleLanguage,
-    0 | 1 | 2 | 3,
-  ][]) {
-    const dict: Record<string, string> = {};
-    for (const [key, row] of Object.entries(rows)) {
-      dict[key] = row[idx];
-    }
-    loadedLocales.set(lang, dict);
-  }
-  if (trDict) {
-    loadedLocales.set("tr", { ...trDict });
-  }
+  for (const language of Object.keys(rows) as NonEnglishLanguage[])
+    loadedLocales.set(language, rows[language]);
 }
 
 export function clearLoadedLanguagesForTest(): void {

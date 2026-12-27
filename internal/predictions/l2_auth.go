@@ -259,16 +259,15 @@ func (c *PolymarketClient) CancelOrder(ctx context.Context, creds L2Credentials,
 	return nil
 }
 
-// FetchOpenOrders lists live open orders on Polymarket CLOB via GET /data/orders with L2 HMAC authentication.
-func (c *PolymarketClient) FetchOpenOrders(ctx context.Context, creds L2Credentials) ([]LiveOpenOrder, error) {
+func (c *PolymarketClient) readOrders(ctx context.Context, creds L2Credentials, path string) ([]byte, error) {
 	if c.fixtureMode {
 		return nil, nil
 	}
-	hdrs, err := BuildL2AuthHeaders(creds, c.now().UTC().Unix(), http.MethodGet, "/data/orders", nil)
+	hdrs, err := BuildL2AuthHeaders(creds, c.now().UTC().Unix(), http.MethodGet, path, nil)
 	if err != nil {
 		return nil, err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.clobBase+"/data/orders", nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.clobBase+path, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -281,23 +280,49 @@ func (c *PolymarketClient) FetchOpenOrders(ctx context.Context, creds L2Credenti
 		return nil, err
 	}
 	defer resp.Body.Close()
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 512*1024))
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, (512<<10)+1))
 	if err != nil {
 		return nil, err
 	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("polymarket open orders HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+	if resp.StatusCode == http.StatusNotFound && path != "/data/orders" {
+		return nil, nil
+	}
+	if resp.StatusCode != http.StatusOK || len(raw) > 512<<10 {
+		return nil, fmt.Errorf("incomplete Polymarket order response (HTTP %d)", resp.StatusCode)
+	}
+	return raw, nil
+}
+
+// FetchOrder checks a missing order individually. Absence is not a fill.
+func (c *PolymarketClient) FetchOrder(ctx context.Context, creds L2Credentials, id string) (LiveOpenOrder, error) {
+	var order LiveOpenOrder
+	if id == "" || len(id) > 256 || strings.Trim(id, "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_-") != "" {
+		return order, errors.New("invalid venue order ID")
+	}
+	raw, err := c.readOrders(ctx, creds, "/data/order/"+id)
+	if err != nil || raw == nil {
+		return order, err
+	}
+	if json.Unmarshal(raw, &order) != nil || order.ID != id {
+		return LiveOpenOrder{}, errors.New("invalid Polymarket order receipt")
+	}
+	return order, nil
+}
+
+func (c *PolymarketClient) FetchOpenOrders(ctx context.Context, creds L2Credentials) ([]LiveOpenOrder, error) {
+	raw, err := c.readOrders(ctx, creds, "/data/orders")
+	if err != nil || raw == nil {
+		return nil, err
 	}
 	var orders []LiveOpenOrder
-	if err := json.Unmarshal(raw, &orders); err != nil {
-		// Handle wrapped {"data":[...]} response shape too.
-		var wrapped struct {
-			Data []LiveOpenOrder `json:"data"`
-		}
-		if wErr := json.Unmarshal(raw, &wrapped); wErr != nil {
-			return nil, fmt.Errorf("decode polymarket open orders: %w", err)
-		}
-		return wrapped.Data, nil
+	if json.Unmarshal(raw, &orders) == nil && orders != nil {
+		return orders, nil
 	}
-	return orders, nil
+	var wrapped struct {
+		Data []LiveOpenOrder `json:"data"`
+	}
+	if json.Unmarshal(raw, &wrapped) != nil || wrapped.Data == nil {
+		return nil, errors.New("missing Polymarket order list")
+	}
+	return wrapped.Data, nil
 }

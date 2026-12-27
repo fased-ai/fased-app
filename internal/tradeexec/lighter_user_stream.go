@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/http"
 	"strconv"
 	"strings"
 	"sync"
@@ -13,7 +12,6 @@ import (
 	"github.com/coder/websocket"
 	"github.com/fased-ai/fased-app/internal/lighter"
 	"github.com/fased-ai/fased-app/internal/marketdata"
-	"github.com/fased-ai/fased-app/internal/netguard"
 	"github.com/fased-ai/fased-app/internal/trade"
 	"github.com/fased-ai/fased-app/internal/tradeaccounts"
 	"github.com/fased-ai/fased-app/internal/venuecrypto"
@@ -41,6 +39,7 @@ type lighterUserStreamRunner struct {
 	subs           map[uint64]chan lighter.UserWSEvent
 	nextID         uint64
 	cancel         context.CancelFunc
+	margin         marginCache
 	lastAccountAll *lighter.UserWSEvent
 	lastOrders     *lighter.UserWSEvent
 }
@@ -191,15 +190,7 @@ func (s *LighterAdapter) runLighterUserStreamSession(ctx context.Context, runner
 	}
 	var dialOpts *websocket.DialOptions
 	if !isOverride {
-		dialOpts = &websocket.DialOptions{
-			HTTPClient: &http.Client{
-				Transport: netguard.NewSafeTransport(netguard.Options{
-					DialTimeout:         8 * time.Second,
-					TLSHandshakeTimeout: 8 * time.Second,
-					MaxIdleConns:        4,
-				}),
-			},
-		}
+		dialOpts = &websocket.DialOptions{HTTPClient: lighter.StreamClient()}
 	}
 	dialCtx, dialCancel := context.WithTimeout(ctx, 12*time.Second)
 	conn, _, err := websocket.Dial(dialCtx, wsURL, dialOpts)

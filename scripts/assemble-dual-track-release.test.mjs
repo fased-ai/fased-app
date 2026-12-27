@@ -383,6 +383,21 @@ test("assembleDualTrackRelease emits verifiable Ed25519 .sig included in SHA256S
       signedDoc.issuedAt >= now && signedDoc.issuedAt < signedDoc.expiresAt,
     );
     assert.equal("rpmSigner" in signedDoc.signingByPlatform.linux, false);
+    for (const name of ["install.sh", "install.ps1"]) {
+      const text = readFileSync(path.join(outDir, name), "utf8");
+      assert.equal(sha256(text), signedDoc.assets[name].sha256);
+      assert.ok(text.includes(String(signedDoc.issuedAt)));
+      assert.ok(text.includes(String(signedDoc.expiresAt)));
+      for (const [archive, asset] of Object.entries(signedDoc.assets)) {
+        if (
+          asset.kind !== "cli" ||
+          (asset.os === "windows") !== name.endsWith("ps1") ||
+          (asset.os === "darwin" && !archive.endsWith(".zip"))
+        )
+          continue;
+        assert.ok(text.includes(asset.sha256), archive);
+      }
+    }
     const sums = readFileSync(path.join(outDir, "SHA256SUMS.txt"), "utf8");
     assert.ok(sums.includes("  desktop-release-manifest.json.sig\n"));
   } finally {

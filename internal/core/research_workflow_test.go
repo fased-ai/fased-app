@@ -373,7 +373,7 @@ func TestResearchIsolation(t *testing.T) {
 			}
 			if mode == "quota" {
 				addNativeAccount(t, s, "openai", false)
-				_, err := s.UpsertServiceQuota(ctx, ServiceQuotaRule{ServiceID: "local", Category: "ai_provider", DailyCreditBudget: 1, FailoverService: "openai"})
+				_, err := s.Quotas.UpsertServiceQuota(ctx, ServiceQuotaRule{ServiceID: "local", Category: "ai_provider", DailyCreditBudget: 1, FailoverService: "openai"})
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -575,9 +575,23 @@ func TestPaperSignalScheduledReceipt(t *testing.T) {
 		t.Fatal("preview", preview)
 	}
 	rule.Review = preview.Review
+	// A one-run schedule has already completed. Stop still applies to its
+	// unconsumed evidence, even when there is no active job left to cancel.
+	if _, err = e.KillAll(ctx, "stop after preview", "owner"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = rt.PaperExit(ctx, j.ID, rule); err == nil {
+		t.Fatal("completed research authorized a new fill during stop")
+	}
+	if err = e.ClearKill(ctx); err != nil {
+		t.Fatal(err)
+	}
 	receipt := post(rule, 200)
 	if receipt.Pending || receipt.FillID == "" || receipt.Signal.Node != "step-1" {
 		t.Fatal("commit", receipt)
+	}
+	if _, err = e.KillAll(ctx, "stop after commit", "owner"); err != nil {
+		t.Fatal(err)
 	}
 	if post(rule, 200).FillID != receipt.FillID || post(trade.PaperExitRule{RunID: run.ID}, 200).FillID != receipt.FillID {
 		t.Fatal("receipt changed")

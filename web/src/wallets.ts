@@ -1515,19 +1515,22 @@ export async function deleteVenueAccount(
   );
 }
 
-export async function fetchVenueAccountBalance(
-  core: CoreRequestOnly,
-  id: string,
-  vaultAddress?: string,
-): Promise<{ account: VenueAccountPublic }> {
-  const q = vaultAddress?.trim()
-    ? `?vaultAddress=${encodeURIComponent(vaultAddress.trim())}`
-    : "";
-  return core.request(
-    `wallets/venues/${encodeURIComponent(id)}/balance${q}`,
-    "GET",
-  );
+// Vault scope belongs only to these venue reads. Subaccount discovery and
+// mutations have separate routes and authorization.
+function venueRead<T>(resource: string) {
+  return (core: CoreRequestOnly, id: string, vaultAddress?: string) => {
+    const vault = vaultAddress?.trim();
+    const scope = vault ? "?vaultAddress=" + encodeURIComponent(vault) : "";
+    return core.request<T>(
+      "wallets/venues/" + encodeURIComponent(id) + "/" + resource + scope,
+      "GET",
+    );
+  };
 }
+
+export const fetchVenueAccountBalance = venueRead<{
+  account: VenueAccountPublic;
+}>("balance");
 
 export async function testVenueAccountConnection(
   core: CoreRequestOnly,
@@ -1596,103 +1599,40 @@ export interface VenuePortfolioPeriod {
   vlm: string;
 }
 
-export async function fetchVenueAccountPositions(
-  core: CoreRequestOnly,
-  id: string,
-  vaultAddress?: string,
-): Promise<{ positions: VenuePosition[]; count: number }> {
-  const q = vaultAddress?.trim()
-    ? `?vaultAddress=${encodeURIComponent(vaultAddress.trim())}`
-    : "";
-  return core.request(
-    `wallets/venues/${encodeURIComponent(id)}/positions${q}`,
-    "GET",
-  );
-}
+export const fetchVenueAccountPositions = venueRead<{
+  positions: VenuePosition[];
+  count: number;
+}>("positions");
 
-export async function fetchVenueAccountOpenOrders(
-  core: CoreRequestOnly,
-  id: string,
-  vaultAddress?: string,
-): Promise<{ orders: VenueOpenOrder[]; count: number }> {
-  const q = vaultAddress?.trim()
-    ? `?vaultAddress=${encodeURIComponent(vaultAddress.trim())}`
-    : "";
-  return core.request(
-    `wallets/venues/${encodeURIComponent(id)}/orders${q}`,
-    "GET",
-  );
-}
+export const fetchVenueAccountOpenOrders = venueRead<{
+  orders: VenueOpenOrder[];
+  count: number;
+}>("orders");
 
-export async function fetchVenueAccountOrderHistory(
-  core: CoreRequestOnly,
-  id: string,
-  vaultAddress?: string,
-): Promise<{ orders: VenueHistoricalOrder[]; count: number }> {
-  const q = vaultAddress?.trim()
-    ? `?vaultAddress=${encodeURIComponent(vaultAddress.trim())}`
-    : "";
-  return core.request(
-    `wallets/venues/${encodeURIComponent(id)}/order-history${q}`,
-    "GET",
-  );
-}
+export const fetchVenueAccountOrderHistory = venueRead<{
+  orders: VenueHistoricalOrder[];
+  count: number;
+}>("order-history");
 
-export async function fetchVenueAccountFills(
-  core: CoreRequestOnly,
-  id: string,
-  vaultAddress?: string,
-): Promise<{ fills: VenueUserFill[]; count: number }> {
-  const q = vaultAddress?.trim()
-    ? `?vaultAddress=${encodeURIComponent(vaultAddress.trim())}`
-    : "";
-  return core.request(
-    `wallets/venues/${encodeURIComponent(id)}/fills${q}`,
-    "GET",
-  );
-}
+export const fetchVenueAccountFills = venueRead<{
+  fills: VenueUserFill[];
+  count: number;
+}>("fills");
 
-export async function fetchVenueAccountFunding(
-  core: CoreRequestOnly,
-  id: string,
-  vaultAddress?: string,
-): Promise<{ funding: VenueUserFunding[]; count: number }> {
-  const q = vaultAddress?.trim()
-    ? `?vaultAddress=${encodeURIComponent(vaultAddress.trim())}`
-    : "";
-  return core.request(
-    `wallets/venues/${encodeURIComponent(id)}/funding${q}`,
-    "GET",
-  );
-}
+export const fetchVenueAccountFunding = venueRead<{
+  funding: VenueUserFunding[];
+  count: number;
+}>("funding");
 
-export async function fetchVenueAccountPortfolio(
-  core: CoreRequestOnly,
-  id: string,
-  vaultAddress?: string,
-): Promise<{ periods: VenuePortfolioPeriod[]; count: number }> {
-  const q = vaultAddress?.trim()
-    ? `?vaultAddress=${encodeURIComponent(vaultAddress.trim())}`
-    : "";
-  return core.request(
-    `wallets/venues/${encodeURIComponent(id)}/portfolio${q}`,
-    "GET",
-  );
-}
+export const fetchVenueAccountPortfolio = venueRead<{
+  periods: VenuePortfolioPeriod[];
+  count: number;
+}>("portfolio");
 
-export async function fetchVenueAccountSpotBalances(
-  core: CoreRequestOnly,
-  id: string,
-  vaultAddress?: string,
-): Promise<{ balances: HyperliquidSpotBalance[]; count: number }> {
-  const q = vaultAddress?.trim()
-    ? `?vaultAddress=${encodeURIComponent(vaultAddress.trim())}`
-    : "";
-  return core.request(
-    `wallets/venues/${encodeURIComponent(id)}/spot-balances${q}`,
-    "GET",
-  );
-}
+export const fetchVenueAccountSpotBalances = venueRead<{
+  balances: HyperliquidSpotBalance[];
+  count: number;
+}>("spot-balances");
 
 export async function fetchVenueAccountSubAccounts(
   core: CoreRequestOnly,
@@ -1704,33 +1644,15 @@ export async function fetchVenueAccountSubAccounts(
   );
 }
 
-export async function fetchVenueAccountTwapSliceFills(
-  core: CoreRequestOnly,
-  id: string,
-  vaultAddress?: string,
-): Promise<{ fills: HyperliquidTwapSliceFill[]; count: number }> {
-  const q = vaultAddress?.trim()
-    ? `?vaultAddress=${encodeURIComponent(vaultAddress.trim())}`
-    : "";
-  return core.request(
-    `wallets/venues/${encodeURIComponent(id)}/twap/fills${q}`,
-    "GET",
-  );
-}
+export const fetchVenueAccountTwapSliceFills = venueRead<{
+  fills: HyperliquidTwapSliceFill[];
+  count: number;
+}>("twap/fills");
 
-export async function fetchVenueAccountTwapStates(
-  core: CoreRequestOnly,
-  id: string,
-  vaultAddress?: string,
-): Promise<{ twaps: HyperliquidTwapState[]; count: number }> {
-  const q = vaultAddress?.trim()
-    ? `?vaultAddress=${encodeURIComponent(vaultAddress.trim())}`
-    : "";
-  return core.request(
-    `wallets/venues/${encodeURIComponent(id)}/twap/states${q}`,
-    "GET",
-  );
-}
+export const fetchVenueAccountTwapStates = venueRead<{
+  twaps: HyperliquidTwapState[];
+  count: number;
+}>("twap/states");
 
 export async function submitHyperliquidBatchOrder(
   core: CoreRequestOnly,

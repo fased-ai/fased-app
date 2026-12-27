@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 	"sync"
 	"testing"
@@ -15,7 +16,6 @@ import (
 	"github.com/fased-ai/fased-app/internal/lighter"
 	"github.com/fased-ai/fased-app/internal/onchain"
 	"github.com/fased-ai/fased-app/internal/portfolio"
-	"github.com/fased-ai/fased-app/internal/predictions"
 	"github.com/fased-ai/fased-app/internal/trade"
 	"github.com/fased-ai/fased-app/internal/tradeaccounts"
 	"github.com/fased-ai/fased-app/internal/tradeexec"
@@ -34,7 +34,7 @@ func TestJournalProjectionReplayAndScope(t *testing.T) {
 	a, b, c := event("a", "-2", "20", at), event("b", "-2", "60", at+1), event("c", "1", "-25", at+2)
 	events := []trade.Effect{c, a, b, a, c}
 	rows := solanaCloses("mainnet-beta", "a", "mint", "TOKEN", accounting.WalletBasis("mint", "a", events))
-	projection := portfolio.ConfirmedWalletMarkers("mint", "a", events, 0)
+	projection := portfolio.PositionMarkers("mint", "a", accounting.WalletBasis("mint", "a", events), 0)
 	if len(rows) != 1 || rows[0].PnLUSD != 5 || rows[0].EntryPrice != 20 || rows[0].PnLUSD != projection.RealizedPnLUSD || projection.NetPosition != 3 {
 		t.Fatal(rows, projection)
 	}
@@ -145,14 +145,23 @@ func TestJournalMarketIdentity(t *testing.T) {
 	b.TradeID++
 	b.TimestampMs++
 	b.MarketID = 2
-	if got := MatchLighterRoundTrips("a", "mainnet", 5, []lighter.AccountTrade{a, b}, nil, 0); len(got) != 0 {
+	if got := MatchLighterRoundTrips("a", "mainnet", 5, tradeexec.LighterJournal([]lighter.AccountTrade{a, b}, 5, nil, 0)); len(got) != 0 {
 		t.Error("closed a different market with the same label")
 	}
 	b.MarketID = 1
 	b.Symbol = "BTC-PERP"
-	if got := MatchLighterRoundTrips("a", "mainnet", 5, []lighter.AccountTrade{b, a, a}, nil, 0); len(got) != 1 || got[0].PnLUSD != 10 {
+	if got := MatchLighterRoundTrips("a", "mainnet", 5, tradeexec.LighterJournal([]lighter.AccountTrade{b, a, a}, 5, nil, 0)); len(got) != 1 || got[0].PnLUSD != 10 {
 		t.Errorf("lost market on rename: %+v", got)
 	}
+	b.Symbol = "MARKET_1"
+	if got := MatchLighterRoundTrips("a", "mainnet", 5, tradeexec.LighterJournal([]lighter.AccountTrade{a, b}, 5, map[int64]string{1: "BTC"}, 0)); len(got) != 1 || got[0].Symbol != "BTC" {
+		t.Error("journal symbol diverged from reconciled instrument")
+	}
+	b.Price = math.Inf(1)
+	if got := MatchLighterRoundTrips("a", "mainnet", 5, tradeexec.LighterJournal([]lighter.AccountTrade{a, b}, 5, nil, 0)); len(got) != 0 {
+		t.Error("non-finite fill reached journal")
+	}
+
 }
 func TestJournalExactInventoryAndScope(t *testing.T) {
 	event := func(id, qty, cash string, at int64) trade.Effect {
@@ -166,7 +175,7 @@ func TestJournalExactInventoryAndScope(t *testing.T) {
 		t.Error("devnet close labeled live")
 	}
 	closed := solanaCloses("devnet", "a", "mint", "TOKEN", accounting.WalletBasis("mint", "a", rows))
-	overview := portfolio.ConfirmedWalletMarkers("mint", "a", rows, 1)
+	overview := portfolio.PositionMarkers("mint", "a", accounting.WalletBasis("mint", "a", rows), 1)
 	if len(closed) != 2 || overview.RealizedPnLUSD != 3 || overview.NetPosition != 0 || overview.Count != 1 {
 		t.Errorf("split close lost basis: %+v %+v", closed, overview)
 	}
@@ -261,7 +270,7 @@ func TestJournalReportsInterruptedWalletSync(t *testing.T) {
 	}
 	defer ts.Close()
 	h := &interruptedHistory{offline: true}
-	s := Sources{Now: time.Now, Accounts: tradeaccounts.OpenBook(dir), TradeService: func() (*trade.Service, error) { return ts, nil }, CustodyBackend: func() (custody.Backend, error) { return h, nil }, Predictions: func() (*predictions.PolymarketClient, error) { return nil, nil }}
+	s := Sources{Now: time.Now, Accounts: tradeaccounts.OpenBook(dir), TradeService: func() (*trade.Service, error) { return ts, nil }, CustodyBackend: func() (custody.Backend, error) { return h, nil }, Predictions: func() (tradeexec.PredictionHistory, error) { return nil, nil }}
 	for _, offline := range []bool{true, false, false} {
 		h.offline = offline
 		report, err := s.Sync(t.Context(), journal)
@@ -662,4 +671,21 @@ func TestWalletExportMeasuredSwapOnly(t *testing.T) {
 	h.rows[0] = tx
 	h.rows[0].BlockTime -= 2
 	check(false)
+}
+
+func TestJournalPredictionHistoryOnly(t *testing.T) {
+	calls := 0
+	src := Sources{
+		CustodyBackend: func() (custody.Backend, error) { return &interruptedHistory{}, nil },
+		PredictionTargets: func(context.Context, custody.Backend, string) ([]tradeaccounts.PredictionTarget, error) {
+			return []tradeaccounts.PredictionTarget{{QueryAddress: "test"}}, nil
+		},
+		Predictions: tradeexec.PredictionExecution{Runtime: func() (*tradeexec.PredictionRuntime, error) {
+			calls++
+			return &tradeexec.PredictionRuntime{}, nil
+		}}.OpenHistory,
+	}
+	if _, err := src.collectPolymarketJournalEntries(t.Context()); err == nil || calls != 1 {
+		t.Fatal("missing read client masked", calls, err)
+	}
 }

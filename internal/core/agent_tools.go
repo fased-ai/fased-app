@@ -87,8 +87,8 @@ var agentV2ToolRegistry = sync.OnceValues(func() ([]AgentToolSpec, map[string]ag
 		"request_secret":               actionTool(previewRequestSecret, executeRequestSecretMissingInput),
 		"draft_lab_script":             actionTool(previewScript, executeScript),
 		"draft_event_trigger":          actionTool(previewDraftEventTrigger, executeDraftEventTrigger),
-		"save_desk_lesson":             serviceAction(validatedInput((*desk.LessonInput).ValidateDraft), describeLesson, (*Store).deskService, saveLesson),
-		"sync_world_intel":             serviceAction(validatedInput((*worldintel.SyncRequest).Validate), describeSync, (*Store).worldIntelService, syncIntel),
+		"save_desk_lesson":             serviceAction((*desk.LessonInput).ValidateDraft, describeLesson, (*Store).deskService, saveLesson),
+		"sync_world_intel":             serviceAction((*worldintel.SyncRequest).Validate, describeSync, (*Store).worldIntelService, syncIntel),
 		"list_hub_packages":            {execute: toolListHubPackages},
 		"draft_hub_install":            actionTool(previewDraftHubInstall, executeDraftHubInstall),
 		"get_trade_state":              {execute: toolGetTradeState},
@@ -167,49 +167,20 @@ func decodeToolArgs(raw json.RawMessage, dst any) error {
 }
 
 func toolWorkspaceStatus(ctx context.Context, s *Store, _ string, rawArgs json.RawMessage) (any, error) {
-	var args struct{}
-	if err := decodeToolArgs(rawArgs, &args); err != nil {
+	if err := decodeToolArgs(rawArgs, &struct{}{}); err != nil {
 		return nil, err
 	}
 	setup, err := s.Setup(ctx)
 	if err != nil {
 		return nil, err
 	}
-	connView, err := s.AI.AIConnection()
-	providers := []map[string]any{}
-	if err == nil {
-		conns := connView.Connections
-		if len(conns) == 0 && connView.Ref != "" {
-			conns = []AIConnectionView{connView}
-		}
-		for _, c := range conns {
-			providers = append(providers, map[string]any{
-				"ref":        c.Ref,
-				"provider":   c.Provider,
-				"name":       c.Name,
-				"authMethod": c.AuthMethod,
-				"model":      c.Model,
-				"locked":     c.Locked,
-				"planPaused": c.PlanPaused,
-			})
-		}
-	}
-	profiles := []map[string]string{}
-	if profileList, err := s.Profiles.ListAgentProfiles(ctx); err == nil {
-		for _, p := range profileList {
-			profiles = append(profiles, map[string]string{
-				"id":   p.ID,
-				"name": p.Name,
-			})
-		}
-	}
 	health := s.Health()
 	return map[string]any{
 		"instanceId":           health.InstanceID,
 		"deploymentHost":       setup.Settings.Host,
 		"walletMode":           setup.Settings.WalletMode,
-		"providers":            providers,
-		"profiles":             profiles,
+		"providers":            s.AI.AgentAccounts(),
+		"profiles":             s.Profiles.ProfileNames(ctx),
 		"liveTradingEnabled":   false,
 		"walletSigningEnabled": false,
 		"updaterEnabled":       false,
@@ -217,8 +188,7 @@ func toolWorkspaceStatus(ctx context.Context, s *Store, _ string, rawArgs json.R
 }
 
 func toolListWallets(ctx context.Context, s *Store, _ string, rawArgs json.RawMessage) (any, error) {
-	var args struct{}
-	if err := decodeToolArgs(rawArgs, &args); err != nil {
+	if err := decodeToolArgs(rawArgs, &struct{}{}); err != nil {
 		return nil, err
 	}
 	return s.funds.AgentAccounts(ctx)
@@ -227,7 +197,7 @@ func toolListWallets(ctx context.Context, s *Store, _ string, rawArgs json.RawMe
 // Catalog reads accept no filters. Reject unsupported scopes before opening Tasks.
 func taskCatalog[T any](read func(*tasks.Engine, context.Context) (T, error)) agentToolEntry {
 	return agentToolEntry{execute: func(ctx context.Context, s *Store, _ string, raw json.RawMessage) (any, error) {
-		eng, _, err := decodeTaskTool[struct{}](s, raw)
+		eng, _, err := openToolService[struct{}](s.tasksEngine, raw)
 		if err != nil {
 			return nil, err
 		}
@@ -263,7 +233,7 @@ func toolTasksList(ctx context.Context, s *Store, _ string, raw json.RawMessage)
 		Goal   tasks.GoalDomain
 		Status tasks.TaskStatus
 	}
-	eng, in, err := decodeTaskTool[filters](s, raw)
+	eng, in, err := openToolService[filters](s.tasksEngine, raw)
 	if err != nil {
 		return nil, err
 	}
@@ -292,6 +262,10 @@ func executeDraftTaskV2(ctx context.Context, s *Store, profileOrThreadID string,
 	if err != nil {
 		return nil, err
 	}
+	return saveAgentTaskDraft(ctx, s, profileOrThreadID, a)
+}
+
+func saveAgentTaskDraft(ctx context.Context, s *Store, profileOrThreadID string, a tasks.DraftInput) (any, error) {
 	eng, err := s.tasksEngine()
 	if err != nil {
 		return nil, err
@@ -304,17 +278,18 @@ func executeDraftTaskV2(ctx context.Context, s *Store, profileOrThreadID string,
 	return map[string]any{"status": "draft_saved", "task": created}, nil
 }
 
-func decodeTaskTool[T any](s *Store, raw json.RawMessage) (*tasks.Engine, T, error) {
+// Decode strictly before opening any lazy service, including on post-approval execution.
+func openToolService[T, S any](open func() (*S, error), raw json.RawMessage) (*S, T, error) {
 	var a T
 	if err := decodeToolArgs(raw, &a); err != nil {
 		return nil, a, err
 	}
-	eng, err := s.tasksEngine()
-	return eng, a, err
+	svc, err := open()
+	return svc, a, err
 }
 
 func previewDraftTaskControl(ctx context.Context, s *Store, _ string, rawArgs json.RawMessage) (agents.Draft, error) {
-	eng, a, err := decodeTaskTool[tasks.Control](s, rawArgs)
+	eng, a, err := openToolService[tasks.Control](s.tasksEngine, rawArgs)
 	if err != nil {
 		return agents.Draft{}, err
 	}
@@ -330,7 +305,7 @@ func previewDraftTaskControl(ctx context.Context, s *Store, _ string, rawArgs js
 }
 
 func executeDraftTaskControl(ctx context.Context, s *Store, thread string, rawArgs json.RawMessage) (any, error) {
-	eng, a, err := decodeTaskTool[tasks.Control](s, rawArgs)
+	eng, a, err := openToolService[tasks.Control](s.tasksEngine, rawArgs)
 	if err != nil {
 		return nil, err
 	}
@@ -350,14 +325,11 @@ func executeDraftKillSwitch(ctx context.Context, s *Store, _ string, raw json.Ra
 }
 
 func toolSearchNews(ctx context.Context, s *Store, _ string, rawArgs json.RawMessage) (any, error) {
-	var args struct {
+	type input struct {
 		Query string `json:"query"`
 		Limit int    `json:"limit"`
 	}
-	if err := decodeToolArgs(rawArgs, &args); err != nil {
-		return nil, err
-	}
-	svc, err := s.worldIntelService()
+	svc, args, err := openToolService[input](s.worldIntelService, rawArgs)
 	if err != nil {
 		return nil, err
 	}
@@ -365,24 +337,16 @@ func toolSearchNews(ctx context.Context, s *Store, _ string, rawArgs json.RawMes
 }
 
 func toolListStrategies(ctx context.Context, s *Store, _ string, rawArgs json.RawMessage) (any, error) {
-	var args struct {
+	type input struct {
 		ProfileID string `json:"profileId"`
 	}
-	if err := decodeToolArgs(rawArgs, &args); err != nil {
+	svc, _, err := openToolService[input](s.quantLabService, rawArgs)
+	if err != nil {
 		return nil, err
 	}
-	strategies := []map[string]any{}
-	if ql, err := s.quantLabService(); err == nil && ql != nil {
-		if scripts, sErr := ql.ListScripts(ctx); sErr == nil {
-			for _, sc := range scripts {
-				strategies = append(strategies, map[string]any{
-					"id":        sc.ID,
-					"name":      sc.Name,
-					"category":  sc.Category,
-					"updatedAt": sc.UpdatedAt,
-				})
-			}
-		}
+	strategies, err := svc.StrategyIndex(ctx)
+	if err != nil {
+		return nil, err
 	}
 	return map[string]any{
 		"strategies":       strategies,
@@ -393,20 +357,14 @@ func toolListStrategies(ctx context.Context, s *Store, _ string, rawArgs json.Ra
 
 // Stateless previews never open a service. Execution parses again after approval.
 func serviceAction[T, S any](
-	parse func(json.RawMessage) (T, error),
+	validate func(*T) error,
 	describe func(T) (string, string),
 	open func(*Store) (*S, error),
 	apply func(context.Context, *S, T) (any, error),
 ) agentToolEntry {
-	return actionTool(draftPreview(func(raw json.RawMessage) (agents.Draft, error) {
-		in, err := parse(raw)
-		if err != nil {
-			return agents.Draft{}, err
-		}
-		title, summary := describe(in)
-		return agents.NewDraft(title, summary, in)
-	}), func(ctx context.Context, s *Store, _ string, raw json.RawMessage) (any, error) {
-		in, err := parse(raw)
+	form := agents.DraftForm[T]{Validate: validate, Describe: describe}
+	return actionTool(draftPreview(form.Preview), func(ctx context.Context, s *Store, _ string, raw json.RawMessage) (any, error) {
+		in, err := form.Parse(raw)
 		if err != nil {
 			return nil, err
 		}
@@ -416,17 +374,6 @@ func serviceAction[T, S any](
 		}
 		return apply(ctx, svc, in)
 	})
-}
-
-func validatedInput[T any](validate func(*T) error) func(json.RawMessage) (T, error) {
-	return func(raw json.RawMessage) (T, error) {
-		var in T
-		if err := decodeToolArgs(raw, &in); err != nil {
-			return in, err
-		}
-		err := validate(&in)
-		return in, err
-	}
 }
 
 func parseScript(raw json.RawMessage) (quantlab.ScriptInput, error) {
@@ -462,11 +409,7 @@ func previewScript(ctx context.Context, s *Store, _ string, raw json.RawMessage)
 	return agents.NewDraft(title, "Compile check passed. Save only, no deployment.", review)
 }
 func executeScript(ctx context.Context, s *Store, _ string, raw json.RawMessage) (any, error) {
-	var review scriptReview
-	if err := decodeToolArgs(raw, &review); err != nil {
-		return nil, err
-	}
-	q, err := s.quantLabService()
+	q, review, err := openToolService[scriptReview](s.quantLabService, raw)
 	if err != nil {
 		return nil, err
 	}
@@ -517,11 +460,7 @@ func previewDraftEventTrigger(ctx context.Context, s *Store, _ string, rawArgs j
 }
 
 func executeDraftEventTrigger(ctx context.Context, s *Store, _ string, rawArgs json.RawMessage) (any, error) {
-	var in automation.TriggerInput
-	if err := decodeToolArgs(rawArgs, &in); err != nil {
-		return nil, err
-	}
-	svc, err := s.automationService()
+	svc, in, err := openToolService[automation.TriggerInput](s.automationService, rawArgs)
 	if err != nil {
 		return nil, err
 	}

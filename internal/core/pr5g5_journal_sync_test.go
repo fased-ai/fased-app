@@ -15,6 +15,7 @@ import (
 	"github.com/fased-ai/fased-app/internal/hyperliquid"
 	"github.com/fased-ai/fased-app/internal/marketdata"
 	"github.com/fased-ai/fased-app/internal/trade"
+	"github.com/fased-ai/fased-app/internal/tradeexec"
 	"github.com/fased-ai/fased-app/internal/venuecrypto"
 )
 
@@ -132,7 +133,7 @@ func TestPR5G5_HyperliquidSpotFIFOTidUniquenessAndAutoSync(t *testing.T) {
 		{Coin: "@107", Side: "A", Dir: "Sell", Px: "25", Sz: "6", Fee: "0.15", FeeToken: "USDC", ClosedPnl: "0", Time: nowMs - 60_000, Oid: 501, Tid: 9003},
 	}
 
-	entries := desk.MatchHyperliquidRoundTrips("venue_hl_spot", "mainnet", fills, spotNames, nowMs)
+	entries := desk.MatchHyperliquidRoundTrips("venue_hl_spot", "mainnet", tradeexec.HyperliquidJournal(fills, spotNames, nowMs))
 	if len(entries) != 2 {
 		t.Fatalf("expected 2 distinct Spot FIFO legs, got %d: %+v", len(entries), entries)
 	}

@@ -135,6 +135,40 @@ function createCLIArchive(outDir, folderName, archivePath) {
   });
 }
 
+// Render both entry points from the final archive set. Signed assembly
+// binds the same publication interval into the scripts and their inventory.
+export function writeCLIInstallers(outDir, assets, release) {
+  const windows = [],
+    unix = [];
+  for (const { os, arch } of CLI_TARGETS) {
+    const ext = os === "linux" ? "tar.gz" : "zip";
+    const name = `fased-app-${os}-${arch}.${ext}`;
+    const archive = readFileSync(path.join(outDir, name));
+    if (sha256Hex(archive) !== assets[name].sha256)
+      throw Error("Installer target changed: " + name);
+    (os === "windows" ? windows : unix).push({ os, arch, archive });
+  }
+  for (const [name, os, render, targets] of [
+    ["install.sh", "all", renderDualTrackCliEntry, unix],
+    ["install.ps1", "windows", renderWindowsEntry, windows],
+  ]) {
+    const template = readFileSync(
+      new URL("../" + name, import.meta.url),
+      "utf8",
+    );
+    const output = path.join(outDir, name);
+    writeFileSync(output, render(template, { ...release, targets }), {
+      mode: os === "all" ? 0o755 : 0o644,
+    });
+    assets[name] = {
+      ...inspectFile(output),
+      os,
+      arch: "all",
+      kind: "installer",
+    };
+  }
+}
+
 export function main() {
   const repoRoot = process.cwd();
   const ubuntuCfg = JSON.parse(
@@ -228,8 +262,6 @@ export function main() {
       : []),
   ].join(" ");
   const assets = {};
-  const windowsTargets = [];
-  const unixCliTargets = [];
 
   for (const { os, arch } of CLI_TARGETS) {
     const folder = `fased-app-${os}-${arch}`;
@@ -305,43 +337,12 @@ export function main() {
         arch,
         kind: "cli",
       };
-      if (os === "windows") windowsTargets.push({ arch, archive });
-      else if (os !== "darwin" || format === "zip")
-        unixCliTargets.push({ os, arch, archive });
     }
 
     rmSync(stage, { recursive: true, force: true });
   }
 
-  const psTemplate = readFileSync(path.join(repoRoot, "install.ps1"), "utf8");
-  const renderedPs = renderWindowsEntry(psTemplate, {
-    version,
-    targets: windowsTargets,
-  });
-  const psPath = path.join(outDir, "install.ps1");
-  writeFileSync(psPath, renderedPs, { mode: 0o644 });
-  const psMeta = inspectFile(psPath);
-  assets["install.ps1"] = {
-    ...psMeta,
-    os: "windows",
-    arch: "all",
-    kind: "installer",
-  };
-
-  const cliTemplate = readFileSync(path.join(repoRoot, "install.sh"), "utf8");
-  const renderedCli = renderDualTrackCliEntry(cliTemplate, {
-    version,
-    targets: unixCliTargets,
-  });
-  const cliPath = path.join(outDir, "install.sh");
-  writeFileSync(cliPath, renderedCli, { mode: 0o755 });
-  const cliMeta = inspectFile(cliPath);
-  assets["install.sh"] = {
-    ...cliMeta,
-    os: "all",
-    arch: "all",
-    kind: "installer",
-  };
+  writeCLIInstallers(outDir, assets, { version });
 
   // Dual-track release bundles expose install.sh across Linux/macOS targets.
   const desktopManifest = buildDesktopReleaseManifest({

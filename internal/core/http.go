@@ -298,12 +298,16 @@ func (h *HTTPHandler) api(w http.ResponseWriter, r *http.Request) {
 				result["signerPasswordConfigured"] = hasSignerAuth
 			}
 		}
-		if h.instanceLocation == "remote" || h.publicHost != "" || h.remoteIngress {
-			hasPW, pwErr := h.store.hasPassword(r.Context())
-			if pwErr != nil {
+		pairing := h.instanceLocation == "remote" || h.publicHost != "" || h.remoteIngress
+		var hasPW bool
+		if pairing || claimed {
+			hasPW, err = h.store.hasPassword(r.Context())
+			if pairing && err != nil {
 				writeError(w, 500, "state unavailable")
 				return
 			}
+		}
+		if pairing {
 			result["pairingAvailable"] = true
 			result["passwordAvailable"] = hasPW
 			if transport := h.effectiveRemoteTransport(); transport != "" {
@@ -316,12 +320,10 @@ func (h *HTTPHandler) api(w http.ResponseWriter, r *http.Request) {
 			result["sessionAutoLockMinutes"] = idleMin
 			result["sessionIdleRemainingSec"] = remSec
 		}
-		if claimed {
-			if hasPW, pwErr := h.store.hasPassword(r.Context()); pwErr == nil && hasPW {
-				if cs, cErr := h.store.custodyBackend(); cErr == nil && cs != nil {
-					if hasPK, pkErr := cs.HasOwnerPasskeys(r.Context()); pkErr == nil && hasPK {
-						result["passkeyLoginAvailable"] = true
-					}
+		if claimed && err == nil && hasPW {
+			if cs, cErr := h.store.custodyBackend(); cErr == nil && cs != nil {
+				if hasPK, pkErr := cs.HasOwnerPasskeys(r.Context()); pkErr == nil && hasPK {
+					result["passkeyLoginAvailable"] = true
 				}
 			}
 		}
@@ -361,11 +363,7 @@ func (h *HTTPHandler) api(w http.ResponseWriter, r *http.Request) {
 		if !httpapi.RequireMethod(w, r, http.MethodPost) {
 			return
 		}
-		if h.instanceLocation == "local" && r.Context().Value(remoteIdentityKey{}) == nil && !h.checkLoopbackPeerUID(r, false) {
-			writeError(w, 403, "Local OS owner access required")
-			return
-		}
-		if !h.mutation(w, r) {
+		if !h.requireOwnerPeer(w, r) || !h.mutation(w, r) {
 			return
 		}
 		backoffKey := "pw:" + h.ratePeerKey(r)
@@ -728,10 +726,9 @@ func (h *HTTPHandler) checkLoopbackPeerUID(r *http.Request, allowRoot bool) bool
 	if err != nil || !found {
 		return false
 	}
-	if uid == os.Getuid() || (h.instanceOwnerUID > 0 && uid == h.instanceOwnerUID) || (h.store != nil && h.store.custodyOwnerUID > 0 && uid == h.store.custodyOwnerUID) || (allowRoot && uid == 0) {
-		return true
-	}
-	return false
+	return uid == os.Getuid() || (allowRoot && uid == 0) ||
+		(h.instanceOwnerUID > 0 && uid == h.instanceOwnerUID) ||
+		(h.store != nil && h.store.custodyOwnerUID > 0 && uid == h.store.custodyOwnerUID)
 }
 
 func linuxLoopbackPeerUID(clientAddr, serverAddr *net.TCPAddr) (int, bool, error) {
@@ -748,12 +745,8 @@ func linuxLoopbackPeerUID(clientAddr, serverAddr *net.TCPAddr) (int, bool, error
 		}
 		defer f.Close()
 		scanner := bufio.NewScanner(f)
-		first := true
+		scanner.Scan() // Skip the /proc/net/tcp{,6} header.
 		for scanner.Scan() {
-			if first {
-				first = false
-				continue
-			}
 			fields := strings.Fields(scanner.Text())
 			if len(fields) < 8 || fields[1] != wantClient || fields[2] != wantServer {
 				continue
@@ -804,13 +797,22 @@ func (h *HTTPHandler) csrf(w http.ResponseWriter, r *http.Request, token string)
 	}
 	return true
 }
+
+// Password, passkey and unclaimed restore use the same local peer gate.
+func (h *HTTPHandler) requireOwnerPeer(w http.ResponseWriter, r *http.Request) bool {
+	if h.instanceLocation != "local" || h.checkLoopbackPeerUID(r, false) {
+		return true
+	}
+	writeError(w, http.StatusForbidden, "Local OS owner access required")
+	return false
+}
+
 func (h *HTTPHandler) session(r *http.Request) string {
 	if h.sessionMode(r) == "cookie" {
-		if cookie, err := r.Cookie(hostSessionCookie); err == nil && cookie.Value != "" {
-			return cookie.Value
-		}
-		if cookie, err := r.Cookie(sessionCookie); err == nil && cookie.Value != "" {
-			return cookie.Value
+		for _, name := range []string{hostSessionCookie, sessionCookie} {
+			if cookie, err := r.Cookie(name); err == nil && cookie.Value != "" {
+				return cookie.Value
+			}
 		}
 		return ""
 	}
@@ -820,29 +822,16 @@ func (h *HTTPHandler) session(r *http.Request) string {
 	return ""
 }
 func (h *HTTPHandler) setCookie(w http.ResponseWriter, r *http.Request, token string, maxAge int) {
-	if r.TLS == nil && !(h.publicHost != "" && r.Host == h.publicHost) {
+	if h.sessionMode(r) != "cookie" {
 		return
 	}
-	http.SetCookie(w, &http.Cookie{
-		Name:     hostSessionCookie,
-		Value:    token,
-		Path:     "/",
-		HttpOnly: true,
-		Secure:   true,
-		SameSite: http.SameSiteStrictMode,
-		MaxAge:   maxAge,
-	})
+	cookie := http.Cookie{Name: hostSessionCookie, Value: token, Path: "/", MaxAge: maxAge,
+		HttpOnly: true, Secure: true, SameSite: http.SameSiteStrictMode}
+	http.SetCookie(w, &cookie)
 	if maxAge < 0 {
-		// Also clear legacy cookie name on logout.
-		http.SetCookie(w, &http.Cookie{
-			Name:     sessionCookie,
-			Value:    "",
-			Path:     "/api/",
-			HttpOnly: true,
-			Secure:   true,
-			SameSite: http.SameSiteStrictMode,
-			MaxAge:   -1,
-		})
+		// Also expire the old API-scoped cookie, with the same transport policy.
+		cookie.Name, cookie.Value, cookie.Path, cookie.MaxAge = sessionCookie, "", "/api/", -1
+		http.SetCookie(w, &cookie)
 	}
 }
 func (h *HTTPHandler) sessionMode(r *http.Request) string {

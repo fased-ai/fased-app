@@ -27,15 +27,15 @@ func (s *Sources) collectPolymarketJournalEntries(ctx context.Context) ([]Journa
 	if err != nil || len(targets) == 0 {
 		return nil, err
 	}
-	rt, err := s.Predictions()
-	if err != nil || rt == nil {
+	read, err := s.Predictions()
+	if err != nil || read == nil {
 		return nil, errors.New("Polymarket trade history unavailable")
 	}
 	var out []JournalEntry
 	for _, target := range targets {
 		qAddr := target.QueryAddress
 		low := strings.ToLower(strings.TrimSpace(qAddr))
-		trades, tErr := rt.FetchUserTrades(ctx, qAddr, 200)
+		trades, tErr := read(ctx, qAddr, 200)
 		if tErr != nil {
 			return nil, errors.New("Polymarket trade history incomplete")
 		}

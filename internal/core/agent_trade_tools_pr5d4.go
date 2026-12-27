@@ -17,7 +17,7 @@ import (
 )
 
 func toolOptimizeStrategy(ctx context.Context, s *Store, _ string, rawArgs json.RawMessage) (any, error) {
-	var args struct {
+	type input struct {
 		quantlab.ResearchInput
 		Objective    string   `json:"objective"`
 		FeeBps       *float64 `json:"feeBps"`
@@ -25,7 +25,7 @@ func toolOptimizeStrategy(ctx context.Context, s *Store, _ string, rawArgs json.
 		FundingBps8h *float64 `json:"fundingBps8h"`
 		Leverage     float64  `json:"leverage"`
 	}
-	svc, err := researchService(s, rawArgs, &args)
+	svc, args, err := openToolService[input](s.quantLabService, rawArgs)
 	if err != nil {
 		return nil, err
 	}
@@ -126,15 +126,7 @@ func executeDraftLiveTradeOrder(ctx context.Context, s *Store, profile string, r
 		return nil, err
 	}
 	if proposal := reviewed.taskProposal(); proposal != nil {
-		eng, err := s.tasksEngine()
-		if err != nil {
-			return nil, err
-		}
-		draft, err := eng.SaveDraft(ctx, *proposal, taskDraftTainted(ctx, s, profile))
-		if err != nil {
-			return nil, err
-		}
-		return map[string]any{"status": "draft_saved", "task": draft}, nil
+		return saveAgentTaskDraft(ctx, s, profile, *proposal)
 	}
 	svc, err := s.tradeService()
 	if err != nil {
@@ -219,7 +211,7 @@ func executeDraftHLLeverage(ctx context.Context, s *Store, _ string, rawArgs jso
 }
 
 func previewEditWorkflowGraph(ctx context.Context, s *Store, _ string, rawArgs json.RawMessage) (agents.Draft, error) {
-	eng, a, err := decodeTaskTool[tasks.GraphEdit](s, rawArgs)
+	eng, a, err := openToolService[tasks.GraphEdit](s.tasksEngine, rawArgs)
 	if err != nil {
 		return agents.Draft{}, err
 	}
@@ -235,7 +227,7 @@ func previewEditWorkflowGraph(ctx context.Context, s *Store, _ string, rawArgs j
 }
 
 func executeEditWorkflowGraph(ctx context.Context, s *Store, _ string, rawArgs json.RawMessage) (any, error) {
-	eng, a, err := decodeTaskTool[tasks.GraphEdit](s, rawArgs)
+	eng, a, err := openToolService[tasks.GraphEdit](s.tasksEngine, rawArgs)
 	if err != nil {
 		return nil, err
 	}
