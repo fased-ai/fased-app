@@ -1722,6 +1722,8 @@ export const trCopy: Record<string, string> = {
   "Reflect now": "Şimdi değerlendir",
   "Active version": "Aktif sürüm",
   "Runs evaluated": "Değerlendirilen çalıştırmalar",
+  "Gross PnL": "Brüt K/Z",
+  "Gross results excluded from totals": "Brüt sonuçlar toplamlara dahil değil",
   "Net PnL": "Net K/Z",
   Diagnosis: "Teşhis",
   Recommendation: "Öneri",

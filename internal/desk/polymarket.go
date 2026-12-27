@@ -13,6 +13,9 @@ import (
 	"github.com/fased-ai/fased-app/internal/accounting"
 )
 
+// The public fills identify gross proceeds but do not establish actual fees.
+const polymarketRoundTrip = "polymarket_roundtrip"
+
 // collectPolymarketJournalEntries converts closed Polymarket trade round-trips (FIFO per tokenId)
 // into deduplicated rows only after all requested histories are available.
 func (s *Sources) collectPolymarketJournalEntries(ctx context.Context) ([]JournalEntry, error) {
@@ -65,7 +68,7 @@ func (s *Sources) collectPolymarketJournalEntries(ctx context.Context) ([]Journa
 			sum := sha256.Sum256([]byte(key))
 			out = append(out, JournalEntry{
 				ID:         "poly_" + hex.EncodeToString(sum[:6]),
-				CycleID:    "polymarket_roundtrip",
+				CycleID:    polymarketRoundTrip,
 				Seat:       SeatID("polymarket"),
 				Source:     "polymarket",
 				Venue:      "polymarket",

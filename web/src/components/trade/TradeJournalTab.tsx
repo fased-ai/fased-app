@@ -61,6 +61,7 @@ import {
   downloadJournalCsvTemplate,
   formatJournalPrice,
   formatJournalR,
+  isGrossOnly,
   normalizeJournalEntryOutcome,
   type JournalAttributionDimension,
   type JournalScopeMode,
@@ -632,7 +633,7 @@ export function TradeJournalTab({
     ctx2d.fillStyle = win ? pos : neg;
     ctx2d.font = "700 44px monospace";
     ctx2d.fillText(
-      `${fmtUsdSigned(entry.pnlUsd)} (${formatJournalR(entry, t("No SL"))})`,
+      `${fmtUsdSigned(entry.pnlUsd)} (${isGrossOnly(entry) ? t("Gross PnL") : formatJournalR(entry, t("No SL"))})`,
       56,
       212,
     );
@@ -670,9 +671,7 @@ export function TradeJournalTab({
   }
 
   const netPositive = analytics.summary.netPnlUsd >= 0;
-  const unpricedFees = scopedEntries.some(
-    (e) => e.source === "polymarket" && e.cycleId === "polymarket_roundtrip",
-  );
+  const unpricedFees = scopedEntries.some(isGrossOnly);
 
   if (activeView === "ideas") {
     return (
@@ -842,13 +841,14 @@ export function TradeJournalTab({
         </div>
       )}
 
+      {scopeMode && unpricedFees && (
+        <div role="status">
+          {t("Polymarket")} · {t("Gross results excluded from totals")}
+        </div>
+      )}
       {!scopeMode ? (
         <div role="status">
           {t("Ledger scope")} · {t("Unavailable")}
-        </div>
-      ) : unpricedFees ? (
-        <div role="status">
-          {t("Polymarket")} · {t("Fees")} — {t("Unavailable")}
         </div>
       ) : (
         analytics.summary.closedCount > 0 && (
@@ -1316,7 +1316,9 @@ export function TradeJournalTab({
                         >
                           <div>{fmtUsdSigned(entry.pnlUsd)}</div>
                           <div className="subtle">
-                            {formatJournalR(entry, t("No SL"))}
+                            {isGrossOnly(entry)
+                              ? t("Gross PnL")
+                              : formatJournalR(entry, t("No SL"))}
                           </div>
                         </td>
                         <td>

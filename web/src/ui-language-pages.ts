@@ -5317,6 +5317,13 @@ export const pageCopy = {
     "已评估运行",
     "평가된 실행",
   ],
+  "Gross PnL": ["Валовый PnL", "PnL bruto", "毛盈亏", "총손익"],
+  "Gross results excluded from totals": [
+    "Результаты без учёта комиссий исключены из итогов",
+    "Resultados brutos excluidos de los totales",
+    "合计不含未扣手续费的盈亏",
+    "수수료 차감 전 손익은 합계에서 제외",
+  ],
   "Net PnL": ["Чистый PnL", "PnL neto", "净盈亏", "순손익"],
   Diagnosis: ["Диагностика", "Diagnóstico", "诊断", "진단"],
   Recommendation: ["Рекомендация", "Recomendación", "建议", "권장 사항"],

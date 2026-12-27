@@ -204,10 +204,13 @@ func (s *store) upsertExternalJournal(ctx context.Context, j JournalEntry) (bool
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	var mode, source, venue, ticket string
-	err = s.db.QueryRowContext(ctx, `SELECT mode,source,venue,ticket_id FROM desk_journal WHERE id=?`, j.ID).Scan(&mode, &source, &venue, &ticket)
+	var mode, source, venue, ticket, cycle string
+	err = s.db.QueryRowContext(ctx, `SELECT mode,source,venue,ticket_id,cycle_id FROM desk_journal WHERE id=?`, j.ID).Scan(&mode, &source, &venue, &ticket, &cycle)
 	if err == nil && (!sameJournalMode(mode, j.Mode) || source != j.Source || venue != j.Venue || ticket != j.TicketID) {
 		return false, errors.New("journal identity conflicts with existing evidence")
+	}
+	if err == nil && source == "polymarket" && (cycle == polymarketRoundTrip) != (j.CycleID == polymarketRoundTrip) {
+		return false, errors.New("journal PnL basis conflicts with existing evidence")
 	}
 	inserted := errors.Is(err, sql.ErrNoRows)
 	if err != nil && !inserted {

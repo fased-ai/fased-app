@@ -366,9 +366,14 @@ func colVal(idx map[string]int, row []string, keys ...string) string {
 }
 
 func parseCSVNumber(raw string) float64 {
+	value, _ := csvNumber(raw)
+	return value
+}
+
+func csvNumber(raw string) (float64, bool) {
 	s := strings.TrimSpace(raw)
 	if s == "" {
-		return 0
+		return 0, false
 	}
 	neg := false
 	if strings.HasPrefix(s, "(") && strings.HasSuffix(s, ")") {
@@ -378,12 +383,12 @@ func parseCSVNumber(raw string) float64 {
 	s = strings.NewReplacer("$", "", ",", "", "%", "", "+", "").Replace(s)
 	v, err := strconv.ParseFloat(s, 64)
 	if err != nil || math.IsNaN(v) || math.IsInf(v, 0) {
-		return 0
+		return 0, false
 	}
 	if neg && v > 0 {
-		return -v
+		return -v, true
 	}
-	return v
+	return v, true
 }
 
 func parseCSVTimestampMillis(raw string, fallback int64) int64 {
@@ -774,7 +779,9 @@ func parseCSVTradeRow(idx map[string]int, row []string, defaultVenue, defaultSet
 	stopPx := math.Max(0, parseCSVNumber(colVal(idx, row, "stop_price", "stopprice", "stop", "sl")))
 	targetPx := math.Max(0, parseCSVNumber(colVal(idx, row, "target_price", "targetprice", "target", "tp")))
 	qty := math.Abs(parseCSVNumber(colVal(idx, row, "quantity", "qty", "size", "sz", "amount")))
-	feeUSD := math.Abs(parseCSVNumber(colVal(idx, row, "fee", "fee_usd", "feeusd", "commission")))
+	feeText := colVal(idx, row, "fee", "fee_usd", "feeusd", "commission")
+	feeUSD, feeKnown := csvNumber(feeText)
+	feeUSD = math.Abs(feeUSD)
 	pnlUSD := parseCSVNumber(colVal(idx, row, "closed_pnl", "closedpnl", "realized_pnl", "net_pnl", "pnl", "pnl_usd", "pnlusd"))
 	initialRiskUSD := math.Abs(parseCSVNumber(colVal(idx, row, "initial_risk_usd", "initialriskusd", "initial_risk", "risk_usd", "riskusd", "risk")))
 	if initialRiskUSD <= 0 && stopPx > 0 && entryPx > 0 && qty > 0 {
@@ -826,9 +833,13 @@ func parseCSVTradeRow(idx map[string]int, row []string, defaultVenue, defaultSet
 		id = "csv_" + hex.EncodeToString(sum[:6])
 	}
 
+	cycle := "csv_import"
+	if source == "polymarket" && (!feeKnown || strings.HasPrefix(reason, "Gross, fees unavailable") || strings.EqualFold(colVal(idx, row, "pnlbasis", "pnl_basis"), "gross")) {
+		cycle = polymarketRoundTrip
+	}
 	return JournalEntry{
 		ID:             id,
-		CycleID:        "csv_import",
+		CycleID:        cycle,
 		Seat:           SeatID("csv"),
 		Source:         source,
 		Venue:          venue,

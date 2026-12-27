@@ -399,3 +399,41 @@ it("uses the selected account network for Journal, never an implicit live fallba
   expect(journalAccountScope("@wallet:y", "mainnet-beta")).toBe("live");
   expect(journalAccountScope("venue:unavailable")).toBeUndefined();
 });
+
+it("keeps gross Polymarket rows visible without treating missing fees as zero", () => {
+  const gross = makeEntry({
+    id: "poly_ab",
+    source: "polymarket",
+    venue: "polymarket",
+    cycleId: "polymarket_roundtrip",
+    feeUsd: undefined,
+    pnlUsd: 50,
+    mode: "live",
+  });
+  const net = makeEntry({
+    id: "csv_b",
+    source: "polymarket",
+    venue: "polymarket",
+    cycleId: "csv_import",
+    feeUsd: 0,
+    pnlUsd: -3,
+    outcome: "CLOSED_LOSS",
+    mode: "live",
+  });
+  const rows = [gross, net];
+  const [header, grossRow, netRow] = exportJournalCsv(rows).split("\n");
+  const feeIndex = header.split(",").indexOf("feeUsd");
+  // Tags include quoted commas after the numeric columns.
+  expect(header.endsWith(",pnlBasis")).toBe(true);
+  expect(grossRow.endsWith(",gross")).toBe(true);
+  expect(grossRow.split(",", feeIndex + 1)[feeIndex]).toBe("");
+  expect(netRow.split(",", feeIndex + 1)[feeIndex]).toBe("0");
+  const a = computeTradeJournalAnalytics(rows);
+  expect.soft(a.summary.netPnlUsd).toBe(-3);
+  expect.soft(a.summary.closedCount).toBe(1);
+  expect.soft(a.equityCurve).toHaveLength(1);
+  expect(buildMonthCalendar(rows, 2026, 11)).toMatchObject({
+    totalTrades: 1,
+    totalPnlUsd: -3,
+  });
+});

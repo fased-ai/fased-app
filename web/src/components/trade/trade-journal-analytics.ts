@@ -152,6 +152,12 @@ export function normalizeJournalEntryOutcome(
   return "FLAT";
 }
 
+export function isGrossOnly(entry: JournalEntry): boolean {
+  return (
+    entry.source === "polymarket" && entry.cycleId === "polymarket_roundtrip"
+  );
+}
+
 function isCountedClosedOutcome(entry: JournalEntry): boolean {
   const raw = (entry.outcome || "").toUpperCase();
   if (raw === "REJECTED" || raw === "OPEN") return false;
@@ -332,6 +338,7 @@ export function computeTradeJournalAnalytics(
 
   let latestTs = 0;
   for (const e of ordered) {
+    if (isGrossOnly(e)) continue;
     const ts = e.closedAt || e.createdAt || e.updatedAt || anchorNowMs;
     if (ts > latestTs) latestTs = ts;
     const fee = e.feeUsd ?? 0;
@@ -547,7 +554,7 @@ export function buildMonthCalendar(
   let totalTrades = 0;
 
   for (const e of entries) {
-    if (!isCountedClosedOutcome(e)) continue;
+    if (isGrossOnly(e) || !isCountedClosedOutcome(e)) continue;
     const ts = e.closedAt || e.createdAt || e.updatedAt || 0;
     if (!ts) continue;
     const d = new Date(ts);
@@ -612,8 +619,9 @@ function escapeCsvField(raw: string): string {
 
 export function exportJournalCsv(entries: JournalEntry[]): string {
   const header =
-    "id,time,closedAt,source,venue,symbol,side,outcome,mode,entryPrice,exitPrice,stopPrice,targetPrice,quantity,initialRiskUsd,pnlUsd,pnlR,feeUsd,maeUsd,mfeUsd,setupTag,tags,notes,lesson,reason";
+    "id,time,closedAt,source,venue,symbol,side,outcome,mode,entryPrice,exitPrice,stopPrice,targetPrice,quantity,initialRiskUsd,pnlUsd,pnlR,feeUsd,maeUsd,mfeUsd,setupTag,tags,notes,lesson,reason,pnlBasis";
   const rows = entries.map((e) => {
+    const gross = isGrossOnly(e);
     const tIso = e.createdAt ? new Date(e.createdAt).toISOString() : "";
     const cIso = e.closedAt ? new Date(e.closedAt).toISOString() : "";
     const risk = e.initialRiskUsd ?? e.riskUsd ?? 0;
@@ -635,7 +643,7 @@ export function exportJournalCsv(entries: JournalEntry[]): string {
       String(risk),
       String(e.pnlUsd ?? 0),
       String(hasDefinedRisk(e) ? (e.pnlR ?? 0) : ""),
-      String(e.feeUsd ?? 0),
+      gross ? "" : String(e.feeUsd ?? 0),
       String(e.maeUsd ?? 0),
       String(e.mfeUsd ?? 0),
       e.setupTag || "",
@@ -643,6 +651,7 @@ export function exportJournalCsv(entries: JournalEntry[]): string {
       e.notes || "",
       e.lesson || "",
       e.reason || "",
+      gross ? "gross" : "",
     ]
       .map(escapeCsvField)
       .join(",");

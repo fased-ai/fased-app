@@ -200,3 +200,35 @@ func TestPR5G5CSVLosslessAccountingNegativesSolanaMintAndFIFOFills(t *testing.T)
 		t.Fatalf("expected CreatedAt < ClosedAt on FIFO round-trip, got created=%d closed=%d", rt.CreatedAt, rt.ClosedAt)
 	}
 }
+
+func TestJournalGrossPolymarketHistory(t *testing.T) {
+	svc, err := NewService(Config{DataDir: t.TempDir(), Now: time.Now})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+	ctx := t.Context()
+	rows, err := svc.ImportJournalCSV(ctx, JournalImportInput{CSV: "id,time,source,venue,symbol,side,outcome,mode,pnlUsd,feeUsd,pnlBasis\n" +
+		"poly_a,2026-12-10T10:00:00Z,polymarket,polymarket,EVENT,BUY,CLOSED_WIN,live,50,unknown,\n" +
+		"csv_b,2026-12-10T11:00:00Z,polymarket,polymarket,OTHER,BUY,CLOSED_LOSS,live,-3,0,net\n" +
+		"poly_d,2026-12-10T12:00:00Z,polymarket,polymarket,EVENT,BUY,CLOSED_WIN,live,10,0,gross\n" +
+		"poly_e,2026-12-10T13:00:00Z,polymarket,polymarket,EVENT,BUY,CLOSED_WIN,live,12,,\n"})
+	if err != nil || rows.Imported != 4 {
+		t.Fatalf("import %v %+v", err, rows)
+	}
+	if _, err := svc.UpsertExternalJournalEntry(ctx, JournalEntry{ID: "poly_c", CycleID: "polymarket_roundtrip", Source: "polymarket", Venue: "polymarket", Symbol: "OTHER", Mode: "live", Outcome: "CLOSED_WIN", PnLUSD: 7}); err != nil {
+		t.Fatal(err)
+	}
+	// A repeated ID cannot replace a known net result with a gross-only amount.
+	if _, err := svc.UpsertExternalJournalEntry(ctx, JournalEntry{ID: "csv_b", CycleID: "polymarket_roundtrip", Source: "polymarket", Venue: "polymarket", Symbol: "OTHER", Mode: "live", Outcome: "CLOSED_WIN", PnLUSD: 15}); err == nil {
+		t.Error("conflicting basis overwrote the known net result")
+	}
+	all, err := svc.ListJournalFiltered(ctx, JournalFilter{Limit: 10})
+	if err != nil || len(all) != 5 {
+		t.Fatalf("missing raw history: %d %v", len(all), err)
+	}
+	a, err := svc.AnalyzeJournal(ctx, JournalFilter{Limit: 10})
+	if err != nil || a.ExcludedGrossOnly != 4 || a.TotalTrades != 1 || a.NetPnLUSD != -3 || a.Wins != 0 || a.Losses != 1 {
+		t.Fatalf("gross included in net: %v trades=%d pnl=%v", err, a.TotalTrades, a.NetPnLUSD)
+	}
+}
