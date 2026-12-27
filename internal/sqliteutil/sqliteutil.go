@@ -387,3 +387,43 @@ func Checkpoint(ctx context.Context, db *sql.DB, path string, shutdown bool) err
 	defer db.Close()
 	return Maintain(ctx, db, path, MaintainOptions{ForceTruncate: shutdown})
 }
+
+// PrepareSnapshot updates a verified, private staging copy and flushes all
+// changes into the database file that will be installed without its sidecars.
+func PrepareSnapshot(ctx context.Context, path string, prepare func(context.Context, *sql.Tx) error) (err error) {
+	db, err := sql.Open("sqlite", FileURI(path, "mode=rw&_pragma=synchronous(FULL)"))
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, db.Close()) }()
+	db.SetMaxOpenConns(1)
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	if err = prepare(ctx, tx); err != nil {
+		return err
+	}
+	if err = tx.Commit(); err != nil {
+		return err
+	}
+	return Checkpoint(ctx, db, path, true)
+}
+
+// Older snapshots may predate an optional table. A failed query or update on
+// a table that exists must abort the restore.
+func HasTable(ctx context.Context, tx *sql.Tx, name string) (bool, error) {
+	var exists bool
+	err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?)", name).Scan(&exists)
+	return exists, err
+}
+
+func ExecIfPresent(ctx context.Context, tx *sql.Tx, table, query string) error {
+	if ok, err := HasTable(ctx, tx, table); err != nil || !ok {
+		return err
+	}
+	_, err := tx.ExecContext(ctx, query)
+	return err
+}

@@ -160,7 +160,7 @@ func TestLocalProviderSupersededModelStaysRefused(t *testing.T) {
 	}
 	fail := aiTestTransport(func(*http.Request) (*http.Response, error) { return nil, fmt.Errorf("controlled failure") })
 	v, _ = s.AI.RefreshProviderModels(t.Context(), account.Ref, fail)
-	if modelChoice(v, "gemma4:e2b").Selectable || modelChoice(v, "gemma5:e2b").Selectable {
+	if v.Model != "" || v.AdmissionPolicy.Model != "" || modelChoice(v, "gemma4:e2b").Selectable || modelChoice(v, "gemma5:e2b").Selectable {
 		t.Fatal("failed refresh left local models selectable")
 	}
 }

@@ -822,25 +822,20 @@ func probeEVMRPC(ctx context.Context, client *http.Client, endpoint string) (cha
 	return chainID, max(int64(1), time.Since(start).Milliseconds()), nil
 }
 
-func publicEVMRPCByChainID(chainID uint64) (string, string, bool) {
-	switch chainID {
-	case 1:
-		return "https://ethereum-rpc.publicnode.com", "Ethereum", true
-	case 42161:
-		return "https://arb1.arbitrum.io/rpc", "Arbitrum One", true
-	case 421614:
-		return "https://sepolia-rollup.arbitrum.io/rpc", "Arbitrum Sepolia", true
-	case 8453:
-		return "https://mainnet.base.org", "Base", true
-	case 10:
-		return "https://mainnet.optimism.io", "Optimism", true
-	case 137:
-		return "https://polygon-bor-rpc.publicnode.com", "Polygon", true
-	case 80002:
-		return "https://rpc-amoy.polygon.technology", "Polygon Amoy", true
-	default:
-		return "", "", false
+// Financial actions can use the wallet's saved primary and same-chain fallback.
+// An explicit target never authorizes switching to another public endpoint.
+func (s *Service) evmActionRPCLocked(ctx context.Context, w EVMWalletPublic, target uint64) (sealedRPCPayload, error) {
+	if target == 0 {
+		target = w.RPC.ChainID
 	}
+	if !w.RPC.Configured || w.RPC.LastCheckedAt == 0 || target == 0 || w.RPC.ChainID != target {
+		return sealedRPCPayload{}, fmt.Errorf("%w: select a wallet RPC for chain %d before review", ErrPolicyDenied, target)
+	}
+	creds, err := s.unsealEVMWalletRPCLocked(ctx, w)
+	if err == nil && strings.TrimSpace(creds.PrimaryURL) == "" {
+		return sealedRPCPayload{}, fmt.Errorf("%w: wallet RPC unavailable", ErrPolicyDenied)
+	}
+	return creds, err
 }
 
 func defaultPublicEVMRPCStatus() EVMRPCStatus {
@@ -1847,18 +1842,12 @@ func (s *Service) SendEVMTransfer(ctx context.Context, walletID string, req EVMS
 			return EVMLedgerEntry{}, fmt.Errorf("%w: recipient %s is not in allowedRecipients", ErrPolicyDenied, destAddr)
 		}
 	}
-	creds, err := s.unsealEVMWalletRPCLocked(ctx, w)
+	creds, err := s.evmActionRPCLocked(ctx, w, req.ChainID)
 	s.mu.Unlock()
 	if err != nil {
 		return EVMLedgerEntry{}, err
 	}
-	if req.ChainID > 0 && w.RPC.ChainID > 0 && req.ChainID != w.RPC.ChainID {
-		pubURL, _, ok := publicEVMRPCByChainID(req.ChainID)
-		if !ok {
-			return EVMLedgerEntry{}, fmt.Errorf("unsupported target EVM chainId %d", req.ChainID)
-		}
-		creds = sealedRPCPayload{PrimaryURL: pubURL}
-	}
+	selectedRPC := w.RPC
 
 	isERC20 := strings.TrimSpace(req.TokenContract) != ""
 	var tokenContract string
@@ -1938,8 +1927,8 @@ func (s *Service) SendEVMTransfer(ctx context.Context, walletID string, req EVMS
 		if pErr != nil {
 			return pErr
 		}
-		if req.ChainID > 0 && cid != req.ChainID {
-			return fmt.Errorf("EVM RPC chainId %d does not match requested chainId %d", cid, req.ChainID)
+		if cid != selectedRPC.ChainID {
+			return fmt.Errorf("EVM RPC chainId %d does not match selected chainId %d", cid, selectedRPC.ChainID)
 		}
 		if !req.DryRun && !s.cfg.FixtureMode && !s.isMainnetCustodyAllowed() && !isEVMTestnetChainID(cid) {
 			return fmt.Errorf("%w: Mainnet EVM signing is disabled (enable Live Mainnet Trading in Settings -> Security or start signer with --allow-mainnet-custody)", ErrPolicyDenied)
@@ -2141,6 +2130,11 @@ func (s *Service) SendEVMTransfer(ctx context.Context, walletID string, req EVMS
 	if err != nil {
 		s.mu.Unlock()
 		return EVMLedgerEntry{}, err
+	}
+	currentRPC, rpcErr := s.evmActionRPCLocked(ctx, w, chainID)
+	if rpcErr != nil || w.RPC != selectedRPC || creds != currentRPC {
+		s.mu.Unlock()
+		return EVMLedgerEntry{}, fmt.Errorf("%w: wallet RPC changed during review", ErrPolicyDenied)
 	}
 	if w.Policy.Frozen {
 		s.mu.Unlock()

@@ -15,39 +15,30 @@ import (
 	"golang.org/x/term"
 )
 
+// A profile name prefix is not a binding. Never reset two vaults merely
+// because both happen to exist next to a Core directory.
 func resolveRecoverSignerDirs(dataDir, explicitSignerDir string) []string {
 	if clean := strings.TrimSpace(explicitSignerDir); clean != "" {
-		return []string{clean}
+		return []string{normalizeSignerRootDir(clean)}
 	}
-	absData, _ := filepath.Abs(strings.TrimSpace(dataDir))
-	seen := map[string]bool{}
-	var out []string
-	add := func(p string) {
-		if p == "" {
-			return
-		}
-		if abs, err := filepath.Abs(p); err == nil {
-			p = abs
-		}
-		if seen[p] {
-			return
-		}
-		seen[p] = true
-		out = append(out, p)
+	dir, err := filepath.Abs(strings.TrimSpace(dataDir))
+	if err != nil {
+		return nil
 	}
-	add(absData)
-	// Hardened Linux server topology pairs /var/lib/fased-app with /var/lib/fased-signer.
-	if absData == "/var/lib/fased-app" {
-		add("/var/lib/fased-signer")
+	if base := filepath.Base(dir); base != "fased-app" && base != "fased-app-v2" {
+		return []string{dir}
 	}
-	// Two-process local Linux topology pairs ~/.local/share/fased-app(-v2) with ~/.local/share/fased-signer.
-	if parent := filepath.Dir(absData); parent != "" {
-		base := filepath.Base(absData)
-		if strings.HasPrefix(base, "fased-app") {
-			add(filepath.Join(parent, "fased-signer"))
+	sibling := filepath.Join(filepath.Dir(dir), "fased-signer")
+	present := 0
+	for _, root := range []string{dir, sibling} {
+		if _, err := os.Lstat(filepath.Join(root, "signer-vault", "custody.sqlite")); !errors.Is(err, os.ErrNotExist) {
+			present++
 		}
 	}
-	return out
+	if present > 1 {
+		return nil
+	}
+	return []string{dir, sibling}
 }
 
 func recoverCommand(args []string, in *os.File, out, errOut io.Writer) error {
@@ -65,6 +56,10 @@ func recoverCommand(args []string, in *os.File, out, errOut io.Writer) error {
 	if f.NArg() != 0 || !term.IsTerminal(int(in.Fd())) {
 		return errors.New("recovery requires the OS owner's terminal; passwords are never command arguments")
 	}
+	dirs := resolveRecoverSignerDirs(*dir, *signerDir)
+	if len(dirs) == 0 {
+		return errors.New("cannot identify one signer, specify --signer-data-dir")
+	}
 	fmt.Fprintln(errOut, "Stop fased-app and fased-signer first. Recovery replaces the owner password across Core and Signer (when present) and revokes all sessions.")
 	fmt.Fprint(errOut, "New owner password: ")
 	a, e := term.ReadPassword(int(in.Fd()))
@@ -81,7 +76,7 @@ func recoverCommand(args []string, in *os.File, out, errOut io.Writer) error {
 		return errors.New("password confirmation differs")
 	}
 	ctx := context.Background()
-	signerUpdated, e := custody.RecoverOwnersOffline(ctx, resolveRecoverSignerDirs(*dir, *signerDir), string(a), strings.TrimSpace(*signerDir) != "", func() error { return core.RecoverPassword(ctx, *dir, string(a)) })
+	signerUpdated, e := custody.RecoverOwnersOffline(ctx, dirs, string(a), strings.TrimSpace(*signerDir) != "", func() error { return core.RecoverPassword(ctx, *dir, string(a)) })
 	if e != nil {
 		return e
 	}

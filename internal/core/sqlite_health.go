@@ -11,7 +11,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/fased-ai/fased-app/internal/providers"
 	"github.com/fased-ai/fased-app/internal/sqliteutil"
 )
 
@@ -106,7 +105,7 @@ func sqliteQuickCheck(ctx context.Context, db *sql.DB, name string) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		return errors.New(providers.SanitizeDiagValue(name+" integrity check failed: "+err.Error(), 120))
+		return fmt.Errorf("%s integrity check failed", filepath.Base(name))
 	}
 	return nil
 }
@@ -225,4 +224,18 @@ func (s *Store) checkpointWALMode(ctx context.Context, forceTruncate bool) error
 		return first
 	}
 	return ctx.Err()
+}
+
+// Only called with the maintenance lock held and producers stopped. A busy
+// checkpoint is a refusal, not evidence that the previous WAL is disposable.
+func checkRestoreReaders(ctx context.Context, dir string, names []string) error {
+	for _, name := range names {
+		if name != "core.sqlite" && name != "agents.sqlite" && !IsAllowedOptionalStateSQLitePath(name) {
+			continue
+		}
+		if err := sqliteutil.Checkpoint(ctx, nil, filepath.Join(dir, filepath.FromSlash(name)), true); err != nil {
+			return fmt.Errorf("checkpoint %s: %w", name, err)
+		}
+	}
+	return nil
 }

@@ -39,7 +39,7 @@ var (
 )
 
 func passwordHash(password string, salt []byte) []byte {
-	return vault.DeriveKey(password, salt, kdfTime, kdfMemory, kdfThreads)
+	return vault.DerivePasswordKey(password, salt, kdfTime, kdfMemory, kdfThreads)
 }
 
 func resolveRowKDFParams(tParam, mParam uint32, pParam uint8) (uint32, uint32, uint8, error) {
@@ -213,7 +213,7 @@ func (s *Store) VerifyOwnerPassword(ctx context.Context, password string) error 
 	if kErr != nil {
 		return ErrUnauthorized
 	}
-	derived := vault.DeriveKey(password, salt, rt, rm, rp)
+	derived := vault.DerivePasswordKey(password, salt, rt, rm, rp)
 	defer clear(derived)
 	if subtle.ConstantTimeCompare(derived, expected) != 1 {
 		return ErrUnauthorized

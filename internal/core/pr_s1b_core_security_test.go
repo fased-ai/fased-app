@@ -9,6 +9,8 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"runtime"
+	"runtime/debug"
 	"testing"
 	"time"
 
@@ -219,5 +221,23 @@ func TestPRS1BAuthPasswordsPerRowKDFAndNoGlobalRateLimitDoS(t *testing.T) {
 	}
 	if err := s.VerifyOwnerPassword(ctx, "PerRowKDF-Pass!2026"); err != nil {
 		t.Fatalf("VerifyOwnerPassword after KDF upgrade failed: %v", err)
+	}
+}
+
+// A quiet process may not hit another garbage collection before the next
+// login. Check the return path without relying on incidental collections.
+func TestProductionPasswordWorkspaceReleased(t *testing.T) {
+	old := debug.SetGCPercent(-1)
+	defer debug.SetGCPercent(old)
+	prev := kdfMemory
+	kdfMemory = prodKDFMemory
+	defer func() { kdfMemory = prev }()
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	got := passwordHash("local-regression", []byte("0123456789abcdef"))
+	runtime.ReadMemStats(&after)
+	if len(got) != 32 || after.HeapAlloc >= before.HeapAlloc+uint64(prodKDFMemory)*1024 {
+		t.Fatalf("production password scratch still allocated: before=%d after=%d", before.HeapAlloc, after.HeapAlloc)
 	}
 }

@@ -276,17 +276,10 @@ func (s *Service) ApprovePolymarketContracts(ctx context.Context, walletID strin
 		s.mu.Unlock()
 		return PolymarketApprovalResult{}, fmt.Errorf("%w: archived EVM wallet cannot sign transactions", ErrPolicyDenied)
 	}
-	creds, err := s.unsealEVMWalletRPCLocked(ctx, w)
+	creds, err := s.evmActionRPCLocked(ctx, w, chainID)
 	s.mu.Unlock()
 	if err != nil {
 		return PolymarketApprovalResult{}, err
-	}
-	if w.RPC.ChainID != chainID || strings.TrimSpace(creds.PrimaryURL) == "" {
-		pubURL, _, ok := publicEVMRPCByChainID(chainID)
-		if !ok {
-			return PolymarketApprovalResult{}, fmt.Errorf("unsupported Polygon chainId %d", chainID)
-		}
-		creds = sealedRPCPayload{PrimaryURL: pubURL}
 	}
 
 	unlockSend := s.lockEVMSend(w.ID, chainID)
@@ -838,17 +831,10 @@ func (s *Service) RedeemPolymarketPosition(ctx context.Context, walletID string,
 		s.mu.Unlock()
 		return PolymarketRedeemResult{}, fmt.Errorf("%w: archived EVM wallet cannot sign transactions", ErrPolicyDenied)
 	}
-	creds, err := s.unsealEVMWalletRPCLocked(ctx, w)
+	creds, err := s.evmActionRPCLocked(ctx, w, chainID)
 	s.mu.Unlock()
 	if err != nil {
 		return PolymarketRedeemResult{}, err
-	}
-	if w.RPC.ChainID != chainID || strings.TrimSpace(creds.PrimaryURL) == "" {
-		pubURL, _, ok := publicEVMRPCByChainID(chainID)
-		if !ok {
-			return PolymarketRedeemResult{}, fmt.Errorf("unsupported Polygon chainId %d", chainID)
-		}
-		creds = sealedRPCPayload{PrimaryURL: pubURL}
 	}
 
 	out := PolymarketRedeemResult{

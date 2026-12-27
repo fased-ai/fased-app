@@ -68,7 +68,12 @@ export type EvalIndicatorRequest = {
   params?: Record<string, number>;
 };
 
+export type StrategyDecision = {
+  at: number;
+  signal: "long" | "short" | "exit_long" | "exit_short";
+};
 export type EvalIndicatorResult = {
+  decisions?: StrategyDecision[];
   scriptId?: string;
   venue: string;
   symbol: string;
@@ -149,6 +154,11 @@ export type TradeFill = {
 };
 
 export type BacktestResult = {
+  decisions?: StrategyDecision[];
+  datasetId?: string;
+  strategyId?: string;
+  decisionTime?: number;
+  assumptions?: string;
   scriptId?: string;
   config: BacktestConfig;
   metrics: BacktestMetrics;

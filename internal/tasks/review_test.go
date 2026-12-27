@@ -1263,3 +1263,38 @@ func TestPermissionsRouteLossRestart(t *testing.T) {
 		t.Fatal("restart revived grant")
 	}
 }
+
+func TestPaperSignalDraftScriptReview(t *testing.T) {
+	ctx := t.Context()
+	source := "first"
+	e, err := NewEngine(Config{DataDir: t.TempDir(), ScriptSource: func(context.Context, string) (string, error) { return source, nil }, ResearchTarget: func(string, string) (string, error) { return "local\x00http://127.0.0.1:11434/v1", nil }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	j, err := e.CreateTask(ctx, Task{Name: "VWAP", Status: StatusDraft, GoalDomain: GoalResearch, GoalObjective: "classify", ExecMode: ExecAI, ScheduleKind: ScheduleInterval, ScheduleSpec: ScheduleSpec{IntervalSec: 60}, Constraints: TaskConstraints{MaxRuns: 1, ExpiresAt: time.Now().Unix() + 600}, Attachments: TaskAttachments{AIProvider: "local", AIModel: "Qwen"}, WorkflowGraph: &WorkflowGraph{Version: 1, Nodes: []WorkflowNode{{ID: "bars", Kind: NodeKindCondition, Subtype: "fasedscript", Config: map[string]any{"scriptId": "vwap", "evalMode": "bar_close"}}, {ID: "result", Kind: NodeKindAIGovernor, Subtype: "classification"}}, Edges: []WorkflowEdge{{ID: "e", Source: "bars", Target: "result", Condition: EdgeOnSuccess}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := Control{TaskID: j.ID, Action: "activate"}
+	review, _, err := e.ReviewControl(ctx, a)
+	if err != nil || review.Policy != j.PolicyHash || j.Attachments.GrantID != "" {
+		t.Fatal("saved draft differs from owner review", err)
+	}
+	source = "changed"
+	if _, err = e.QuickStart(ctx, review, "session"); err == nil {
+		t.Fatal("stale script review accepted")
+	}
+	saved, err := e.SaveEdit(ctx, j)
+	if err != nil || saved.PolicyHash == j.PolicyHash {
+		t.Fatal("save did not refresh the script binding", err)
+	}
+	review, _, err = e.ReviewControl(ctx, a)
+	if err != nil || review.Policy != saved.PolicyHash {
+		t.Fatal("new review differs", err)
+	}
+	active, err := e.QuickStart(ctx, review, "session")
+	if err != nil || active.Status != StatusActive || active.CheckSource("vwap", source) != nil {
+		t.Fatal("fresh draft could not start", err)
+	}
+}

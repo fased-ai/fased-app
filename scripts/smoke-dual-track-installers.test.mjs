@@ -299,6 +299,8 @@ test("buildSingleFileTarGz, buildSingleFileZip, and buildSignedUpdateReleaseFixt
       privateKey: kp.privateKey,
     });
     const manifest = JSON.parse(fixture.manifestBytes.toString("utf8"));
+    const now = Math.floor(Date.now() / 1000);
+    assert.ok(manifest.issuedAt <= now && now < manifest.expiresAt);
     assert.equal(manifest.version, "9.9.8");
     assert.equal(manifest.releaseTag, "v9.9.8");
     assert.equal(manifest.signed, true);

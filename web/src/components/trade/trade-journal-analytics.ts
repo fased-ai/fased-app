@@ -599,6 +599,11 @@ export function buildMonthCalendar(
 }
 
 function escapeCsvField(raw: string): string {
+  if (
+    /^\s*[=+@-]/.test(raw) &&
+    !/^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/.test(raw)
+  )
+    raw = "'" + raw;
   if (/[",\n\r]/.test(raw)) {
     return `"${raw.replace(/"/g, '""')}"`;
   }
@@ -647,12 +652,95 @@ export function exportJournalCsv(entries: JournalEntry[]): string {
 
 export function downloadJournalCsv(entries: JournalEntry[]) {
   if (typeof document === "undefined" || typeof URL === "undefined") return;
-  const csv = exportJournalCsv(entries);
+  downloadCsv("journal", exportJournalCsv(entries));
+}
+export type PaperStatement = {
+  openingUsd: number;
+  calculatedUsd: number;
+  closingUsd: number;
+  issues?: string[];
+  rows: Array<{
+    kind: string;
+    time: number;
+    id: string;
+    position?: string;
+    venue?: string;
+    symbol?: string;
+    side?: string;
+    quantity?: number;
+    price?: number;
+    remaining: number;
+    basis?: number;
+    grossUsd: number;
+    feeUsd: number;
+    cashChangeUsd: number;
+    unpostedDifferenceUsd?: number;
+    issue?: string;
+  }> | null;
+};
+export function paperCsv(s: PaperStatement) {
+  const headers = [
+    "type",
+    "utc",
+    "receipt",
+    "position",
+    "venue",
+    "symbol",
+    "side",
+    "quantity",
+    "price",
+    "unitsLeft",
+    "averageEntry",
+    "grossUsd",
+    "feeUsd",
+    "cashChangeUsd",
+    "cashUsd",
+    "unpostedDifferenceUsd",
+    "issue",
+  ];
+  function total(kind: string, value: number, issue = "") {
+    const row = Array<string>(headers.length).fill("");
+    row[0] = kind;
+    row[14] = String(value);
+    row[16] = issue;
+    return row;
+  }
+  return [
+    headers,
+    total("opening", s.openingUsd),
+    ...(s.rows ?? []).map((x) => [
+      x.kind,
+      new Date(x.time * 1000).toISOString(),
+      x.id,
+      x.position,
+      x.venue,
+      x.symbol,
+      x.side,
+      x.quantity,
+      x.price,
+      x.kind === "capital" ? undefined : x.remaining,
+      x.basis,
+      x.grossUsd,
+      x.feeUsd,
+      x.cashChangeUsd,
+      "",
+      x.unpostedDifferenceUsd,
+      x.issue,
+    ]),
+    total("calculated", s.calculatedUsd),
+    total("closing", s.closingUsd, s.issues?.join(" / ")),
+  ]
+    .map((row) =>
+      row.map((cell) => escapeCsvField(String(cell ?? ""))).join(","),
+    )
+    .join("\n");
+}
+export function downloadCsv(name: "journal" | "paper-lots", csv: string) {
   const blob = new Blob([csv], { type: "text/csv;charset=utf-8" });
   const href = URL.createObjectURL(blob);
   const link = document.createElement("a");
   link.href = href;
-  link.download = `fased-journal-${new Date().toISOString().slice(0, 10)}.csv`;
+  link.download = `fased-${name}-${new Date().toISOString().slice(0, 10)}.csv`;
   document.body.appendChild(link);
   link.click();
   document.body.removeChild(link);

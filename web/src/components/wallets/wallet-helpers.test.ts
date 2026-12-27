@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
   canRemoveWallet,
+  solscanTxUrl,
+  solscanAddressUrl,
+  solscanTokenUrl,
+  evmExplorerUrl,
+  lighterExplorerUrl,
   approvalModeLabel,
   auditActionLabel,
   buildTradingActivationConnections,
@@ -615,5 +620,28 @@ it("limits Hyperliquid bridges to a Mainnet owner and keeps the approval slot on
   ).toBeNull();
   expect(hyperliquidAgentName({ ...a, agentName: "Fased-1111111111" })).toBe(
     "Fased-1111111111",
+  );
+});
+
+it("keeps explorer destinations tied to the recorded chain", () => {
+  for (const url of [solscanAddressUrl, solscanTokenUrl, solscanTxUrl]) {
+    expect(url("abc", "testnet")).toContain("?cluster=testnet");
+    expect(url("abc", "devnet")).toContain("?cluster=devnet");
+    expect(url("abc", "mainnet-beta")).not.toContain("?cluster=");
+  }
+  expect(evmExplorerUrl(80002, "tx", "test")).toBe(
+    "https://amoy.polygonscan.com/tx/test",
+  );
+  expect(evmExplorerUrl(137, "token", "asset")).toBe(
+    "https://polygonscan.com/token/asset",
+  );
+  expect(evmExplorerUrl(421614, "address", "test")).toContain(
+    "sepolia.arbiscan.io",
+  );
+  expect(evmExplorerUrl(999999, "tx", "missing")).toBeUndefined();
+  expect(lighterExplorerUrl("abc", "testnet")).toBeUndefined();
+  expect(lighterExplorerUrl("abc", "")).toBeUndefined();
+  expect(lighterExplorerUrl("abc", "mainnet")).toContain(
+    "https://app.lighter.xyz/explorer/",
   );
 });

@@ -126,7 +126,7 @@ func PaperEntry(pos trade.PaperPosition, exitPrice float64, description string, 
 		InitialRiskUSD: initialRiskUSD,
 		RiskUSD:        initialRiskUSD,
 		FeeUSD:         pos.FeesUSD,
-		PnLUSD:         math.Round(netPnL*100) / 100,
+		PnLUSD:         math.Round(netPnL*1e6) / 1e6,
 		PnLR:           pnlR,
 		MAEUSD:         maeUSD,
 		MFEUSD:         mfeUSD,
@@ -153,7 +153,7 @@ func (s *Sources) Sync(ctx context.Context, svc *Service) (map[string]any, error
 				if pos.Status == "open" || pos.Quantity <= 0 {
 					continue
 				}
-				inserted, uErr := svc.UpsertExternalJournalEntry(ctx, PaperEntry(pos, pos.MarkPrice, "", nowMs))
+				inserted, uErr := svc.UpsertExternalJournalEntry(ctx, PaperEntry(pos.JournalSlice(), pos.MarkPrice, "", nowMs))
 				if uErr == nil && inserted {
 					synced++
 				} else {

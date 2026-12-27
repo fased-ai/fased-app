@@ -239,12 +239,16 @@ func researchConnection(v AIConnectionView) bool {
 	return v.Endpoint != "" && v.Provider == "local" && v.AuthMethod == "local"
 }
 
-func (s *Connections) researchPolicy(v AIConnectionView, model string) (agents.FieldPolicy, error) {
-	f, tools, e := s.privacyFor(Route{Provider: v.Provider, Ref: v.Ref, AuthMethod: v.AuthMethod, Model: model}, "governor")
-	if e != nil || tools || !f.Remote || f.Exact || f.Exclude.Public || f.Exclude.Context {
-		return agents.FieldPolicy{}, errWorker
+func (s *Connections) researchApproval(v AIConnectionView, model string) (Review, error) {
+	r, e := s.sharingFor(taskRoute(v, model), "governor")
+	if e != nil || !r.researchSharing() {
+		return Review{}, errWorker
 	}
-	return f, nil
+	return r, nil
+}
+
+func (r Review) researchSharing() bool {
+	return !r.Tools && r.fields().Remote && !r.Exact && !r.Exclude.Public && !r.Exclude.Context
 }
 
 func (s *Connections) researchEndpoint(ref, model string, example *exampleScope) (string, error) {
@@ -260,13 +264,16 @@ func (s *Connections) researchEndpoint(ref, model string, example *exampleScope)
 		if key == "" {
 			return "", errWorker
 		}
-		if _, e := s.researchPolicy(v, model); e != nil {
+		if _, e := s.researchApproval(v, model); e != nil {
 			return "", e
 		}
 		return googleTarget + key, nil
 	}
 	if err != nil || !researchConnection(v) || !s.pinAvailable(v, RolePin{Ref: ref, Model: model}, true) {
 		return "", errors.New("choose an available local model for research")
+	}
+	if _, err = s.sharingFor(taskRoute(v, model), "governor"); err != nil {
+		return "", err
 	}
 	return v.Endpoint, nil
 }
@@ -290,20 +297,21 @@ func (s *Connections) EvaluateResearch(ctx context.Context, ref, model, instruct
 	if strings.HasPrefix(endpoint, googleTarget) {
 		// The isolated runner bypasses Stream. Apply the reviewed categories here
 		// and recheck them immediately before the runner sends anything.
-		currentPolicy := func() (agents.FieldPolicy, error) {
+		currentApproval := func() (Review, error) {
 			if example != nil {
-				return agents.FieldPolicy{Remote: true}, nil
+				return Review{Disclosure: Disclosure{Mode: "redacted"}}, nil
 			}
 			v, e := s.AIConnection(ref)
 			if e != nil {
-				return agents.FieldPolicy{}, errWorker
+				return Review{}, errWorker
 			}
-			return s.researchPolicy(v, model)
+			return s.researchApproval(v, model)
 		}
-		policy, e := currentPolicy()
+		approval, e := currentApproval()
 		if e != nil {
 			return AITaskResult{}, e
 		}
+		policy := approval.fields()
 		data = policy.JSON(data)
 		if data == `{"error":"withheld"}` {
 			return AITaskResult{}, errWorker
@@ -316,7 +324,7 @@ func (s *Connections) EvaluateResearch(ctx context.Context, ref, model, instruct
 			if e := s.CheckQuota(ctx, "google"); e != nil {
 				return e
 			}
-			if latest, e := currentPolicy(); e != nil || latest.Exclude != policy.Exclude {
+			if latest, e := currentApproval(); e != nil || !approval.sameApproval(latest) {
 				return errWorker
 			}
 			if now, e := s.researchEndpoint(ref, model, example); e != nil || now != endpoint {
@@ -336,7 +344,8 @@ func (s *Connections) EvaluateResearch(ctx context.Context, ref, model, instruct
 		}
 		s.RecordServiceUsage(ctx, "google", 0, r.InputTokens+r.OutputTokens)
 		current, e := s.researchEndpoint(ref, model, example)
-		if e != nil || current != endpoint || ctx.Err() != nil || r.CostMicroUSD != 0 || r.InputTokens <= 0 || r.OutputTokens <= 0 || r.InputTokens > 16384 || r.OutputTokens > 16384-r.InputTokens || len(r.Text) > 4096 || agents.UnsafeAIText(r.Text) {
+		latest, grantErr := currentApproval()
+		if grantErr != nil || !approval.sameApproval(latest) || e != nil || current != endpoint || ctx.Err() != nil || r.CostMicroUSD != 0 || r.InputTokens <= 0 || r.OutputTokens <= 0 || r.InputTokens > 16384 || r.OutputTokens > 16384-r.InputTokens || len(r.Text) > 4096 || agents.UnsafeAIText(r.Text) {
 			return AITaskResult{}, errWorker
 		}
 		return AITaskResult{Provider: "google", Model: model, IncludedAccount: ref, InputTokens: int(r.InputTokens), OutputTokens: int(r.OutputTokens), Text: r.Text}, nil

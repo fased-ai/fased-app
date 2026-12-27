@@ -188,8 +188,13 @@ func TestStep6HubReplayPaper(t *testing.T) {
 			t.Fatalf("expected one matching Paper journal entry, got %d", len(page.Journal))
 		}
 		net := page.Journal[0].PnLUSD
-		if math.Abs(a.CashUSD-a.InitialCapitalUSD-net) > 0.01 || math.Abs(a.CashUSD-a.EquityUSD) > 0.01 {
-			t.Fatalf("Paper cash change %.6f, journal %.2f, equity %.6f", a.CashUSD-a.InitialCapitalUSD, net, a.EquityUSD)
+		if math.Abs(a.CashUSD-a.InitialCapitalUSD-net) >= 0.0000005 || a.CashUSD != a.EquityUSD {
+			t.Fatalf("Paper cash change %.6f, journal %.6f, equity %.6f", a.CashUSD-a.InitialCapitalUSD, net, a.EquityUSD)
+		}
+		var statement trade.PaperStatement
+		read("trade/paper/statement", &statement)
+		if statement.Calculated != a.CashUSD || statement.Closing != a.CashUSD || len(statement.Issues) != 0 || len(statement.Rows) != 2 || statement.Rows[1].Position != position || statement.Rows[1].Remaining != 0 {
+			t.Fatalf("statement mismatch: %+v", statement)
 		}
 		// The close is a separate P&L record, never a second workflow dispatch.
 		engine, err := srv.Store.tasksEngine()
@@ -209,7 +214,7 @@ func TestStep6HubReplayPaper(t *testing.T) {
 			case "paper_review":
 				approved = run.ID == runs[0].ID && run.ParentRunID == runs[0].ParentRunID
 			case "pnl_settlement":
-				settled = run.ID == "pnl_paper_"+position && math.Round(float64(run.PnLMicroUSD)/10000)/100 == net
+				settled = run.ID == "pnl_paper_"+position && run.PnLMicroUSD == int64(math.Round(net*1e6))
 			}
 		}
 		if !approved || !settled {

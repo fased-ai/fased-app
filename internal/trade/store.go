@@ -48,7 +48,7 @@ func openStore(dataDir string, nowFn func() time.Time) (*store, error) {
 	}
 	dbPath := filepath.Join(dir, tradeDBName)
 	db, err := sqliteutil.Open(dbPath, sqliteutil.OpenOptions{
-		Durability:              sqliteutil.SynchronousNormal,
+		Durability:              sqliteutil.SynchronousFull,
 		CacheSizeKB:             -4000,
 		MmapBytes:               sqliteutil.DefaultMmapBytes,
 		EnableIncrementalVacuum: true,
@@ -220,6 +220,21 @@ CREATE TABLE IF NOT EXISTS paper_funding(
 );
 CREATE INDEX IF NOT EXISTS idx_paper_funding_created ON paper_funding (created_at DESC);
 
+CREATE TABLE IF NOT EXISTS paper_signal_exits(
+    run_id TEXT PRIMARY KEY,
+    evidence TEXT NOT NULL UNIQUE,
+    position_id TEXT NOT NULL UNIQUE,
+    fill_id TEXT NOT NULL UNIQUE,
+    receipt TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS paper_capital_changes(
+ id INTEGER PRIMARY KEY, created_at INTEGER NOT NULL, previous REAL NOT NULL, capital REAL NOT NULL
+);
+CREATE TRIGGER IF NOT EXISTS paper_capital_receipt AFTER UPDATE OF initial_capital_usd ON paper_account
+WHEN OLD.initial_capital_usd != NEW.initial_capital_usd
+BEGIN
+ INSERT INTO paper_capital_changes(created_at,previous,capital) VALUES(NEW.updated_at,OLD.initial_capital_usd,NEW.initial_capital_usd);
+END;
 CREATE TABLE IF NOT EXISTS paper_fills(
 	id TEXT PRIMARY KEY,
 	plan_id TEXT NOT NULL DEFAULT '',
@@ -248,6 +263,8 @@ CREATE INDEX IF NOT EXISTS idx_paper_fills_created ON paper_fills (created_at DE
 	// fills with a configured receiver may require delivery.
 	for _, col := range []struct{ table, name, definition string }{
 		{"trade_reservations", "attempt", "TEXT NOT NULL DEFAULT ''"},
+		{"paper_positions", "posted_gross", "REAL NOT NULL DEFAULT 0"},
+		{"paper_positions", "posted_fees", "REAL NOT NULL DEFAULT 0"},
 		{"paper_fills", "task_pending", "INTEGER NOT NULL DEFAULT 0"},
 		{"paper_fills", "pending_close", "TEXT NOT NULL DEFAULT ''"},
 	} {
@@ -622,6 +639,8 @@ func ReadDrawdown(ctx context.Context, loaded *Service, dir string, now time.Tim
 }
 
 // Both the ordinary store and the receipt transaction use the same policy row.
+type paperWriter struct{ db policyDB }
+
 type policyDB interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
 	ExecContext(context.Context, string, ...any) (sql.Result, error)
@@ -909,7 +928,18 @@ func (s *store) savePaperAccount(ctx context.Context, a PaperAccount) error {
 		s.mu.RUnlock()
 		return errors.New("trade store closed")
 	}
+
 	s.writeMu.Lock()
+	err := (paperWriter{s.db}).savePaperAccount(ctx, a)
+	s.writeMu.Unlock()
+	s.mu.RUnlock()
+	if err == nil {
+		s.notifyMutated()
+	}
+	return err
+}
+
+func (s paperWriter) savePaperAccount(ctx context.Context, a PaperAccount) error {
 	if a.DefaultLeverage == 0 {
 		a.DefaultLeverage = 1
 	}
@@ -926,11 +956,6 @@ func (s *store) savePaperAccount(ctx context.Context, a PaperAccount) error {
 		a.MakerFeeBps, a.TakerFeeBps, a.SlippageBps, int64(a.DefaultLeverage), a.DefaultMarginMode,
 		a.FundingRate8hBps, a.LastFundingAt, a.ResetAt, a.UpdatedAt,
 	)
-	s.writeMu.Unlock()
-	s.mu.RUnlock()
-	if err == nil {
-		s.notifyMutated()
-	}
 	return err
 }
 
@@ -940,6 +965,17 @@ func (s *store) savePaperPosition(ctx context.Context, pos PaperPosition) error 
 		s.mu.RUnlock()
 		return errors.New("trade store closed")
 	}
+	s.writeMu.Lock()
+	err := (paperWriter{s.db}).savePaperPosition(ctx, pos)
+	s.writeMu.Unlock()
+	s.mu.RUnlock()
+	if err == nil {
+		s.notifyMutated()
+	}
+	return err
+}
+
+func (s paperWriter) savePaperPosition(ctx context.Context, pos PaperPosition) error {
 	tpLegsJSON := ""
 	if len(pos.TakeProfitLegs) > 0 {
 		if b, mErr := json.Marshal(pos.TakeProfitLegs); mErr == nil {
@@ -954,16 +990,16 @@ func (s *store) savePaperPosition(ctx context.Context, pos PaperPosition) error 
 	if pos.BreakevenMoved {
 		beMoved = 1
 	}
-	s.writeMu.Lock()
+
 	_, err := s.db.ExecContext(ctx, `
 		INSERT INTO paper_positions (
 			id, task_id, venue, symbol, side, status, margin_mode, leverage, quantity, entry_price, mark_price,
 			isolated_margin_usd, maintenance_margin_usd, liquidation_price, unrealized_pnl_usd,
 			realized_pnl_usd, fees_usd, funding_usd, last_funding_at, stop_price, target_price,
 			initial_stop_price, initial_risk_usd, initial_quantity, max_favorable_price, max_adverse_price,
-			take_profit_legs_json, breakeven_on_tp1, breakeven_moved, trail_percent, trail_peak_price,
+			take_profit_legs_json, breakeven_on_tp1, breakeven_moved, trail_percent, trail_peak_price, posted_gross, posted_fees,
 			opened_at, closed_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET
 			task_id = CASE WHEN excluded.task_id <> '' THEN excluded.task_id ELSE paper_positions.task_id END,
 			side = excluded.side,
@@ -992,7 +1028,7 @@ func (s *store) savePaperPosition(ctx context.Context, pos PaperPosition) error 
 			breakeven_on_tp1 = excluded.breakeven_on_tp1,
 			breakeven_moved = excluded.breakeven_moved,
 			trail_percent = excluded.trail_percent,
-			trail_peak_price = excluded.trail_peak_price,
+			trail_peak_price = excluded.trail_peak_price, posted_gross = excluded.posted_gross, posted_fees = excluded.posted_fees,
 			closed_at = excluded.closed_at,
 			updated_at = excluded.updated_at`,
 		pos.ID, pos.TaskID, pos.Venue, pos.Symbol, pos.Side, pos.Status, pos.MarginMode, int64(pos.Leverage),
@@ -1000,14 +1036,9 @@ func (s *store) savePaperPosition(ctx context.Context, pos PaperPosition) error 
 		pos.LiquidationPrice, pos.UnrealizedPnLUSD, pos.RealizedPnLUSD, pos.FeesUSD, pos.FundingUSD, pos.LastFundingAt,
 		pos.StopPrice, pos.TargetPrice, pos.InitialStopPrice, pos.InitialRiskUSD, pos.InitialQuantity,
 		pos.MaxFavorablePrice, pos.MaxAdversePrice,
-		tpLegsJSON, beOn, beMoved, pos.TrailPercent, pos.TrailPeakPrice,
+		tpLegsJSON, beOn, beMoved, pos.TrailPercent, pos.TrailPeakPrice, pos.postedGross, pos.postedFees,
 		pos.OpenedAt, pos.ClosedAt, pos.UpdatedAt,
 	)
-	s.writeMu.Unlock()
-	s.mu.RUnlock()
-	if err == nil {
-		s.notifyMutated()
-	}
 	return err
 }
 
@@ -1099,7 +1130,7 @@ func scanPaperPosition(scanner interface{ Scan(...any) error }) (PaperPosition, 
 		&pos.LiquidationPrice, &pos.UnrealizedPnLUSD, &pos.RealizedPnLUSD, &pos.FeesUSD, &pos.FundingUSD, &pos.LastFundingAt,
 		&pos.StopPrice, &pos.TargetPrice, &pos.InitialStopPrice, &pos.InitialRiskUSD, &pos.InitialQuantity,
 		&pos.MaxFavorablePrice, &pos.MaxAdversePrice,
-		&tpLegsJSON, &beOn, &beMoved, &pos.TrailPercent, &pos.TrailPeakPrice,
+		&tpLegsJSON, &beOn, &beMoved, &pos.TrailPercent, &pos.TrailPeakPrice, &pos.postedGross, &pos.postedFees,
 		&pos.OpenedAt, &pos.ClosedAt, &pos.UpdatedAt,
 	)
 	if err != nil {
@@ -1121,7 +1152,7 @@ const paperPositionSelectCols = `id, task_id, venue, symbol, side, status, margi
 		       isolated_margin_usd, maintenance_margin_usd, liquidation_price, unrealized_pnl_usd,
 		       realized_pnl_usd, fees_usd, funding_usd, last_funding_at, stop_price, target_price,
 		       initial_stop_price, initial_risk_usd, initial_quantity, max_favorable_price, max_adverse_price,
-		       take_profit_legs_json, breakeven_on_tp1, breakeven_moved, trail_percent, trail_peak_price,
+		       take_profit_legs_json, breakeven_on_tp1, breakeven_moved, trail_percent, trail_peak_price, posted_gross, posted_fees,
 		       opened_at, closed_at, updated_at`
 
 func (s *store) getPaperPosition(ctx context.Context, id string) (PaperPosition, bool, error) {
@@ -1194,6 +1225,17 @@ func (s *store) queryPaperPositions(ctx context.Context, status string, limit in
 }
 
 func (s *store) appendPaperFill(ctx context.Context, f PaperFill, pending bool, leg *paperCloseEvent) error {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.closed || s.db == nil {
+		return errors.New("trade store closed")
+	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	return (paperWriter{s.db}).appendPaperFill(ctx, f, pending, leg)
+}
+
+func (s paperWriter) appendPaperFill(ctx context.Context, f PaperFill, pending bool, leg *paperCloseEvent) error {
 	var closeJSON string
 	if leg != nil {
 		// A position row accumulates partial closes. Preserve just this leg
@@ -1204,13 +1246,6 @@ func (s *store) appendPaperFill(ctx context.Context, f PaperFill, pending bool, 
 		}
 		closeJSON = string(raw)
 	}
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	if s.closed || s.db == nil {
-		return errors.New("trade store closed")
-	}
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
 	redInt := 0
 	if f.ReduceOnly {
 		redInt = 1
@@ -1460,5 +1495,15 @@ func (s *store) resetPaperStateTx(ctx context.Context, acc PaperAccount, cancell
 	); err != nil {
 		return err
 	}
+	if _, err := tx.ExecContext(ctx, "DELETE FROM paper_capital_changes"); err != nil {
+		return err
+	}
 	return tx.Commit()
+}
+
+func SuspendRestoredBots(ctx context.Context, tx *sql.Tx) error {
+	if err := sqliteutil.ExecIfPresent(ctx, tx, "trade_bots", `UPDATE trade_bots SET status='paused',payload_json=json_remove(json_set(payload_json,'$.status','paused'),'$.deploymentId') WHERE status='running'`); err != nil {
+		return err
+	}
+	return sqliteutil.ExecIfPresent(ctx, tx, "trade_kill", `INSERT INTO trade_kill(id,active,reason,updated_at) VALUES(1,1,'Review restored orders before resuming',unixepoch()) ON CONFLICT(id) DO UPDATE SET active=1,reason=excluded.reason,updated_at=excluded.updated_at WHERE trade_kill.active=0`)
 }

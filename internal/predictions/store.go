@@ -36,7 +36,7 @@ func OpenStore(dataDir string) (*Store, error) {
 	}
 	dbPath := filepath.Join(dir, "polymarket.sqlite")
 	db, err := sqliteutil.Open(dbPath, sqliteutil.OpenOptions{
-		Durability:              sqliteutil.SynchronousNormal,
+		Durability:              sqliteutil.SynchronousFull,
 		CacheSizeKB:             -4000,
 		MmapBytes:               sqliteutil.DefaultMmapBytes,
 		EnableIncrementalVacuum: true,

@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+
+	"github.com/fased-ai/fased-app/internal/permissions"
 )
 
 // Reports are bounded reads. Complete means every requested query succeeded,
@@ -339,8 +341,22 @@ func (e *Engine) ListLibraries(ctx context.Context) (TaskLibraries, error) {
 // Agent reports are bounded independently of the owner's paged workspace.
 const AgentPageSize = 50
 
-// TaskPermission omits prompts, workflow data, bindings and run history.
+// Only public account and model references leave the workflow. Never expose
+// prompts, credentials, grant identifiers, policy hashes or execution bindings.
+type TaskRoute struct {
+	permissions.ModelAccess
+	Ref          string `json:"connectionRef"`
+	Model        string `json:"model"`
+	Inherited    bool   `json:"inherited"`
+	ResearchNode bool   `json:"researchNode"`
+}
+
 type TaskPermission struct {
+	Routes         []TaskRoute    `json:"routes,omitempty"`
+	NextRunAt      int64          `json:"nextRunAt,omitempty"`
+	EffectiveUntil int64          `json:"effectiveUntil,omitempty"`
+	Limit          string         `json:"limit,omitempty"`
+	BlockedBy      string         `json:"blockedBy,omitempty"`
 	StartUntil     int64          `json:"startUntil,omitempty"`
 	ID             string         `json:"id"`
 	Name           string         `json:"name"`
@@ -352,28 +368,99 @@ type TaskPermission struct {
 // ReadPermissions keeps older schedules reachable independently of the workspace page.
 func (e *Engine) ReadPermissions(ctx context.Context) ([]TaskPermission, error) {
 	return taskWork(e, ctx, func(ctx context.Context) ([]TaskPermission, error) {
-		s := e.store
-		s.mu.RLock()
-		defer s.mu.RUnlock()
-		rows, err := s.db.QueryContext(ctx, `SELECT id,name,status,approval_policy,COALESCE(json_extract(constraints_json,'$.expiresAt'),0)
-  FROM tasks WHERE goal_domain <> ? ORDER BY (status=?) DESC,updated_at DESC,id`, GoalMining, StatusActive)
+		out, jobs, err := e.store.permissionSnapshot(ctx)
 		if err != nil {
 			return nil, err
 		}
-		defer rows.Close()
-		out := []TaskPermission{}
-		for rows.Next() {
-			var row TaskPermission
-			if err := rows.Scan(&row.ID, &row.Name, &row.Status, &row.ApprovalPolicy, &row.ExpiresAt); err != nil {
+		// Provider and script lookups must never hold a database cursor or the Store lock.
+		for i, job := range jobs {
+			if err := ctx.Err(); err != nil {
 				return nil, err
 			}
-			if permit, ok := s.permits[row.ID]; ok && row.Status == StatusDraft && permit.until > s.now().Unix() {
-				row.StartUntil = permit.until
-			}
-			out = append(out, row)
+			e.explainAccess(ctx, job, &out[i])
 		}
-		return out, rows.Err()
+		return out, nil
 	})
+}
+
+func (s *Store) permissionSnapshot(ctx context.Context) ([]TaskPermission, map[int]Task, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	rows, err := s.db.QueryContext(ctx, `SELECT id,name,status,approval_policy,COALESCE(json_extract(constraints_json,'$.expiresAt'),0)
+  FROM tasks WHERE goal_domain <> ? ORDER BY (status=?) DESC,updated_at DESC,id`, GoalMining, StatusActive)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer rows.Close()
+	out := []TaskPermission{}
+	for rows.Next() {
+		var row TaskPermission
+		if err := rows.Scan(&row.ID, &row.Name, &row.Status, &row.ApprovalPolicy, &row.ExpiresAt); err != nil {
+			return nil, nil, err
+		}
+		if permit, ok := s.permits[row.ID]; ok && row.Status == StatusDraft && permit.until > s.now().Unix() {
+			row.StartUntil = permit.until
+		}
+		row.deadline("task", row.ExpiresAt)
+		row.deadline("start", row.StartUntil)
+		out = append(out, row)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, nil, err
+	}
+	jobs := make(map[int]Task)
+	for i, row := range out {
+		if row.Status != StatusActive && row.StartUntil == 0 {
+			continue
+		}
+		job, err := s.getTaskLocked(ctx, row.ID)
+		if err != nil {
+			return nil, nil, err
+		}
+		jobs[i] = job
+	}
+	return out, jobs, nil
+}
+
+func (p *TaskPermission) deadline(source string, until int64) {
+	if until > 0 && (p.EffectiveUntil == 0 || until < p.EffectiveUntil) {
+		p.EffectiveUntil, p.Limit = until, source
+	}
+}
+
+func (e *Engine) explainAccess(ctx context.Context, j Task, p *TaskPermission) {
+	p.NextRunAt = j.NextRunAt
+	for _, n := range j.GraphOrDefault().Nodes {
+		if !j.usesModel(n) {
+			continue
+		}
+		ref, model, err := j.AISelection(n)
+		if err != nil || ref == "" || e.modelAccess == nil {
+			p.BlockedBy = "model"
+			continue
+		}
+		provider, _ := n.Config["provider"].(string)
+		a := e.modelAccess(ref, model)
+		r := TaskRoute{ModelAccess: a, Ref: ref, Model: model, Inherited: j.Tainted || provider == "" || provider == "auto", ResearchNode: n.ResearchNode()}
+		p.Routes = append(p.Routes, r)
+		if (r.ResearchNode && !a.Research) || (!r.ResearchNode && !a.Scheduled) {
+			p.BlockedBy = "model"
+		} else if !a.Shared && p.BlockedBy == "" {
+			p.BlockedBy = "sharing"
+		}
+		p.deadline("sharing", a.Until)
+	}
+	now := e.now().Unix()
+	switch {
+	case j.expired(now) || j.runLimitReached():
+		p.BlockedBy = "task"
+	case p.BlockedBy != "":
+		return
+	case e.CheckDeployment(ctx, j) != nil || (j.ResearchGraph() && e.store.checkResearchGrant(j) != nil):
+		p.BlockedBy = "grant"
+	case p.EffectiveUntil > 0 && max(now, p.NextRunAt) >= p.EffectiveUntil:
+		p.BlockedBy = p.Limit + " expiry"
+	}
 }
 
 func (e *Engine) ReadList(ctx context.Context, f TaskFilter) (map[string]any, error) {

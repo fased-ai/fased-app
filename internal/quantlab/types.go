@@ -236,16 +236,17 @@ type EvalIndicatorRequest struct {
 
 // EvalIndicatorResult returns aligned timestamps and computed indicator plot series.
 type EvalIndicatorResult struct {
-	ScriptID string                     `json:"scriptId,omitempty"`
-	Venue    string                     `json:"venue"`
-	Symbol   string                     `json:"symbol"`
-	Interval string                     `json:"interval"`
-	Times    []int64                    `json:"times"`
-	Inputs   []fasedscript.InputSpec    `json:"inputs"`
-	Params   map[string]float64         `json:"params"`
-	Plots    []fasedscript.PlotSeries   `json:"plots"`
-	Signals  []fasedscript.SignalMarker `json:"signals,omitempty"`
-	BarCount int                        `json:"barCount"`
+	Decisions []StrategyDecision         `json:"decisions,omitempty"`
+	ScriptID  string                     `json:"scriptId,omitempty"`
+	Venue     string                     `json:"venue"`
+	Symbol    string                     `json:"symbol"`
+	Interval  string                     `json:"interval"`
+	Times     []int64                    `json:"times"`
+	Inputs    []fasedscript.InputSpec    `json:"inputs"`
+	Params    map[string]float64         `json:"params"`
+	Plots     []fasedscript.PlotSeries   `json:"plots"`
+	Signals   []fasedscript.SignalMarker `json:"signals,omitempty"`
+	BarCount  int                        `json:"barCount"`
 }
 
 // BacktestRequest executes a next-bar-open backtest for a stored or inline script.
@@ -257,6 +258,7 @@ type BacktestRequest struct {
 
 // BacktestResult bundles deterministic simulation metrics, trades, equity, and plots.
 type BacktestResult struct {
+	Decisions    []StrategyDecision       `json:"decisions,omitempty"`
 	DatasetID    string                   `json:"datasetId"`
 	StrategyID   string                   `json:"strategyId"`
 	DecisionTime int64                    `json:"decisionTime"`

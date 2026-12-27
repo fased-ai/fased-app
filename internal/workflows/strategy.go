@@ -14,6 +14,16 @@ import (
 	"github.com/fased-ai/fased-app/internal/trade"
 )
 
+func strategyWindow(cfg map[string]any) int {
+	limit := int(math.Round(configFloat(cfg, "limit", 200)))
+	if limit < 60 {
+		limit = 200
+	} else if limit > 5000 {
+		limit = 5000
+	}
+	return limit
+}
+
 func (s Runtime) evalWorkflowFasedScriptCondition(ctx context.Context, task tasks.Task, nodeID string, cfg map[string]any, scriptID string, dedupeSignals bool, graphContext map[string]any) (string, bool, string, error) {
 	frame := workspaceFrame(ctx)
 	rec, err := s.script(ctx, scriptID)
@@ -30,33 +40,26 @@ func (s Runtime) evalWorkflowFasedScriptCondition(ctx context.Context, task task
 	venue := nonEmpty(configString(cfg, "venue"), nonEmpty(task.ExecutionBinding.Venue, "hyperliquid"))
 	sym := nonEmpty(configString(cfg, "symbol"), nonEmpty(task.ExecutionBinding.Symbol, "BTC"))
 	iv := nonEmpty(configString(cfg, "interval"), "15m")
-	limit := int(math.Round(configFloat(cfg, "limit", 200)))
-	if limit < 60 {
-		limit = 200
-	} else if limit > 5000 {
-		limit = 5000
-	}
+	limit := strategyWindow(cfg)
 	asOf := s.Now().Unix()
-	var cs marketdata.CandleSeries
-	var cErr error
-	if frame != nil {
-		cs.Candles = frame.bars[max(0, len(frame.bars)-limit):]
-	} else {
-		cs, cErr = md.GetCandles(ctx, venue, sym, iv, marketdata.TransformOptions{Style: marketdata.StyleStandard}, limit)
-	}
-	if cErr != nil || len(cs.Candles) == 0 {
-		return "", false, fmt.Sprintf("No %s %s candles for %s", venue, sym, rec.Name), nil
-	}
-	candles := cs.Candles
 	evalMode := strings.ToLower(nonEmpty(configString(cfg, "evalMode"), "bar_close"))
-	if frame == nil {
-		candles, err = marketdata.DecisionCandles(candles, iv, 0, asOf, limit, evalMode != "live_tick")
-		if err != nil {
-			return "", false, "", err
+	var candles []marketdata.Candle
+	if frame != nil {
+		candles = frame.bars[max(0, len(frame.bars)-limit):]
+	} else if evalMode == "live_tick" {
+		cs, readErr := md.GetCandles(ctx, venue, sym, iv, marketdata.TransformOptions{Style: marketdata.StyleStandard}, limit)
+		if readErr != nil {
+			return "", false, "", readErr
 		}
-		if len(candles) == 0 {
-			return "", false, "No eligible candles", nil
-		}
+		candles, err = marketdata.DecisionCandles(cs.Candles, iv, 0, asOf, limit, false)
+	} else {
+		candles, err = md.ClosedWindow(ctx, venue, sym, iv, asOf, limit)
+	}
+	if err != nil {
+		return "", false, "", err
+	}
+	if len(candles) == 0 {
+		return "", false, "No eligible candles", nil
 	}
 	res, err := fasedscript.EvaluateSource(ctx, rec.ID, rec.Source, candles)
 	if err != nil {
@@ -68,8 +71,10 @@ func (s Runtime) evalWorkflowFasedScriptCondition(ctx context.Context, task task
 	graphContext["candleCount"] = len(candles)
 	graphContext["barTime"] = barTime
 	graphContext["evalMode"] = evalMode
+	graphContext["scriptDigest"] = fasedscript.SourceDigest(rec.Source)
 
 	sigKind := res.Strategy.SignalAt(last)
+	graphContext["strategySignal"] = sigKind
 	sigSide, sigSummary := "", ""
 	switch sigKind {
 	case "long", "short", "exit_long", "exit_short":

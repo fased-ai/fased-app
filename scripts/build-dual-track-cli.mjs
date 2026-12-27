@@ -96,13 +96,25 @@ function inspectFile(filePath) {
   return { sha256: sha256Hex(bytes), bytes: bytes.length };
 }
 
-function createUnixZipFromStage(outDir, folderName, zipPath) {
+function createCLIArchive(outDir, folderName, archivePath) {
   const py = [
     "import os, stat, sys, time, zipfile",
     "root_dir, folder, dest = sys.argv[1], sys.argv[2], sys.argv[3]",
     "epoch = int(os.environ.get('SOURCE_DATE_EPOCH', '1704067200'))",
     "dt = time.gmtime(max(epoch, 315532800))[:6]",
     "base = os.path.join(root_dir, folder)",
+    "if dest.endswith('.tar.gz'):",
+    "  import gzip, tarfile",
+    "  def normalize(info):",
+    "    info.uid = info.gid = 0",
+    "    info.uname = info.gname = ''",
+    "    info.mtime = epoch",
+    "    info.mode = 0o755 if info.isdir() or info.mode & 0o111 else 0o644",
+    "    return info",
+    "  with open(dest, 'wb') as out, gzip.GzipFile(filename='', mode='wb', fileobj=out, mtime=epoch, compresslevel=6) as gz:",
+    "    with tarfile.open(fileobj=gz, mode='w|') as tf:",
+    "      tf.add(base, arcname=folder, filter=normalize)",
+    "  sys.exit(0)",
     "with zipfile.ZipFile(dest, 'w', compression=zipfile.ZIP_DEFLATED) as zf:",
     "  for dirpath, dirnames, filenames in os.walk(base):",
     "    dirnames.sort()",
@@ -118,7 +130,7 @@ function createUnixZipFromStage(outDir, folderName, zipPath) {
     "      with open(full, 'rb') as fh:",
     "        zf.writestr(zi, fh.read(), compress_type=zipfile.ZIP_DEFLATED)",
   ].join("\n");
-  execFileSync("python3", ["-c", py, outDir, folderName, zipPath], {
+  execFileSync("python3", ["-c", py, outDir, folderName, archivePath], {
     stdio: "inherit",
   });
 }
@@ -277,61 +289,25 @@ export function main() {
       { mode: 0o644 },
     );
 
-    if (os === "windows") {
-      const zipName = `${folder}.zip`;
-      const zipPath = path.join(outDir, zipName);
-      createUnixZipFromStage(outDir, folder, zipPath);
-      const buf = readFileSync(zipPath);
-      assets[zipName] = {
-        sha256: sha256Hex(buf),
-        bytes: buf.length,
+    const formats =
+      os === "darwin"
+        ? ["tar.gz", "zip"]
+        : [os === "windows" ? "zip" : "tar.gz"];
+    for (const format of formats) {
+      const name = `${folder}.${format}`;
+      const dest = path.join(outDir, name);
+      createCLIArchive(outDir, folder, dest);
+      const archive = readFileSync(dest);
+      assets[name] = {
+        sha256: sha256Hex(archive),
+        bytes: archive.length,
         os,
         arch,
         kind: "cli",
       };
-      windowsTargets.push({ arch, archive: buf });
-    } else if (os === "darwin") {
-      const tgzName = `${folder}.tar.gz`;
-      const tgzPath = path.join(outDir, tgzName);
-      execFileSync("tar", ["-C", outDir, "-czf", tgzPath, folder], {
-        stdio: "inherit",
-      });
-      const tgzBuf = readFileSync(tgzPath);
-      assets[tgzName] = {
-        sha256: sha256Hex(tgzBuf),
-        bytes: tgzBuf.length,
-        os,
-        arch,
-        kind: "cli",
-      };
-
-      const zipName = `${folder}.zip`;
-      const zipPath = path.join(outDir, zipName);
-      createUnixZipFromStage(outDir, folder, zipPath);
-      const zipBuf = readFileSync(zipPath);
-      assets[zipName] = {
-        sha256: sha256Hex(zipBuf),
-        bytes: zipBuf.length,
-        os,
-        arch,
-        kind: "cli",
-      };
-      unixCliTargets.push({ os, arch, archive: zipBuf });
-    } else {
-      const tgzName = `${folder}.tar.gz`;
-      const tgzPath = path.join(outDir, tgzName);
-      execFileSync("tar", ["-C", outDir, "-czf", tgzPath, folder], {
-        stdio: "inherit",
-      });
-      const tgzBuf = readFileSync(tgzPath);
-      assets[tgzName] = {
-        sha256: sha256Hex(tgzBuf),
-        bytes: tgzBuf.length,
-        os,
-        arch,
-        kind: "cli",
-      };
-      unixCliTargets.push({ os, arch, archive: tgzBuf });
+      if (os === "windows") windowsTargets.push({ arch, archive });
+      else if (os !== "darwin" || format === "zip")
+        unixCliTargets.push({ os, arch, archive });
     }
 
     rmSync(stage, { recursive: true, force: true });

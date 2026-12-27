@@ -137,8 +137,11 @@ func TestResearchNoActionAuthority(t *testing.T) {
 
 func TestResearchPromptExamples(t *testing.T) {
 	for _, kind := range []string{"analysis", "classification", "generation"} {
-		if _, err := decodeFinding(kind, schemas[kind], 1); err != nil {
-			t.Errorf("%s prompt lacks a complete valid example", kind)
+		if kind != "classification" {
+			_, example, _ := strings.Cut(findingInstructions[kind], ": ")
+			if _, err := decodeFinding(kind, example, 1); err != nil {
+				t.Errorf("%s prompt lacks a complete valid example", kind)
+			}
 		}
 		if _, err := decodeFinding(kind, `{"text":"Test session opens","source":[1]}`, 1); err == nil {
 			t.Error("accepted incomplete model response")
@@ -179,5 +182,36 @@ func TestResearchFindingHandoff(t *testing.T) {
 	_, err := rt.research(t.Context(), tasks.Task{Attachments: tasks.TaskAttachments{AIProvider: "acct", AIModel: "chosen"}}, tasks.WorkflowNode{Subtype: "generation"}, []tasks.WorkflowEdge{{Source: "prior"}}, map[string]wfNodeState{"prior": {executed: true, evidence: []observation{obs}}}, map[string]researchRecord{"prior": prev}, &tasks.RunOutput{})
 	if err == nil || called {
 		t.Error("sent unsupported prior finding")
+	}
+}
+
+func TestPaperSignalRejectsIncompleteEvidence(t *testing.T) {
+	const original = `{"research":{"n":{"account":"a","model":"m","kind":"classification","expiresAt":1300,"evidence":[{"source":"wire","id":"1","observedAt":995,"unit":"urgency_fraction","value":0.8,"text":"evidence"}],"result":{"text":"finding","signal":"positive","confidence":0.8,"sources":[1],"abstain":false}}}}`
+	task := tasks.Task{Attachments: tasks.TaskAttachments{AIProvider: "a", AIModel: "m"}, Constraints: tasks.TaskConstraints{ExpiresAt: 1200}, WorkflowGraph: &tasks.WorkflowGraph{Nodes: []tasks.WorkflowNode{{ID: "n", Kind: tasks.NodeKindAIGovernor, Subtype: "classification"}}}}
+	for _, tc := range []struct{ old, new string }{{"1300", "1050"}, {"995", "1001"}, {"positive", "neutral"}, {"false", "true"}, {"[1]", "[2]"}, {`"a"`, `"other"`}, {`"m"`, `"other"`}, {"wire", "sample"}, {"urgency_fraction", "unknown"}, {"0.8", "1.1"}} {
+		if _, err := paperSignal(task, tasks.TaskRun{ResultJSON: strings.Replace(original, tc.old, tc.new, 1), FinishedAt: 1000}, 1050); err == nil {
+			t.Error(tc)
+		}
+	}
+	run := tasks.TaskRun{ResultJSON: original, FinishedAt: 1000}
+	if s, err := paperSignal(task, run, 1050); err != nil || s.Expires != 1200 || s.Citations[0].ID != "1" {
+		t.Fatal("valid signal", err)
+	}
+	if _, err := paperSignal(task, run, 1200); err == nil {
+		t.Fatal("expired schedule")
+	}
+}
+
+func TestResearchClassificationDoesNotSupplyAnAnswer(t *testing.T) {
+	rt := Runtime{Now: func() time.Time { return time.Unix(10000, 0) }, Ask: func(_ context.Context, _ tasks.Task, inst, data string, schema map[string]any) (Answer, error) {
+		if strings.Contains(inst, `"signal":`) || strings.Contains(inst, `"text":"reason"`) || !strings.Contains(inst, "confidence") || !strings.Contains(data, "EXIT_LONG") || schema["anyOf"] == nil {
+			t.Fatal("classifier prompt must describe the fields without giving a result to copy")
+		}
+		return Answer{Provider: "local", Model: "chosen", Text: `{"text":"EXIT_LONG on BTC","sources":[1],"abstain":false,"signal":"negative","confidence":0.82}`}, nil
+	}}
+	task := tasks.Task{Attachments: tasks.TaskAttachments{AIProvider: "one", AIModel: "chosen"}}
+	state := map[string]wfNodeState{"bars": {executed: true, evidence: []observation{{Source: "FasedScript", ID: "s", Text: "EXIT_LONG on BTC", Observed: 9995, Unit: "closed_bars", Value: 119}}}}
+	if _, err := rt.research(t.Context(), task, tasks.WorkflowNode{Subtype: "classification"}, []tasks.WorkflowEdge{{Source: "bars"}}, state, nil, &tasks.RunOutput{}); err != nil {
+		t.Fatal(err)
 	}
 }

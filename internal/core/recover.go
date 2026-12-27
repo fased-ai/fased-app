@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"errors"
+	"os"
 	"path/filepath"
 
 	"github.com/fased-ai/fased-app/internal/auth"
@@ -20,6 +21,9 @@ func RecoverPassword(ctx context.Context, dir, password string) error {
 		return errors.New("stop the engine before owner recovery")
 	}
 	defer lock.Close()
+	if info, e := os.Lstat(filepath.Join(dir, "core.sqlite")); e != nil || !info.Mode().IsRegular() || info.Size() == 0 {
+		return errors.New("owner recovery requires an existing Core database")
+	}
 	s, err := OpenStore(dir)
 	if err != nil {
 		return err

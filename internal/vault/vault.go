@@ -5,6 +5,8 @@ import (
 	"crypto/cipher"
 	"crypto/rand"
 	"errors"
+	"runtime/debug"
+	"sync"
 
 	"golang.org/x/crypto/argon2"
 )
@@ -18,6 +20,19 @@ const (
 // DeriveKey computes a 32-byte Argon2id symmetric key from password and salt.
 func DeriveKey(password string, salt []byte, timeCost, memoryKiB uint32, threads uint8) []byte {
 	return argon2.IDKey([]byte(password), salt, timeCost, memoryKiB, threads, 32)
+}
+
+var passwordWorkspace sync.Mutex
+
+// DerivePasswordKey bounds concurrent owner password work within each process.
+// Return production scratch pages before the next request, even on an idle signer.
+func DerivePasswordKey(password string, salt []byte, timeCost, memoryKiB uint32, threads uint8) []byte {
+	if memoryKiB >= ProdKDFMemory {
+		passwordWorkspace.Lock()
+		defer passwordWorkspace.Unlock()
+		defer debug.FreeOSMemory()
+	}
+	return DeriveKey(password, salt, timeCost, memoryKiB, threads)
 }
 
 // SealAESGCM encrypts plaintext with AES-256-GCM using a 32-byte key and 12-byte nonce.

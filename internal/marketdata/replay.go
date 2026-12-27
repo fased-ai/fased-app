@@ -113,7 +113,13 @@ func (s *Service) ReviewCandles(ctx context.Context, venue, symbol, interval str
 	if asOf <= 0 {
 		return nil, errors.New("invalid decision clock")
 	}
-	const limit = 200
+	return s.ClosedWindow(ctx, venue, symbol, interval, asOf, 200)
+}
+
+func (s *Service) ClosedWindow(ctx context.Context, venue, symbol, interval string, asOf int64, limit int) ([]Candle, error) {
+	if asOf <= 0 || limit <= 0 || limit > maxCandlesLimit {
+		return nil, errors.New("invalid decision window")
+	}
 	series, err := s.GetCandlesWithOptions(ctx, CandleQuery{Venue: venue, Symbol: symbol, Interval: interval, Options: TransformOptions{Style: StyleStandard}, Limit: limit + 1, ToSec: asOf})
 	if err != nil {
 		return nil, err

@@ -52,6 +52,9 @@ import {
   journalModes,
   computeTradeJournalAnalytics,
   downloadJournalCsv,
+  downloadCsv,
+  paperCsv,
+  type PaperStatement,
   downloadJournalCsvTemplate,
   formatJournalPrice,
   formatJournalR,
@@ -189,6 +192,30 @@ export function TradeJournalTab({
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
 
+  async function exportLots() {
+    setError("");
+    setNotice("");
+    try {
+      const data = await core.request<PaperStatement>(
+        "trade/paper/statement",
+        "GET",
+      );
+      downloadCsv("paper-lots", paperCsv(data));
+      const issues = (data.rows ?? []).filter((x) => x.issue).length;
+      setNotice(
+        [
+          t("Paper"),
+          String(data.openingUsd) + " → " + String(data.closingUsd) + " USD",
+          ...(data.issues ?? []),
+          issues ? t("Check fills") + " (" + issues + ")" : "",
+        ]
+          .filter(Boolean)
+          .join(" · "),
+      );
+    } catch {
+      setError(t("Paper history unavailable"));
+    }
+  }
   const refresh = useCallback(async () => {
     if (core.mode !== "ready") return;
     setError("");
@@ -736,6 +763,17 @@ export function TradeJournalTab({
           >
             <Download size={13} />
             {t("Export CSV")}
+          </button>
+          <button
+            type="button"
+            className="trade-mini-btn"
+            data-testid="paper-lots-export"
+            disabled={core.mode !== "ready"}
+            onClick={() => void exportLots()}
+            title={t("All Paper fills since reset")}
+          >
+            <Download size={13} />
+            {t("Paper lots")}
           </button>
           <button
             type="button"

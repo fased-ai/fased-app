@@ -340,19 +340,24 @@ func (s *Service) GetNotificationPreferences(ctx context.Context) (NotificationP
 		norm = NormalizeNotificationPreferences(stored)
 	}
 	s.prefsMu.Lock()
-	s.cachedPrefs = norm
-	s.prefsLoaded = true
+	if !s.prefsLoaded {
+		s.cachedPrefs = norm
+		s.prefsLoaded = true
+	}
+	// A concurrent save wins over a cold read. Never expose cached maps.
+	cp := NormalizeNotificationPreferences(s.cachedPrefs)
 	s.prefsMu.Unlock()
-	return norm, nil
+	return cp, nil
 }
 
 // SaveNotificationPreferences validates, seals, caches, and broadcasts notification preferences.
 func (s *Service) SaveNotificationPreferences(ctx context.Context, in NotificationPreferences) (NotificationPreferences, error) {
 	norm := NormalizeNotificationPreferences(in)
+	s.prefsMu.Lock()
 	if err := s.SetJSONValue(ctx, notificationPrefsKey, norm); err != nil {
+		s.prefsMu.Unlock()
 		return NotificationPreferences{}, err
 	}
-	s.prefsMu.Lock()
 	s.cachedPrefs = norm
 	s.prefsLoaded = true
 	s.prefsMu.Unlock()
@@ -360,7 +365,7 @@ func (s *Service) SaveNotificationPreferences(ctx context.Context, in Notificati
 		Type:      "preferences_updated",
 		Timestamp: s.now().UTC().UnixMilli(),
 	})
-	return norm, nil
+	return NormalizeNotificationPreferences(norm), nil
 }
 
 // Publish a snapshot. Delivery updates the caller's status after enqueue.
@@ -384,6 +389,22 @@ func (s *Service) RecoverNotification(ctx context.Context, n Notification) (Noti
 	return s.recordNotification(ctx, n, false)
 }
 
+func (p NotificationPreferences) mutes(source, event string) bool {
+	pref, ok := p.Engines[source]
+	enabled, configured := pref.Events[event]
+	return ok && (!pref.Enabled || pref.Style == StyleOff || (event != "" && configured && !enabled))
+}
+
+// RoutineRunsMuted is a cache-only hint for the Task outbox. An unknown
+// preference must take the durable delivery path, including during startup.
+func (s *Service) RoutineRunsMuted() bool {
+	if s == nil || !s.prefsMu.TryRLock() {
+		return false
+	}
+	defer s.prefsMu.RUnlock()
+	return s.prefsLoaded && s.cachedPrefs.mutes(SourceTasks, TaskRunEvent)
+}
+
 func (s *Service) recordNotification(ctx context.Context, n Notification, outbound bool) (Notification, error) {
 	n.Source = InferNotificationSource(n.Source, n.Kind)
 	n.Tone = NormalizeNotificationTone(n.Tone, n.Severity)
@@ -393,17 +414,9 @@ func (s *Service) recordNotification(ctx context.Context, n Notification, outbou
 	if pErr != nil && n.Source == SourceTasks && n.Kind == "task" {
 		return Notification{}, pErr
 	}
-	enginePref, hasEnginePref := prefs.Engines[n.Source]
-	// Explicit automation rules (TriggerID != "") always record when fired; ambient engine events respect user filters.
-	if pErr == nil && hasEnginePref && strings.TrimSpace(n.TriggerID) == "" && n.Kind != "kill_switch" {
-		if !enginePref.Enabled || enginePref.Style == StyleOff {
-			return Notification{}, nil
-		}
-		if n.EventKey != "" && len(enginePref.Events) > 0 {
-			if allowed, exists := enginePref.Events[strings.ToLower(strings.TrimSpace(n.EventKey))]; exists && !allowed {
-				return Notification{}, nil
-			}
-		}
+	// Rules and emergency stops bypass ambient notification filters.
+	if pErr == nil && strings.TrimSpace(n.TriggerID) == "" && n.Kind != "kill_switch" && prefs.mutes(n.Source, n.EventKey) {
+		return Notification{}, nil
 	}
 
 	saved, deduped, err := s.store.insertNotification(ctx, n)

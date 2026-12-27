@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 
 	"github.com/fased-ai/fased-app/internal/core"
@@ -15,14 +16,14 @@ func setupWizard(in *bufio.Reader, out io.Writer, settings *core.Setup) error {
 	for _, field := range []struct {
 		label   string
 		value   *string
-		choices string
+		choices []string
 	}{
-		{"Saved deployment preference", &settings.Host, "local/vps"},
-		{"Wallet preference", &settings.WalletMode, "skip/watch/external/automation"},
-		{"AI preference", &settings.Provider, "none/openai/anthropic/xai"},
+		{"Saved deployment preference", &settings.Host, []string{"local", "vps"}},
+		{"Wallet preference", &settings.WalletMode, []string{"skip", "watch", "external", "automation"}},
+		{"AI preference", &settings.Provider, core.SetupProviders()},
 	} {
 		for {
-			fmt.Fprintf(out, "%s (%s) [%s]: ", field.label, field.choices, *field.value)
+			fmt.Fprintf(out, "%s (%s) [%s]: ", field.label, strings.Join(field.choices, "/"), *field.value)
 			line, err := in.ReadString('\n')
 			if err != nil {
 				return errors.New("setup cancelled before saving")
@@ -31,14 +32,7 @@ func setupWizard(in *bufio.Reader, out io.Writer, settings *core.Setup) error {
 			if line == "" {
 				break
 			}
-			valid := false
-			for _, choice := range strings.Split(field.choices, "/") {
-				if line == choice {
-					valid = true
-					break
-				}
-			}
-			if valid {
+			if slices.Contains(field.choices, line) {
 				*field.value = line
 				break
 			}

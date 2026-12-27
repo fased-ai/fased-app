@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"net/http"
 	"net/url"
@@ -15,13 +16,12 @@ import (
 	"time"
 
 	"github.com/fased-ai/fased-app/internal/custody"
-	"github.com/fased-ai/fased-app/internal/providers"
 )
 
 // ServiceQuotaRule governs daily spend, credit budgets, RPM ceilings, and failover for AI Providers & Data/RPC APIs.
 type ServiceQuotaRule struct {
-	ServiceID         string           `json:"serviceId"` // openai | anthropic | google | deepseek | xai | openrouter | helius | evm_rpc | jupiter | birdeye | telegram
-	Category          string           `json:"category"`  // ai_provider | data_api
+	ServiceID         string           `json:"serviceId"`
+	Category          string           `json:"category"` // ai_provider | data_api
 	Label             string           `json:"label"`
 	Unit              string           `json:"unit,omitempty"`       // usd | credits | cu | requests
 	FreePublic        bool             `json:"freePublic,omitempty"` // true for zero-key public APIs (rate-limited by requests, no billing)
@@ -60,33 +60,13 @@ type ServiceQuotaDecision struct {
 
 const defaultServiceQuotasFlushDelay = 5 * time.Second
 
-func cloneServiceQuotaRule(in ServiceQuotaRule) ServiceQuotaRule {
-	out := in
-	if len(in.EngineLimits) > 0 {
-		out.EngineLimits = make(map[string]int64, len(in.EngineLimits))
-		for k, v := range in.EngineLimits {
-			out.EngineLimits[k] = v
-		}
-	}
-	if len(in.PausedEngines) > 0 {
-		out.PausedEngines = append([]string(nil), in.PausedEngines...)
-	}
-	if len(in.AllowedTasks) > 0 {
-		out.AllowedTasks = append([]string(nil), in.AllowedTasks...)
-	}
-	if len(in.BySource) > 0 {
-		out.BySource = make(map[string]int64, len(in.BySource))
-		for k, v := range in.BySource {
-			out.BySource[k] = v
-		}
-	}
-	if len(in.ByHost) > 0 {
-		out.ByHost = make(map[string]int64, len(in.ByHost))
-		for k, v := range in.ByHost {
-			out.ByHost[k] = v
-		}
-	}
-	return out
+func cloneServiceQuotaRule(r ServiceQuotaRule) ServiceQuotaRule {
+	r.EngineLimits = maps.Clone(r.EngineLimits)
+	r.PausedEngines = slices.Clone(r.PausedEngines)
+	r.AllowedTasks = slices.Clone(r.AllowedTasks)
+	r.BySource = maps.Clone(r.BySource)
+	r.ByHost = maps.Clone(r.ByHost)
+	return r
 }
 
 func cloneServiceQuotaRules(in []ServiceQuotaRule) []ServiceQuotaRule {
@@ -326,47 +306,33 @@ func (s *Store) checkEVMRPCQuota() error {
 }
 
 func defaultServiceQuotas(now time.Time) []ServiceQuotaRule {
-	day := now.UTC().Format("2006-01-02")
-	month := now.UTC().Format("2006-01")
-	ts := now.UTC().Unix()
-	rules := []ServiceQuotaRule{
-		{ServiceID: "openai", Category: "ai_provider", Label: "OpenAI", Unit: "usd", MaxDailyUSD: 20, MaxMonthlyUSD: 250, MaxRequestsPerMin: 60, FailClosed: true, DayUTC: day, MonthUTC: month, UpdatedAt: ts},
-		{ServiceID: "anthropic", Category: "ai_provider", Label: "Anthropic", Unit: "usd", MaxDailyUSD: 20, MaxMonthlyUSD: 250, MaxRequestsPerMin: 60, FailClosed: true, DayUTC: day, MonthUTC: month, UpdatedAt: ts},
-		{ServiceID: "google", Category: "ai_provider", Label: "Google Gemini", Unit: "usd", MaxDailyUSD: 15, MaxMonthlyUSD: 200, MaxRequestsPerMin: 60, FailClosed: true, DayUTC: day, MonthUTC: month, UpdatedAt: ts},
-		{ServiceID: "deepseek", Category: "ai_provider", Label: "DeepSeek", Unit: "usd", MaxDailyUSD: 15, MaxMonthlyUSD: 200, MaxRequestsPerMin: 60, FailClosed: true, DayUTC: day, MonthUTC: month, UpdatedAt: ts},
-		{ServiceID: "xai", Category: "ai_provider", Label: "xAI (Grok)", Unit: "usd", MaxDailyUSD: 15, MaxMonthlyUSD: 200, MaxRequestsPerMin: 60, FailClosed: true, DayUTC: day, MonthUTC: month, UpdatedAt: ts},
-		{ServiceID: "openrouter", Category: "ai_provider", Label: "OpenRouter", Unit: "usd", MaxDailyUSD: 15, MaxMonthlyUSD: 200, MaxRequestsPerMin: 60, FailClosed: true, DayUTC: day, MonthUTC: month, UpdatedAt: ts},
-		{ServiceID: "helius", Category: "data_api", Label: "Solana RPC", Unit: "credits", DailyCreditBudget: 0, MaxRequestsPerMin: 0, FailClosed: false, DayUTC: day, MonthUTC: month, UpdatedAt: ts},
-		{ServiceID: "evm_rpc", Category: "data_api", Label: "EVM RPC", Unit: "requests", FreePublic: true, DailyCreditBudget: 0, MaxRequestsPerMin: 0, FailClosed: false, DayUTC: day, MonthUTC: month, UpdatedAt: ts},
-		{ServiceID: "jupiter", Category: "data_api", Label: "Jupiter Swap & Tokens API", Unit: "requests", FreePublic: true, DailyCreditBudget: 0, MaxRequestsPerMin: 0, FailClosed: false, DayUTC: day, MonthUTC: month, UpdatedAt: ts},
-		{ServiceID: "geckoterminal", Category: "data_api", Label: "GeckoTerminal Multi-Chain DEX OHLCV", Unit: "requests", FreePublic: true, DailyCreditBudget: 0, MaxRequestsPerMin: 0, FailClosed: false, DayUTC: day, MonthUTC: month, UpdatedAt: ts},
-		{ServiceID: "dexscreener", Category: "data_api", Label: "DexScreener Solana Pools", Unit: "requests", FreePublic: true, DailyCreditBudget: 0, MaxRequestsPerMin: 0, FailClosed: false, DayUTC: day, MonthUTC: month, UpdatedAt: ts},
-		{ServiceID: "cftc_cot", Category: "data_api", Label: "CFTC COT Positioning", Unit: "requests", FreePublic: true, DailyCreditBudget: 0, MaxRequestsPerMin: 0, FailClosed: false, DayUTC: day, MonthUTC: month, UpdatedAt: ts},
-		{ServiceID: "us_treasury", Category: "data_api", Label: "U.S. Treasury Yield Curve", Unit: "requests", FreePublic: true, DailyCreditBudget: 0, MaxRequestsPerMin: 0, FailClosed: false, DayUTC: day, MonthUTC: month, UpdatedAt: ts},
-		{ServiceID: "defillama", Category: "data_api", Label: "DeFiLlama Liquidity & DEX Flows", Unit: "requests", FreePublic: true, DailyCreditBudget: 0, MaxRequestsPerMin: 0, FailClosed: false, DayUTC: day, MonthUTC: month, UpdatedAt: ts},
-		{ServiceID: "etf_flows", Category: "data_api", Label: "BTC & ETH Spot ETF Flows", Unit: "requests", FreePublic: true, DailyCreditBudget: 0, MaxRequestsPerMin: 0, FailClosed: false, DayUTC: day, MonthUTC: month, UpdatedAt: ts},
-		{ServiceID: "btc_onchain", Category: "data_api", Label: "Bitcoin On-Chain (Mempool / Blockchain)", Unit: "requests", FreePublic: true, DailyCreditBudget: 0, MaxRequestsPerMin: 0, FailClosed: false, DayUTC: day, MonthUTC: month, UpdatedAt: ts},
-		{ServiceID: "birdeye", Category: "data_api", Label: "Birdeye Solana OHLCV", Unit: "cu", DailyCreditBudget: 0, MaxRequestsPerMin: 0, FailClosed: false, DayUTC: day, MonthUTC: month, UpdatedAt: ts},
-		{ServiceID: "coingecko_pro", Category: "data_api", Label: "CoinGecko Pro On-Chain", Unit: "requests", DailyCreditBudget: 0, MaxRequestsPerMin: 0, FailClosed: false, DayUTC: day, MonthUTC: month, UpdatedAt: ts},
-		{ServiceID: "mobula", Category: "data_api", Label: "Mobula Solana Data", Unit: "requests", DailyCreditBudget: 0, MaxRequestsPerMin: 0, FailClosed: false, DayUTC: day, MonthUTC: month, UpdatedAt: ts},
-		{ServiceID: "rugcheck", Category: "data_api", Label: "RugCheck Solana Audit", Unit: "requests", FreePublic: true, DailyCreditBudget: 0, MaxRequestsPerMin: 0, FailClosed: false, DayUTC: day, MonthUTC: month, UpdatedAt: ts},
-		{ServiceID: "goplus", Category: "data_api", Label: "GoPlus Token Security", Unit: "requests", DailyCreditBudget: 0, MaxRequestsPerMin: 0, FailClosed: false, DayUTC: day, MonthUTC: month, UpdatedAt: ts},
-		{ServiceID: "finnhub", Category: "data_api", Label: "Finnhub Macro & News", Unit: "requests", DailyCreditBudget: 0, MaxRequestsPerMin: 0, FailClosed: false, DayUTC: day, MonthUTC: month, UpdatedAt: ts},
-		{ServiceID: "tradingeconomics", Category: "data_api", Label: "TradingEconomics Calendar", Unit: "requests", DailyCreditBudget: 0, MaxRequestsPerMin: 0, FailClosed: false, DayUTC: day, MonthUTC: month, UpdatedAt: ts},
-		{ServiceID: "cryptopanic", Category: "data_api", Label: "CryptoPanic Feed", Unit: "requests", DailyCreditBudget: 0, MaxRequestsPerMin: 0, FailClosed: false, DayUTC: day, MonthUTC: month, UpdatedAt: ts},
-		{ServiceID: "marketaux", Category: "data_api", Label: "Marketaux Global News", Unit: "requests", DailyCreditBudget: 0, MaxRequestsPerMin: 0, FailClosed: false, DayUTC: day, MonthUTC: month, UpdatedAt: ts},
-		{ServiceID: "fmp", Category: "data_api", Label: "Financial Modeling Prep", Unit: "requests", DailyCreditBudget: 0, MaxRequestsPerMin: 0, FailClosed: false, DayUTC: day, MonthUTC: month, UpdatedAt: ts},
-		{ServiceID: "twelvedata", Category: "data_api", Label: "Twelve Data Markets", Unit: "requests", DailyCreditBudget: 0, MaxRequestsPerMin: 0, FailClosed: false, DayUTC: day, MonthUTC: month, UpdatedAt: ts},
-		{ServiceID: "massive", Category: "data_api", Label: "Massive (Polygon.io)", Unit: "requests", DailyCreditBudget: 0, MaxRequestsPerMin: 0, FailClosed: false, DayUTC: day, MonthUTC: month, UpdatedAt: ts},
-	}
-	// Keep explicit budgets above. Newly registered providers meter tokens
-	// without inventing a spending cap or granting access to inference.
-	for _, id := range providers.CanonicalProviderOrder {
-		if slices.ContainsFunc(rules, func(r ServiceQuotaRule) bool { return r.ServiceID == id }) {
-			continue
-		}
-		def, _ := providers.ProviderDefinitionFor(id)
-		rules = append(rules, ServiceQuotaRule{ServiceID: id, Category: "ai_provider", Label: def.Name, Unit: "credits", FailClosed: true, DayUTC: day, MonthUTC: month, UpdatedAt: ts})
+	rules := serviceQuotaDefaults([]ServiceQuotaRule{
+		{ServiceID: "helius", Category: "data_api", Label: "Solana RPC", Unit: "credits"},
+		{ServiceID: "evm_rpc", Category: "data_api", Label: "EVM RPC", Unit: "requests", FreePublic: true},
+		{ServiceID: "jupiter", Category: "data_api", Label: "Jupiter Swap & Tokens API", Unit: "requests", FreePublic: true},
+		{ServiceID: "geckoterminal", Category: "data_api", Label: "GeckoTerminal Multi-Chain DEX OHLCV", Unit: "requests", FreePublic: true},
+		{ServiceID: "dexscreener", Category: "data_api", Label: "DexScreener Solana Pools", Unit: "requests", FreePublic: true},
+		{ServiceID: "cftc_cot", Category: "data_api", Label: "CFTC COT Positioning", Unit: "requests", FreePublic: true},
+		{ServiceID: "us_treasury", Category: "data_api", Label: "U.S. Treasury Yield Curve", Unit: "requests", FreePublic: true},
+		{ServiceID: "defillama", Category: "data_api", Label: "DeFiLlama Liquidity & DEX Flows", Unit: "requests", FreePublic: true},
+		{ServiceID: "etf_flows", Category: "data_api", Label: "BTC & ETH Spot ETF Flows", Unit: "requests", FreePublic: true},
+		{ServiceID: "btc_onchain", Category: "data_api", Label: "Bitcoin On-Chain (Mempool / Blockchain)", Unit: "requests", FreePublic: true},
+		{ServiceID: "birdeye", Category: "data_api", Label: "Birdeye Solana OHLCV", Unit: "cu"},
+		{ServiceID: "coingecko_pro", Category: "data_api", Label: "CoinGecko Pro On-Chain", Unit: "requests"},
+		{ServiceID: "mobula", Category: "data_api", Label: "Mobula Solana Data", Unit: "requests"},
+		{ServiceID: "rugcheck", Category: "data_api", Label: "RugCheck Solana Audit", Unit: "requests", FreePublic: true},
+		{ServiceID: "goplus", Category: "data_api", Label: "GoPlus Token Security", Unit: "requests"},
+		{ServiceID: "finnhub", Category: "data_api", Label: "Finnhub Macro & News", Unit: "requests"},
+		{ServiceID: "tradingeconomics", Category: "data_api", Label: "TradingEconomics Calendar", Unit: "requests"},
+		{ServiceID: "cryptopanic", Category: "data_api", Label: "CryptoPanic Feed", Unit: "requests"},
+		{ServiceID: "marketaux", Category: "data_api", Label: "Marketaux Global News", Unit: "requests"},
+		{ServiceID: "fmp", Category: "data_api", Label: "Financial Modeling Prep", Unit: "requests"},
+		{ServiceID: "twelvedata", Category: "data_api", Label: "Twelve Data Markets", Unit: "requests"},
+		{ServiceID: "massive", Category: "data_api", Label: "Massive (Polygon.io)", Unit: "requests"},
+	})
+	day, month := now.UTC().Format("2006-01-02"), now.UTC().Format("2006-01")
+	for i := range rules {
+		rules[i].DayUTC, rules[i].MonthUTC, rules[i].UpdatedAt = day, month, now.Unix()
 	}
 	return rules
 }
@@ -539,61 +505,30 @@ func (s *Store) UpsertServiceQuota(_ context.Context, in ServiceQuotaRule) (Serv
 	if err != nil {
 		return ServiceQuotaRule{}, err
 	}
-	found := false
-	for i := range list {
-		if list[i].ServiceID == sid {
-			list[i].Category = cat
-			if strings.TrimSpace(in.Label) != "" {
-				list[i].Label = strings.TrimSpace(in.Label)
-			}
-			list[i].MaxDailyUSD = in.MaxDailyUSD
-			list[i].MaxMonthlyUSD = in.MaxMonthlyUSD
-			list[i].MaxRequestsPerMin = in.MaxRequestsPerMin
-			list[i].DailyCreditBudget = in.DailyCreditBudget
-			list[i].ReadOnly = in.ReadOnly
-			list[i].FailoverService = strings.ToLower(strings.TrimSpace(in.FailoverService))
-			list[i].FailClosed = in.FailClosed
-			list[i].Paused = in.Paused
-			list[i].EngineLimits = sanitizeEngineLimits(in.EngineLimits)
-			list[i].PausedEngines = sanitizePausedEngines(in.PausedEngines)
-			list[i].AllowedTasks = append([]string(nil), in.AllowedTasks...)
-			list[i].UpdatedAt = now.Unix()
-			refreshQuotaRollover(&list[i], now)
-			found = true
-			if err := s.saveServiceQuotasLocked(list); err != nil {
-				return ServiceQuotaRule{}, err
-			}
-			return cloneServiceQuotaRule(list[i]), nil
-		}
+	// Stage one policy edit without changing the live limits or metered usage on write failure.
+	i := slices.IndexFunc(list, func(r ServiceQuotaRule) bool { return r.ServiceID == sid })
+	next := slices.Clone(list)
+	if i < 0 {
+		i = len(next)
+		next = append(next, ServiceQuotaRule{ServiceID: sid, Label: sid})
 	}
-	if !found {
-		rule := ServiceQuotaRule{
-			ServiceID:         sid,
-			Category:          cat,
-			Label:             nonEmpty(strings.TrimSpace(in.Label), sid),
-			MaxDailyUSD:       in.MaxDailyUSD,
-			MaxMonthlyUSD:     in.MaxMonthlyUSD,
-			MaxRequestsPerMin: in.MaxRequestsPerMin,
-			DailyCreditBudget: in.DailyCreditBudget,
-			ReadOnly:          in.ReadOnly,
-			FailoverService:   strings.ToLower(strings.TrimSpace(in.FailoverService)),
-			FailClosed:        in.FailClosed,
-			Paused:            in.Paused,
-			EngineLimits:      sanitizeEngineLimits(in.EngineLimits),
-			PausedEngines:     sanitizePausedEngines(in.PausedEngines),
-			AllowedTasks:      append([]string(nil), in.AllowedTasks...),
-			DayUTC:            now.Format("2006-01-02"),
-			MonthUTC:          now.Format("2006-01"),
-			UpdatedAt:         now.Unix(),
-		}
-		list = append(list, rule)
-		s.quotasCache = list
-		if err := s.saveServiceQuotasLocked(list); err != nil {
-			return ServiceQuotaRule{}, err
-		}
-		return cloneServiceQuotaRule(rule), nil
+	r := &next[i]
+	r.Category = cat
+	r.Label = nonEmpty(strings.TrimSpace(in.Label), r.Label)
+	r.MaxDailyUSD, r.MaxMonthlyUSD = in.MaxDailyUSD, in.MaxMonthlyUSD
+	r.MaxRequestsPerMin, r.DailyCreditBudget = in.MaxRequestsPerMin, in.DailyCreditBudget
+	r.ReadOnly, r.FailClosed, r.Paused = in.ReadOnly, in.FailClosed, in.Paused
+	r.FailoverService = strings.ToLower(strings.TrimSpace(in.FailoverService))
+	r.EngineLimits = sanitizeEngineLimits(in.EngineLimits)
+	r.PausedEngines = sanitizePausedEngines(in.PausedEngines)
+	r.AllowedTasks = slices.Clone(in.AllowedTasks)
+	r.UpdatedAt = now.Unix()
+	refreshQuotaRollover(r, now)
+	if err := s.saveServiceQuotasLocked(next); err != nil {
+		return ServiceQuotaRule{}, err
 	}
-	return ServiceQuotaRule{}, errors.New("failed to save service quota")
+	s.quotasCache = next
+	return cloneServiceQuotaRule(*r), nil
 }
 
 // CheckServiceQuota evaluates whether an AI Provider or Data/RPC API call is permitted under its policy.

@@ -120,3 +120,30 @@ func TestResearchEligibilityByConnection(t *testing.T) {
 		}
 	}
 }
+
+func TestConnectionLockOwnsRuntime(t *testing.T) {
+	var a, b Connections
+	ended := make(chan struct{})
+	close(ended)
+	stops := 0
+	session := func() *codexAppServerSession {
+		return &codexAppServerSession{closedCh: make(chan struct{}), readerDone: ended, stderrDone: ended, killFn: func() { stops++ }}
+	}
+	idle, busy, other := session(), session(), session()
+	busy.inUse = true
+	a.codex.sessions = []*codexAppServerSession{idle, busy}
+	b.codex.sessions = []*codexAppServerSession{other}
+	a.LockAIConnection()
+	if stops != 1 || len(a.codex.sessions) != 1 || a.codex.sessions[0] != busy || b.codex.gen != 0 {
+		t.Fatal("lock must stop only the owner's idle session")
+	}
+	a.codex.release(busy, true)
+	a.LockAIConnection()
+	if stops != 2 || len(a.codex.sessions) != 0 || len(b.codex.sessions) != 1 {
+		t.Fatal("stale turn returned to pool or another owner was stopped")
+	}
+	b.LockAIConnection()
+	if stops != 3 {
+		t.Fatal("each runtime must close exactly once")
+	}
+}

@@ -1,3 +1,4 @@
+import { solscanTxUrl, solscanAddressUrl } from "../wallets/wallet-helpers";
 import { hyperliquidFunds, formatUSDC } from "../../wallets";
 import {
   useMemoFillRows,
@@ -2629,14 +2630,11 @@ export function PositionsWidget({
                               : tr.kind === "ejector"
                                 ? `LP -${tr.liquidityDropPct || 0}% · Dump -${((tr.flashDropBps || 0) / 100).toFixed(0)}%`
                                 : `${tr.executedSlices || 0}/${tr.totalSlices || 0}${cadenceText}`;
-                const clusterQ =
-                  (tr.cluster || solanaBalance?.cluster) === "devnet"
-                    ? "?cluster=devnet"
-                    : "";
+                const cluster = tr.cluster || solanaBalance?.cluster;
                 const solscanHref = tr.lastTxSignature
-                  ? `https://solscan.io/tx/${encodeURIComponent(tr.lastTxSignature)}${clusterQ}`
+                  ? solscanTxUrl(tr.lastTxSignature, cluster)
                   : tr.onchainOrderPubkey
-                    ? `https://solscan.io/account/${encodeURIComponent(tr.onchainOrderPubkey)}${clusterQ}`
+                    ? solscanAddressUrl(tr.onchainOrderPubkey, cluster)
                     : "";
                 const chartMint = tr.trackMint || tr.outputMint || tr.inputMint;
                 const chartSym =

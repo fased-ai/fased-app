@@ -1487,3 +1487,30 @@ func TestPermissionCancelledDelivery(t *testing.T) {
 		t.Fatal("cancelled delivery sent to Telegram")
 	}
 }
+
+func TestRoutineRunPreferencesRequireSave(t *testing.T) {
+	svc, err := NewService(Config{DataDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+	if svc.RoutineRunsMuted() {
+		t.Fatal("unloaded preferences must retain the outbox")
+	}
+	prefs, err := svc.GetNotificationPreferences(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	prefs.Engines[SourceTasks].Events["runs"] = true
+	if !svc.RoutineRunsMuted() {
+		t.Fatal("unsaved edit changed the active preference")
+	}
+	saved, err := svc.SaveNotificationPreferences(t.Context(), prefs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved.Engines[SourceTasks].Events["runs"] = false
+	if svc.RoutineRunsMuted() {
+		t.Fatal("unsaved edit muted a committed preference")
+	}
+}

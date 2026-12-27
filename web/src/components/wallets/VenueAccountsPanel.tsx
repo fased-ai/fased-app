@@ -1,3 +1,4 @@
+import { WalletExplorerLink } from "./WalletExplorerLink";
 import {
   isLighterAccount,
   keyStepUpAction,
@@ -78,6 +79,7 @@ import {
 
 import { DONUT_PALETTE, WalletDonutChart } from "./WalletDonutChart";
 import {
+  lighterExplorerUrl,
   formatReadableAmount,
   formatUsdValue,
   shortAddress,
@@ -87,25 +89,20 @@ type HLTab = "positions" | "orders" | "portfolio" | "journal" | "safety";
 type PortfolioWindow = "day" | "week" | "month" | "allTime";
 const ALL_HL_ID = "__all_hl__";
 
-function lighterExplorerUrl(addr: string, network?: string): string {
-  if ((network || "").toLowerCase() === "testnet") {
-    return `https://app.lighter.xyz/explorer/accounts/${encodeURIComponent(addr)}`;
-  }
-  return `https://app.lighter.xyz/explorer/accounts/${encodeURIComponent(addr)}`;
-}
-
-function hypurrAddressUrl(addr: string, network?: string): string {
+function hypurrAddressUrl(addr: string, network?: string) {
   if ((network || "").toLowerCase() === "testnet") {
     return `https://app.hyperliquid-testnet.xyz/explorer/address/${encodeURIComponent(addr)}`;
   }
-  return `https://hypurrscan.io/address/${encodeURIComponent(addr)}`;
+  if (network?.toLowerCase() === "mainnet")
+    return `https://hypurrscan.io/address/${encodeURIComponent(addr)}`;
 }
 
-function hypurrTxUrl(hash: string, network?: string): string {
+function hypurrTxUrl(hash: string, network?: string) {
   if ((network || "").toLowerCase() === "testnet") {
     return `https://app.hyperliquid-testnet.xyz/explorer/tx/${encodeURIComponent(hash)}`;
   }
-  return `https://hypurrscan.io/tx/${encodeURIComponent(hash)}`;
+  if (network?.toLowerCase() === "mainnet")
+    return `https://hypurrscan.io/tx/${encodeURIComponent(hash)}`;
 }
 
 function formatShortTime(tsMs: number): string {
@@ -1935,19 +1932,13 @@ export function VenueAccountsPanel({
                                     <Copy size={11} aria-hidden="true" />
                                   )}
                                 </button>
-                                <a
-                                  className="wt-tok-ext-link"
+                                <WalletExplorerLink
                                   href={lighterExplorerUrl(
                                     selected.mainAddress,
                                     selected.network,
                                   )}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  data-tooltip={t("View on Explorer")}
-                                  aria-label={t("View on Explorer")}
-                                >
-                                  <ExternalLink size={12} aria-hidden="true" />
-                                </a>
+                                  label={t("View on Explorer")}
+                                />
                               </>
                             )}
                             <span className="f-pill f-mono">
@@ -2411,19 +2402,13 @@ export function VenueAccountsPanel({
                               <Copy size={11} aria-hidden="true" />
                             )}
                           </button>
-                          <a
-                            className="wt-tok-ext-link"
+                          <WalletExplorerLink
                             href={hypurrAddressUrl(
                               selected.mainAddress,
                               selected.network,
                             )}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            data-tooltip={t("View on Explorer")}
-                            aria-label={t("View on Explorer")}
-                          >
-                            <ExternalLink size={12} aria-hidden="true" />
-                          </a>
+                            label={t("View on Explorer")}
+                          />
                         </>
                       )}
                       {selected.agentAddress && (
@@ -2890,21 +2875,17 @@ export function VenueAccountsPanel({
                                       : `${pnl > 0 ? "+" : ""}$${pnl.toFixed(2)}`}
                                   </td>
                                   <td className="f-mono">
-                                    {f.hash ? (
-                                      <a
-                                        className="wt-tok-ext-link"
-                                        href={hypurrTxUrl(
-                                          f.hash,
-                                          selected.network,
-                                        )}
-                                        target="_blank"
-                                        rel="noopener noreferrer"
-                                      >
-                                        {`$${Number(f.fee || "0").toFixed(2)}`}
-                                      </a>
-                                    ) : (
-                                      `$${Number(f.fee || "0").toFixed(2)}`
-                                    )}
+                                    <WalletExplorerLink
+                                      href={
+                                        f.hash
+                                          ? hypurrTxUrl(
+                                              f.hash,
+                                              selected.network,
+                                            )
+                                          : undefined
+                                      }
+                                      label={t("View on Explorer")}
+                                    >{`$${Number(f.fee || "0").toFixed(2)}`}</WalletExplorerLink>
                                   </td>
                                 </tr>
                               );

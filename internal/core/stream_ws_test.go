@@ -798,3 +798,45 @@ func TestD6TaskResyncWire(t *testing.T) {
 		}
 	}
 }
+
+func TestDraftRunNoticePreference(t *testing.T) {
+	s, ctx := fixtureStore(t), t.Context()
+	auto, err := s.automationService()
+	if err != nil {
+		t.Fatal(err)
+	}
+	eng, err := s.tasksEngine()
+	if err != nil {
+		t.Fatal(err)
+	}
+	task, err := eng.InstantiateTemplate(ctx, "orderflow-liquidation-sentinel", tasks.Task{Status: tasks.StatusDraft, ExecMode: tasks.ExecStandalone})
+	if err != nil {
+		t.Fatal(err)
+	}
+	prefs, err := auto.GetNotificationPreferences(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, enabled := range []bool{false, true, false} {
+		prefs.Engines[automation.SourceTasks].Events["runs"] = enabled
+		if _, err = auto.SaveNotificationPreferences(ctx, prefs); err != nil {
+			t.Fatal(err)
+		}
+		run, err := eng.RunTaskNow(ctx, task.ID, tasks.RunInput{TriggerSource: "manual"})
+		if err != nil || run.Status != "completed" {
+			t.Fatalf("observation %s: %v", run.Status, err)
+		}
+		count := 0
+		if err = eng.DeliverNotices(ctx, nil, func(_ context.Context, ev tasks.TaskEvent, _ bool) error {
+			if ev.Run != nil && ev.Run.ID == run.ID {
+				count++
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if (count == 1) != enabled || count > 1 {
+			t.Fatalf("routine notices enabled=%v, queued=%d", enabled, count)
+		}
+	}
+}

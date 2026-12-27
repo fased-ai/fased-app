@@ -519,3 +519,50 @@ it("keeps the activation decision visible and technical instructions in Details"
   expect(html).toContain("Return only JSON");
   expect(html).toContain("127.0.0.1");
 });
+
+vi.mock("./core", () => ({ useCore: () => ({ request: vi.fn() }) }));
+it("separates the scheduled classification review from the Chat draft", async () => {
+  const { promptDraft } = await import("./tasks");
+  const { PaperExit } = await import("./components/tasks/PaperExit");
+  const { createElement } = await import("react");
+  const { renderToStaticMarkup } = await import("react-dom/server");
+  const draft = promptDraft(
+    "Classify",
+    { connectionRef: "account", model: "Qwen" },
+    60,
+    {
+      scriptId: "vwap",
+      symbol: "BTC",
+      interval: "5m",
+      steps: [{ kind: "classification" }],
+    },
+  );
+  expect(draft.status).toBe("draft");
+  expect(draft.workflowGraph.nodes.map((n) => n.kind)).toEqual([
+    "condition",
+    "ai_governor",
+  ]);
+  const run = {
+    taskId: "task",
+    id: "run",
+    triggerSource: "scheduler",
+    status: "completed",
+    startedAt: 100,
+    finishedAt: 101,
+    execMode: "ai" as const,
+    durationMs: 1000,
+  };
+  const render = (
+    direction: string,
+    change: Partial<typeof run> & { tainted?: boolean } = {},
+  ) =>
+    renderToStaticMarkup(
+      createElement(PaperExit, { run: { ...run, ...change }, direction }),
+    );
+  expect(render("negative")).toContain("Paper exit");
+  expect(render("positive")).not.toContain("Confirm exit");
+  expect(render("neutral")).toBe("");
+  expect(render("positive", { triggerSource: "manual" })).toBe("");
+  expect(render("positive", { tainted: true })).toBe("");
+  expect(render("negative", { status: "cancelled" })).toBe("");
+});

@@ -166,17 +166,38 @@ func (s *Service) resolveProgram(ctx context.Context, scriptID, inlineSource str
 	return rec.ID, rec.Name, compiled, nil
 }
 
+// StrategyDecision is a signal at bar close, before any simulated fill.
+type StrategyDecision struct {
+	At     int64  `json:"at"`
+	Signal string `json:"signal"`
+}
+
+func decisions(candles []marketdata.Candle, strategy fasedscript.StrategySpec, interval string, asOf int64) []StrategyDecision {
+	step, err := marketdata.IntervalSeconds(interval)
+	if err != nil {
+		return nil
+	}
+	var out []StrategyDecision
+	for i, b := range candles {
+		closeAt := b.Time + step
+		if closeAt > asOf || b.AvailableAt > closeAt {
+			break
+		}
+		if signal := strategy.SignalAt(i); signal != "" {
+			out = append(out, StrategyDecision{closeAt, signal})
+		}
+	}
+	return out
+}
+
 func (s *Service) fetchCandles(ctx context.Context, venue, symbol, interval string, limit int, fromSec, toSec int64) ([]marketdata.Candle, error) {
 	asOf := s.now().Unix()
 	if toSec > 0 && toSec < asOf {
 		asOf = toSec
 	}
-	// A trailing window can include one still-open bar. Fetch one extra
-	// before filtering, but preserve explicit range requests as supplied.
-	pageSize := limit
-	if fromSec == 0 {
-		pageSize++
-	}
+	// History pages include the bar opening at the cutoff. Reserve a slot
+	// for it even with an explicit start, then trim to closed bars below.
+	pageSize := limit + 1
 	var candles []marketdata.Candle
 	var err error
 	if s.cfg.CandleReader != nil {
@@ -226,6 +247,7 @@ func (s *Service) EvaluateIndicator(ctx context.Context, req EvalIndicatorReques
 	if err != nil {
 		return EvalIndicatorResult{}, err
 	}
+	asOf := s.now().Unix()
 	candles := req.ChartBars
 	if candles == nil {
 		candles, err = s.fetchCandles(ctx, normCfg.Venue, normCfg.Symbol, normCfg.Interval, normCfg.Limit, normCfg.FromSec, normCfg.ToSec)
@@ -236,7 +258,7 @@ func (s *Service) EvaluateIndicator(ctx context.Context, req EvalIndicatorReques
 		if len(candles) < 30 || len(candles) > 320 || req.FromSec != 0 || req.ToSec != 0 {
 			return EvalIndicatorResult{}, errors.New("chart evaluation requires 30 to 320 displayed bars")
 		}
-		now := s.now().Unix()
+		now := asOf
 		var prev int64
 		for _, b := range candles {
 			if b.Time > now || b.AvailableAt > now || b.AvailableAt != 0 && b.AvailableAt < b.Time {
@@ -262,16 +284,17 @@ func (s *Service) EvaluateIndicator(ctx context.Context, req EvalIndicatorReques
 	}
 
 	return EvalIndicatorResult{
-		ScriptID: scriptID,
-		Venue:    normCfg.Venue,
-		Symbol:   normCfg.Symbol,
-		Interval: normCfg.Interval,
-		Times:    times,
-		Inputs:   ev.Inputs,
-		Params:   ev.Params,
-		Plots:    ev.Plots,
-		Signals:  ev.Signals,
-		BarCount: ev.BarCount,
+		ScriptID:  scriptID,
+		Venue:     normCfg.Venue,
+		Symbol:    normCfg.Symbol,
+		Interval:  normCfg.Interval,
+		Times:     times,
+		Decisions: decisions(candles, ev.Strategy, normCfg.Interval, asOf),
+		Inputs:    ev.Inputs,
+		Params:    ev.Params,
+		Plots:     ev.Plots,
+		Signals:   ev.Signals,
+		BarCount:  ev.BarCount,
 	}, nil
 }
 
@@ -305,8 +328,9 @@ func (s *Service) RunBacktest(ctx context.Context, req BacktestRequest) (Backtes
 	}
 	step, _ := marketdata.IntervalSeconds(cfg.Interval)
 	return BacktestResult{
-		DatasetID: fmt.Sprintf("%x", input.Sum(nil)), StrategyID: fmt.Sprintf("%x", sha256.Sum256([]byte(prog.Source))),
+		DatasetID: fmt.Sprintf("%x", input.Sum(nil)), StrategyID: fasedscript.SourceDigest(prog.Source),
 		DecisionTime: candles[len(candles)-1].Time + step,
+		Decisions:    decisions(candles, ev.Strategy, cfg.Interval, candles[len(candles)-1].Time+step),
 		Assumptions:  "Closed bars, next open, stop before target on ambiguous bars. Funding uses the prior close for elapsed time. Configured fees and slippage. No depth or queue model.",
 		ScriptID:     scriptID,
 		Config:       cfg,

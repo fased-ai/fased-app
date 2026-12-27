@@ -293,9 +293,10 @@ func (s *Tokens) RevokeMCPToken(ctx context.Context, id string) (bool, error) {
 	return n > 0, nil
 }
 
-// ResetSchema invalidates the lazy table check after a database restore.
-func (s *Tokens) ResetSchema() {
+// Rebind runs under exclusive maintenance, including when a failed restore reopens the old database.
+func (s *Tokens) Rebind(db *sql.DB) {
 	s.mcpTokensMu.Lock()
+	s.db = db
 	s.mcpTokensReady = false
 	s.mcpTokensMu.Unlock()
 }

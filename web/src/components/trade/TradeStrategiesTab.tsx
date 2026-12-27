@@ -1,3 +1,5 @@
+import { initialRuleSource as DEFAULT_SCRIPT_SOURCE } from "./strategy-rules";
+import { StrategyRules } from "./StrategyRules";
 import { StrategyStudies } from "./StrategyStudies";
 import {
   useCallback,
@@ -146,9 +148,6 @@ function formatTsShort(sec: number): string {
   if (!Number.isFinite(sec) || sec <= 0) return "—";
   return new Date(sec * 1000).toISOString().slice(0, 16).replace("T", " ");
 }
-
-const DEFAULT_SCRIPT_SOURCE =
-  'const ef = ema(close, 8);\nconst es = ema(close, 21);\nplot("EF", ef, "accent", "overlay");\nstrategy({ long: crossover(ef, es), exitLong: crossunder(ef, es), stopLossPct: 2.0 });';
 
 export function TradeStrategiesTab({
   defaultVenue,
@@ -1762,18 +1761,25 @@ export function TradeStrategiesTab({
             </div>
 
             <div className="wt-field trd-code-field">
-              <span>{t("Source code")}</span>
-              <FasedScriptEditor
-                value={scriptSourceInput}
+              <StrategyRules
+                source={scriptSourceInput}
                 onChange={(next) => {
                   userEditedScriptRef.current = true;
                   setScriptSourceInput(next);
                 }}
-                ariaLabel={t("Source code")}
-                errorMessage={error}
-                testId="strat-fasedscript-editor"
-                minHeightPx={260}
-              />
+              >
+                <FasedScriptEditor
+                  value={scriptSourceInput}
+                  onChange={(next) => {
+                    userEditedScriptRef.current = true;
+                    setScriptSourceInput(next);
+                  }}
+                  ariaLabel={t("Source code")}
+                  errorMessage={error}
+                  testId="strat-fasedscript-editor"
+                  minHeightPx={260}
+                />
+              </StrategyRules>
             </div>
           </section>
 
@@ -2153,6 +2159,22 @@ export function TradeStrategiesTab({
                   </div>
                 </div>
                 <div className="trd-kpi-subrow mono">
+                  {backtest.decisionTime && (
+                    <span
+                      title={[
+                        backtest.assumptions,
+                        backtest.datasetId,
+                        backtest.strategyId,
+                      ].join(" · ")}
+                    >
+                      {t("Signals")} {backtest.decisions?.length ?? 0} ·{" "}
+                      {new Date(backtest.decisionTime * 1000)
+                        .toISOString()
+                        .slice(0, 16)
+                        .replace("T", " ")}{" "}
+                      UTC
+                    </span>
+                  )}
                   <span>{`${t("Expectancy")}: $${backtest.metrics.expectancyUsd.toFixed(2)}`}</span>
                   <span>{`${t("Fees")}: $${backtest.metrics.totalFeesUsd.toFixed(2)}`}</span>
                   <span>{`${t("Funding")}: $${(backtest.metrics.totalFundingUsd ?? 0).toFixed(2)}`}</span>

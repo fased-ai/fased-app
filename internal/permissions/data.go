@@ -89,3 +89,14 @@ func (x Exclusions) Apply(r DataRules) DataRules {
 	r.Secrets = Off
 	return r
 }
+
+// ModelAccess distinguishes a route's capabilities from temporary consent to
+// share Task inputs. It never confers execution or billing authority.
+type ModelAccess struct {
+	Account     string `json:"account,omitempty"`
+	Interactive bool   `json:"interactive"`
+	Scheduled   bool   `json:"scheduled"`
+	Research    bool   `json:"research"`
+	Shared      bool   `json:"shared"`
+	Until       int64  `json:"until,omitempty"`
+}

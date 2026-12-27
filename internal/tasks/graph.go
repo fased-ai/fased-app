@@ -559,3 +559,32 @@ func (t Task) CheckResearchGraph() error {
 	}
 	return nil
 }
+
+// Only side-effect-free draft observations can commit their telemetry
+// together. Notification nodes describe a receipt, delivered after commit.
+// Unknown nodes and action-capable runs retain the separate start write.
+func (t Task) manualObservation(source string) bool {
+	if source != "manual" || t.Status != StatusDraft || t.GoalDomain == GoalMining || t.Imported() ||
+		t.HasLiveWalletBinding() || t.Attachments.GrantID != "" || t.WorkflowGraph == nil || len(t.WorkflowGraph.Nodes) == 0 ||
+		(t.ExecMode != ExecStandalone && t.ExecMode != ExecHybrid) {
+		return false
+	}
+	for _, node := range t.WorkflowGraph.Nodes {
+		switch node.Kind {
+		case NodeKindTrigger, NodeKindNotify:
+		case NodeKindCondition:
+			if node.Subtype != "threshold" {
+				return false
+			}
+		case NodeKindData:
+			switch node.Subtype {
+			case "market_candle", "tpo_profile", "orderflow_composite", "liquidation_feed":
+			default:
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return true
+}

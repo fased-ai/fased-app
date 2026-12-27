@@ -18,7 +18,6 @@ type (
 	AgentProfileInput       = agents.AgentProfileInput
 	AIConnectionCommand     = providers.AIConnectionCommand
 	AIConnectionView        = providers.AIConnectionView
-	AITaskKind              = providers.AITaskKind
 	AITaskRequest           = providers.AITaskRequest
 	AITaskResult            = providers.AITaskResult
 	AgentApproval           = agents.AgentApproval
@@ -29,20 +28,11 @@ type (
 	AgentV2ImageAttachment  = agents.AgentV2ImageAttachment
 	AgentV2Memory           = agents.AgentV2Memory
 	AgentV2Message          = agents.AgentV2Message
-	CLIAuthView             = providers.CLIAuthView
 	HostCLIStatus           = providers.HostCLIStatus
-	LocalServerPreset       = providers.LocalServerPreset
 	MCPTokenView            = agents.MCPTokenView
 	MemoryInput             = agents.MemoryInput
 	MemoryUpdateInput       = agents.MemoryUpdateInput
-	ModelManifest           = providers.ModelManifest
-	ModelManifestEntry      = providers.ModelManifestEntry
 	ModelManifestStatus     = providers.ModelManifestStatus
-	OpenAIAdmission         = providers.OpenAIAdmission
-	OpenAIModelPolicy       = providers.OpenAIModelPolicy
-	ProviderCatalog         = providers.ProviderCatalog
-	ProviderEntry           = providers.ProviderEntry
-	ProviderMethod          = providers.ProviderMethod
 	ProviderModel           = providers.ProviderModel
 	ProviderSignInView      = providers.ProviderSignInView
 	TaskThreadLinks         = agents.TaskThreadLinks
@@ -50,3 +40,8 @@ type (
 
 type AgentV2UsageModelRow = agents.UsageModelRow
 type AgentV2UsageSummary = agents.UsageSummary
+
+// SetupProviders includes the setup-only opt-out. A preference never enables an account.
+func SetupProviders() []string {
+	return append([]string{"none"}, providers.CanonicalProviderOrder...)
+}

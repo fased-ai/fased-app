@@ -199,6 +199,7 @@ export function assembleDualTrackRelease({
   signingKey = "",
   signingKeyFile = "",
   requireSig = false,
+  expiresAt = 0,
   requireSigned = false,
   expectedSource = "",
   publicKeyHex = "",
@@ -416,6 +417,14 @@ export function assembleDualTrackRelease({
       "Manifest signature required (--require-sig / FASED_REQUIRE_MANIFEST_SIG=1) but no Ed25519 signing key provided",
     );
   }
+  const issuedAt = Math.floor(Date.now() / 1000);
+  if (
+    rawSigningKey &&
+    (!Number.isSafeInteger(expiresAt) || expiresAt <= issuedAt)
+  )
+    throw new Error(
+      "Signed manifest requires a future FASED_MANIFEST_EXPIRES_AT in Unix seconds",
+    );
   let rpmSigner = null;
   if (requireSigned) {
     const rpms = Object.keys(assets).filter((name) => name.endsWith(".rpm"));
@@ -465,9 +474,10 @@ export function assembleDualTrackRelease({
     linux: {
       signed: false,
       attested: provenanceVerified === true,
-      rpmSigner,
+      ...(rpmSigner ? { rpmSigner } : {}),
     },
   };
+  if (rawSigningKey) Object.assign(unifiedManifest, { issuedAt, expiresAt });
   const manifestBytes = Buffer.from(
     JSON.stringify(unifiedManifest, null, 2) + "\n",
   );
@@ -525,6 +535,7 @@ function parseArgs(argv) {
     rpmPrivateKey: process.env.FASED_RPM_PRIVATE_KEY,
     rpmFingerprint: process.env.FASED_RPM_FINGERPRINT,
     requireSig: false,
+    expiresAt: Number(process.env.FASED_MANIFEST_EXPIRES_AT || 0),
     publicKeyHex: (process.env.FASED_MANIFEST_PUBKEY_HEX || "").trim(),
     expectedSource: process.env.GITHUB_SHA || "",
     requireSigned:

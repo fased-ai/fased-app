@@ -2,9 +2,12 @@ package update
 
 import (
 	"bytes"
+	"crypto/ed25519"
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/fased-ai/fased-app/internal/onchain"
 )
@@ -211,5 +214,115 @@ func TestParseVerifiedDesktopManifestFailClosedInReleaseBuild(t *testing.T) {
 	}
 	if _, err := ParseVerifiedDesktopManifest(raw, nil, nil); err == nil {
 		t.Fatal("expected ParseVerifiedDesktopManifest to fail closed without key/signature in release build")
+	}
+}
+
+func releaseDoc(t *testing.T) map[string]any {
+	t.Helper()
+	raw, err := json.Marshal(desktopManifestFixture())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc map[string]any
+	if err = json.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	return doc
+}
+
+func TestSignedManifestFreshnessAndPinReplacement(t *testing.T) {
+	old, oldKey, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	next, key, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().Unix()
+	for _, tc := range []struct {
+		label      string
+		start, end int64
+		allow      bool
+	}{
+		{"current", now - 60, now + 3600, true}, {"expired", now - 120, now - 60, false}, {"future", now + 600, now + 3600, false}, {"undated", 0, 0, false}, {"incomplete", 0, now + 500, false},
+	} {
+		t.Run(tc.label, func(t *testing.T) {
+			doc := releaseDoc(t)
+			if tc.start != 0 {
+				doc["issuedAt"] = tc.start
+			}
+			if tc.end != 0 {
+				doc["expiresAt"] = tc.end
+			}
+			raw, err := json.Marshal(doc)
+			if err != nil {
+				t.Fatal(err)
+			}
+			sig := ed25519.Sign(key, raw)
+			_, err = ParseVerifiedDesktopManifest(raw, sig, next)
+			if (err == nil) != tc.allow {
+				t.Fatalf("expected accepted=%v, got %v", tc.allow, err)
+			}
+			if !tc.allow {
+				return
+			}
+			oldSig := ed25519.Sign(oldKey, raw)
+			if _, err = ParseVerifiedDesktopManifest(raw, oldSig, old); err != nil {
+				t.Fatal(err)
+			}
+			if _, err = ParseVerifiedDesktopManifest(raw, oldSig, next); err == nil {
+				t.Fatal("retired key accepted with replacement pin")
+			}
+			if _, err = ParseVerifiedDesktopManifest(raw, sig, old); err == nil {
+				t.Fatal("unknown successor accepted")
+			}
+		})
+	}
+}
+
+func TestDesktopManifestRPMInventory(t *testing.T) {
+	const certificate = "fased-rpm-signing-key.asc"
+	for _, tc := range []struct {
+		label    string
+		fp       any
+		cert, ok bool
+	}{
+		{"unsigned", nil, false, true}, {"signed", strings.Repeat("A", 40), true, true}, {"missing-key", strings.Repeat("B", 40), false, false}, {"unbound", nil, true, false}, {"invalid", "short", true, false},
+	} {
+		t.Run(tc.label, func(t *testing.T) {
+			doc := releaseDoc(t)
+			linux := map[string]any{"signed": false, "attested": true}
+			if tc.fp != nil {
+				linux["rpmSigner"] = tc.fp
+			}
+			doc["signingByPlatform"] = map[string]any{"linux": linux}
+			if tc.cert {
+				doc["assets"].(map[string]any)[certificate] = DesktopAsset{URL: desktopReleaseDownloadBase + desktopManifestFixture().ReleaseTag + "/" + certificate, SHA256: strings.Repeat("a", 64), Bytes: 40, OS: "linux", Arch: "all", Kind: "signing-key"}
+			}
+			raw, err := json.Marshal(doc)
+			if err != nil {
+				t.Fatal(err)
+			}
+			parsed, err := ParseDesktopManifest(raw)
+			if (err == nil) != tc.ok {
+				t.Fatalf("expected accepted=%v, got %v", tc.ok, err)
+			}
+			if err == nil && slices.Contains(parsed.AssetsFor("linux", "amd64"), certificate) {
+				t.Error("certificate shown as application download")
+			}
+		})
+	}
+}
+
+func TestDesktopManifestDarwinMatchesInstaller(t *testing.T) {
+	m := desktopManifestFixture()
+	const base = "fased-app-darwin-arm64"
+	m.Assets = map[string]DesktopAsset{}
+	for _, ext := range []string{".tar.gz", ".zip"} {
+		m.Assets[base+ext] = DesktopAsset{Kind: "cli", OS: "darwin", Arch: "arm64"}
+		if name, _, err := SelectCLIAsset(m, "darwin", "arm64"); err != nil || name != base+ext {
+			t.Fatalf("selected %q, want %s: %v", name, base+ext, err)
+		}
 	}
 }

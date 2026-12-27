@@ -275,3 +275,70 @@ it("labels an installed local Chat mask separately from cloud access", async () 
   );
   expect(rows[1].status).toBe("Local mask");
 });
+
+it("names just the affected schedules, shows the earlier restriction and keeps Pause", async () => {
+  const pin = {
+    connectionRef: "personal",
+    model: "m",
+    inherited: true,
+    interactive: true,
+    scheduled: false,
+    research: true,
+    researchNode: true,
+    shared: true,
+    until: 2000000000,
+    account: "Home",
+  };
+  const job = {
+    name: "Digest",
+    status: "active",
+    approvalPolicy: "manual",
+    nextRunAt: 2000000000,
+    expiresAt: 2000000900,
+    effectiveUntil: 2000000000,
+    limit: "sharing",
+    blockedBy: "sharing expiry",
+    routes: [pin, pin],
+  };
+  const jobs = [
+    job,
+    { ...job, name: "Weekly" },
+    {
+      ...job,
+      name: "Different",
+      routes: [{ ...pin, connectionRef: "second" }],
+    },
+    { ...job, name: "New", routes: [{ ...pin, model: "new" }] },
+    { ...job, name: "Draft", status: "draft" },
+  ];
+  const request = vi.fn(async (path: string) =>
+    path === "tasks?view=permissions"
+      ? jobs
+      : [
+          {
+            ...pin,
+            until: "2099-01-01T00:00:00Z",
+            approved: true,
+            purpose: "governor",
+            classes: {},
+          },
+        ],
+  );
+  const core = {
+    mode: "ready" as const,
+    instanceId: "local",
+    stream: vi.fn(),
+    request: request as import("./agents-v2").AgentV2CoreClient["request"],
+  };
+  const data = await permissionRows(core, "Data");
+  expect(data[1].details?.filter((d) => d.startsWith("Task ·"))).toEqual([
+    "Task · Digest",
+    "Task · Weekly",
+  ]);
+  const task = (await permissionRows(core, "Tasks"))[0];
+  expect(task.expiry).toBe(2000000000);
+  expect(task.status).toBe("Sharing ends before run");
+  expect(task.details?.join(" ")).toContain("Next run");
+  expect(task.details?.join(" ")).toContain("Home · m");
+  expect(task.actions?.[0].label).toBe("Pause");
+});

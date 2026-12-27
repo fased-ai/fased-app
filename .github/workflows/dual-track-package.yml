@@ -2,6 +2,10 @@ name: Dual-track desktop & CLI packages
 on:
   workflow_dispatch:
     inputs:
+      manifest_expires_at:
+        description: Signed manifest expiry (absolute Unix time in seconds)
+        required: true
+        type: string
       release_version:
         description: Optional X.Y.Z version override (defaults to release/ubuntu.json)
         required: false
@@ -400,6 +404,7 @@ jobs:
           FASED_RPM_FINGERPRINT: ${{ inputs.require_signed && secrets.FASED_RPM_FINGERPRINT || '' }}
           FASED_REQUIRE_SIGNED: ${{ inputs.require_signed }}
           FASED_MANIFEST_PUBKEY_HEX: ${{ secrets.FASED_MANIFEST_PUBKEY_HEX }}
+          FASED_MANIFEST_EXPIRES_AT: ${{ inputs.manifest_expires_at }}
           FASED_MANIFEST_ED25519_PRIVATE_KEY: ${{ secrets.FASED_MANIFEST_ED25519_PRIVATE_KEY }}
         run: |
           node scripts/assemble-dual-track-release.mjs \

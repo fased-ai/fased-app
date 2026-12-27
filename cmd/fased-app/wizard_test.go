@@ -29,3 +29,10 @@ func TestInteractiveFlagsCannotOverrideReviewedChoices(t *testing.T) {
 		t.Fatal("flags could change setup after the owner's review")
 	}
 }
+
+func TestSetupWizardRegistry(t *testing.T) {
+	s := core.DefaultSetup()
+	if err := setupWizard(bufio.NewReader(strings.NewReader("\n\ngoogle\nyes\n")), io.Discard, &s); err != nil || s.Provider != "google" {
+		t.Fatalf("registry choice missing: %v", err)
+	}
+}

@@ -2163,6 +2163,10 @@ export const trCopy: Record<string, string> = {
   "Daily spend cap (USD)": "Günlük harcama sınırı (USD)",
   "Paste @wallet:handle or Solana address":
     "@wallet:handle veya Solana adresi yapıştırın",
+  "Check fills": "Gerçekleşen işlemleri kontrol et",
+  "Paper history unavailable": "Sanal işlem geçmişi kullanılamıyor",
+  "All Paper fills since reset": "Sıfırlamadan bu yana tüm sanal işlemler",
+  "Paper lots": "Sanal işlem lotları",
   "Export CSV": "CSV Dışa Aktar",
   "Wallet sections": "Cüzdan bölümleri",
   RPC: "RPC",

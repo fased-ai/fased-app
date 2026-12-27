@@ -88,7 +88,7 @@ func workerTurn(ctx context.Context, c net.Conn, runtime, model string, instruct
 	runner := &isolatedRunner{c, verify}
 	switch runtime {
 	case "codex":
-		r, _, err := runCodexAppServerTurn(ctx, runner, codexAppServerTurnRequest{BinPath: "codex", Model: model, SystemPrompt: instructions, Prompt: prompt})
+		r, _, err := runCodexAppServerTurn(ctx, runner, nil, codexAppServerTurnRequest{BinPath: "codex", Model: model, SystemPrompt: instructions, Prompt: prompt})
 		return Result{Text: r.Text, InputTokens: r.InputTokens, OutputTokens: r.OutputTokens}, err
 	case "antigravity":
 		return streamAntigravityACPV2(ctx, runner, Route{Model: model}, cliProviderCredential{}, agents.Prompt{Instructions: instructions, Messages: []agents.AgentV2Message{{Role: "user", Content: prompt}}}, nil, agents.Callbacks{})

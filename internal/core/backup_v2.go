@@ -242,15 +242,12 @@ func fullBackupRecord(ctx context.Context, s *Store, manifest backup.ManifestV2)
 	}
 }
 
-func (s *Store) saveBackupMetaRecord(ctx context.Context, rec BackupMetaRecord) {
-	if s == nil || s.db == nil {
-		return
-	}
+func (s *Store) saveBackupMetaRecord(ctx context.Context, rec BackupMetaRecord) error {
 	raw, err := json.Marshal(rec)
-	if err != nil {
-		return
+	if err == nil {
+		_, err = s.db.ExecContext(ctx, `INSERT OR REPLACE INTO instance_security_meta(k, v) VALUES(?, ?)`, backupStatusMetaKey, raw)
 	}
-	_, _ = s.db.ExecContext(ctx, `INSERT OR REPLACE INTO instance_security_meta(k, v) VALUES(?, ?)`, backupStatusMetaKey, raw)
+	return err
 }
 
 // BuildBackupStatus computes backup freshness, wallet drift, and estimated archive size.
@@ -548,8 +545,6 @@ func (s *Store) closeNonCustodyEnginesLocked() {
 
 	s.funds.Reset()
 
-	s.Tokens.ResetSchema()
-
 }
 
 func (s *Store) closeRestoreDB() {
@@ -560,7 +555,6 @@ func (s *Store) closeRestoreDB() {
 		s.readDB = nil
 	}
 	if s.db != nil {
-		_, _ = s.db.Exec(`PRAGMA wal_checkpoint(TRUNCATE);`)
 		_ = s.db.Close()
 		s.db = nil
 	}
@@ -597,6 +591,8 @@ func (s *Store) reopenRestoreDB(ctx context.Context) error {
 	}
 	s.db = newDB
 	s.instanceID = newInstanceID
+	s.AI.Db = newDB
+	s.Tokens.Rebind(newDB)
 	if err := s.initCSRFSecret(ctx); err != nil {
 		s.closeRestoreDB()
 		return err
@@ -711,13 +707,21 @@ func (s *Store) restoreExclusive(ctx context.Context, src io.Reader, passphrase,
 		plan.Add(filepath.Join(stageDir, rel), filepath.Join(s.dir, rel), -1, -1, IsSQLiteStateRelPath(name))
 		restoredCount++
 	}
-	plan.Remove(filepath.Join(s.dir, "claim-code.json"))
+	if err := PrepareRestoredState(ctx, &plan, stageDir, s.dir, summary.Files); err != nil {
+		return BackupRestoreResult{}, err
+	}
 	if err := ctx.Err(); err != nil {
+		return BackupRestoreResult{}, err
+	}
+	if err := plan.ValidateTargets(); err != nil {
 		return BackupRestoreResult{}, err
 	}
 	if s.pauseForRestore != nil {
 		resume := s.pauseForRestore()
 		defer resume()
+	}
+	if err := checkRestoreReaders(ctx, s.dir, summary.Files); err != nil {
+		return BackupRestoreResult{}, err
 	}
 	s.closeNonCustodyEnginesLocked()
 	s.closeRestoreDB()
@@ -736,6 +740,10 @@ func (s *Store) restoreExclusive(ctx context.Context, src io.Reader, passphrase,
 	if err != nil {
 		recovery, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 		defer cancel()
+		if fence := backup.CheckRestoreComplete(filepath.Join(s.dir, "core.sqlite")); fence != nil {
+			s.closeRestoreDB()
+			return BackupRestoreResult{}, errors.Join(err, fence)
+		}
 		if reopenErr := s.reopenRestoreDB(recovery); reopenErr != nil {
 			return BackupRestoreResult{}, errors.Join(err, reopenErr)
 		}

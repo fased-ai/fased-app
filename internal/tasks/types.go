@@ -923,6 +923,10 @@ func (t Task) FinancialDeployment() bool {
 	return false
 }
 
+func (t Task) usesModel(n WorkflowNode) bool {
+	return t.ExecMode != ExecStandalone && n.Kind == NodeKindAIGovernor && !strings.EqualFold(strings.TrimSpace(n.Subtype), SubtypeNewsThesis)
+}
+
 func (s *Store) checkAuthority(ctx context.Context, t Task) error {
 	if t.FinancialDeployment() {
 		c := t.Constraints
@@ -934,7 +938,7 @@ func (s *Store) checkAuthority(ctx context.Context, t Task) error {
 		return nil
 	}
 	for _, n := range t.GraphOrDefault().Nodes {
-		if n.Kind != NodeKindAIGovernor || strings.EqualFold(strings.TrimSpace(n.Subtype), SubtypeNewsThesis) {
+		if !t.usesModel(n) {
 			continue
 		}
 		ref, model, err := t.AISelection(n)

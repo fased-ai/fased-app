@@ -7,6 +7,7 @@ import {
   computeIdeaRiskReward,
   computeTradeJournalAnalytics,
   exportJournalCsv,
+  paperCsv,
   formatJournalPrice,
   formatJournalR,
   hasDefinedRisk,
@@ -359,4 +360,32 @@ it("withholds incomplete, stale and mixed Live margin totals", async () => {
         now,
       ),
     ).toBeUndefined();
+});
+it("exports Paper changes independently of the Journal page, preserving precision and receipt links", () => {
+  const csv = paperCsv({
+    openingUsd: 200,
+    calculatedUsd: 199.996546,
+    closingUsd: 199.996546,
+    rows: [
+      {
+        kind: "close",
+        id: "fill-1",
+        time: 1798342028,
+        position: "p-1",
+        symbol: "=sum(1)",
+        side: "buy",
+        quantity: 0.0001,
+        remaining: 0,
+        grossUsd: -0.002,
+        feeUsd: 0.001454,
+        cashChangeUsd: -0.003454,
+        unpostedDifferenceUsd: -0.004923,
+        issue: "Check recorded P&L",
+      },
+    ],
+  });
+  expect(csv).toContain("fill-1,p-1,,'=sum(1)");
+  expect(csv).toContain("-0.002,0.001454,-0.003454,,-0.004923");
+  expect(csv.split("\n").every((x) => x.split(",").length === 17)).toBe(true);
+  expect(csv).toContain("199.996546");
 });

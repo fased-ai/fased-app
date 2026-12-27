@@ -14,6 +14,7 @@ type Props = {
   empty: string;
   scheduled?: boolean;
   research?: boolean;
+  sharing?: boolean;
   disabled?: boolean;
   defaults?: boolean;
   reply?: string;
@@ -72,6 +73,7 @@ export function ModelChoices({
   empty,
   scheduled,
   research,
+  sharing,
   defaults,
   onReset,
   close,
@@ -87,6 +89,8 @@ export function ModelChoices({
     onPick(next, provider);
     close();
   }
+  const eligible = (a?: Connection) =>
+    taskReady(a, research) || (sharing && taskReady(a));
   const rows = accounts
     .map((a) => {
       const status = research && a.researchModels?.length ? "" : reason(a);
@@ -94,7 +98,7 @@ export function ModelChoices({
         match([a.provider, label(a), m.name, m.id].join(" ")),
       );
       if (!models.length && !match(label(a) + " " + a.provider)) return null;
-      const held = scheduled && !taskReady(a, research);
+      const held = scheduled && !eligible(a);
       return (
         <section key={a.ref}>
           <header>
@@ -224,7 +228,7 @@ export function ModelChoices({
                   {t(roleNames[role])}
                   <small>
                     {a ? label(a) : t("Unavailable")} · {p.model}
-                    {scheduled && !taskReady(a, research)
+                    {scheduled && !eligible(a)
                       ? " · " + t("Draft only · scheduling unavailable")
                       : ""}
                   </small>

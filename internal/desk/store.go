@@ -44,7 +44,7 @@ func openStore(dataDir string, nowFn func() time.Time) (*store, error) {
 	}
 	dbPath := filepath.Join(dir, deskDBName)
 	db, err := sqliteutil.Open(dbPath, sqliteutil.OpenOptions{
-		Durability:              sqliteutil.SynchronousNormal,
+		Durability:              sqliteutil.SynchronousFull,
 		CacheSizeKB:             -4000,
 		MmapBytes:               sqliteutil.DefaultMmapBytes,
 		EnableIncrementalVacuum: true,

@@ -6751,6 +6751,30 @@ export const pageCopy = {
     "粘贴 @wallet:handle 或 Solana 地址",
     "@wallet:handle 또는 Solana 주소 붙여넣기",
   ],
+  "Check fills": [
+    "Проверьте исполнения",
+    "Revisar ejecuciones",
+    "检查成交",
+    "체결 확인",
+  ],
+  "Paper history unavailable": [
+    "История симуляции недоступна",
+    "Historial simulado no disponible",
+    "模拟交易历史不可用",
+    "모의 거래 내역을 불러올 수 없습니다",
+  ],
+  "All Paper fills since reset": [
+    "Все исполнения в симуляции с момента сброса",
+    "Todas las ejecuciones simuladas desde el reinicio",
+    "重置后的所有模拟成交",
+    "초기화 이후 모든 모의 체결",
+  ],
+  "Paper lots": [
+    "Лоты симуляции",
+    "Lotes simulados",
+    "模拟交易批次",
+    "모의 거래 로트",
+  ],
   "Export CSV": ["Экспорт CSV", "Exportar CSV", "导出 CSV", "CSV 내보내기"],
   "Wallet sections": [
     "Разделы кошельков",

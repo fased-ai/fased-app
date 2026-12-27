@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/fased-ai/fased-app/internal/custody"
 	"github.com/fased-ai/fased-app/internal/providers"
@@ -413,15 +414,16 @@ func TestProviderQuotaRegistryCoverage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	seen := map[string]int{}
+	seen := map[string]string{}
 	for _, r := range rules {
-		if r.Category == "ai_provider" {
-			seen[r.ServiceID]++
+		if _, exists := seen[r.ServiceID]; exists {
+			t.Fatalf("duplicate meter %q", r.ServiceID)
 		}
+		seen[r.ServiceID] = r.Category
 	}
 	for _, id := range providers.CanonicalProviderOrder {
-		if seen[id] != 1 {
-			t.Errorf("%s has %d quota records", id, seen[id])
+		if seen[id] != "ai_provider" {
+			t.Errorf("%s has no AI quota", id)
 		}
 	}
 	r, err := s.RecordServiceUsage(ctx, "local", 0, 338)
@@ -499,5 +501,102 @@ func TestWorkerQuotaDenial(t *testing.T) {
 				t.Fatal("quota lost after reload")
 			}
 		})
+	}
+}
+
+func TestCompletion2SavedPreference(t *testing.T) {
+	s := fixtureStore(t)
+	ctx := t.Context()
+	current, err := s.Setup(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range append([]string{"none"}, providers.CanonicalProviderOrder...) {
+		preference := current.Settings
+		preference.Provider = id
+		current, err = s.UpdateSetup(ctx, current.Revision, preference)
+		if err != nil {
+			t.Fatalf("save %q: %v", id, err)
+		}
+		if err = s.Close(); err != nil {
+			t.Fatal(err)
+		}
+		s = reopenFixtureStore(t, s.dir)
+		got, err := s.Setup(ctx)
+		if err != nil || got.Revision != current.Revision || got.Settings.Provider != id {
+			t.Fatalf("reopen %q: %v", id, err)
+		}
+	}
+	for _, id := range []string{"", "OpenAI", " google", "unknown", "none "} {
+		pref := DefaultSetup()
+		pref.Provider = id
+		if pref.Validate() == nil {
+			t.Errorf("accepted unregistered provider %q", id)
+		}
+	}
+}
+
+func TestCompletion2QuotaCompatibility(t *testing.T) {
+	s := fixtureStore(t)
+	ctx := t.Context()
+	rules, err := s.ListServiceQuotas(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy := map[string]string{"openai": "OpenAI", "anthropic": "Anthropic", "google": "Google Gemini", "deepseek": "DeepSeek", "xai": "xAI (Grok)", "openrouter": "OpenRouter"}
+	for _, r := range rules {
+		if r.Category != "ai_provider" {
+			continue
+		}
+		daily, monthly, rpm, unit := 0.0, 0.0, 0, "credits"
+		if label, ok := legacy[r.ServiceID]; ok {
+			if r.Label != label {
+				t.Errorf("changed label for %q", r.ServiceID)
+			}
+			delete(legacy, r.ServiceID)
+			daily, monthly, rpm, unit = 15, 200, 60, "usd"
+			if r.ServiceID == "openai" || r.ServiceID == "anthropic" {
+				daily, monthly = 20, 250
+			}
+		}
+		if !r.FailClosed || r.Unit != unit || r.MaxDailyUSD != daily || r.MaxMonthlyUSD != monthly || r.MaxRequestsPerMin != rpm {
+			t.Errorf("changed defaults for %s", r.ServiceID)
+		}
+	}
+	if len(legacy) != 0 {
+		t.Fatal("missing historical meters", legacy)
+	}
+	r, err := s.RecordServiceUsage(ctx, "google", 2, 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.MaxDailyUSD = 2
+	if _, err = s.UpsertServiceQuota(ctx, r); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s = reopenFixtureStore(t, s.dir)
+	if d, err := s.CheckServiceQuota(ctx, "google"); err != nil || d.Allowed {
+		t.Fatal("lost saved limit or usage", err)
+	}
+	// A failed persistence attempt must not silently remove the active limit.
+	if err = os.Mkdir(s.serviceQuotasPath()+".tmp", 0700); err != nil {
+		t.Fatal(err)
+	}
+	r.MaxDailyUSD = 20
+	if _, err = s.UpsertServiceQuota(ctx, r); err == nil {
+		t.Fatal("write unexpectedly succeeded")
+	}
+	if d, err := s.CheckServiceQuota(ctx, "google"); err != nil || d.Allowed {
+		t.Fatal("failed save relaxed the active limit", err)
+	}
+}
+
+func BenchmarkCompletion2QuotaDefaults(b *testing.B) {
+	now := time.Now()
+	for b.Loop() {
+		defaultServiceQuotas(now)
 	}
 }

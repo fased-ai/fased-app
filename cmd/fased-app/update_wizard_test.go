@@ -111,6 +111,8 @@ func TestSelfUpdateCLIValidationAndLoopbackMirrorRollback(t *testing.T) {
 
 	manifest := update.DesktopManifest{
 		SchemaVersion: 1,
+		IssuedAt:      time.Now().Add(-time.Minute).Unix(),
+		ExpiresAt:     time.Now().Add(time.Hour).Unix(),
 		Version:       "9.9.9",
 		ReleaseTag:    "v9.9.9-desktop",
 		Source:        strings.Repeat("c", 40),

@@ -106,3 +106,20 @@ func (s *Store) bindAI() {
 		},
 	}
 }
+
+// Preserve the saved presentation order of priced services, data APIs and token meters.
+func serviceQuotaDefaults(data []ServiceQuotaRule) []ServiceQuotaRule {
+	defaults := providers.QuotaDefaults()
+	rules := make([]ServiceQuotaRule, 0, len(defaults)+len(data))
+	for _, q := range defaults {
+		if q.Unit == "credits" && len(data) != 0 {
+			rules = append(rules, data...)
+			data = nil
+		}
+		rules = append(rules, ServiceQuotaRule{
+			ServiceID: q.ID, Category: "ai_provider", Label: q.Label, Unit: q.Unit,
+			MaxDailyUSD: q.DailyUSD, MaxMonthlyUSD: q.MonthlyUSD, MaxRequestsPerMin: q.RPM, FailClosed: true,
+		})
+	}
+	return append(rules, data...)
+}

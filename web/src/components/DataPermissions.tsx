@@ -1,5 +1,6 @@
 import type { Sharing } from "./PermissionsPanel";
 import { useState } from "react";
+import { affectedTasks, taskPermissions, type TaskPermission } from "../tasks";
 import { Shield } from "../icons";
 import { useUI } from "../ui-preferences";
 import { useWorkspace } from "../workspace";
@@ -22,6 +23,8 @@ const categories = {
 } as const;
 type Category = keyof typeof categories;
 type Review = {
+  jobs?: TaskPermission[];
+  access?: { interactive: boolean; scheduled: boolean; research: boolean };
   destination: string;
   cost: string;
   review: string;
@@ -124,6 +127,7 @@ export function DataPermissions({
         pin={{ connectionRef, model }}
         scheduled={scheduled}
         research={scheduled}
+        sharing={scheduled}
         empty="Choose model"
         onPick={(pin) => {
           onPick();
@@ -207,7 +211,11 @@ function SharingEditor({
         exclude: { ...exclude, context: !!minimal },
         review: confirm ? review?.review : undefined,
       });
-      setReview(result);
+      const jobs =
+        purpose === "governor" && !confirm
+          ? affectedTasks(await taskPermissions(core), choice)
+          : undefined;
+      setReview({ ...result, jobs });
       if (confirm) onSaved();
     } catch {
       setReview(undefined);
@@ -216,6 +224,9 @@ function SharingEditor({
       setBusy(false);
     }
   }
+  const access = review?.access;
+  const unsupported =
+    purpose === "governor" && !!access && !access.scheduled && !access.research;
   const destination = review?.destination || account.capabilities?.destination;
   return (
     <>
@@ -348,9 +359,48 @@ function SharingEditor({
                   ? minimal
                     ? "Current message only"
                     : "Messages and selected context"
-                  : "All matching jobs · instructions and inputs",
+                  : "Task inputs",
             )}
           </strong>
+          {access && purpose !== "probe" && (
+            <div className="perm-line">
+              <span>{t("Eligible for")}</span>
+              <span>
+                {[
+                  access.interactive && t("Chat"),
+                  access.scheduled && t("Scheduled"),
+                  access.research && t("Research"),
+                ]
+                  .filter(Boolean)
+                  .join(" · ") || t("Unavailable")}
+              </span>
+            </div>
+          )}
+          {review.jobs && (
+            <>
+              <span>
+                {t(
+                  unsupported
+                    ? "Scheduling unavailable"
+                    : "Until restart · 1h max",
+                )}
+              </span>
+              <span>
+                {t("Matching Tasks")} · {review.jobs.length}
+              </span>
+              {review.jobs.map((j) => (
+                <div key={j.id} className="perm-line">
+                  <span>{j.name}</span>
+                  {!!j.nextRunAt && (
+                    <span>
+                      {t("Next run")} ·{" "}
+                      {new Date(j.nextRunAt * 1000).toLocaleString()}
+                    </span>
+                  )}
+                </div>
+              ))}
+            </>
+          )}
           <span>{review.cost}</span>
         </div>
       )}
@@ -366,7 +416,7 @@ function SharingEditor({
             <button
               type="button"
               className="f-btn"
-              disabled={busy || !destination}
+              disabled={busy || !destination || unsupported}
               onClick={() => check(!!review)}
             >
               {t(review ? "Allow · 1h" : "Preview")}

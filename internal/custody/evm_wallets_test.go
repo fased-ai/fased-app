@@ -268,17 +268,12 @@ func TestEVMWalletsCustodyLifecycleCapsAndSocket(t *testing.T) {
 		t.Fatalf("unexpected EIP-712 sig: %+v", sigRes)
 	}
 
-	// 6. Multi-chain L1/L2 public RPC lookup + chainId mismatch guard on SendEVMTransfer.
-	for _, cid := range []uint64{1, 42161, 8453, 10, 137} {
-		if u, name, ok := publicEVMRPCByChainID(cid); !ok || u == "" || name == "" {
-			t.Fatalf("expected public L1/L2 RPC preset for chainId=%d", cid)
-		}
-	}
+	// 6. Transfers must stay on the selected wallet network.
 	if _, err := svc.SendEVMTransfer(ctx, trader.ID, EVMSendRequest{
 		ChainID:   999999,
 		To:        vaultW.Handle,
 		AmountEth: "0.01",
-	}, "owner"); err == nil || !strings.Contains(err.Error(), "unsupported target EVM chainId") {
+	}, "owner"); !errors.Is(err, ErrPolicyDenied) || !strings.Contains(err.Error(), "wallet RPC") {
 		t.Fatalf("expected unsupported chainId error, got %v", err)
 	}
 	// When mock RPC returns Arbitrum 42161 matching wallet RPC ChainID 42161, send succeeds:
@@ -782,5 +777,38 @@ func TestH3EVMDeleteRecovery(t *testing.T) {
 	}
 	if _, err := s.VerifyAuditChain(ctx); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestEVMActionRequiresMatchingRPC(t *testing.T) {
+	ctx := t.Context()
+	var calls atomic.Int32
+	s, err := NewService(Config{DataDir: t.TempDir(), FastKDF: true, RPCTransport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+		calls.Add(1)
+		return nil, errors.New("unexpected endpoint")
+	})})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if err = s.ConfigureOwnerAuth(ctx, "OwnerFixture123!"); err != nil {
+		t.Fatal(err)
+	}
+	w, err := s.CreateNativeEVMWallet(ctx, EVMCreateWalletRequest{Name: "No polygon endpoint", Role: EVMRoleTrading})
+	if err != nil {
+		t.Fatal(err)
+	}
+	neg := false
+	_, approve := s.ApprovePolymarketContracts(ctx, w.ID, PolymarketApprovalRequest{Network: "polygon", Scope: PolygonSpendingScope, IncludeNegRisk: &neg, MaxApprovalUSD: 12, DryRun: true}, "owner")
+	_, redeem := s.RedeemPolymarketPosition(ctx, w.ID, PolymarketRedeemRequest{Network: "polygon", ConditionID: "0x" + strings.Repeat("1", 64), DryRun: true}, "owner")
+	_, send := s.SendEVMTransfer(ctx, w.ID, EVMSendRequest{To: "0x" + strings.Repeat("1", 40), ChainID: 42161, AmountEth: "0.001", DryRun: true}, "owner")
+	_, unset := s.SendEVMTransfer(ctx, w.ID, EVMSendRequest{To: "0x" + strings.Repeat("1", 40), AmountEth: "0.001", DryRun: true}, "owner")
+	for op, e := range map[string]error{"approve": approve, "redeem": redeem, "send": send, "unset": unset} {
+		if !errors.Is(e, ErrPolicyDenied) || !strings.Contains(e.Error(), "RPC") {
+			t.Errorf("%s: %v", op, e)
+		}
+	}
+	if calls.Load() != 0 {
+		t.Errorf("contacted %d unselected endpoints", calls.Load())
 	}
 }

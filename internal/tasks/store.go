@@ -26,12 +26,13 @@ type Store struct {
 	permits        map[string]startPermit
 	researchTarget ResearchTarget
 
-	checkAI      func(context.Context, string, string) error
-	scriptSource func(context.Context, string) (string, error)
-	mu           sync.RWMutex
-	db           *sql.DB
-	now          func() time.Time
-	onMutate     func(deletedTaskID string)
+	checkAI          func(context.Context, string, string) error
+	scriptSource     func(context.Context, string) (string, error)
+	mu               sync.RWMutex
+	db               *sql.DB
+	now              func() time.Time
+	onMutate         func(deletedTaskID string)
+	routineRunsMuted func() bool
 }
 
 // SetMutationHook registers an optional callback invoked after task mutations
@@ -102,7 +103,7 @@ func NewStore(dataDir string, now func() time.Time) (*Store, error) {
 	}
 	dbPath := filepath.Join(dir, "tasks.sqlite")
 	db, err := sqliteutil.Open(dbPath, sqliteutil.OpenOptions{
-		Durability:              sqliteutil.SynchronousNormal,
+		Durability:              sqliteutil.SynchronousFull,
 		CacheSizeKB:             -4000,
 		MmapBytes:               sqliteutil.DefaultMmapBytes,
 		EnableIncrementalVacuum: true,
@@ -461,6 +462,9 @@ func (s *Store) CreateTask(ctx context.Context, in Task) (Task, error) {
 	if in.Status == StatusActive && in.NextRunAt == 0 {
 		in.NextRunAt = computeNextRunAt(in, nowUnix, true)
 	}
+	if err := s.pinResearchDraft(ctx, &in); err != nil {
+		return Task{}, err
+	}
 	if err := s.checkMiningOverlapLocked(ctx, in); err != nil {
 		return Task{}, err
 	}
@@ -471,9 +475,11 @@ func (s *Store) CreateTask(ctx context.Context, in Task) (Task, error) {
 	return in, nil
 }
 
-func insertTask(ctx context.Context, db interface {
+type taskWriter interface {
 	ExecContext(context.Context, string, ...any) (sql.Result, error)
-}, t Task) error {
+}
+
+func insertTask(ctx context.Context, db taskWriter, t Task) error {
 	schedB, _ := json.Marshal(t.ScheduleSpec)
 	bindB, _ := json.Marshal(t.ExecutionBinding)
 	attB, _ := json.Marshal(t.Attachments)
@@ -710,6 +716,9 @@ func (s *Store) updateTask(ctx context.Context, in Task, expected TaskStatus) (T
 	}
 	if in.Imported() && in.Status == StatusActive {
 		return Task{}, errors.New("import requires a reviewed Paper run")
+	}
+	if err := s.pinResearchDraft(ctx, &in); err != nil {
+		return Task{}, err
 	}
 	if err := s.checkMiningOverlapLocked(ctx, in); err != nil {
 		return Task{}, err
@@ -1091,7 +1100,7 @@ func (t Task) runLimitReached() bool {
 func (s *Store) RecordRun(ctx context.Context, run TaskRun, updatedHybridAt int64) (Task, error) {
 	return s.recordRun(ctx, run, updatedHybridAt, false, nil)
 }
-func (s *Store) recordRun(ctx context.Context, run TaskRun, updatedHybridAt int64, admitted bool, original *Task) (Task, error) {
+func (s *Store) recordRun(ctx context.Context, run TaskRun, updatedHybridAt int64, admitted bool, original *Task, logs ...*TaskLog) (Task, error) {
 	s.mu.Lock()
 	mutated := false
 	defer func() { s.finishMutation(mutated, "") }()
@@ -1191,6 +1200,7 @@ INSERT INTO task_runs (
 	} else {
 		t.LastError = ""
 	}
+	previousStatus, previousNext := t.Status, t.NextRunAt
 	if t.Status == StatusActive {
 		if t.ResearchGraph() && run.Status != "completed" {
 			t.Status = StatusPaused
@@ -1213,14 +1223,34 @@ INSERT INTO task_runs (
 		}
 	}
 	t.UpdatedAt = s.now().Unix()
-	if _, err := tx.ExecContext(ctx, `
-UPDATE tasks SET status=?, last_run_at=?, next_run_at=?, last_hybrid_at=?, run_count=?, error_count=?, last_error=?, updated_at=?
-WHERE id=?`,
-		string(t.Status), t.LastRunAt, t.NextRunAt, t.LastHybridAt, t.RunCount, t.ErrorCount, t.LastError, t.UpdatedAt, t.ID); err != nil {
+	// Naming unchanged schedule columns still dirties the scheduler index in SQLite.
+	update := "UPDATE tasks SET last_run_at=?, last_hybrid_at=?, run_count=?, error_count=?, last_error=?, updated_at=?"
+	args := []any{t.LastRunAt, t.LastHybridAt, t.RunCount, t.ErrorCount, t.LastError, t.UpdatedAt}
+	if t.Status != previousStatus || t.NextRunAt != previousNext {
+		update += ", status=?, next_run_at=?"
+		args = append(args, string(t.Status), t.NextRunAt)
+	}
+	if _, err := tx.ExecContext(ctx, update+" WHERE id=?", append(args, t.ID)...); err != nil {
 		return Task{}, err
 	}
-	if _, err = tx.ExecContext(ctx, "INSERT INTO task_signal_dedupe(task_id,node_id,bar_time,signal_kind,claimed_at) VALUES(?,?,1,?,?)", t.ID, inboxNode, run.ID, s.now().Unix()); err != nil {
-		return Task{}, err
+	// Only a muted routine draft can omit the inbox marker and its later
+	// deletion. The receipt and both log entries still commit together.
+	muted := run.Status == "completed" && t.manualObservation(run.TriggerSource) &&
+		s.routineRunsMuted != nil && s.routineRunsMuted()
+	if !muted {
+		if _, err = tx.ExecContext(ctx, "INSERT INTO task_signal_dedupe(task_id,node_id,bar_time,signal_kind,claimed_at) VALUES(?,?,1,?,?)", t.ID, inboxNode, run.ID, s.now().Unix()); err != nil {
+			return Task{}, err
+		}
+	}
+	// Keep result telemetry visible with its receipt. A missing log must
+	// never discard the outcome of an operation that already ran.
+	if !discarded && len(logs) != 0 {
+		for _, entry := range logs {
+			if entry != nil {
+				*entry, _ = s.insertLog(ctx, tx, *entry)
+			}
+		}
+		pruneLogs(ctx, tx, run.TaskID)
 	}
 	if err = tx.Commit(); err != nil {
 		return Task{}, err
@@ -1629,13 +1659,21 @@ FROM task_runs WHERE task_id=? ORDER BY started_at DESC LIMIT ?`, taskID, limit)
 func (s *Store) AppendLog(ctx context.Context, entry TaskLog) (TaskLog, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	saved, err := s.insertLog(ctx, s.db, entry)
+	if err == nil {
+		pruneLogs(ctx, s.db, entry.TaskID)
+	}
+	return saved, err
+}
+
+func (s *Store) insertLog(ctx context.Context, db taskWriter, entry TaskLog) (TaskLog, error) {
 	if entry.Timestamp == 0 {
 		entry.Timestamp = s.now().Unix()
 	}
 	if entry.Level == "" {
 		entry.Level = "info"
 	}
-	res, err := s.db.ExecContext(ctx, `
+	res, err := db.ExecContext(ctx, `
 INSERT INTO task_logs (task_id, run_id, seq, ts, level, stage, message, meta_json)
 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
 		entry.TaskID, entry.RunID, entry.Seq, entry.Timestamp, entry.Level, entry.Stage, entry.Message, entry.MetaJSON)
@@ -1643,11 +1681,15 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
 		return TaskLog{}, err
 	}
 	entry.ID, _ = res.LastInsertId()
-	_, _ = s.db.ExecContext(ctx, `
-DELETE FROM task_logs WHERE task_id=? AND id NOT IN (
-  SELECT id FROM task_logs WHERE task_id=? ORDER BY id DESC LIMIT ?
-)`, entry.TaskID, entry.TaskID, maxLogsPerTask)
 	return entry, nil
+}
+
+// Use the per-task index once per batch. No cutoff row means nothing to prune.
+func pruneLogs(ctx context.Context, db taskWriter, taskID string) {
+	_, _ = db.ExecContext(ctx, `
+DELETE FROM task_logs WHERE task_id=? AND id <= (
+ SELECT id FROM task_logs WHERE task_id=? ORDER BY id DESC LIMIT 1 OFFSET ?
+)`, taskID, taskID, maxLogsPerTask)
 }
 
 // ListLogs returns bounded telemetry logs for a task ordered oldest-to-newest within recent window.
@@ -1907,4 +1949,41 @@ func computeNextRunAt(t Task, nowUnix int64, activating bool) int64 {
 	default:
 		return 0
 	}
+}
+
+// SuspendRestoredTasks removes source-machine authority from a staged snapshot.
+// Historical runs retain their original policy and receipt identifiers.
+func SuspendRestoredTasks(ctx context.Context, tx *sql.Tx) error {
+	if ok, err := sqliteutil.HasTable(ctx, tx, "tasks"); err != nil || !ok {
+		return err
+	}
+	rows, err := tx.QueryContext(ctx, "SELECT "+taskSelectCols+" FROM tasks WHERE status='active' OR json_extract(attachments_json,'$.grantId') IS NOT NULL")
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	var changes []Task
+	for rows.Next() {
+		task, err := scanTaskRow(rows)
+		if err != nil {
+			return err
+		}
+		if task.GoalDomain == GoalMining {
+			return errors.New("stop mining schedules on the source before restoring this backup")
+		}
+		task.clearGrant()
+		if task.Status == StatusActive {
+			task.Status = StatusPaused
+		}
+		changes = append(changes, task)
+	}
+	if err = rows.Err(); err != nil {
+		return err
+	}
+	for _, t := range changes {
+		if _, err = tx.ExecContext(ctx, `UPDATE tasks SET status=?, next_run_at=0, attachments_json=json_remove(attachments_json,'$.grantId','$.scriptDigests'),policy_hash=? WHERE id=?`, t.Status, ComputeTaskPolicyHash(t), t.ID); err != nil {
+			return err
+		}
+	}
+	return nil
 }

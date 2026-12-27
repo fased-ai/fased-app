@@ -11,6 +11,7 @@ const maxDevices = 16
 // Owner describes the device set. Core persists it with the session transaction.
 type Owner struct {
 	UserID        int64      `json:"userId"`
+	Reenroll      bool       `json:"reenroll,omitempty"`
 	Devices       []Identity `json:"devices"`
 	InviteHash    string     `json:"inviteHash,omitempty"`
 	InviteExpires int64      `json:"inviteExpires,omitempty"`
@@ -21,6 +22,9 @@ func (id Identity) Valid() bool {
 }
 
 func (o Owner) Valid() bool {
+	if o.Reenroll {
+		return o.UserID > 0 && len(o.Devices) == 0
+	}
 	if len(o.Devices) == 0 || len(o.Devices) > maxDevices {
 		return false
 	}
@@ -55,6 +59,7 @@ func (o *Owner) Enroll(id Identity, hash string, now int64) bool {
 		hash == "" || subtle.ConstantTimeCompare([]byte(o.InviteHash), []byte(hash)) != 1 {
 		return false
 	}
+	o.Reenroll = false
 	o.Devices = append(o.Devices, id)
 	o.InviteHash, o.InviteExpires = "", 0
 	return true

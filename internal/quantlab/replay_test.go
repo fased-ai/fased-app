@@ -40,9 +40,11 @@ func TestReplayDecisionWindow(t *testing.T) {
 		svc.cfg.CandleReader = func(_ context.Context, q marketdata.CandleQuery) ([]marketdata.Candle, error) {
 			return rows[max(0, end-q.Limit):end], nil
 		}
-		got, err := svc.fetchCandles(t.Context(), "hyperliquid", "BTC", "1m", 30, 0, 0)
-		if err != nil || !reflect.DeepEqual(got, rows[10:40]) {
-			t.Fatalf("page ending at %d returned %d closed bars: %v", end, len(got), err)
+		for _, from := range []int64{0, rows[10].Time} {
+			got, err := svc.fetchCandles(t.Context(), "hyperliquid", "BTC", "1m", 30, from, rows[40].Time)
+			if err != nil || !reflect.DeepEqual(got, rows[10:40]) {
+				t.Fatalf("page from %d ending at %d returned %d closed bars: %v", from, end, len(got), err)
+			}
 		}
 	}
 	svc.cfg.CandleReader = nil
@@ -120,7 +122,7 @@ func TestReplayChartAndResearchUseSameClosedPrefix(t *testing.T) {
 		// Compare encoded plots, where indicator warm-up values are null.
 		a, _ := json.Marshal(chart.Plots)
 		b, _ := json.Marshal(bt.Plots)
-		if bt.DecisionTime != cfg.ToSec || chart.BarCount != end || len(chart.Plots) == 0 || string(a) != string(b) || !reflect.DeepEqual(chart.Signals, history.Signals) || !reflect.DeepEqual(chart.Times, history.Times) {
+		if !reflect.DeepEqual(chart.Decisions, bt.Decisions) || !reflect.DeepEqual(chart.Decisions, history.Decisions) || bt.DecisionTime != cfg.ToSec || chart.BarCount != end || len(chart.Plots) == 0 || string(a) != string(b) || !reflect.DeepEqual(chart.Signals, history.Signals) || !reflect.DeepEqual(chart.Times, history.Times) {
 			t.Fatalf("chart and research differ at %d", end)
 		}
 	}
