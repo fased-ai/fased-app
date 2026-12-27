@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"math"
 	"net/http"
@@ -328,60 +327,8 @@ func (e *Engine) SyncManifest(ctx context.Context) (ManifestStatus, error) {
 	if len(urls) == 0 {
 		urls = onchain.WENMiningManifestDefaultURLs()
 	}
-	cli := e.manifestHTTPClient()
-	var lastErr error
-	var verified *onchain.WENMiningVerifiedManifest
-	var usedSource string
-	var usedEmbedded bool
-	for _, rawURL := range urls {
-		clean := strings.TrimSpace(rawURL)
-		if clean == "" {
-			continue
-		}
-		if len(e.manifestURLs) == 0 {
-			if _, vErr := netguard.ValidatePublicHTTPURL(clean, false); vErr != nil {
-				lastErr = vErr
-				continue
-			}
-		}
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, clean, nil)
-		if err != nil {
-			lastErr = err
-			continue
-		}
-		resp, err := cli.Do(req)
-		if err != nil {
-			lastErr = err
-			continue
-		}
-		body, rErr := io.ReadAll(io.LimitReader(resp.Body, 256*1024))
-		_ = resp.Body.Close()
-		if rErr != nil {
-			lastErr = rErr
-			continue
-		}
-		if resp.StatusCode != http.StatusOK {
-			lastErr = fmt.Errorf("manifest endpoint status %d", resp.StatusCode)
-			continue
-		}
-		vm, vErr := e.custody.SetVerifiedMiningManifest(ctx, body)
-		if vErr != nil {
-			lastErr = vErr
-			continue
-		}
-		verified = &vm
-		usedSource = clean
-		break
-	}
-	if verified == nil && len(e.embeddedManifest) > 0 {
-		if cur, curErr := e.custody.GetVerifiedMiningManifest(ctx); curErr == nil && cur == nil {
-			if vm, vErr := e.custody.SetVerifiedMiningManifest(ctx, e.embeddedManifest); vErr == nil {
-				verified = &vm
-				usedSource = "embedded"
-				usedEmbedded = true
-			}
-		}
-	}
+	verified, usedSource, lastErr := e.syncVerifiedMirrors(ctx, urls)
+	usedEmbedded := usedSource == "embedded"
 
 	nowSec := e.now().UTC().Unix()
 	e.keeperMu.Lock()
