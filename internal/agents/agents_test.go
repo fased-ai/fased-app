@@ -103,7 +103,7 @@ func TestG5MemoryPreviewBounds(t *testing.T) {
 		input   string
 	}{
 		{"memory", PreviewSaveMemory, `{"title":"note","content":"VALUE"}`},
-		{"task", PreviewDraftTask, `{"name":"watch","description":"check","profileId":"VALUE"}`},
+		{"task", PreviewDraftTask, `{"name":"watch","description":"check","intervalSeconds":60,"profileId":"VALUE"}`},
 		{"strategy", PreviewDraftStrategy, `{"name":"check","assetPair":"BTC","thesis":"VALUE","entryRule":"a","exitRule":"b"}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

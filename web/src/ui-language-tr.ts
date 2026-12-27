@@ -2,6 +2,8 @@
 // Product UI copy only; never translate user records, model outputs, or receipts.
 export const trCopy: Record<string, string> = {
   "All positions": "Tüm pozisyonlar",
+  "Check amount and price": "Tutarı ve fiyatı kontrol edin",
+  "Quote unavailable": "Fiyat teklifi alınamıyor",
   "Live orders unavailable": "Canlı emirler kullanılamıyor",
   "3 spenders · per spender": "3 sözleşme · sözleşme başına",
   "Legacy bridge": "Eski köprü",
