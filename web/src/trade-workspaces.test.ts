@@ -641,6 +641,8 @@ it("resolves old routes and keeps settings separate from workspace navigation", 
   }))
     expect(workspaceRoute(hash)).toBe(route);
   expect(settingsTabFromHash("#settings/connection")).toBe("security");
+  expect(settingsTabFromHash("#wallets/security")).toBe("security");
+  expect(settingsTabFromHash("wallets/permissions")).toBe("permissions");
   expect(settingsTabFromHash("#trade")).toBeNull();
 });
 it("does not overwrite a competing layout or report a failed save as persisted", async () => {

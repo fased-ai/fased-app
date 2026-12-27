@@ -471,7 +471,7 @@ export function PolymarketTradeModal({
           async (token) => {
             const res = await submitPolymarketOrder(core, payload, token);
             setNotice(
-              `${res.order.side.toUpperCase()} ${res.order.outcome} $${res.order.notionalUsd.toFixed(2)} @ ${res.order.limitPrice} (${res.order.status})`,
+              `${res.order.side.toUpperCase()} ${res.order.outcome} $${res.order.notionalUsd.toFixed(2)} @ ${res.order.fillPrice ?? res.order.limitPrice} (${res.order.status})`,
             );
             const [refreshed, readyRes] = await Promise.all([
               fetchPolymarketOrders(core, payload.marketId, 10),
@@ -507,7 +507,7 @@ export function PolymarketTradeModal({
       } else {
         const res = await submitPolymarketOrder(core, payload);
         setNotice(
-          `${res.order.side.toUpperCase()} ${res.order.outcome} $${res.order.notionalUsd.toFixed(2)} @ ${res.order.limitPrice} (${res.order.status})`,
+          `${res.order.side.toUpperCase()} ${res.order.outcome} $${res.order.notionalUsd.toFixed(2)} @ ${res.order.fillPrice ?? res.order.limitPrice} (${res.order.status})`,
         );
         const refreshed = await fetchPolymarketOrders(
           core,
@@ -1033,7 +1033,8 @@ export function PolymarketTradeModal({
                       </span>
                       <span>
                         {ord.side.toUpperCase()} {ord.outcome} $
-                        {ord.notionalUsd.toFixed(2)} @ {ord.limitPrice}
+                        {ord.notionalUsd.toFixed(2)} @{" "}
+                        {ord.fillPrice ?? ord.limitPrice}
                       </span>
                       <span>{ord.shares.toFixed(1)} sh</span>
                       {cancellable ? (

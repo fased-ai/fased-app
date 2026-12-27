@@ -68,7 +68,7 @@ func (s *Sources) syncHyperliquidVenueAccountToJournal(ctx context.Context, svc 
 	}
 	upsertBatch := func(entries []JournalEntry) {
 		s.enrichJournalEntriesWithCandleExcursion(ctx, entries, nil)
-		n, missed := svc.ingest(ctx, entries)
+		n, missed, _ := svc.ingest(ctx, entries)
 		synced += n
 		skipped += missed
 	}

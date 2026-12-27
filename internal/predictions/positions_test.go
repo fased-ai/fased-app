@@ -201,3 +201,42 @@ func TestPolymarketFixtureFillReplay(t *testing.T) {
 		}
 	}
 }
+
+func TestPolymarketTradesCursorChain(t *testing.T) {
+	const addr = "0x86c100000000000000000000000000000000fa50"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		if r.URL.Path != "/v2/trades" || !strings.EqualFold(q.Get("user"), addr) {
+			http.Error(w, "bad address", 400)
+			return
+		}
+		var next any = "a+b"
+		side := "SELL"
+		switch q.Get("cursor") {
+		case "a+b":
+			next = nil
+			side = "BUY"
+		case "":
+		default:
+			http.Error(w, "bad cursor", 400)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": []any{map[string]any{"proxy_wallet": addr, "transaction_hash": "hash" + side, "side": side, "token_id": "101", "size": 12.345678, "price": 0.42, "timestamp": 123}}, "pagination": map[string]any{"next_cursor": next}})
+	}))
+	defer server.Close()
+	c := NewPolymarketClient(ClientConfig{HTTPClient: server.Client(), DataBase: server.URL})
+	fills, err := c.FetchUserTrades(t.Context(), addr, 200)
+	if err != nil || len(fills) != 2 || fills[0].Side != "SELL" || fills[1].Side != "BUY" || fills[1].Size != 12.345678 {
+		t.Fatalf("cursor chain: %+v %v", fills, err)
+	}
+}
+
+func TestPolymarketPaperLotBoundary(t *testing.T) {
+	for _, size := range []float64{0.29, 0.28999} {
+		r := OrderRecord{Side: "buy", Shares: 10.29, LimitPrice: 0.52}
+		err := r.fillPaper(MarketBook{Fees: &MarketFees{}, YesAsks: []BookLevel{{Price: 0.50, Size: 10}, {Price: 0.52, Size: size}}})
+		if (err == nil) != (size == 0.29) {
+			t.Errorf("last size %v: %v", size, err)
+		}
+	}
+}

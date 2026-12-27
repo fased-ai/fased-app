@@ -145,6 +145,7 @@ type OrderRecord struct {
 	Network           string          `json:"network"`
 	Status            string          `json:"status"` // filled_paper | submitted_live | signed_live | rejected
 	LimitPrice        float64         `json:"limitPrice"`
+	FillPrice         float64         `json:"fillPrice,omitempty"`
 	Shares            float64         `json:"shares"`
 	NotionalUSD       float64         `json:"notionalUsd"`
 	FeeEstimateUSD    float64         `json:"feeEstimateUsd,omitempty"`
@@ -354,6 +355,12 @@ func nonEmptyStr(a, b string) string {
 
 // FetchMarketBook fetches verbatim Polymarket Gamma metadata & CLOB V2 top-of-book pricing.
 func (c *PolymarketClient) FetchMarketBook(ctx context.Context, marketID, slug string) (MarketBook, error) {
+	return c.fetchMarketBook(ctx, marketID, slug, "")
+}
+
+// Order preparation bypasses the display cache. The selected outcome must have
+// its own book, even when a complementary price can be displayed.
+func (c *PolymarketClient) fetchMarketBook(ctx context.Context, marketID, slug, paperOutcome string) (MarketBook, error) {
 	id := strings.TrimSpace(marketID)
 	sl := strings.TrimSpace(slug)
 	if id == "" && sl == "" {
@@ -362,7 +369,7 @@ func (c *PolymarketClient) FetchMarketBook(ctx context.Context, marketID, slug s
 	cacheKey := id + "|" + sl
 	now := c.now().UTC()
 	c.mu.RLock()
-	if entry, ok := c.cache[cacheKey]; ok && now.Before(entry.expiresAt) {
+	if entry, ok := c.cache[cacheKey]; paperOutcome == "" && ok && now.Before(entry.expiresAt) {
 		c.mu.RUnlock()
 		return entry.book, nil
 	}
@@ -381,6 +388,43 @@ func (c *PolymarketClient) FetchMarketBook(ctx context.Context, marketID, slug s
 	book := normalizeGammaMarket(gammaMarket, now)
 	if book.Version == "v1" || book.Version == "v2" {
 		book.Fees = c.marketFees(ctx, book)
+	}
+	if paperOutcome != "" {
+		if book.Fees == nil {
+			return MarketBook{}, errors.New("missing Polymarket protocol or fee evidence")
+		}
+		id := book.YesTokenID
+		if paperOutcome == "NO" {
+			id = book.NoTokenID
+		}
+		depth, err := c.verifiedBook(ctx, book, id)
+		if err != nil {
+			return MarketBook{}, err
+		}
+		bid, ask, bids, asks, err := depth.levels(book.TickSize)
+		if err != nil {
+			return MarketBook{}, err
+		}
+		if err := ctx.Err(); err != nil {
+			return MarketBook{}, err
+		}
+		checked := c.now()
+		if depth.Timestamp != "" {
+			ms, err := strconv.ParseInt(depth.Timestamp, 10, 64)
+			if age := checked.Sub(time.UnixMilli(ms)); err != nil || age >= bookCacheTTL || age < -bookCacheTTL {
+				return MarketBook{}, errors.New("invalid or expired Polymarket book timestamp")
+			}
+		}
+		if bid <= 0 || ask <= bid || !checked.Before(now.Add(bookCacheTTL)) {
+			return MarketBook{}, errors.New("invalid or expired Polymarket quote")
+		}
+		book.SpreadPct = round2(200 * (ask - bid) / (ask + bid))
+		if paperOutcome == "NO" {
+			book.NoBestBid, book.NoBestAsk, book.NoBids, book.NoAsks = bid, ask, bids, asks
+		} else {
+			book.YesBestBid, book.YesBestAsk, book.YesBids, book.YesAsks = bid, ask, bids, asks
+		}
+		return book, nil
 	}
 	if book.YesTokenID != "" {
 		if bid, ask, bids, asks, bErr := c.fetchCLOBBookDepth(ctx, book.YesTokenID); bErr == nil {
@@ -541,66 +585,59 @@ func (c *PolymarketClient) fetchGammaMarket(ctx context.Context, marketID, slug 
 }
 
 func (c *PolymarketClient) fetchCLOBBookDepth(ctx context.Context, tokenID string) (bestBid, bestAsk float64, bids, asks []BookLevel, err error) {
-	endpoint := c.clobBase + "/book?token_id=" + url.QueryEscape(strings.TrimSpace(tokenID))
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
-	if err != nil {
+	var payload clobBook
+	if err := c.protocolRead(ctx, "/book?token_id="+url.QueryEscape(strings.TrimSpace(tokenID)), &payload); err != nil {
 		return 0, 0, nil, nil, err
 	}
-	req.Header.Set("Accept", "application/json")
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return 0, 0, nil, nil, err
-	}
-	defer resp.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 1*1024*1024))
-	if err != nil {
-		return 0, 0, nil, nil, err
-	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return 0, 0, nil, nil, fmt.Errorf("polymarket clob book HTTP %d", resp.StatusCode)
-	}
-	var payload struct {
-		Bids []struct {
-			Price string `json:"price"`
-			Size  string `json:"size"`
-		} `json:"bids"`
-		Asks []struct {
-			Price string `json:"price"`
-			Size  string `json:"size"`
-		} `json:"asks"`
-	}
-	if err := json.Unmarshal(body, &payload); err != nil {
-		return 0, 0, nil, nil, err
-	}
-	for _, b := range payload.Bids {
-		px, pErr := strconv.ParseFloat(strings.TrimSpace(b.Price), 64)
-		sz, _ := strconv.ParseFloat(strings.TrimSpace(b.Size), 64)
-		if pErr == nil && px > 0 && px < 1 {
-			if px > bestBid {
-				bestBid = px
+	return payload.levels(0)
+}
+
+func (payload clobBook) levels(tick float64) (float64, float64, []BookLevel, []BookLevel, error) {
+	parse := func(raw []clobLevel, descending bool) ([]BookLevel, error) {
+		levels := make([]BookLevel, 0, len(raw))
+		for _, level := range raw {
+			px, pErr := strconv.ParseFloat(strings.TrimSpace(level.Price), 64)
+			size, sErr := strconv.ParseFloat(strings.TrimSpace(level.Size), 64)
+			if pErr != nil || !(px > 0 && px < 1) || math.IsNaN(size) || math.IsInf(size, 0) || size < 0 || sErr != nil && level.Size != "" {
+				return nil, errors.New("invalid Polymarket depth level")
 			}
-			bids = append(bids, BookLevel{Price: round4(px), Size: round2(math.Max(0, sz))})
-		}
-	}
-	for _, a := range payload.Asks {
-		px, pErr := strconv.ParseFloat(strings.TrimSpace(a.Price), 64)
-		sz, _ := strconv.ParseFloat(strings.TrimSpace(a.Size), 64)
-		if pErr == nil && px > 0 && px < 1 {
-			if bestAsk == 0 || px < bestAsk {
-				bestAsk = px
+			if tick > 0 && (size == 0 || round4(px) != px || math.Mod(math.Round(px*1e4), math.Round(tick*1e4)) != 0) {
+				return nil, errors.New("invalid Polymarket depth level")
 			}
-			asks = append(asks, BookLevel{Price: round4(px), Size: round2(math.Max(0, sz))})
+			levels = append(levels, BookLevel{Price: round4(px), Size: size})
 		}
+		sort.Slice(levels, func(i, j int) bool {
+			if descending {
+				return levels[i].Price > levels[j].Price
+			}
+			return levels[i].Price < levels[j].Price
+		})
+		if tick == 0 && len(levels) > 8 {
+			levels = levels[:8]
+		}
+		for i := 1; i < len(levels); i++ {
+			if levels[i].Price == levels[i-1].Price {
+				return nil, errors.New("duplicate Polymarket price level")
+			}
+		}
+		return levels, nil
 	}
-	sort.Slice(bids, func(i, j int) bool { return bids[i].Price > bids[j].Price })
-	sort.Slice(asks, func(i, j int) bool { return asks[i].Price < asks[j].Price })
-	if len(bids) > 8 {
-		bids = bids[:8]
+	bids, err := parse(payload.Bids, true)
+	if err != nil {
+		return 0, 0, nil, nil, err
 	}
-	if len(asks) > 8 {
-		asks = asks[:8]
+	asks, err := parse(payload.Asks, false)
+	if err != nil {
+		return 0, 0, nil, nil, err
 	}
-	return round4(bestBid), round4(bestAsk), bids, asks, nil
+	var bid, ask float64
+	if len(bids) > 0 {
+		bid = bids[0].Price
+	}
+	if len(asks) > 0 {
+		ask = asks[0].Price
+	}
+	return bid, ask, bids, asks, nil
 }
 
 func complementBookDepth(yesBids, yesAsks []BookLevel) (noBids, noAsks []BookLevel) {

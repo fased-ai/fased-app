@@ -443,6 +443,9 @@ export type JournalImportResponse = {
 };
 
 export type JournalSyncResponse = {
+  walletHistoryPartial?: boolean;
+  predictionHistoryPartial?: boolean;
+  predictionFeesUnavailable?: boolean;
   synced: number;
   skipped: number;
   total: number;

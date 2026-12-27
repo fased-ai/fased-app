@@ -78,21 +78,42 @@ func (c *PolymarketClient) protocolRead(ctx context.Context, path string, dest a
 	if resp.StatusCode != 200 {
 		return fmt.Errorf("CLOB metadata HTTP %d", resp.StatusCode)
 	}
-	return json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(dest)
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, (1<<20)+1))
+	if err != nil {
+		return err
+	}
+	if len(raw) > 1<<20 {
+		return errors.New("CLOB metadata too large")
+	}
+	return json.Unmarshal(raw, dest)
+}
+
+type clobLevel struct {
+	Price string `json:"price"`
+	Size  string `json:"size"`
+}
+type clobBook struct {
+	Timestamp string      `json:"timestamp"`
+	Bids      []clobLevel `json:"bids"`
+	Asks      []clobLevel `json:"asks"`
+	Asset     string      `json:"asset_id"`
+	Market    string      `json:"market"`
+	Version   string      `json:"version"`
+	Negative  *bool       `json:"neg_risk"`
+	Tick      string      `json:"tick_size"`
+	Minimum   string      `json:"min_order_size"`
 }
 
 // Cross-check the actual selected outcome, not a derived complementary quote.
 func (c *PolymarketClient) VerifyOrderBook(ctx context.Context, b MarketBook, id string) error {
-	var v struct {
-		Asset    string `json:"asset_id"`
-		Market   string `json:"market"`
-		Version  string `json:"version"`
-		Negative *bool  `json:"neg_risk"`
-		Tick     string `json:"tick_size"`
-		Minimum  string `json:"min_order_size"`
-	}
+	_, err := c.verifiedBook(ctx, b, id)
+	return err
+}
+
+func (c *PolymarketClient) verifiedBook(ctx context.Context, b MarketBook, id string) (clobBook, error) {
+	var v clobBook
 	if err := c.protocolRead(ctx, "/book?token_id="+url.QueryEscape(id), &v); err != nil {
-		return err
+		return v, err
 	}
 	tick, _ := strconv.ParseFloat(v.Tick, 64)
 	min, _ := strconv.ParseFloat(v.Minimum, 64)
@@ -100,9 +121,9 @@ func (c *PolymarketClient) VerifyOrderBook(ctx context.Context, b MarketBook, id
 		v.Version = "v1"
 	}
 	if v.Asset != id || v.Market != "" && !strings.EqualFold(v.Market, b.ConditionID) || v.Version != b.Version || tick != b.TickSize || min != b.MinOrderSize || b.Version == "v1" && (v.Negative == nil || *v.Negative != b.NegRisk) {
-		return errors.New("Polymarket book changed, refresh the market")
+		return v, errors.New("Polymarket book changed, refresh the market")
 	}
-	return nil
+	return v, nil
 }
 
 // Integer hundredths of a share times 1/10000 price ticks yield exact micro-pUSD.

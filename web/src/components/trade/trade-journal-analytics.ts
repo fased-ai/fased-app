@@ -831,6 +831,21 @@ export const journalModes = {
 } as const;
 export type JournalScopeMode = keyof typeof journalModes;
 
+export function journalAccountScope(
+  id: string,
+  network?: string,
+): JournalScopeMode | undefined {
+  if (id === "paper") return "paper";
+  switch (network?.trim().toLowerCase()) {
+    case "devnet":
+    case "testnet":
+    case "amoy":
+      return "testnet";
+    case "mainnet":
+    case "mainnet-beta":
+      return "live";
+  }
+}
 export type UnifiedOpenPosition = {
   key: string;
   mode: "live" | "testnet" | "paper";

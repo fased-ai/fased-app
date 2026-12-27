@@ -389,3 +389,13 @@ it("exports Paper changes independently of the Journal page, preserving precisio
   expect(csv.split("\n").every((x) => x.split(",").length === 17)).toBe(true);
   expect(csv).toContain("199.996546");
 });
+
+it("uses the selected account network for Journal, never an implicit live fallback", async () => {
+  const { journalAccountScope } = await import("./trade-journal-analytics");
+  expect(journalAccountScope("paper")).toBe("paper");
+  expect(journalAccountScope("venue:a", "testnet")).toBe("testnet");
+  expect(journalAccountScope("@wallet:x", "devnet")).toBe("testnet");
+  expect(journalAccountScope("venue:b", "mainnet")).toBe("live");
+  expect(journalAccountScope("@wallet:y", "mainnet-beta")).toBe("live");
+  expect(journalAccountScope("venue:unavailable")).toBeUndefined();
+});
