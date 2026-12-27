@@ -26,6 +26,8 @@ func sampleDesktopManifestJSONWithTag(t *testing.T, version, tag string, signed 
 	base := "https://github.com/fased-ai/fased-app/releases/download/" + tag + "/"
 	m := update.DesktopManifest{
 		SchemaVersion: 1,
+		IssuedAt:      time.Now().Add(-time.Minute).Unix(),
+		ExpiresAt:     time.Now().Add(time.Hour).Unix(),
 		Version:       version,
 		ReleaseTag:    tag,
 		Source:        strings.Repeat("a", 40),
@@ -674,5 +676,25 @@ func TestF7DesktopWrongPlatform(t *testing.T) {
 		if len(names) != 2 || names[0] != "install.sh" || names[1] != "SHA256SUMS.txt" {
 			t.Fatalf("wrong-platform assets %v for %v", names, target)
 		}
+	}
+}
+
+func TestDesktopReleaseCacheStopsAtSignedExpiry(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	h := new(HTTPHandler)
+	h.desktopRelease.now = func() time.Time { return now }
+	calls := 0
+	h.desktopRelease.fetcher = func(context.Context) (DesktopReleaseCheckView, error) {
+		calls++
+		return DesktopReleaseCheckView{expiresAt: now.Unix() + 2, LatestVersion: "0.7.7"}, nil
+	}
+	for _, tick := range []int64{0, 1, 2} {
+		now = time.Unix(1_800_000_000+tick, 0)
+		if _, err := h.checkDesktopRelease(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if calls != 2 {
+		t.Fatal("expired manifest remained cached", calls)
 	}
 }

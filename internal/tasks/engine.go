@@ -84,6 +84,7 @@ type ExposureReader func(context.Context, string) (PaperExposure, error)
 
 // Config configures an authoritative Universal Task Engine instance.
 type Config struct {
+	ModelAccess    func(string, string) permissions.ModelAccess
 	ResearchTarget ResearchTarget
 
 	CheckAI           func(context.Context, string, string) error
@@ -93,6 +94,7 @@ type Config struct {
 	DomainRunner      DomainRunner
 	AIGovernor        AIGovernor
 	NotifyHook        NotifyHook
+	RoutineRunsMuted  func() bool
 	ReflectHook       ReflectHook
 	IsKillActive      func(ctx context.Context) bool
 	IsMacroWindow     func(ctx context.Context, preMin, postMin int, impacts []string) (bool, string)
@@ -101,6 +103,7 @@ type Config struct {
 
 // Engine schedules, executes, chains, and monitors tasks across all Fased domains.
 type Engine struct {
+	modelAccess       func(string, string) permissions.ModelAccess
 	attachedMS        atomic.Int64
 	store             *Store
 	now               func() time.Time
@@ -189,6 +192,7 @@ func NewEngine(cfg Config) (*Engine, error) {
 	if err != nil {
 		return nil, err
 	}
+	store.routineRunsMuted = cfg.RoutineRunsMuted
 	store.scriptSource = cfg.ScriptSource
 	store.checkAI = cfg.CheckAI
 	store.researchTarget = cfg.ResearchTarget
@@ -200,6 +204,7 @@ func NewEngine(cfg Config) (*Engine, error) {
 	}
 	baseCtx, baseCancel := context.WithCancel(context.Background())
 	eng := &Engine{
+		modelAccess:       cfg.ModelAccess,
 		store:             store,
 		now:               cfg.Now,
 		researchBusy:      map[string]bool{},
@@ -1256,11 +1261,20 @@ func (e *Engine) RunTaskNow(ctx context.Context, id string, input RunInput) (Tas
 	started := e.now()
 	input.RunID = runID
 	e.publish(TaskEvent{Event: "task.run.started", TaskID: t.ID, Task: &t, Reason: input.TriggerSource})
-	_, _ = e.store.AppendLog(ctx, TaskLog{
-		TaskID: t.ID, RunID: runID, Seq: 1,
+	startLog := &TaskLog{
+		TaskID: t.ID, RunID: runID, Seq: 1, Timestamp: started.Unix(),
 		Level: "info", Stage: string(t.ExecMode),
 		Message: fmt.Sprintf("Started %s (%s)", t.Name, input.TriggerSource),
-	})
+	}
+	persistStart := func() {
+		if startLog != nil {
+			_, _ = e.store.AppendLog(ctx, *startLog)
+			startLog = nil
+		}
+	}
+	if admitted || !t.manualObservation(input.TriggerSource) {
+		persistStart()
+	}
 
 	var out RunOutput
 	var runErr error
@@ -1300,6 +1314,7 @@ func (e *Engine) RunTaskNow(ctx context.Context, id string, input RunInput) (Tas
 			updatedHybridAt = started.Unix()
 		}
 		if needGov && e.aiGovernor != nil {
+			persistStart() // Hybrid observations can still request a model.
 			personas, skills := e.resolveAttachments(ctx, t)
 			govOut, gErr := e.aiGovernor(runCtx, t, personas, skills, out, input)
 			if gErr != nil {
@@ -1384,7 +1399,19 @@ func (e *Engine) RunTaskNow(ctx context.Context, id string, input RunInput) (Tas
 		Error:           errStr,
 	}
 
-	updatedTask, recErr := e.store.recordRun(context.Background(), run, updatedHybridAt, admitted, &t)
+	logLevel := "info"
+	logMsg := out.DecisionSummary
+	if runErr != nil {
+		logLevel = "error"
+		logMsg = runErr.Error()
+	} else if logMsg == "" {
+		logMsg = "Run completed: " + runStatus
+	}
+	logEntry := TaskLog{
+		TaskID: t.ID, RunID: runID, Seq: 2,
+		Level: logLevel, Stage: "result", Message: logMsg,
+	}
+	updatedTask, recErr := e.store.recordRun(context.Background(), run, updatedHybridAt, admitted, &t, startLog, &logEntry)
 	if scheduledResearch && recErr != nil {
 		run.Status, run.ResultJSON, run.DecisionSummary, run.Error = "failed", "", "", "unconfirmed or revoked research result"
 	}
@@ -1443,19 +1470,9 @@ func (e *Engine) RunTaskNow(ctx context.Context, id string, input RunInput) (Tas
 			}
 		}
 	}
-	logLevel := "info"
-	logMsg := out.DecisionSummary
-	if runErr != nil {
-		logLevel = "error"
-		logMsg = runErr.Error()
-	} else if logMsg == "" {
-		logMsg = "Run completed: " + runStatus
+	if logEntry.ID != 0 {
+		e.publish(TaskEvent{Event: "task.log", TaskID: t.ID, Log: &logEntry})
 	}
-	logEntry, _ := e.store.AppendLog(context.Background(), TaskLog{
-		TaskID: t.ID, RunID: runID, Seq: 2,
-		Level: logLevel, Stage: "result", Message: logMsg,
-	})
-	e.publish(TaskEvent{Event: "task.log", TaskID: t.ID, Log: &logEntry})
 
 	if run.Status != "uncertain" && run.Status != "pending_approval" && !research && !t.Imported() && input.Depth < MaxDAGDepth {
 		e.dispatchChildren(ctx, t, run, out, input.Depth+1)
@@ -1509,7 +1526,7 @@ func (e *Engine) resolveAttachments(ctx context.Context, t Task) ([]TaskPersona,
 }
 
 func (e *Engine) dispatchChildren(ctx context.Context, parent Task, run TaskRun, out RunOutput, nextDepth int) {
-	if e.killBlocked(ctx) || nextDepth >= MaxDAGDepth {
+	if parent.Status != StatusActive || nextDepth >= MaxDAGDepth || e.killBlocked(ctx) {
 		return
 	}
 	edges, err := e.store.ListEdges(ctx, parent.ID)
@@ -1537,7 +1554,7 @@ func (e *Engine) dispatchChildren(ctx context.Context, parent Task, run TaskRun,
 			continue
 		}
 		child, cErr := e.store.GetTask(ctx, edge.ChildTaskID)
-		if cErr != nil || parent.Status != StatusActive || child.Status != StatusActive || CheckChildPrivilege(parent, child) != nil {
+		if cErr != nil || child.Status != StatusActive || CheckChildPrivilege(parent, child) != nil {
 			continue
 		}
 		childID := child.ID

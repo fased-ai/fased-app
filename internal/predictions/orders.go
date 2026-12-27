@@ -82,11 +82,15 @@ func (c *PolymarketClient) PrepareOrder(ctx context.Context, req OrderRequest, n
 	if err != nil {
 		return OrderRecord{}, MarketBook{}, err
 	}
-	book, err := c.FetchMarketBook(ctx, req.MarketID, req.Slug)
+	paperOutcome := ""
+	if mode == "paper" {
+		paperOutcome = outcome
+	}
+	book, err := c.fetchMarketBook(ctx, req.MarketID, req.Slug, paperOutcome)
 	if err != nil {
 		return OrderRecord{}, MarketBook{}, err
 	}
-	audit, veto := auditOrder(req, book, now, mode == "live")
+	audit, veto := auditOrder(req, book, now)
 	question := strings.TrimSpace(book.Question)
 	if question == "" {
 		question = req.Question
@@ -118,15 +122,60 @@ func (c *PolymarketClient) PrepareOrder(ctx context.Context, req OrderRequest, n
 	rec.StoryID, rec.ClusterKey, rec.TaskID = strings.TrimSpace(req.StoryID), strings.TrimSpace(req.ClusterKey), strings.TrimSpace(req.TaskID)
 	rec.Status = "prepared"
 	if mode == "paper" {
-		rec.Status = "filled_paper"
-		if rec.Shares == 0 {
-			rec.Shares = math.Round((req.NotionalUSD/rec.LimitPrice)*10000) / 10000
-		}
-		if side == "buy" && rec.LimitPrice >= book.YesBestAsk && outcome == "YES" || side == "buy" && rec.LimitPrice >= book.NoBestAsk && outcome == "NO" || side == "sell" && (outcome == "YES" && rec.LimitPrice <= book.YesBestBid || outcome == "NO" && rec.LimitPrice <= book.NoBestBid) {
-			rec.FeeUSD = rec.FeeEstimateUSD
+		if err := rec.fillPaper(book); err != nil {
+			rec.Status = "rejected"
+			return rec, book, err
 		}
 	}
 	return rec, book, nil
+}
+
+// Paper is fill-or-kill. A short book never creates an order or a resting
+// remainder. Record the actual cost separately from the submitted limit.
+func (r *OrderRecord) fillPaper(book MarketBook) error {
+	bids, asks := book.YesBids, book.YesAsks
+	if r.Outcome == "NO" {
+		bids, asks = book.NoBids, book.NoAsks
+	}
+	levels := asks
+	if r.Side == "sell" {
+		levels = bids
+	}
+	if book.Fixture {
+		_, shares, err := polygonAmounts(r.NotionalUSD, r.LimitPrice, book)
+		if err != nil {
+			return err
+		}
+		r.Shares = float64(shares) / 1e6
+		book.Fees = &MarketFees{TakerOnly: true}
+	}
+	remaining := math.Round(r.Shares * 100)
+	var micros, fee float64
+	for _, l := range levels {
+		if r.Side == "buy" && l.Price > r.LimitPrice || r.Side == "sell" && l.Price < r.LimitPrice {
+			break
+		}
+		// Compare in shares before rounding down. E.g. 0.29 * 100 is just below 29.
+		lots := math.Round(l.Size * 100)
+		if lots/100 > l.Size {
+			lots--
+		}
+		lots = math.Min(remaining, lots)
+		if lots == 0 {
+			continue
+		}
+		micros += lots * math.Round(l.Price*1e4)
+		fee += book.Fees.Estimate(lots/100, l.Price)
+		remaining -= lots
+		if remaining == 0 {
+			r.NotionalUSD = micros / 1e6
+			r.FillPrice = r.NotionalUSD / r.Shares
+			r.FeeUSD = math.Round(fee*1e5) / 1e5
+			r.Status = "filled_paper"
+			return nil
+		}
+	}
+	return errors.New("insufficient Polymarket depth at the requested limit")
 }
 
 // CancelOrder never holds the store lock during credential reads or venue I/O.
@@ -203,10 +252,9 @@ func NetworkChainID(network string) (string, uint64, error) {
 	}
 }
 
-func auditOrder(req OrderRequest, book MarketBook, now time.Time, live bool) (RuleAuditResult, error) {
+func auditOrder(req OrderRequest, book MarketBook, now time.Time) (RuleAuditResult, error) {
 	audit := AuditResolutionRules(book, RuleAuditOptions{MaxSpreadPct: req.MaxSpreadPct, AllowSubjective: req.AllowSubjective}, now)
-	hardVeto := audit.Code == "market_closed" || audit.Code == "uma_dispute" || audit.Code == "missing_rules" || audit.Code == "market_expired"
-	if !audit.Passed && (req.RequireRuleAudit == nil || *req.RequireRuleAudit || (live && hardVeto)) {
+	if !audit.Passed {
 		return audit, fmt.Errorf("%w: %s", ErrRuleVeto, audit.Summary)
 	}
 	return audit, nil
@@ -214,7 +262,7 @@ func auditOrder(req OrderRequest, book MarketBook, now time.Time, live bool) (Ru
 
 // RecheckLive uses the reviewed snapshot only. Never fetch from the venue under a reservation.
 func (c *PolymarketClient) RecheckLive(req OrderRequest, book MarketBook, now time.Time) (RuleAuditResult, error) {
-	audit, err := auditOrder(req, book, now, true)
+	audit, err := auditOrder(req, book, now)
 	if err != nil {
 		return audit, err
 	}

@@ -983,7 +983,7 @@ func (s *Connections) changeProviderCLI(ctx context.Context, c AIConnectionComma
 			return AIConnectionView{}, err
 		}
 		if c.Ref != "" {
-			EvictCodexAppServerSessions()
+			s.codex.evictAll()
 		}
 		if _, ok := s.cliRunner().(interactiveCLIRunner); ok && (spec.Binary == "codex" || spec.Binary == "antigravity") && v.Ref != "" {
 			return s.RefreshProviderModels(ctx, v.Ref, nil)

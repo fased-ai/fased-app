@@ -47,7 +47,7 @@ func TestAIPrivacyDispatch(t *testing.T) {
 		t.Fatal("local only leaked")
 	}
 	preview, err := s.AI.ReviewDisclosure(d)
-	if err != nil || preview.Approved || preview.Classes != permissions.Classify(permissions.External, false) {
+	if err != nil || preview.Approved || preview.Access == nil || !preview.Access.Interactive || !preview.Access.Scheduled || preview.Access.Research || preview.Access.Shared || preview.Classes != permissions.Classify(permissions.External, false) {
 		t.Fatal("masked preview", err)
 	}
 	r := approvePrivacy(t, s, d)
@@ -286,5 +286,62 @@ func TestPermissionsCategoryDispatch(t *testing.T) {
 		if strings.Contains(body, k) {
 			t.Fatal("excluded field sent", k)
 		}
+	}
+}
+
+func TestPermissionsTaskSharingIsExact(t *testing.T) {
+	s := fixtureStore(t)
+	a := addNativeAccount(t, s, "anthropic", true)
+	d := providers.Disclosure{Ref: a.Ref, Model: a.Model, Purpose: "chat", Mode: "redacted"}
+	approvePrivacy(t, s, d)
+	route := func() permissions.ModelAccess { return s.AI.ModelAccess(a.Ref, a.Model) }
+	if v := route(); !v.Interactive || !v.Scheduled || v.Research || v.Shared || s.AI.CheckTaskPin(t.Context(), a.Ref, a.Model) == nil {
+		t.Fatal("Chat granted Task access or eligible API was hidden", v)
+	}
+	d.Purpose = "governor"
+	g := approvePrivacy(t, s, d)
+	if v := route(); !v.Shared || v.Until != g.Until.Unix() || s.AI.CheckTaskPin(t.Context(), a.Ref, a.Model) != nil {
+		t.Fatal("missing exact Task approval", v)
+	}
+	if s.AI.ModelAccess(a.Ref, "missing").Shared || s.AI.ModelAccess("other", a.Model).Shared {
+		t.Fatal("approval moved")
+	}
+	if err := s.AI.RestrictSharing(g.Review, g.Until, "revoke"); err != nil || route().Shared || s.AI.CheckTaskPin(t.Context(), a.Ref, a.Model) == nil {
+		t.Fatal("retained revoked grant", err)
+	}
+	g = approvePrivacy(t, s, d)
+	s.AI.Now = func() time.Time { return g.Until }
+	if route().Shared || s.AI.CheckTaskPin(t.Context(), a.Ref, a.Model) == nil {
+		t.Fatal("expired sharing retained")
+	}
+}
+
+func TestPermissionsTaskRejectsLateResult(t *testing.T) {
+	s := fixtureStore(t)
+	a := addNativeAccount(t, s, "anthropic", true)
+	g := approvePrivacy(t, s, providers.Disclosure{Ref: a.Ref, Model: a.Model, Purpose: "governor", Mode: "redacted"})
+	target := providers.Route{Ref: a.Ref, Provider: a.Provider, AuthMethod: a.AuthMethod, Model: a.Model}
+	calls := 0
+	s.agentV2TransportOverride = aiTestTransport(func(r *http.Request) (*http.Response, error) {
+		calls++
+		if calls == 2 {
+			if err := s.AI.RestrictSharing(g.Review, g.Until, "revoke"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return providers.NativeFixtureResponse(r, a.Provider)
+	})
+	for attempt := 1; attempt <= 3; attempt++ {
+		var output strings.Builder
+		res, err := providers.Stream(t.Context(), s.AI, target, agents.Prompt{Purpose: "governor", Instructions: "Only public inputs", Messages: []agents.AgentV2Message{{Role: "user", Content: "Synthetic news"}}}, agents.Callbacks{OnTextDelta: func(v string) { output.WriteString(v) }})
+		if attempt == 1 && (err != nil || output.Len() == 0) {
+			t.Fatal("missing baseline result", err)
+		}
+		if attempt > 1 && (err == nil || res.Text != "" || output.Len() != 0) {
+			t.Fatal("result escaped revoked sharing", attempt)
+		}
+	}
+	if calls != 2 {
+		t.Fatal("unexpected transport calls", calls)
 	}
 }

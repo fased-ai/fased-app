@@ -100,6 +100,7 @@ test("hosted packaging uses only credentials provisioned for its own platform", 
     new URL("../.github/workflows/dual-track-package.yml", import.meta.url),
     "utf8",
   );
+  assert.doesNotMatch(workflow, /FASED_NEAR_INTENTS_FEE_RECIPIENT/);
   assert.match(workflow, /assemble-release:[^]*?environment: release/);
   assert.doesNotMatch(
     workflow,

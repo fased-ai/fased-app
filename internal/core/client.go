@@ -152,6 +152,10 @@ func (c *Client) DoWithHeaders(ctx context.Context, method, route string, header
 	}
 	if output != nil {
 		limit := int64(32 * 1024)
+		if method == http.MethodGet && route == "/api/v1/hub/packages" {
+			// The catalog includes signed payloads. Match the Hub index ceiling.
+			limit = 8 << 20
+		}
 		if route == "/api/v1/ai/connection" {
 			// Account responses include the model catalog for every connection.
 			limit = 1 << 20

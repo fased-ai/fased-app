@@ -126,7 +126,7 @@ func PaperEntry(pos trade.PaperPosition, exitPrice float64, description string, 
 		InitialRiskUSD: initialRiskUSD,
 		RiskUSD:        initialRiskUSD,
 		FeeUSD:         pos.FeesUSD,
-		PnLUSD:         math.Round(netPnL*100) / 100,
+		PnLUSD:         math.Round(netPnL*1e6) / 1e6,
 		PnLR:           pnlR,
 		MAEUSD:         maeUSD,
 		MFEUSD:         mfeUSD,
@@ -153,7 +153,7 @@ func (s *Sources) Sync(ctx context.Context, svc *Service) (map[string]any, error
 				if pos.Status == "open" || pos.Quantity <= 0 {
 					continue
 				}
-				inserted, uErr := svc.UpsertExternalJournalEntry(ctx, PaperEntry(pos, pos.MarkPrice, "", nowMs))
+				inserted, uErr := svc.UpsertExternalJournalEntry(ctx, PaperEntry(pos.JournalSlice(), pos.MarkPrice, "", nowMs))
 				if uErr == nil && inserted {
 					synced++
 				} else {
@@ -186,10 +186,15 @@ func (s *Sources) Sync(ctx context.Context, svc *Service) (map[string]any, error
 	// 3. Sync confirmed on-chain Solana DEX swaps (shared average cost and confirmed movements).
 	solEntries, solMintByID, partial := s.collectSolanaSwapJournalEntries(ctx)
 	s.enrichJournalEntriesWithCandleExcursion(ctx, solEntries, solMintByID)
-	n, missed := svc.ingest(ctx, solEntries)
+	n, missed, solErr := svc.ingest(ctx, solEntries)
 	synced += n
 	skipped += missed
-	n, missed = svc.ingest(ctx, s.collectPolymarketJournalEntries(ctx, nowMs))
+	var predictionErr error
+	var polyEntries []JournalEntry
+	if s.PredictionTargets != nil {
+		polyEntries, predictionErr = s.collectPolymarketJournalEntries(ctx)
+	}
+	n, missed, writeErr := svc.ingest(ctx, polyEntries)
 	synced += n
 	skipped += missed
 
@@ -198,11 +203,13 @@ func (s *Sources) Sync(ctx context.Context, svc *Service) (map[string]any, error
 		return nil, err
 	}
 	return map[string]any{
-		"walletHistoryPartial": partial,
-		"synced":               synced,
-		"skipped":              skipped,
-		"total":                len(items),
-		"journal":              items,
+		"walletHistoryPartial":      partial || solErr != nil,
+		"predictionHistoryPartial":  predictionErr != nil || writeErr != nil,
+		"predictionFeesUnavailable": len(polyEntries) > 0,
+		"synced":                    synced,
+		"skipped":                   skipped,
+		"total":                     len(items),
+		"journal":                   items,
 	}, nil
 }
 
@@ -331,12 +338,17 @@ func journalMode(network string) string {
 	}
 }
 
-func (s *Service) ingest(ctx context.Context, entries []JournalEntry) (int, int) {
+func (s *Service) ingest(ctx context.Context, entries []JournalEntry) (int, int, error) {
 	inserted := 0
+	var firstErr error
 	for _, entry := range entries {
-		if ok, err := s.UpsertExternalJournalEntry(ctx, entry); err == nil && ok {
+		if ok, err := s.UpsertExternalJournalEntry(ctx, entry); err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+		} else if ok {
 			inserted++
 		}
 	}
-	return inserted, len(entries) - inserted
+	return inserted, len(entries) - inserted, firstErr
 }

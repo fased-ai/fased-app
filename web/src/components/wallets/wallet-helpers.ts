@@ -251,28 +251,58 @@ export function dailyCapUsagePct(w: SolanaWallet): number {
   return Math.min(100, (spent / cap) * 100);
 }
 
-export function solscanTxUrl(signature: string, cluster?: string): string {
-  const base = `https://solscan.io/tx/${encodeURIComponent(signature)}`;
-  if ((cluster || "").toLowerCase() === "devnet") {
-    return `${base}?cluster=devnet`;
+function solanaLink(
+  kind: "account" | "tx" | "token",
+  value: string,
+  cluster = "",
+) {
+  const network = cluster.toLowerCase();
+  const id = encodeURIComponent(value);
+  if (network === "testnet") {
+    const path = kind === "tx" ? "tx" : "address";
+    return `https://explorer.solana.com/${path}/${id}?cluster=testnet`;
   }
-  return base;
+  return `https://solscan.io/${kind}/${id}${network === "devnet" ? "?cluster=devnet" : ""}`;
 }
 
-export function solscanTokenUrl(mint: string, cluster?: string): string {
-  const base = `https://solscan.io/token/${encodeURIComponent(mint)}`;
-  if ((cluster || "").toLowerCase() === "devnet") {
-    return `${base}?cluster=devnet`;
-  }
-  return base;
+export function solscanTxUrl(signature: string, cluster?: string) {
+  return solanaLink("tx", signature, cluster);
 }
 
-export function solscanAddressUrl(address: string, cluster?: string): string {
-  const base = `https://solscan.io/account/${encodeURIComponent(address)}`;
-  if ((cluster || "").toLowerCase() === "devnet") {
-    return `${base}?cluster=devnet`;
-  }
-  return base;
+export function solscanTokenUrl(mint: string, cluster?: string) {
+  return solanaLink("token", mint, cluster);
+}
+
+export function solscanAddressUrl(address: string, cluster?: string) {
+  return solanaLink("account", address, cluster);
+}
+
+const explorers: Partial<Record<number, string>> = {
+  1: "etherscan.io",
+  42161: "arbiscan.io",
+  8453: "basescan.org",
+  10: "optimistic.etherscan.io",
+  137: "polygonscan.com",
+  80002: "amoy.polygonscan.com",
+  11155111: "sepolia.etherscan.io",
+  421614: "sepolia.arbiscan.io",
+  84532: "sepolia.basescan.org",
+};
+export function evmExplorerUrl(
+  chain: number,
+  kind: "address" | "tx" | "token",
+  value: string,
+) {
+  const host = explorers[chain];
+  return host && value
+    ? `https://${host}/${kind}/${encodeURIComponent(value)}`
+    : undefined;
+}
+
+export function lighterExplorerUrl(address: string, network?: string) {
+  // No verified public Testnet account deep link.
+  if (network?.toLowerCase() === "mainnet" && address)
+    return `https://app.lighter.xyz/explorer/accounts/${encodeURIComponent(address)}`;
 }
 
 export function formatLedgerAssetAmount(

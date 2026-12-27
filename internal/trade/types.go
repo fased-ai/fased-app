@@ -450,40 +450,42 @@ type PaperAccountUpdate struct {
 
 // PaperPosition tracks a single netted open/closed/liquidated paper position in trade.sqlite.
 type PaperPosition struct {
-	ID                   string          `json:"id"`
-	TaskID               string          `json:"taskId,omitempty"`
-	Venue                string          `json:"venue"`
-	Symbol               string          `json:"symbol"`
-	Side                 string          `json:"side"`
-	Status               string          `json:"status"`
-	MarginMode           string          `json:"marginMode"`
-	Leverage             uint32          `json:"leverage"`
-	Quantity             float64         `json:"quantity"`
-	EntryPrice           float64         `json:"entryPrice"`
-	MarkPrice            float64         `json:"markPrice"`
-	IsolatedMarginUSD    float64         `json:"isolatedMarginUsd"`
-	MaintenanceMarginUSD float64         `json:"maintenanceMarginUsd"`
-	LiquidationPrice     float64         `json:"liquidationPrice"`
-	UnrealizedPnLUSD     float64         `json:"unrealizedPnlUsd"`
-	RealizedPnLUSD       float64         `json:"realizedPnlUsd"`
-	FeesUSD              float64         `json:"feesUsd"`
-	FundingUSD           float64         `json:"fundingUsd"`
-	LastFundingAt        int64           `json:"lastFundingAt,omitempty"`
-	StopPrice            float64         `json:"stopPrice,omitempty"`
-	TargetPrice          float64         `json:"targetPrice,omitempty"`
-	TakeProfitLegs       []TakeProfitLeg `json:"takeProfitLegs,omitempty"`
-	BreakevenOnTP1       bool            `json:"breakevenOnTp1,omitempty"`
-	BreakevenMoved       bool            `json:"breakevenMoved,omitempty"`
-	TrailPercent         float64         `json:"trailPercent,omitempty"`
-	TrailPeakPrice       float64         `json:"trailPeakPrice,omitempty"`
-	InitialStopPrice     float64         `json:"initialStopPrice,omitempty"`
-	InitialRiskUSD       float64         `json:"initialRiskUsd,omitempty"`
-	InitialQuantity      float64         `json:"initialQuantity,omitempty"`
-	MaxFavorablePrice    float64         `json:"maxFavorablePrice,omitempty"`
-	MaxAdversePrice      float64         `json:"maxAdversePrice,omitempty"`
-	OpenedAt             int64           `json:"openedAt"`
-	ClosedAt             int64           `json:"closedAt,omitempty"`
-	UpdatedAt            int64           `json:"updatedAt"`
+	// Portions already delivered to Journal. Position totals remain cumulative.
+	postedGross, postedFees float64
+	ID                      string          `json:"id"`
+	TaskID                  string          `json:"taskId,omitempty"`
+	Venue                   string          `json:"venue"`
+	Symbol                  string          `json:"symbol"`
+	Side                    string          `json:"side"`
+	Status                  string          `json:"status"`
+	MarginMode              string          `json:"marginMode"`
+	Leverage                uint32          `json:"leverage"`
+	Quantity                float64         `json:"quantity"`
+	EntryPrice              float64         `json:"entryPrice"`
+	MarkPrice               float64         `json:"markPrice"`
+	IsolatedMarginUSD       float64         `json:"isolatedMarginUsd"`
+	MaintenanceMarginUSD    float64         `json:"maintenanceMarginUsd"`
+	LiquidationPrice        float64         `json:"liquidationPrice"`
+	UnrealizedPnLUSD        float64         `json:"unrealizedPnlUsd"`
+	RealizedPnLUSD          float64         `json:"realizedPnlUsd"`
+	FeesUSD                 float64         `json:"feesUsd"`
+	FundingUSD              float64         `json:"fundingUsd"`
+	LastFundingAt           int64           `json:"lastFundingAt,omitempty"`
+	StopPrice               float64         `json:"stopPrice,omitempty"`
+	TargetPrice             float64         `json:"targetPrice,omitempty"`
+	TakeProfitLegs          []TakeProfitLeg `json:"takeProfitLegs,omitempty"`
+	BreakevenOnTP1          bool            `json:"breakevenOnTp1,omitempty"`
+	BreakevenMoved          bool            `json:"breakevenMoved,omitempty"`
+	TrailPercent            float64         `json:"trailPercent,omitempty"`
+	TrailPeakPrice          float64         `json:"trailPeakPrice,omitempty"`
+	InitialStopPrice        float64         `json:"initialStopPrice,omitempty"`
+	InitialRiskUSD          float64         `json:"initialRiskUsd,omitempty"`
+	InitialQuantity         float64         `json:"initialQuantity,omitempty"`
+	MaxFavorablePrice       float64         `json:"maxFavorablePrice,omitempty"`
+	MaxAdversePrice         float64         `json:"maxAdversePrice,omitempty"`
+	OpenedAt                int64           `json:"openedAt"`
+	ClosedAt                int64           `json:"closedAt,omitempty"`
+	UpdatedAt               int64           `json:"updatedAt"`
 }
 
 // UpdatePaperPositionExcursion records intratrade best favorable and worst adverse prices.

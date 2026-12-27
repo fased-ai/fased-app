@@ -68,7 +68,7 @@ func TestJournalProjectionReplayAndScope(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer svc.Close()
-	if n, skipped := svc.ingest(ctx, rows); n != 0 || skipped != 1 {
+	if n, skipped, err := svc.ingest(ctx, rows); err != nil || n != 0 || skipped != 1 {
 		t.Fatal("duplicate", n, skipped)
 	}
 	for _, mode := range []string{"testnet", "paper"} {
@@ -383,7 +383,7 @@ func TestJournalModePersistence(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if n, _ := svc.ingest(ctx, entries); n != 3 {
+	if n, _, err := svc.ingest(ctx, entries); err != nil || n != 3 {
 		t.Fatal("imports", n)
 	}
 	svc.Close()

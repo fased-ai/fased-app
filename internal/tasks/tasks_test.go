@@ -111,6 +111,146 @@ func TestTasksCRUDLibrariesDAGAndPrivilegeGuards(t *testing.T) {
 	}
 }
 
+func TestRunReceiptIncludesResultAtCommit(t *testing.T) {
+	ctx := context.Background()
+	var e *Engine
+	var err error
+	e, err = NewEngine(Config{
+		ReadPaperExposure: flatPaperExposure(time.Now), DataDir: t.TempDir(),
+		DomainRunner: func(ctx context.Context, task Task, input RunInput) (RunOutput, error) {
+			logs, err := e.Store().ListLogs(ctx, task.ID, 2)
+			if err != nil || len(logs) != 0 {
+				t.Errorf("observation wrote a separate start before the receipt: %d logs, err=%v", len(logs), err)
+			}
+			return RunOutput{Status: "completed", DecisionSummary: "observed"}, nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	task, err := e.InstantiateTemplate(ctx, "orderflow-liquidation-sentinel", Task{Status: StatusDraft, ExecMode: ExecStandalone})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.store.db.ExecContext(ctx, `CREATE TRIGGER guard_draft_schedule
+BEFORE UPDATE OF status, next_run_at ON tasks WHEN OLD.status = 'draft'
+BEGIN SELECT RAISE(ABORT, 'unexpected draft reschedule'); END`); err != nil {
+		t.Fatal(err)
+	}
+	var result TaskLog
+	e.store.SetMutationHook(func(string) {
+		logs, err := e.store.ListLogs(ctx, task.ID, 2)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		if len(logs) == 2 && logs[0].Seq == 1 {
+			result = logs[1]
+		}
+	})
+	run, err := e.RunTaskNow(ctx, task.ID, RunInput{TriggerSource: "manual"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.ID == 0 || result.RunID != run.ID || result.Stage != "result" || result.Message != "observed" {
+		t.Fatalf("missing result when receipt became visible: %+v", result)
+	}
+}
+
+func TestObservationStartBoundaries(t *testing.T) {
+	ctx := context.Background()
+	var e *Engine
+	var err error
+	called := false
+	e, err = NewEngine(Config{
+		ReadPaperExposure: flatPaperExposure(time.Now), DataDir: t.TempDir(),
+		DomainRunner: func(context.Context, Task, RunInput) (RunOutput, error) {
+			return RunOutput{RequestGovernor: true}, nil
+		},
+		AIGovernor: func(ctx context.Context, task Task, _ []TaskPersona, _ []TaskSkill, _ RunOutput, input RunInput) (RunOutput, error) {
+			called = true
+			logs, err := e.Store().ListLogs(ctx, task.ID, 2)
+			if err != nil || len(logs) != 1 || logs[0].RunID != input.RunID || logs[0].Seq != 1 {
+				t.Errorf("missing durable start before governor: %+v %v", logs, err)
+			}
+			return RunOutput{Status: "completed"}, nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	task, err := e.InstantiateTemplate(ctx, "orderflow-liquidation-sentinel", Task{Status: StatusDraft})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !task.manualObservation("manual") || task.manualObservation("scheduler") {
+		t.Fatal("only a manual observation can coalesce telemetry")
+	}
+	if _, err := e.RunTaskNow(ctx, task.ID, RunInput{TriggerSource: "manual"}); err != nil || !called {
+		t.Fatalf("governor not reached: %v", err)
+	}
+	logs, err := e.Store().ListLogs(ctx, task.ID, 3)
+	if err != nil || len(logs) != 2 || logs[0].Seq != 1 || logs[1].Seq != 2 {
+		t.Fatal("expected one start and one result", err)
+	}
+	for _, kind := range []WorkflowNodeKind{NodeKindAction, NodeKindReflect, NodeKindAIGovernor, "unknown"} {
+		other := task
+		other.WorkflowGraph = &WorkflowGraph{Nodes: []WorkflowNode{{Kind: kind}}}
+		if other.manualObservation("manual") {
+			t.Errorf("unexpected batching for %s", kind)
+		}
+	}
+	task.Status = StatusActive
+	if task.manualObservation("manual") {
+		t.Fatal("active run requires a durable start")
+	}
+}
+
+func TestObservationLogRetention(t *testing.T) {
+	ctx := context.Background()
+	e, err := NewEngine(Config{ReadPaperExposure: flatPaperExposure(time.Now), DataDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	newDraft := func() Task {
+		task, err := e.InstantiateTemplate(ctx, "orderflow-liquidation-sentinel", Task{Status: StatusDraft, ExecMode: ExecStandalone})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return task
+	}
+	a, b := newDraft(), newDraft()
+	if _, err = e.store.AppendLog(ctx, TaskLog{TaskID: b.ID, Message: "other"}); err != nil {
+		t.Fatal(err)
+	}
+	_, err = e.store.db.ExecContext(ctx, `WITH RECURSIVE l(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM l WHERE n<?)
+	INSERT INTO task_logs(task_id,ts,level,stage,message) SELECT ?,n,'info','check',n FROM l`, maxLogsPerTask, a.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = e.RunTaskNow(ctx, a.ID, RunInput{}); err != nil {
+		t.Fatal(err)
+	}
+	var count int
+	if err = e.store.db.QueryRowContext(ctx, "SELECT count(*) FROM task_logs").Scan(&count); err != nil || count != maxLogsPerTask+1 {
+		t.Fatalf("total %d: %v", count, err)
+	}
+	logs, err := e.store.ListLogs(ctx, a.ID, maxLogsPerTask)
+	if err != nil || len(logs) != maxLogsPerTask || logs[0].Message != "3" || logs[len(logs)-1].Seq != 2 {
+		t.Fatal("wrong history after batch", err)
+	}
+	if _, err = e.store.AppendLog(ctx, TaskLog{TaskID: a.ID, Message: "single"}); err != nil {
+		t.Fatal(err)
+	}
+	logs, err = e.store.ListLogs(ctx, a.ID, maxLogsPerTask)
+	if err != nil || len(logs) != maxLogsPerTask || logs[0].Message != "4" || logs[len(logs)-1].Message != "single" {
+		t.Fatal("wrong history after single write", err)
+	}
+}
+
 func TestTasksStandaloneHybridKillAndWorkflow(t *testing.T) {
 	ctx := context.Background()
 	var aiCalls atomic.Int64
@@ -905,5 +1045,32 @@ func TestStopSurvivesNoticeFailure(t *testing.T) {
 	stored, err := e.store.GetTask(ctx, task.ID)
 	if err != nil || stored.Status != StatusKilled {
 		t.Fatal("emergency stop was undone", err)
+	}
+}
+
+func TestMutedObservationPreservesFailureAndScheduledNotices(t *testing.T) {
+	ctx, dir := t.Context(), t.TempDir()
+	e, err := NewEngine(Config{DataDir: dir, RoutineRunsMuted: func() bool { return true }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	task, err := e.InstantiateTemplate(ctx, "orderflow-liquidation-sentinel", Task{Status: StatusDraft, ExecMode: ExecStandalone})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, run := range []TaskRun{
+		{ID: "manual-error", TriggerSource: "manual", Status: "failed"},
+		{ID: "unknown", TriggerSource: "manual", Status: "uncertain"},
+		{ID: "scheduled", TriggerSource: "scheduler", Status: "completed"},
+	} {
+		run.TaskID = task.ID
+		if _, err = e.store.RecordRun(ctx, run, 0); err != nil {
+			t.Fatal(err)
+		}
+		pending, err := e.store.pendingNotices(ctx, task.ID, run.ID)
+		if err != nil || len(pending) != 1 {
+			t.Fatalf("%s lost its notice: %v", run.ID, err)
+		}
 	}
 }

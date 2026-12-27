@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/fased-ai/fased-app/internal/backup"
 	"github.com/fased-ai/fased-app/internal/miningcompat"
 	"github.com/fased-ai/fased-app/internal/sqliteutil"
 	"net/http"
@@ -144,6 +145,10 @@ func NewService(cfg Config) (*Service, error) {
 		return nil, err
 	}
 
+	if err := backup.CheckRestoreComplete(filepath.Join(dir, custodyDBName)); err != nil {
+		releaseVaultLock(lockFile)
+		return nil, err
+	}
 	ctxInit, cancelInit := context.WithTimeout(context.Background(), 5*time.Second)
 	if err := recoverRestoreSeal(ctxInit, dir, cfg); err != nil {
 		cancelInit()
@@ -351,7 +356,10 @@ CREATE TABLE IF NOT EXISTS tx_cache (
 );
 CREATE INDEX IF NOT EXISTS idx_tx_cache_cached_at ON tx_cache(cached_at);
 `
-	if _, err := db.ExecContext(ctx, schema); err != nil {
+	if _, err = signerSchema(ctx, db); err == nil {
+		_, err = db.ExecContext(ctx, schema)
+	}
+	if err != nil {
 		_ = db.Close()
 		clear(masterKey)
 		releaseVaultLock(lockFile)
@@ -404,9 +412,21 @@ CREATE INDEX IF NOT EXISTS idx_tx_cache_cached_at ON tx_cache(cached_at);
 
 const custodySchemaVersion = 6
 
+func signerSchema(ctx context.Context, db *sql.DB) (int, error) {
+	var version int
+	if err := db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
+		return 0, err
+	}
+	if version > custodySchemaVersion {
+		return 0, errors.New("signer schema is newer than this binary, refusing downgrade")
+	}
+	return version, nil
+}
 func (s *Service) initSignerMetaLocked(ctx context.Context) error {
-	var userVersion int
-	_ = s.db.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&userVersion)
+	userVersion, err := signerSchema(ctx, s.db)
+	if err != nil {
+		return err
+	}
 	if userVersion < custodySchemaVersion {
 		// Idempotent schema migration for pre-Wave-S3/S5/S6 custody vaults.
 		_, _ = s.db.ExecContext(ctx, `ALTER TABLE signer_meta ADD COLUMN audit_head_hash TEXT NOT NULL DEFAULT ''`)

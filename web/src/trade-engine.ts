@@ -325,6 +325,7 @@ export interface TradePaperAccountUpdate {
 
 export interface TradePaperPosition {
   id: string;
+  taskId?: string;
   venue: string;
   symbol: string;
   side: TradeSide | string;

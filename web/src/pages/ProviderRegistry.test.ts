@@ -141,3 +141,26 @@ it("lets a research draft pin a subscription without claiming permission to run"
     Object.assign(sample, account);
   }
 });
+
+it("offers normal scheduled routes in Permissions without authorizing research", () => {
+  const was = sample.capabilities.taskCandidate;
+  try {
+    sample.capabilities.taskCandidate = true;
+    const render = (sharing: boolean) =>
+      renderToStaticMarkup(
+        createElement(ModelChoices, {
+          pin: { connectionRef: "", model: "" },
+          onPick: () => {},
+          close: () => {},
+          empty: "Choose",
+          scheduled: true,
+          research: true,
+          sharing,
+        }),
+      );
+    expect(render(true)).not.toContain("Draft only");
+    expect(render(false)).toContain("Draft only");
+  } finally {
+    sample.capabilities.taskCandidate = was;
+  }
+});

@@ -282,7 +282,7 @@ func (h *HTTPHandler) tradeAPI(w http.ResponseWriter, r *http.Request, token str
 	defer cancel()
 	c := tradeHTTP{h: h, w: w, r: r.WithContext(ctx), token: token}
 	switch rel {
-	case "accounts", "state", "paper/funding":
+	case "accounts", "state", "paper/funding", "paper/statement":
 		c.read(ctx, rel)
 	case "orders":
 		if c.allow(http.MethodPost, true) {
@@ -442,6 +442,8 @@ func (c tradeHTTP) read(ctx context.Context, rel string) {
 			return
 		}
 		writeJSON(w, 200, snap)
+	case "paper/statement":
+		c.report(svc.PaperStatement(ctx))
 	case "paper/funding":
 		payments, err := svc.ListPaperFunding(ctx, 100)
 		c.report(map[string]any{"funding": payments, "count": len(payments)}, err)

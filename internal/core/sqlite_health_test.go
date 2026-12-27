@@ -2,14 +2,17 @@ package core
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
 
 	"github.com/fased-ai/fased-app/internal/sqliteutil"
+	"modernc.org/sqlite"
 )
 
 func TestSQLiteQuickCheckAndWALCheckpoint(t *testing.T) {
@@ -181,5 +184,56 @@ func TestF4CheckpointContinues(t *testing.T) {
 	}
 	if err := sqliteutil.LookupRegisteredDB(last).Ping(); err != nil {
 		t.Fatal("borrowed handle closed", err)
+	}
+}
+
+func TestInstalledSQLiteCommitSurvivesExit(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("Linux data sync")
+	}
+	if dir := os.Getenv("FASED_TEST_SQLITE_EXIT_DIR"); dir != "" {
+		srv, err := prepareServer(t.Context(), dir, "127.0.0.1:0", "", nil, true, fixtureTaskSecrets{}, false, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !sqlite.FdatasyncEnabled() {
+			t.Fatal("installed Core still flushes nonessential timestamps")
+		}
+		db := srv.Store.db
+		var sync int
+		var journal string
+		if err = db.QueryRow("pragma synchronous").Scan(&sync); err != nil || sync != 2 {
+			t.Fatalf("synchronous %d: %v", sync, err)
+		}
+		if err = db.QueryRow("pragma journal_mode").Scan(&journal); err != nil || journal != "wal" {
+			t.Fatalf("journal %s: %v", journal, err)
+		}
+		if _, err = db.Exec("CREATE TABLE durable_probe (n INTEGER); INSERT INTO durable_probe VALUES (42)"); err != nil {
+			t.Fatal(err)
+		}
+		os.Exit(23) // Do not close SQLite or checkpoint its WAL.
+	}
+	dir := fixtureDir(t)
+	cmd := exec.Command(os.Args[0], "-test.run=^TestInstalledSQLiteCommitSurvivesExit$")
+	cmd.Env = append(os.Environ(), "FASED_TEST_SQLITE_EXIT_DIR="+dir)
+	out, err := cmd.CombinedOutput()
+	if cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != 23 {
+		t.Fatalf("child: %v %s", err, out)
+	}
+	p := filepath.Join(dir, "core.sqlite")
+	if st, err := os.Stat(p + "-wal"); err != nil || st.Size() == 0 {
+		t.Fatal("missing WAL", err)
+	}
+	db, err := sql.Open("sqlite", sqliteDSN(p))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var got int
+	if err = db.QueryRow("SELECT n FROM durable_probe").Scan(&got); err != nil || got != 42 {
+		t.Fatalf("read back %d: %v", got, err)
+	}
+	if err = sqliteQuickCheck(t.Context(), db, "core.sqlite"); err != nil {
+		t.Fatal(err)
 	}
 }

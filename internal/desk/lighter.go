@@ -34,7 +34,8 @@ func (s *Sources) SyncLighterVenueAccountToJournal(ctx context.Context, svc *Ser
 	}
 	entries := MatchLighterRoundTrips(rec.ID, rec.Network, rec.LighterAccountIndex, trades, symByMarket, nowMs)
 	s.enrichJournalEntriesWithCandleExcursion(ctx, entries, nil)
-	return svc.ingest(ctx, entries)
+	n, missed, _ := svc.ingest(ctx, entries)
+	return n, missed
 }
 
 func MatchLighterRoundTrips(venueID, network string, accountIndex int64, rawTrades []lighter.AccountTrade, symByMarket map[int64]string, nowMs int64) []JournalEntry {

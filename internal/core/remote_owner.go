@@ -127,7 +127,11 @@ func (s *Store) remoteSession(ctx context.Context, id tailnet.Identity, code, ex
 			}
 		}
 	} else if !owner.Allows(id) {
-		if len(code) != 43 || !owner.Enroll(id, tokenHash(code), s.now().Unix()) {
+		hash := tokenHash(code)
+		if owner.Reenroll {
+			hash = remoteClaimScope(id) + hash
+		}
+		if len(code) != 43 || !owner.Enroll(id, hash, s.now().Unix()) {
 			return "", ErrUnauthorized
 		}
 		if err = writeRemoteOwner(ctx, tx, owner); err != nil {
@@ -256,7 +260,13 @@ func (h *HTTPHandler) remotePackageSetupAPI(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	code := ""
-	if owner.UserID != 0 {
+	if owner.Reenroll {
+		code, err = h.store.restoreDeviceCode(r.Context(), device)
+		if err != nil {
+			writeError(w, 403, "verified original owner required")
+			return
+		}
+	} else if owner.UserID != 0 {
 		if !owner.Allows(device) {
 			writeError(w, 403, "the original Remote owner is required")
 			return
@@ -478,4 +488,39 @@ func (h *HTTPHandler) legacyRemoteAccess(ctx context.Context) bool {
 		return false
 	}
 	return true
+}
+
+// A restored Remote keeps its owner binding but has no trusted devices.
+// Only the existing private setup handler can request a fresh, device-bound code.
+func (s *Store) restoreDeviceCode(ctx context.Context, id tailnet.Identity) (string, error) {
+	s.authMu.Lock()
+	defer s.authMu.Unlock()
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return "", err
+	}
+	defer tx.Rollback()
+	owner, err := readRemoteOwner(ctx, tx)
+	if err != nil || !owner.Reenroll || !owner.AcceptsUser(id) {
+		return "", ErrUnauthorized
+	}
+	code, err := auth.RandomToken()
+	if err != nil {
+		return "", err
+	}
+	if err = owner.Invite(remoteClaimScope(id)+tokenHash(code), s.now().Add(ClaimLifetime).Unix()); err != nil {
+		return "", err
+	}
+	if err = writeRemoteOwner(ctx, tx, owner); err != nil {
+		return "", err
+	}
+	return code, tx.Commit()
+}
+
+func resetRestoredDevices(ctx context.Context, tx *sql.Tx) error {
+	owner, err := readRemoteOwner(ctx, tx)
+	if err != nil {
+		return err
+	}
+	return writeRemoteOwner(ctx, tx, tailnet.Owner{UserID: owner.UserID, Reenroll: true})
 }

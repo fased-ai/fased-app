@@ -356,7 +356,14 @@ func (h *HTTPHandler) handleSystemBackupPost(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	if mode == "full" {
-		h.store.saveBackupMetaRecord(ctx, record)
+		// The client can close the request as soon as it receives the final byte.
+		// Only a completed transfer reaches this bounded local commit.
+		commit, done := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+		defer done()
+		if h.store.saveBackupMetaRecord(commit, record) != nil {
+			h.store.RecordSecurityAudit(commit, event, h.ratePeerKey(r), r.URL.Path, "failed", "backup delivered, status unavailable")
+			return
+		}
 	}
 	h.store.RecordSecurityAudit(ctx, event, h.ratePeerKey(r), r.URL.Path, "ok", detail)
 }

@@ -2,9 +2,9 @@ package core
 
 import (
 	"errors"
-
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 )
 
@@ -42,21 +42,13 @@ func (s Setup) Validate() error {
 	if s.Host != "local" && s.Host != "vps" {
 		return errors.New("invalid deployment preference")
 	}
-	if !oneOf(s.WalletMode, "skip", "watch", "external", "automation") {
+	if !slices.Contains([]string{"skip", "watch", "external", "automation"}, s.WalletMode) {
 		return errors.New("invalid wallet preference")
 	}
-	if !oneOf(s.Provider, "none", "openai", "anthropic", "xai") {
+	if !slices.Contains(SetupProviders(), s.Provider) {
 		return errors.New("invalid AI preference")
 	}
 	return nil
-}
-func oneOf(value string, choices ...string) bool {
-	for _, c := range choices {
-		if value == c {
-			return true
-		}
-	}
-	return false
 }
 
 type SetupRecord struct {

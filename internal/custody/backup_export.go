@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/fased-ai/fased-app/internal/backup"
+	"github.com/fased-ai/fased-app/internal/sqliteutil"
 	"github.com/fased-ai/fased-app/internal/vault"
 )
 
@@ -180,6 +181,9 @@ func verifyStagedCustodyDB(ctx context.Context, dbPath string, rawMasterKey []by
 		return nil, CustodyBackupMeta{}, err
 	}
 	defer checkDB.Close()
+	if _, err := signerSchema(ctx, checkDB); err != nil {
+		return nil, CustodyBackupMeta{}, err
+	}
 	var qc string
 	if err := checkDB.QueryRowContext(ctx, `PRAGMA quick_check(1);`).Scan(&qc); err != nil || !strings.EqualFold(strings.TrimSpace(qc), "ok") {
 		return nil, CustodyBackupMeta{}, fmt.Errorf("staged custody.sqlite failed integrity check: %q (%v)", qc, err)
@@ -276,7 +280,9 @@ func (s *Service) RestoreCustodyBackup(ctx context.Context, srcSQLite io.Reader,
 	var plan backup.Restore
 	plan.Add(tmpPath, dbPath, -1, -1, true)
 	candidate := Service{masterKey: rawMasterKey, now: s.now, idleLockAfter: s.cfg.IdleLockTimeout}
-	_, _ = s.db.Exec("PRAGMA wal_checkpoint(TRUNCATE)")
+	if err = sqliteutil.Checkpoint(ctx, s.db, dbPath, true); err != nil {
+		return CustodyBackupMeta{}, fmt.Errorf("signer checkpoint: %w", err)
+	}
 	accept := func() error {
 		db, err := openRestoreDB(dbPath)
 		if err != nil {
@@ -304,6 +310,13 @@ func (s *Service) RestoreCustodyBackup(ctx context.Context, srcSQLite io.Reader,
 		err = plan.Apply(ctx, accept)
 	}
 	if err != nil {
+		if fence := backup.CheckRestoreComplete(dbPath); fence != nil {
+			if candidate.db != nil {
+				_ = candidate.db.Close()
+			}
+			clear(candidate.auditHMACKey)
+			return CustodyBackupMeta{}, errors.Join(err, fence)
+		}
 		prior, reopenErr := openRestoreDB(dbPath)
 		s.db = prior
 		return CustodyBackupMeta{}, errors.Join(err, reopenErr)

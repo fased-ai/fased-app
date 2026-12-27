@@ -60,19 +60,18 @@ func recoverTaskFills(ctx context.Context, svc *trade.Service) {
 func (s *Store) openTasksEngine(in serviceInputs) (*tasks.Engine, error) {
 	wf := s.workflows()
 	return tasks.NewEngine(tasks.Config{
-		DataDir:       in.dir,
-		Now:           in.now,
-		IsKillActive:  s.isGlobalKillActive,
-		IsMacroWindow: wf.MacroWindow,
-		ScriptSource:  wf.ScriptSource,
-		CheckAI: func(ctx context.Context, ref, model string) error {
-			return s.AI.CheckPin(ctx, providers.RolePin{Ref: ref, Model: model}, true)
-		},
-
-		ResearchTarget: s.AI.ResearchTarget,
-		DomainRunner:   wf.Run,
-		AIGovernor:     wf.Govern,
-		NotifyHook:     wf.Notify,
+		DataDir:          in.dir,
+		Now:              in.now,
+		IsKillActive:     s.isGlobalKillActive,
+		IsMacroWindow:    wf.MacroWindow,
+		ScriptSource:     wf.ScriptSource,
+		CheckAI:          s.AI.CheckTaskPin,
+		ModelAccess:      s.AI.ModelAccess,
+		ResearchTarget:   s.AI.ResearchTarget,
+		DomainRunner:     wf.Run,
+		AIGovernor:       wf.Govern,
+		NotifyHook:       wf.Notify,
+		RoutineRunsMuted: func() bool { return s.automationSvc.current.Load().RoutineRunsMuted() },
 		ReflectHook: func(rCtx context.Context, task tasks.Task, _ tasks.TaskRun) {
 			_, _ = wf.Reflect(rCtx, task.ID)
 		},
@@ -936,6 +935,12 @@ func (c taskHTTP) task(ctx context.Context, parts []string) {
 			if c.method(http.MethodPost) {
 				c.control(ctx, id, action)
 			}
+		case "paper-exit":
+			var rule trade.PaperExitRule
+			if c.method(http.MethodPost) && httpapi.DecodeStrictJSON(c.w, c.r, 4096, &rule) {
+				receipt, err := c.h.store.workflows().PaperExit(ctx, id, rule)
+				c.result(200, receipt, err)
+			}
 		case "paper", "replay":
 			if c.method(http.MethodPost) {
 				c.review(ctx, id, action)
@@ -1133,6 +1138,10 @@ func (c taskHTTP) control(ctx context.Context, taskID, action string) {
 		}
 		if expected := r.Header.Get("If-Match"); (cur.ResearchGraph() || cur.FinancialDeployment() || expected != "") && expected != strconv.Quote(cur.PolicyHash) {
 			writeError(w, 412, "Review the current Task permissions before activation")
+			return
+		}
+		if cur.ResearchGraph() && review.Policy != cur.PolicyHash {
+			writeError(w, 412, "Script changed. Save the draft and review it again.")
 			return
 		}
 		if err := cur.CheckResearchGraph(); err != nil {

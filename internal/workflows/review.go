@@ -41,6 +41,7 @@ func (s Runtime) ReviewHubTask(ctx context.Context, eng *tasks.Engine, t tasks.T
 	frame := &reviewFrame{replay: replay, scripts: map[string]quantlab.ScriptRecord{}}
 	interval := ""
 	actions := 0
+	window := 200
 	for _, edge := range t.WorkflowGraph.Edges {
 		if len(edge.PayloadMap) > 0 {
 			return nil, errors.New("dynamic node overrides require separate review")
@@ -67,6 +68,12 @@ func (s Runtime) ReviewHubTask(ctx context.Context, eng *tasks.Engine, t tasks.T
 				return nil, errors.New("unsupported replay condition")
 			}
 			scriptID := nonEmpty(configString(cfg, "scriptId"), t.Attachments.ScriptID)
+			if node.Subtype == "fasedscript" {
+				if strings.EqualFold(configString(cfg, "evalMode"), "live_tick") {
+					return nil, errors.New("live ticks cannot be replayed from closed bars")
+				}
+				window = max(window, strategyWindow(cfg))
+			}
 			if node.Subtype == "fasedscript" && scriptID == "" {
 				return nil, errors.New("missing strategy script")
 			}
@@ -111,7 +118,7 @@ func (s Runtime) ReviewHubTask(ctx context.Context, eng *tasks.Engine, t tasks.T
 		return nil, err
 	}
 	asOf := s.Now().Unix()
-	frame.bars, err = md.ReviewCandles(ctx, b.Venue, b.Symbol, interval, asOf)
+	frame.bars, err = md.ClosedWindow(ctx, b.Venue, b.Symbol, interval, asOf, window)
 	if err != nil {
 		return nil, err
 	}

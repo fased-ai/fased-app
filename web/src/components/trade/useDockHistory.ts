@@ -1,3 +1,4 @@
+import { solscanTxUrl } from "../wallets/wallet-helpers";
 import { useMemo } from "react";
 
 import { venueDisplayName } from "../../market-data";
@@ -49,7 +50,6 @@ export function useMemoFillRows(
   venueLabel = "Hyperliquid",
   solanaCluster?: string,
 ) {
-  const solClusterQ = solanaCluster === "devnet" ? "?cluster=devnet" : "";
   const rows: Array<{
     key: string;
     time: number;
@@ -110,7 +110,7 @@ export function useMemoFillRows(
       feeUsd: sf.feeUsd ?? 0,
       pnlUsd: 0,
       txHref: sf.txSignature
-        ? `https://solscan.io/tx/${encodeURIComponent(sf.txSignature)}${solClusterQ}`
+        ? solscanTxUrl(sf.txSignature, solanaCluster)
         : undefined,
     })),
   ];

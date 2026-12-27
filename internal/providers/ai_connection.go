@@ -323,11 +323,7 @@ func (s *Connections) CredentialLocked(ref string) *ProviderCredential {
 	s.State.Accounts[ref] = c
 	return c
 }
-func (s *Connections) clearAIConnectionLocked(refs ...string) {
-	ref := ""
-	if len(refs) > 0 {
-		ref = refs[0]
-	}
+func (s *Connections) clearAIConnectionLocked(ref string) {
 	if ref == "" {
 		return
 	}
@@ -345,16 +341,14 @@ func (s *Connections) clearAIConnectionLocked(refs ...string) {
 	state.digest = [32]byte{}
 }
 func (s *Connections) LockAIConnection() {
-
 	s.State.Mu.Lock()
 	s.CancelProviderSignInLocked()
 	s.cancelCLIAuthLocked()
-	s.clearAIConnectionLocked()
 	for ref := range s.State.Accounts {
 		s.clearAIConnectionLocked(ref)
 	}
 	s.State.Mu.Unlock()
-
+	s.codex.evictAll()
 }
 func (s *Connections) aiConnectionLocked(refs ...string) (v AIConnectionView, err error) {
 	var disabledModels []string
@@ -473,8 +467,9 @@ func (s *Connections) aiConnectionLocked(refs ...string) (v AIConnectionView, er
 				}
 			}
 		}
-		if v.usesAccountModels(d) {
-			v.Model = ""
+		// Local presets are hints. Choose only after discovery and account exclusions.
+		if v.Provider == "local" || v.usesAccountModels(d) {
+			v.Model, v.AdmissionPolicy = "", OpenAIModelPolicy{}
 			for i, m := range v.Catalog.Models {
 				if m.Selectable && m.Policy != nil {
 					v.Catalog.Models[i].Recommended = true
@@ -524,7 +519,7 @@ func (s *Connections) aiConnectionLocked(refs ...string) (v AIConnectionView, er
 	if env.Version == 5 {
 		v.Model, v.AdmissionPolicy = AdmittedOpenAIModel, ModelPolicy(AdmittedOpenAIModel)
 	}
-	if v.Provider != "openai" {
+	if v.Provider != "openai" && v.Provider != "local" {
 		if models := RegistryForProvider(v.Provider).Models; len(models) > 0 {
 			v.Model = models[0].ID
 			v.AdmissionPolicy = ModelPolicy(v.Model)
@@ -928,7 +923,7 @@ func (s *Connections) changeAIConnection(ctx context.Context, c AIConnectionComm
 		if !*c.Disabled {
 			s.wakeModelsLocked()
 		}
-		EvictCodexAppServerSessions()
+		s.codex.evictAll()
 		return s.aiConnectionLocked(c.Ref)
 	}
 	if c.Action != "save" && c.Action != "add" && c.Action != "unlock" && c.Action != "remove" {
@@ -1018,7 +1013,7 @@ func (s *Connections) changeAIConnection(ctx context.Context, c AIConnectionComm
 		}
 		s.clearAIConnectionLocked(c.Ref)
 		delete(s.State.Accounts, c.Ref)
-		EvictCodexAppServerSessions()
+		s.codex.evictAll()
 		return s.aiConnectionLocked()
 	}
 	if (c.Action == "add" || c.Ref == "") && len(col.Accounts) >= aiMaxAccounts {

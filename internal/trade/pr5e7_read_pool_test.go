@@ -27,8 +27,8 @@ func TestPR5E7TradeStoreReadPoolAndWALPragmas(t *testing.T) {
 	if err := st.db.QueryRowContext(ctx, "PRAGMA synchronous").Scan(&syncMode); err != nil {
 		t.Fatalf("PRAGMA synchronous: %v", err)
 	}
-	if syncMode != 1 {
-		t.Fatalf("expected synchronous=NORMAL (1) on operational trade.sqlite, got %d", syncMode)
+	if syncMode != 2 {
+		t.Fatalf("expected synchronous=FULL (2) on operational trade.sqlite, got %d", syncMode)
 	}
 
 	var queryOnly int

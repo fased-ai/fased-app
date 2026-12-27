@@ -99,6 +99,8 @@ func startSignedReleaseMirror(t *testing.T, newVersion string, appPayload []byte
 
 	manifest := update.DesktopManifest{
 		SchemaVersion: 1,
+		IssuedAt:      time.Now().Add(-time.Minute).Unix(),
+		ExpiresAt:     time.Now().Add(time.Hour).Unix(),
 		Version:       newVersion,
 		ReleaseTag:    tag,
 		Source:        strings.Repeat("b", 40),

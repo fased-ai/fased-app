@@ -21,6 +21,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func buildTestTarGz(t *testing.T, files map[string][]byte) []byte {
@@ -93,6 +94,8 @@ func TestSprint6CSelfUpdateCLIEd25519TarGzAndWindowsZip(t *testing.T) {
 	baseURL := desktopReleaseDownloadBase + tag + "/"
 	manifest := DesktopManifest{
 		SchemaVersion: 1,
+		IssuedAt:      time.Now().Add(-time.Minute).Unix(),
+		ExpiresAt:     time.Now().Add(time.Hour).Unix(),
 		Version:       "0.6.0",
 		ReleaseTag:    tag,
 		Source:        strings.Repeat("a", 40),
@@ -287,6 +290,8 @@ func TestSelfUpdateFailClosedSignatureAndAutomaticRollback(t *testing.T) {
 	baseURL := desktopReleaseDownloadBase + tag + "/"
 	manifest := DesktopManifest{
 		SchemaVersion: 1,
+		IssuedAt:      time.Now().Add(-time.Minute).Unix(),
+		ExpiresAt:     time.Now().Add(time.Hour).Unix(),
 		Version:       "0.6.1",
 		ReleaseTag:    tag,
 		Source:        strings.Repeat("b", 40),

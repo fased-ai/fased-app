@@ -700,6 +700,48 @@ export function needsStepUpToActivate(
   );
 }
 
+export type TaskPermission = Pick<
+  UniversalTask,
+  "id" | "name" | "status" | "approvalPolicy"
+> & {
+  expiresAt?: number;
+  startUntil?: number;
+  nextRunAt?: number;
+  effectiveUntil?: number;
+  limit?: "task" | "sharing" | "start";
+  blockedBy?: string;
+  routes?: {
+    connectionRef: string;
+    model: string;
+    inherited: boolean;
+    account?: string;
+    researchNode: boolean;
+    interactive: boolean;
+    scheduled: boolean;
+    research: boolean;
+    shared: boolean;
+    until?: number;
+  }[];
+};
+
+export function taskPermissions(core: AgentV2CoreClient) {
+  return core.request<TaskPermission[]>("tasks?view=permissions", "GET");
+}
+
+export function affectedTasks(
+  jobs: TaskPermission[],
+  pin: { connectionRef: string; model: string; purpose: string },
+) {
+  if (pin.purpose !== "governor") return [];
+  return jobs.filter(
+    (j) =>
+      (j.status === "active" || !!j.startUntil) &&
+      j.routes?.some(
+        (r) => r.connectionRef === pin.connectionRef && r.model === pin.model,
+      ),
+  );
+}
+
 export async function listUniversalTasks(
   core: AgentV2CoreClient,
   filter: { goal?: string; status?: string; q?: string; limit?: number } = {},

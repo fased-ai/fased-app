@@ -22,6 +22,7 @@ import (
 	"github.com/fased-ai/fased-app/internal/agents"
 	"github.com/fased-ai/fased-app/internal/auth"
 	"github.com/fased-ai/fased-app/internal/automation"
+	"github.com/fased-ai/fased-app/internal/backup"
 	"github.com/fased-ai/fased-app/internal/custody"
 	"github.com/fased-ai/fased-app/internal/desk"
 	"github.com/fased-ai/fased-app/internal/hub"
@@ -246,6 +247,9 @@ func openStoreWithTaskSecrets(dir string, secrets providersecrets.Source) (_ *St
 		return nil, err
 	}
 	dbPath := filepath.Join(dir, "core.sqlite")
+	if err = backup.CheckRestoreComplete(dbPath); err != nil {
+		return nil, err
+	}
 	if err = privateFile(dbPath); err != nil {
 		return nil, err
 	}
@@ -490,7 +494,6 @@ func (s *Store) closeWorkspaceServices() error {
 	taskErr := closeService(&s.taskSlot)
 	s.sessions.InvalidateExcept("")
 	s.AI.LockAIConnection()
-	providers.EvictCodexAppServerSessions()
 	s.closeCLIMCPBridge()
 	v2Err := s.agentV2.detach().Close()
 	tgErr := closeService(&s.telegramSvc)
@@ -770,4 +773,52 @@ func (s *Store) taskSecretSource() providersecrets.Source {
 		return s.taskSecrets
 	}
 	return providersecrets.Native{}
+}
+
+// PrepareRestoredState only edits verified staging files. Each owner strips
+// execution authority before either restore entry point can install a snapshot.
+func PrepareRestoredState(ctx context.Context, plan *backup.Restore, stage, dir string, names []string) error {
+	owners := map[string]func(context.Context, *sql.Tx) error{
+		"core.sqlite":                  resetRestoredOwner,
+		"agents.sqlite":                agents.SuspendRestoredApprovals,
+		"tasks/tasks.sqlite":           tasks.SuspendRestoredTasks,
+		"automation/automation.sqlite": automation.SuspendRestoredTriggers,
+		"trade/trade.sqlite":           trade.SuspendRestoredBots,
+	}
+	for _, name := range names {
+		if prepare := owners[name]; prepare != nil {
+			if err := sqliteutil.PrepareSnapshot(ctx, filepath.Join(stage, filepath.FromSlash(name)), prepare); err != nil {
+				return fmt.Errorf("prepare restored %s: %w", name, err)
+			}
+		}
+	}
+	for _, name := range []string{"claim-code.json", pairingStateFile, "cli-session.json"} {
+		plan.Remove(filepath.Join(dir, name))
+	}
+	return nil
+}
+
+func resetRestoredOwner(ctx context.Context, tx *sql.Tx) error {
+	var version int
+	if err := tx.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
+		return err
+	}
+	if version > RemoteOwnerStateSchema {
+		return errors.New("newer Core schema, refusing downgrade")
+	}
+	if version == RemoteOwnerStateSchema {
+		if err := resetRestoredDevices(ctx, tx); err != nil {
+			return err
+		}
+	}
+	for _, table := range []string{"remote_sessions", "sessions", "session_activity", "mcp_tokens"} {
+		if err := sqliteutil.ExecIfPresent(ctx, tx, table, "DELETE FROM "+table); err != nil {
+			return err
+		}
+	}
+	if err := sqliteutil.ExecIfPresent(ctx, tx, "instance_security_meta", "DELETE FROM instance_security_meta WHERE k IN ('csrf_secret','backup_status_json')"); err != nil {
+		return err
+	}
+	_, err := tx.ExecContext(ctx, "UPDATE instance SET claim_hash=NULL,claim_expires=NULL")
+	return err
 }

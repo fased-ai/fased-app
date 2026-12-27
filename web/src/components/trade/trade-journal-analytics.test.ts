@@ -7,6 +7,7 @@ import {
   computeIdeaRiskReward,
   computeTradeJournalAnalytics,
   exportJournalCsv,
+  paperCsv,
   formatJournalPrice,
   formatJournalR,
   hasDefinedRisk,
@@ -359,4 +360,80 @@ it("withholds incomplete, stale and mixed Live margin totals", async () => {
         now,
       ),
     ).toBeUndefined();
+});
+it("exports Paper changes independently of the Journal page, preserving precision and receipt links", () => {
+  const csv = paperCsv({
+    openingUsd: 200,
+    calculatedUsd: 199.996546,
+    closingUsd: 199.996546,
+    rows: [
+      {
+        kind: "close",
+        id: "fill-1",
+        time: 1798342028,
+        position: "p-1",
+        symbol: "=sum(1)",
+        side: "buy",
+        quantity: 0.0001,
+        remaining: 0,
+        grossUsd: -0.002,
+        feeUsd: 0.001454,
+        cashChangeUsd: -0.003454,
+        unpostedDifferenceUsd: -0.004923,
+        issue: "Check recorded P&L",
+      },
+    ],
+  });
+  expect(csv).toContain("fill-1,p-1,,'=sum(1)");
+  expect(csv).toContain("-0.002,0.001454,-0.003454,,-0.004923");
+  expect(csv.split("\n").every((x) => x.split(",").length === 17)).toBe(true);
+  expect(csv).toContain("199.996546");
+});
+
+it("uses the selected account network for Journal, never an implicit live fallback", async () => {
+  const { journalAccountScope } = await import("./trade-journal-analytics");
+  expect(journalAccountScope("paper")).toBe("paper");
+  expect(journalAccountScope("venue:a", "testnet")).toBe("testnet");
+  expect(journalAccountScope("@wallet:x", "devnet")).toBe("testnet");
+  expect(journalAccountScope("venue:b", "mainnet")).toBe("live");
+  expect(journalAccountScope("@wallet:y", "mainnet-beta")).toBe("live");
+  expect(journalAccountScope("venue:unavailable")).toBeUndefined();
+});
+
+it("keeps gross Polymarket rows visible without treating missing fees as zero", () => {
+  const gross = makeEntry({
+    id: "poly_ab",
+    source: "polymarket",
+    venue: "polymarket",
+    cycleId: "polymarket_roundtrip",
+    feeUsd: undefined,
+    pnlUsd: 50,
+    mode: "live",
+  });
+  const net = makeEntry({
+    id: "csv_b",
+    source: "polymarket",
+    venue: "polymarket",
+    cycleId: "csv_import",
+    feeUsd: 0,
+    pnlUsd: -3,
+    outcome: "CLOSED_LOSS",
+    mode: "live",
+  });
+  const rows = [gross, net];
+  const [header, grossRow, netRow] = exportJournalCsv(rows).split("\n");
+  const feeIndex = header.split(",").indexOf("feeUsd");
+  // Tags include quoted commas after the numeric columns.
+  expect(header.endsWith(",pnlBasis")).toBe(true);
+  expect(grossRow.endsWith(",gross")).toBe(true);
+  expect(grossRow.split(",", feeIndex + 1)[feeIndex]).toBe("");
+  expect(netRow.split(",", feeIndex + 1)[feeIndex]).toBe("0");
+  const a = computeTradeJournalAnalytics(rows);
+  expect.soft(a.summary.netPnlUsd).toBe(-3);
+  expect.soft(a.summary.closedCount).toBe(1);
+  expect.soft(a.equityCurve).toHaveLength(1);
+  expect(buildMonthCalendar(rows, 2026, 11)).toMatchObject({
+    totalTrades: 1,
+    totalPnlUsd: -3,
+  });
 });

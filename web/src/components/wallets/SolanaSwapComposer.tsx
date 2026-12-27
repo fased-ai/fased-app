@@ -36,6 +36,7 @@ import {
   formatReadableAmount,
   formatUsdValue,
   shortAddress,
+  solscanTxUrl,
   solscanTokenUrl,
 } from "./wallet-helpers";
 
@@ -1692,7 +1693,7 @@ export function SolanaSwapComposer({
                               <>
                                 {" · "}
                                 <a
-                                  href={`https://solscan.io/tx/${encodeURIComponent(item.txSignature)}${cluster === "devnet" ? "?cluster=devnet" : ""}`}
+                                  href={solscanTxUrl(item.txSignature, cluster)}
                                   target="_blank"
                                   rel="noreferrer"
                                   className="trd-link-btn mono"

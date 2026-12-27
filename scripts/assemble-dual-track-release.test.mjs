@@ -341,10 +341,25 @@ test("assembleDualTrackRelease emits verifiable Ed25519 .sig included in SHA256S
 
     const { publicKey, privateKey } = generateKeyPairSync("ed25519");
     const privPem = privateKey.export({ format: "pem", type: "pkcs8" });
+    const now = Math.floor(Date.now() / 1000);
+    for (const expiresAt of [undefined, now - 1, now + 0.5]) {
+      assert.throws(
+        () =>
+          assembleDualTrackRelease({
+            cliDir,
+            desktopRoot,
+            outDir,
+            signingKey: privPem,
+            expiresAt,
+          }),
+        /FASED_MANIFEST_EXPIRES_AT/,
+      );
+    }
     const summary = assembleDualTrackRelease({
       cliDir,
       desktopRoot,
       outDir,
+      expiresAt: now + 3600,
       signingKey: privPem,
       publicKeyHex: Buffer.from(
         publicKey.export({ format: "jwk" }).x,
@@ -362,6 +377,12 @@ test("assembleDualTrackRelease emits verifiable Ed25519 .sig included in SHA256S
     ).trim();
     const sigBuf = Buffer.from(sigRaw, "base64");
     assert.equal(cryptoVerify(null, manifestBytes, publicKey, sigBuf), true);
+    const signedDoc = JSON.parse(manifestBytes);
+    assert.equal(signedDoc.expiresAt, now + 3600);
+    assert.ok(
+      signedDoc.issuedAt >= now && signedDoc.issuedAt < signedDoc.expiresAt,
+    );
+    assert.equal("rpmSigner" in signedDoc.signingByPlatform.linux, false);
     const sums = readFileSync(path.join(outDir, "SHA256SUMS.txt"), "utf8");
     assert.ok(sums.includes("  desktop-release-manifest.json.sig\n"));
   } finally {
@@ -398,7 +419,12 @@ test("assembly rejects missing targets, mismatched identity, untrusted signing k
     ],
     [
       "untrusted key",
-      { signingKey, requireSig: true, publicKeyHex: "aa".repeat(32) },
+      {
+        signingKey,
+        expiresAt: Math.floor(Date.now() / 1000) + 3600,
+        requireSig: true,
+        publicKeyHex: "aa".repeat(32),
+      },
       null,
       null,
       /public key/i,
@@ -504,6 +530,7 @@ test("required signed assembly binds source, provenance and manifest before emit
   const { publicKey, privateKey } = generateKeyPairSync("ed25519");
   const ready = {
     ...inputs,
+    expiresAt: Math.floor(Date.now() / 1000) + 3600,
     signingKey: privateKey.export({ format: "pem", type: "pkcs8" }),
     publicKeyHex: Buffer.from(
       publicKey.export({ format: "jwk" }).x,
@@ -616,6 +643,7 @@ test(
       requireSigned: true,
       provenanceVerified: true,
       expectedSource: "a".repeat(40),
+      expiresAt: Math.floor(Date.now() / 1000) + 3600,
       signingKey: privateKey.export({ format: "pem", type: "pkcs8" }),
       publicKeyHex: Buffer.from(
         publicKey.export({ format: "jwk" }).x,

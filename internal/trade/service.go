@@ -238,14 +238,18 @@ func roundUSD(v float64) float64 {
 	return math.Round(v*100) / 100
 }
 
-func calcUnrealizedPnL(side string, qty, entry, mark float64) float64 {
+func pricePnL(side string, qty, entry, mark float64) float64 {
 	if qty <= 0 || entry <= 0 || mark <= 0 {
 		return 0
 	}
 	if side == SideSell {
-		return roundUSD((entry - mark) * qty)
+		return roundUSD6((entry - mark) * qty)
 	}
-	return roundUSD((mark - entry) * qty)
+	return roundUSD6((mark - entry) * qty)
+}
+
+func calcUnrealizedPnL(side string, qty, entry, mark float64) float64 {
+	return roundUSD(pricePnL(side, qty, entry, mark))
 }
 
 func oppositeSide(side string) string {
@@ -456,13 +460,6 @@ func initGridLevels(plan *OrderPlan, refPrice float64) {
 	plan.GridLevelPrices = prices
 	plan.GridLevelSides = sides
 	plan.GridLevelFilled = filled
-}
-
-func calcRealizedPnL(side string, qty, entry, exitPrice float64) float64 {
-	if side == SideSell {
-		return roundUSD((entry - exitPrice) * qty)
-	}
-	return roundUSD((exitPrice - entry) * qty)
 }
 
 type submitOrderPreflight struct {
@@ -1457,7 +1454,7 @@ func (s *Service) stepPlanUnlocked(ctx context.Context, p OrderPlan, candles []m
 					}
 					p.LastError = ""
 				}
-				realized := calcRealizedPnL(p.Side, p.FilledQty, p.AvgFillPrice, exitPrice)
+				realized := calcUnrealizedPnL(p.Side, p.FilledQty, p.AvgFillPrice, exitPrice)
 				p.RealizedPnLUSD = realized
 				p.UnrealizedPnLUSD = 0
 				p.Status = StatusTriggered
@@ -1519,7 +1516,7 @@ func (s *Service) stepPlanUnlocked(ctx context.Context, p OrderPlan, candles []m
 						}
 						p.LastError = ""
 					}
-					realized := calcRealizedPnL(p.Side, p.FilledQty, p.AvgFillPrice, exitPrice)
+					realized := calcUnrealizedPnL(p.Side, p.FilledQty, p.AvgFillPrice, exitPrice)
 					p.RealizedPnLUSD = realized
 					p.UnrealizedPnLUSD = 0
 					p.Status = StatusTriggered
@@ -1573,7 +1570,7 @@ func (s *Service) stepPlanUnlocked(ctx context.Context, p OrderPlan, candles []m
 						}
 						p.LastError = ""
 					}
-					realized := calcRealizedPnL(p.Side, p.FilledQty, p.AvgFillPrice, exitPrice)
+					realized := calcUnrealizedPnL(p.Side, p.FilledQty, p.AvgFillPrice, exitPrice)
 					p.RealizedPnLUSD = realized
 					p.UnrealizedPnLUSD = 0
 					p.Status = StatusTriggered
@@ -1655,7 +1652,7 @@ func (s *Service) stepPlanUnlocked(ctx context.Context, p OrderPlan, candles []m
 				}
 				var realized float64
 				if reduceOnly {
-					realized = calcRealizedPnL(p.Side, math.Min(sliceQty, p.FilledQty), p.AvgFillPrice, fillPx)
+					realized = calcUnrealizedPnL(p.Side, math.Min(sliceQty, p.FilledQty), p.AvgFillPrice, fillPx)
 					if realized < 0 {
 						lossDelta = -realized
 					}

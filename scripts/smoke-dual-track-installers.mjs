@@ -355,6 +355,7 @@ export function buildSignedUpdateReleaseFixture({
   archiveName,
   archiveBytes,
   privateKey,
+  issuedAt = Math.floor(Date.now() / 1000),
 }) {
   const archiveBuf = Buffer.isBuffer(archiveBytes)
     ? archiveBytes
@@ -365,6 +366,8 @@ export function buildSignedUpdateReleaseFixture({
   const releaseTag = `v${version}`;
   const manifest = {
     schemaVersion: 1,
+    issuedAt,
+    expiresAt: issuedAt + 3600,
     version,
     releaseTag,
     source: "a".repeat(40),
@@ -1478,6 +1481,8 @@ export async function runHostSmoke({
     // A single archive tests the swap. A second inventory also proves a version transition.
     const goodKey = createEphemeralEd25519Keypair();
     const wrongKey = createEphemeralEd25519Keypair();
+    // Identical retries must retain the exact signed bytes, including the dates.
+    const issuedAt = Math.floor(Date.now() / 1000);
     const runUpdate = (version, payload, key = goodKey) => {
       const fixture = buildSignedUpdateReleaseFixture({
         version,
@@ -1486,6 +1491,7 @@ export async function runHostSmoke({
         archiveName,
         archiveBytes: payload,
         privateKey: goodKey.privateKey,
+        issuedAt,
       });
       const root = `/update-${version}`;
       const manifest = `${root}/desktop-release-manifest.json`;
@@ -1546,6 +1552,17 @@ export async function runHostSmoke({
       "Binary changed after wrong Ed25519 key rejection",
     );
 
+    const verifyCurrent = async (version) => {
+      const repeat = await runUpdate(version, upgradeBytes);
+      assert.equal(repeat.status, 0, repeat.stderr);
+      const current = JSON.parse(repeat.stdout);
+      assert.equal(current.signatureVerified, true);
+      assert.equal(current.updateAvailable, false);
+      assert.equal(current.applied, false);
+    };
+    // A synthetic upgrade raises the floor above the embedded version.
+    if (!next) await verifyCurrent(releaseVersion);
+
     // 5b. Authentic signed upgrade MUST apply atomically, verify Ed25519, and keep service healthy.
     const goodUpgradeRun = await runUpdate(upgradeVersion, upgradeBytes);
     assert.equal(
@@ -1567,12 +1584,7 @@ export async function runHostSmoke({
       assert.equal(currentSha, originalBinarySha);
     }
     await verifyRecovery(currentVersion, currentSha);
-    const repeat = await runUpdate(currentVersion, upgradeBytes);
-    assert.equal(repeat.status, 0, repeat.stderr);
-    const current = JSON.parse(repeat.stdout);
-    assert.equal(current.signatureVerified, true);
-    assert.equal(current.updateAvailable, false);
-    assert.equal(current.applied, false);
+    if (next) await verifyCurrent(currentVersion);
     await verifyRecovery(currentVersion, currentSha);
 
     const binName =
@@ -1638,6 +1650,10 @@ export async function runHostSmoke({
       );
     }
 
+    const stale = await runUpdate(upgradeVersion, upgradeBytes);
+    assert.notEqual(stale.status, 0);
+    assert.match(stale.stderr, /conflicts with release history/i);
+    await verifyRecovery(currentVersion, currentSha);
     const statusRun = await runInstallerCommand(
       liveScriptPath,
       process.platform === "win32"

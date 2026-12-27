@@ -159,7 +159,7 @@ func run(args []string, in *os.File, out, errOut io.Writer) error {
 	interactive := flags.Bool("interactive", false, "walk through setup in the terminal")
 	host := flags.String("host", "", "setup deployment preference: local or vps")
 	wallet := flags.String("wallet-mode", "", "setup wallet preference: skip, watch, external, automation")
-	provider := flags.String("provider", "", "setup AI preference: none, openai, anthropic, xai")
+	provider := flags.String("provider", "", "setup AI preference: "+strings.Join(core.SetupProviders(), ", "))
 	executionProfile := flags.String("execution-profile", venuecrypto.ExecutionProfileOff, "Stage 4 non-WEN execution profile: off, testnet, or mainnet-capped")
 	agentVaultID := flags.String("agent-vault-id", "", "optional typed AgentVault ID for Stage 4 testnet or mainnet-capped execution")
 	solanaDevnetRPC := flags.String("solana-devnet-rpc", "", "optional HTTPS Solana Devnet JSON-RPC endpoint for Stage 4 rehearsal")

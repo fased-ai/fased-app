@@ -630,3 +630,113 @@ func TestCopilotReviewedPaper(t *testing.T) {
 		t.Fatal("close with no position")
 	}
 }
+
+func TestPaperSmallPartialReconciliation(t *testing.T) {
+	ctx := t.Context()
+	price := 49232.
+	now := time.Now().UTC().Truncate(time.Second)
+	var closes []PaperPosition
+	cfg := Config{DataDir: t.TempDir(), Now: func() time.Time { return now }, MarketReader: func(context.Context, string, string, string, int) ([]marketdata.Candle, error) {
+		return []marketdata.Candle{{Time: now.Unix() - 60, Open: price, High: price, Low: price, Close: price, Volume: 100}}, nil
+	}, OnPaperPositionClosed: func(_ context.Context, p PaperPosition, _ float64, _ string) error {
+		closes = append(closes, p)
+		return nil
+	}}
+	svc, err := NewService(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { svc.Close() }()
+	capital := 100020.000001
+	if _, err = svc.UpdatePaperAccount(ctx, PaperAccountUpdate{InitialCapitalUSD: &capital}); err != nil {
+		t.Fatal(err)
+	}
+	capital = 100015
+	if _, err = svc.UpdatePaperAccount(ctx, PaperAccountUpdate{InitialCapitalUSD: &capital}); err != nil {
+		t.Fatal(err)
+	}
+	order := OrderRequest{AccountID: "paper", ExecutionMode: "paper", Venue: "hyperliquid", Symbol: "BTC", Strategy: StrategyMarket, Side: SideSell, Quantity: .0002}
+	if _, err = svc.SubmitOrder(ctx, order); err != nil {
+		t.Fatal(err)
+	}
+	open, err := svc.store.openPaperPositions(ctx)
+	if err != nil || len(open) != 1 {
+		t.Fatal(err)
+	}
+	for n := range 2 {
+		if n == 1 {
+			if err = svc.Close(); err != nil {
+				t.Fatal(err)
+			}
+			svc, err = NewService(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err = svc.ClosePaperPosition(ctx, open[0].ID, .0001); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(closes) != 2 {
+		t.Fatal(len(closes))
+	}
+	snap, err := svc.GetSnapshot(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	acc := snap.PaperAccount
+	gross := 2 * roundUSD6((open[0].EntryPrice-price*1.0005)*.0001)
+	if gross == 0 || math.Abs(acc.RealizedPnLUSD-gross) > 1e-9 || acc.EquityUSD != acc.CashUSD {
+		t.Errorf("realized %.6f want %.6f, cash %.6f equity %.6f", acc.RealizedPnLUSD, gross, acc.CashUSD, acc.EquityUSD)
+	}
+	var fees, pnl float64
+	for _, p := range closes {
+		fees += p.FeesUSD
+		pnl += p.RealizedPnLUSD + p.FundingUSD - p.FeesUSD
+	}
+	if roundUSD6(fees) != acc.TotalFeesUSD || roundUSD6(acc.InitialCapitalUSD+pnl) != acc.CashUSD {
+		t.Errorf("Journal fees %.6f want %.6f, net %.6f", fees, acc.TotalFeesUSD, pnl)
+	}
+	for _, f := range snap.PaperFills {
+		if f.NotionalUSD != roundUSD6(f.Price*f.Quantity) {
+			t.Errorf("notional %.6f want %.6f", f.NotionalUSD, roundUSD6(f.Price*f.Quantity))
+		}
+	}
+
+	a, err := svc.PaperStatement(ctx)
+	if err != nil || a.Opening != 100000 || a.Closing != acc.CashUSD || a.Calculated != a.Closing || len(a.Issues) != 0 || len(a.Rows) != 5 {
+		t.Fatalf("statement: %+v %v", a, err)
+	}
+	for i, kind := range []string{"capital", "capital", "open", "reduce", "close"} {
+		r := a.Rows[i]
+		if r.Kind != kind || r.Issue != "" || r.Difference != 0 {
+			t.Fatal(r)
+		}
+	}
+	for _, row := range a.Rows[2:] {
+		if row.Basis != a.Rows[2].Price {
+			t.Errorf("single opening fill at %v changed basis to %v on %s", a.Rows[2].Price, row.Basis, row.Kind)
+		}
+	}
+	if a.Rows[3].Remaining != .0001 || a.Rows[4].Remaining != 0 {
+		t.Fatal(a.Rows)
+	}
+	history, ok, err := svc.store.getPaperPosition(ctx, open[0].ID)
+	if err != nil || !ok || history.JournalSlice().FeesUSD != closes[1].FeesUSD || history.JournalSlice().RealizedPnLUSD != closes[1].RealizedPnLUSD {
+		t.Fatal("resync double-counted earlier slice", err)
+	}
+	if _, err = svc.store.db.ExecContext(ctx, "UPDATE paper_fills SET realized_pnl_usd=0 WHERE id=?", a.Rows[3].ID); err != nil {
+		t.Fatal(err)
+	}
+	bad, err := svc.PaperStatement(ctx)
+	if err != nil || len(bad.Issues) == 0 || bad.Rows[3].Difference == 0 || bad.Closing != a.Closing {
+		t.Fatal("did not report discrepancy", bad, err)
+	}
+	if _, err = svc.ResetPaperAccount(ctx, 20000); err != nil {
+		t.Fatal(err)
+	}
+	after, err := svc.PaperStatement(ctx)
+	if err != nil || len(after.Rows) != 0 || after.Opening != 20000 {
+		t.Fatal(after, err)
+	}
+}

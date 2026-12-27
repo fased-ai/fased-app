@@ -414,6 +414,9 @@ func SelfUpdateCLI(ctx context.Context, opts CLISelfUpdateOptions) (CLISelfUpdat
 		if err != nil {
 			return CLISelfUpdateResult{}, err
 		}
+		if autoResolved && manifestURL != desktopReleaseDownloadBase+manifest.ReleaseTag+"/desktop-release-manifest.json" {
+			return CLISelfUpdateResult{}, errors.New("release manifest does not match resolved tag")
+		}
 		avail, err := DesktopUpdateAvailable(opts.CurrentVersion, manifest)
 		if err != nil {
 			trimmed := strings.TrimPrefix(strings.TrimSpace(opts.CurrentVersion), "v")
@@ -572,6 +575,13 @@ func SelfUpdateCLI(ctx context.Context, opts CLISelfUpdateOptions) (CLISelfUpdat
 		res.PreflightError = err.Error()
 		cleanupStaged()
 		return res, err
+	}
+	// Verification may have preceded a long archive download.
+	if res.SignatureOK {
+		if err := manifest.checkFresh(time.Now()); err != nil {
+			cleanupStaged()
+			return res, err
+		}
 	}
 	if manifestDigest != "" {
 		unlock, err := opts.ReleaseHistory(targetDir, manifest, manifestDigest, true)

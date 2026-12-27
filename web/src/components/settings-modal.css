@@ -1190,6 +1190,8 @@
 .wt .sys-db-table {
   display: grid;
   font-size: 12px;
+  min-width: 0;
+  container-type: inline-size;
 }
 .wt .sys-db-head,
 .wt .sys-db-row {
@@ -1203,6 +1205,24 @@
 .wt .sys-db-head {
   color: var(--wt-muted);
   font-size: 11px;
+}
+.wt .sys-db-table span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+@container (max-width: 470px) {
+  .wt .sys-db-head,
+  .wt .sys-db-row {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    row-gap: 4px;
+  }
+  .wt .sys-db-head span:first-child {
+    display: none;
+  }
+  .wt .sys-db-row span:first-child {
+    grid-column: 1/-1;
+  }
 }
 .wt .sys-db-row:last-child {
   border-bottom: 0;

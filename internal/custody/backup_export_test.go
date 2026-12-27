@@ -302,3 +302,27 @@ func TestPass3CoordinatedRecovery(t *testing.T) {
 		t.Fatal("new password rejected", err)
 	}
 }
+
+func TestRestoreRefusesNewerSignerSchema(t *testing.T) {
+	cfg := Config{DataDir: t.TempDir(), FixtureMode: true, KEKSource: m31KEKSource{key: bytes.Repeat([]byte{6}, 32)}}
+	svc, err := NewService(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := append([]byte(nil), svc.masterKey...)
+	defer clear(key)
+	path := filepath.Join(svc.dir, custodyDBName)
+	if _, err = svc.db.Exec("PRAGMA user_version=999"); err != nil {
+		t.Fatal(err)
+	}
+	if err = svc.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = VerifyCustodySnapshotWithMasterKey(t.Context(), path, key); err == nil {
+		t.Error("accepted newer signer backup")
+	}
+	if next, err := NewService(cfg); err == nil {
+		next.Close()
+		t.Error("opened newer signer schema")
+	}
+}

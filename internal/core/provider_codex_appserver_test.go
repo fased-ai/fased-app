@@ -80,7 +80,6 @@ func TestCLILaunchArgsValidation(t *testing.T) {
 }
 
 func TestCodexShadowHomeIsolationAndPersistence(t *testing.T) {
-	t.Cleanup(providers.EvictCodexAppServerSessions)
 
 	baseDir := filepath.Join(t.TempDir(), "base-codex")
 	if err := os.MkdirAll(baseDir, 0o700); err != nil {
@@ -222,7 +221,6 @@ func TestCodexShadowHomeIsolationAndPersistence(t *testing.T) {
 }
 
 func TestCodexAppServerPersistentPoolAndFallback(t *testing.T) {
-	t.Cleanup(providers.EvictCodexAppServerSessions)
 
 	var startCount atomic.Int32
 	var sawInitialized atomic.Bool

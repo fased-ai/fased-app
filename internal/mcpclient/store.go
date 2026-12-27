@@ -54,7 +54,7 @@ func openStore(dataDir string, src providersecrets.Source) (*store, error) {
 	}
 	dbPath := filepath.Join(dir, mcpDBName)
 	db, err := sqliteutil.Open(dbPath, sqliteutil.OpenOptions{
-		Durability:              sqliteutil.SynchronousNormal,
+		Durability:              sqliteutil.SynchronousFull,
 		CacheSizeKB:             -4000,
 		MmapBytes:               sqliteutil.DefaultMmapBytes,
 		EnableIncrementalVacuum: true,

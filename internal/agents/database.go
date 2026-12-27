@@ -320,3 +320,17 @@ CREATE INDEX IF NOT EXISTS idx_messages_role_created ON messages(role, created_a
 	cleanup = false
 	return v2, nil
 }
+
+func SuspendRestoredApprovals(ctx context.Context, tx *sql.Tx) error {
+	var version int
+	if err := tx.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
+		return err
+	}
+	if version > SchemaVersion {
+		return errors.New("newer Agents schema, refusing downgrade")
+	}
+	if err := sqliteutil.ExecIfPresent(ctx, tx, "approvals", "UPDATE approvals SET status='expired' WHERE status='pending'"); err != nil {
+		return err
+	}
+	return sqliteutil.ExecIfPresent(ctx, tx, "tool_calls", "UPDATE tool_calls SET status='rejected' WHERE status IN ('pending','awaiting_approval')")
+}

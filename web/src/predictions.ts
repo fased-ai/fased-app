@@ -104,6 +104,7 @@ export type PolymarketOrderRecord = {
   network: string;
   status: string;
   limitPrice: number;
+  fillPrice?: number;
   shares: number;
   notionalUsd: number;
   feeUsd: number;
@@ -535,12 +536,13 @@ export async function redeemPolymarketPosition(
 export async function syncPolymarketJournal(core: AgentV2CoreClient): Promise<{
   synced: number;
   skipped: number;
+  feesUnavailable: boolean;
 }> {
-  return core.request<{ synced: number; skipped: number }>(
-    "predictions/polymarket/journal/sync",
-    "POST",
-    {},
-  );
+  return core.request<{
+    synced: number;
+    skipped: number;
+    feesUnavailable: boolean;
+  }>("predictions/polymarket/journal/sync", "POST", {});
 }
 
 export const maxPolymarketOrderUSD = 250_000;

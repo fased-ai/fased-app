@@ -1,3 +1,4 @@
+import { WalletExplorerLink } from "./WalletExplorerLink";
 import {
   useEffect,
   useMemo,
@@ -13,7 +14,6 @@ import {
   Check,
   ClipboardPaste,
   Copy,
-  ExternalLink,
   Eye,
   Plus,
   RefreshCw,
@@ -41,19 +41,19 @@ import {
   formatPctChange,
   formatUsdValue,
   shortAddress,
+  evmExplorerUrl,
   solscanAddressUrl,
   solscanTokenUrl,
 } from "./wallet-helpers";
 
-function watchExplorerUrl(item: WatchedWallet): string {
-  if (item.kind === "token") {
-    return item.chain === "evm"
-      ? `https://etherscan.io/token/${encodeURIComponent(item.address)}`
-      : solscanTokenUrl(item.address, "mainnet");
-  }
-  if (item.chain === "evm") {
-    return `https://etherscan.io/address/${encodeURIComponent(item.address)}`;
-  }
+function watchExplorerUrl(item: WatchedWallet) {
+  if (item.chain === "evm")
+    return evmExplorerUrl(
+      item.chainId ?? 1,
+      item.kind === "token" ? "token" : "address",
+      item.address,
+    );
+  if (item.kind === "token") return solscanTokenUrl(item.address, "mainnet");
   if (item.chain === "hyperliquid") {
     return `https://app.hyperliquid.xyz/explorer/address/${encodeURIComponent(item.address)}`;
   }
@@ -706,16 +706,12 @@ export function WalletWatchPanel({
                                   <Copy size={11} aria-hidden="true" />
                                 )}
                               </button>
-                              <a
+                              <WalletExplorerLink
                                 href={watchExplorerUrl(item)}
-                                target="_blank"
-                                rel="noopener noreferrer"
+                                label={`${t("Open in explorer")} ${item.label}`}
                                 className="wt-waddr-btn"
-                                data-tooltip={t("Open in explorer")}
-                                aria-label={`${t("Open in explorer")} ${item.label}`}
-                              >
-                                <ExternalLink size={11} aria-hidden="true" />
-                              </a>
+                                size={11}
+                              />
                             </div>
                           </div>
                         </div>

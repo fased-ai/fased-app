@@ -1,4 +1,6 @@
 import { JournalEntryDrawer } from "./JournalEntryDrawer";
+import { useWorkspace } from "../../workspace";
+import { getTradeAccounts } from "../../trade-engine";
 import { useLiveMargin } from "./useLiveMargin";
 import {
   Fragment,
@@ -50,11 +52,16 @@ import {
   buildMonthCalendar,
   classifyJournalEntryMode,
   journalModes,
+  journalAccountScope,
   computeTradeJournalAnalytics,
   downloadJournalCsv,
+  downloadCsv,
+  paperCsv,
+  type PaperStatement,
   downloadJournalCsvTemplate,
   formatJournalPrice,
   formatJournalR,
+  isGrossOnly,
   normalizeJournalEntryOutcome,
   type JournalAttributionDimension,
   type JournalScopeMode,
@@ -140,7 +147,33 @@ export function TradeJournalTab({
   const [entries, setEntries] = useState<JournalEntry[]>([]);
   const [lessons, setLessons] = useState<LessonRecord[]>([]);
   const [ideas, setIdeas] = useState<IdeaRecord[]>([]);
-  const [scopeMode, setScopeMode] = useState<JournalScopeMode>("live");
+  const {
+    tradeSelection: { selectedAccountId },
+  } = useWorkspace();
+  const [scope, setScope] = useState<{ id: string; mode: JournalScopeMode }>();
+  const scopeMode =
+    scope?.id === selectedAccountId
+      ? scope.mode
+      : journalAccountScope(selectedAccountId);
+  useEffect(() => {
+    if (core.mode !== "ready" || scopeMode) return;
+    let active = true;
+    void getTradeAccounts(core).then(({ accounts }) => {
+      const mode = journalAccountScope(
+        selectedAccountId,
+        accounts.find((a) => a.id === selectedAccountId)?.cluster,
+      );
+      if (active && mode)
+        setScope((prev) =>
+          prev?.id === selectedAccountId
+            ? prev
+            : { id: selectedAccountId, mode },
+        );
+    });
+    return () => {
+      active = false;
+    };
+  }, [core, selectedAccountId, scopeMode]);
   const [symbolFilter, setSymbolFilter] = useState("");
   const [outcomeFilter, setOutcomeFilter] = useState("ALL");
   const [sourceFilter, setSourceFilter] = useState("ALL");
@@ -189,6 +222,30 @@ export function TradeJournalTab({
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
 
+  async function exportLots() {
+    setError("");
+    setNotice("");
+    try {
+      const data = await core.request<PaperStatement>(
+        "trade/paper/statement",
+        "GET",
+      );
+      downloadCsv("paper-lots", paperCsv(data));
+      const issues = (data.rows ?? []).filter((x) => x.issue).length;
+      setNotice(
+        [
+          t("Paper"),
+          String(data.openingUsd) + " → " + String(data.closingUsd) + " USD",
+          ...(data.issues ?? []),
+          issues ? t("Check fills") + " (" + issues + ")" : "",
+        ]
+          .filter(Boolean)
+          .join(" · "),
+      );
+    } catch {
+      setError(t("Paper history unavailable"));
+    }
+  }
   const refresh = useCallback(async () => {
     if (core.mode !== "ready") return;
     setError("");
@@ -330,10 +387,20 @@ export function TradeJournalTab({
     setNotice("");
     try {
       const res = await syncDeskJournal(core);
-      setNotice(
-        `${t("Synced fills")}: ${res.synced} ${t("new")} · ${res.total} ${t("total")}`,
-      );
       await refresh();
+      const missing = [
+        res.walletHistoryPartial && t("Wallets"),
+        res.predictionHistoryPartial && t("Polymarket"),
+      ].filter(Boolean);
+      if (missing.length)
+        setError(`${t("Sync failed")} · ${missing.join(", ")}`);
+      else
+        setNotice(
+          `${t("Synced fills")}: ${res.synced} ${t("new")} · ${res.total} ${t("total")}` +
+            (res.predictionFeesUnavailable
+              ? ` · ${t("Polymarket")} · ${t("Fees")} — ${t("Unavailable")}`
+              : ""),
+        );
       onRefreshPositions?.();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -566,7 +633,7 @@ export function TradeJournalTab({
     ctx2d.fillStyle = win ? pos : neg;
     ctx2d.font = "700 44px monospace";
     ctx2d.fillText(
-      `${fmtUsdSigned(entry.pnlUsd)} (${formatJournalR(entry, t("No SL"))})`,
+      `${fmtUsdSigned(entry.pnlUsd)} (${isGrossOnly(entry) ? t("Gross PnL") : formatJournalR(entry, t("No SL"))})`,
       56,
       212,
     );
@@ -604,6 +671,7 @@ export function TradeJournalTab({
   }
 
   const netPositive = analytics.summary.netPnlUsd >= 0;
+  const unpricedFees = scopedEntries.some(isGrossOnly);
 
   if (activeView === "ideas") {
     return (
@@ -644,7 +712,9 @@ export function TradeJournalTab({
                 className={`jrn-scope-btn ${scopeMode === modeId ? "is-active" : ""}`}
                 data-testid={`journal-scope-${modeId}`}
                 aria-pressed={scopeMode === modeId}
-                onClick={() => setScopeMode(modeId)}
+                onClick={() =>
+                  setScope({ id: selectedAccountId, mode: modeId })
+                }
               >
                 {label}
               </button>
@@ -740,6 +810,17 @@ export function TradeJournalTab({
           <button
             type="button"
             className="trade-mini-btn"
+            data-testid="paper-lots-export"
+            disabled={core.mode !== "ready"}
+            onClick={() => void exportLots()}
+            title={t("All Paper fills since reset")}
+          >
+            <Download size={13} />
+            {t("Paper lots")}
+          </button>
+          <button
+            type="button"
+            className="trade-mini-btn"
             data-testid="journal-template-btn"
             onClick={downloadJournalCsvTemplate}
           >
@@ -760,79 +841,91 @@ export function TradeJournalTab({
         </div>
       )}
 
-      {/* Flat 6-KPI Performance Band (#mine/portfolio style) */}
-      <div className="jrn-kpi-band" data-testid="journal-kpi-strip">
-        <div className="jrn-kpi-cell">
-          <span className="jrn-kpi-label">{t("Net PnL")}</span>
-          <strong
-            className={`jrn-kpi-value mono ${netPositive ? "wt-pos" : "wt-neg"}`}
-          >
-            {fmtUsdSigned(analytics.summary.netPnlUsd)}
-          </strong>
-          <span className="jrn-kpi-sub mono">
-            {scopedPositions.length > 0
-              ? `${t("Open")}: ${totalUnrealizedUsd == null ? "—" : fmtUsdSigned(totalUnrealizedUsd)}`
-              : `${analytics.summary.closedCount} ${t("closed")}`}
-          </span>
+      {scopeMode && unpricedFees && (
+        <div role="status">
+          {t("Polymarket")} · {t("Gross results excluded from totals")}
         </div>
-        <div className="jrn-kpi-cell">
-          <span className="jrn-kpi-label">{t("Win rate")}</span>
-          <strong className="jrn-kpi-value mono">
-            {analytics.summary.winRatePct.toFixed(1)}%
-          </strong>
-          <span className="jrn-kpi-sub mono">
-            {analytics.summary.wins}W / {analytics.summary.losses}L
-          </span>
+      )}
+      {!scopeMode ? (
+        <div role="status">
+          {t("Ledger scope")} · {t("Unavailable")}
         </div>
-        <div className="jrn-kpi-cell">
-          <span className="jrn-kpi-label">{t("Profit factor")}</span>
-          <strong className="jrn-kpi-value mono">
-            {analytics.summary.profitFactor === null
-              ? "∞"
-              : analytics.summary.profitFactor.toFixed(2)}
-          </strong>
-          <span className="jrn-kpi-sub mono">
-            {t("Best")} {fmtCompactCellUsd(analytics.summary.bestTradeUsd)}
-          </span>
-        </div>
-        <div className="jrn-kpi-cell">
-          <span className="jrn-kpi-label">{t("Expectancy")}</span>
-          <strong
-            className={`jrn-kpi-value mono ${analytics.summary.expectancyUsd >= 0 ? "wt-pos" : "wt-neg"}`}
-          >
-            {fmtUsdSigned(analytics.summary.expectancyUsd)}
-          </strong>
-          <span className="jrn-kpi-sub mono">
-            {analytics.summary.rTradeCount > 0
-              ? `${analytics.summary.avgR >= 0 ? "+" : ""}${analytics.summary.avgR.toFixed(2)}R`
-              : t("No SL")}
-          </span>
-        </div>
-        <div className="jrn-kpi-cell">
-          <span className="jrn-kpi-label">{t("Max drawdown")}</span>
-          <strong className="jrn-kpi-value mono wt-neg">
-            -{fmtUsdAbs(analytics.summary.maxDrawdownUsd)}
-          </strong>
-          <span className="jrn-kpi-sub mono">
-            {analytics.summary.maxDrawdownPct.toFixed(1)}%
-          </span>
-        </div>
-        <div className="jrn-kpi-cell">
-          <span className="jrn-kpi-label">{t("Fees")}</span>
-          <strong className="jrn-kpi-value mono">
-            {fmtUsdAbs(analytics.summary.totalFeesUsd)}
-          </strong>
-          <span className="jrn-kpi-sub mono">
-            <span className="wt-neg">
-              -{fmtUsdAbs(analytics.summary.avgMaeUsd)}
-            </span>{" "}
-            /{" "}
-            <span className="wt-pos">
-              +{fmtUsdAbs(analytics.summary.avgMfeUsd)}
-            </span>
-          </span>
-        </div>
-      </div>
+      ) : (
+        analytics.summary.closedCount > 0 && (
+          <div className="jrn-kpi-band" data-testid="journal-kpi-strip">
+            <div className="jrn-kpi-cell">
+              <span className="jrn-kpi-label">{t("Net PnL")}</span>
+              <strong
+                className={`jrn-kpi-value mono ${netPositive ? "wt-pos" : "wt-neg"}`}
+              >
+                {fmtUsdSigned(analytics.summary.netPnlUsd)}
+              </strong>
+              <span className="jrn-kpi-sub mono">
+                {scopedPositions.length > 0
+                  ? `${t("Open")}: ${totalUnrealizedUsd == null ? "—" : fmtUsdSigned(totalUnrealizedUsd)}`
+                  : `${analytics.summary.closedCount} ${t("closed")}`}
+              </span>
+            </div>
+            <div className="jrn-kpi-cell">
+              <span className="jrn-kpi-label">{t("Win rate")}</span>
+              <strong className="jrn-kpi-value mono">
+                {analytics.summary.winRatePct.toFixed(1)}%
+              </strong>
+              <span className="jrn-kpi-sub mono">
+                {analytics.summary.wins}W / {analytics.summary.losses}L
+              </span>
+            </div>
+            <div className="jrn-kpi-cell">
+              <span className="jrn-kpi-label">{t("Profit factor")}</span>
+              <strong className="jrn-kpi-value mono">
+                {analytics.summary.profitFactor === null
+                  ? "∞"
+                  : analytics.summary.profitFactor.toFixed(2)}
+              </strong>
+              <span className="jrn-kpi-sub mono">
+                {t("Best")} {fmtCompactCellUsd(analytics.summary.bestTradeUsd)}
+              </span>
+            </div>
+            <div className="jrn-kpi-cell">
+              <span className="jrn-kpi-label">{t("Expectancy")}</span>
+              <strong
+                className={`jrn-kpi-value mono ${analytics.summary.expectancyUsd >= 0 ? "wt-pos" : "wt-neg"}`}
+              >
+                {fmtUsdSigned(analytics.summary.expectancyUsd)}
+              </strong>
+              <span className="jrn-kpi-sub mono">
+                {analytics.summary.rTradeCount > 0
+                  ? `${analytics.summary.avgR >= 0 ? "+" : ""}${analytics.summary.avgR.toFixed(2)}R`
+                  : t("No SL")}
+              </span>
+            </div>
+            <div className="jrn-kpi-cell">
+              <span className="jrn-kpi-label">{t("Max drawdown")}</span>
+              <strong className="jrn-kpi-value mono wt-neg">
+                -{fmtUsdAbs(analytics.summary.maxDrawdownUsd)}
+              </strong>
+              <span className="jrn-kpi-sub mono">
+                {analytics.summary.maxDrawdownPct.toFixed(1)}%
+              </span>
+            </div>
+            <div className="jrn-kpi-cell">
+              <span className="jrn-kpi-label">{t("Fees")}</span>
+              <strong className="jrn-kpi-value mono">
+                {fmtUsdAbs(analytics.summary.totalFeesUsd)}
+              </strong>
+              <span className="jrn-kpi-sub mono">
+                <span className="wt-neg">
+                  -{fmtUsdAbs(analytics.summary.avgMaeUsd)}
+                </span>{" "}
+                /{" "}
+                <span className="wt-pos">
+                  +{fmtUsdAbs(analytics.summary.avgMfeUsd)}
+                </span>
+              </span>
+            </div>
+          </div>
+        )
+      )}
 
       {/* Live Open Positions Strip (Paper + Hyperliquid + Lighter) */}
       <section className="jrn-section" data-testid="journal-open-positions">
@@ -1223,7 +1316,9 @@ export function TradeJournalTab({
                         >
                           <div>{fmtUsdSigned(entry.pnlUsd)}</div>
                           <div className="subtle">
-                            {formatJournalR(entry, t("No SL"))}
+                            {isGrossOnly(entry)
+                              ? t("Gross PnL")
+                              : formatJournalR(entry, t("No SL"))}
                           </div>
                         </td>
                         <td>

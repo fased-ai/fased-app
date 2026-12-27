@@ -185,7 +185,7 @@ func (s *Service) ConfigureOwnerAuth(ctx context.Context, password string) error
 		return err
 	}
 	// Run Argon2id outside s.mu so concurrent signer RPCs never stall.
-	derived := vault.DeriveKey(password, salt, s.kdfTime, s.kdfMemory, s.kdfThreads)
+	derived := vault.DerivePasswordKey(password, salt, s.kdfTime, s.kdfMemory, s.kdfThreads)
 	defer clear(derived)
 
 	s.mu.Lock()
@@ -295,7 +295,7 @@ func (s *Service) RotateOwnerPassword(ctx context.Context, currentPassword, newP
 		return err
 	}
 	// Derive outside s.mu so concurrent signer RPCs never stall.
-	derived := vault.DeriveKey(newPassword, salt, s.kdfTime, s.kdfMemory, s.kdfThreads)
+	derived := vault.DerivePasswordKey(newPassword, salt, s.kdfTime, s.kdfMemory, s.kdfThreads)
 	s.releaseKDFSlot()
 	defer clear(derived)
 
@@ -398,7 +398,7 @@ func RecoverOwnersOffline(ctx context.Context, dirs []string, newPassword string
 	if !onchain.IsReleaseBuild() && testing.Testing() && os.Getenv("FASED_FAST_TEST_KDF") == "1" {
 		kdfT, kdfM, kdfP = 1, 64, 1
 	}
-	derived := vault.DeriveKey(newPassword, salt, kdfT, kdfM, kdfP)
+	derived := vault.DerivePasswordKey(newPassword, salt, kdfT, kdfM, kdfP)
 	defer clear(derived)
 
 	tx, err := db.BeginTx(ctx, nil)
@@ -505,7 +505,7 @@ FROM signer_meta WHERE id = 1`).Scan(&salt, &hash, &tParam, &mParam, &pParam)
 		return true, err
 	}
 	// Run Argon2id outside DB mutex so concurrent reads do not stall.
-	derived := vault.DeriveKey(password, salt, tParam, mParam, pParam)
+	derived := vault.DerivePasswordKey(password, salt, tParam, mParam, pParam)
 	s.releaseKDFSlot()
 	ok := subtle.ConstantTimeCompare(derived, hash) == 1
 	clear(derived)

@@ -6,6 +6,8 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+
+	"github.com/fased-ai/fased-app/internal/permissions"
 )
 
 // RolePin is a preference, never an execution grant. A role shortcut copies
@@ -62,7 +64,7 @@ func (s *Connections) CheckPin(ctx context.Context, p RolePin, scheduled bool) e
 		return err
 	}
 	if p.Ask || !ValidConnectionRef(p.Ref) || !ValidProviderModelID(p.Model) {
-		return errors.New("choose a specific AI account and model")
+		return errChooseModel
 	}
 	v, err := s.AIConnection(p.Ref)
 	if err == nil && s.pinAvailable(v, p, scheduled) {
@@ -86,4 +88,54 @@ func (s *Connections) pinAvailable(v AIConnectionView, p RolePin, scheduled bool
 		}
 	}
 	return false
+}
+
+func taskRoute(v AIConnectionView, model string) Route {
+	return Route{Provider: v.Provider, Ref: v.Ref, AuthMethod: v.AuthMethod, Model: model}
+}
+
+// ModelAccess is a read-only snapshot. Dispatch rechecks the pin, consent and
+// research destination independently, including after a process restart.
+func (s *Connections) ModelAccess(ref, model string) permissions.ModelAccess {
+	var a permissions.ModelAccess
+	if !ValidConnectionRef(ref) || !ValidProviderModelID(model) {
+		return a
+	}
+	v, err := s.AIConnection(ref)
+	if err != nil || v.Ref != ref {
+		return a
+	}
+	p := RolePin{Ref: ref, Model: model}
+	a.Account = v.Name
+	a.Interactive = s.pinAvailable(v, p, false)
+	a.Scheduled = s.pinAvailable(v, p, true)
+	a.Research = researchConnection(v) && a.Scheduled || v.Provider == "google" && v.Capabilities.ResearchCandidate && v.researchModel(model) && googleBinding(s.Dir, v) != ""
+	if !a.Scheduled && !a.Research {
+		return a
+	}
+	r, err := s.sharingFor(taskRoute(v, model), "governor")
+	a.Shared = err == nil && (a.Scheduled || r.researchSharing())
+	if a.Shared && !r.Until.IsZero() {
+		a.Until = r.Until.Unix()
+	}
+	return a
+}
+
+var errChooseModel = errors.New("choose a specific AI account and model")
+
+func (s *Connections) CheckTaskPin(ctx context.Context, ref, model string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if !ValidConnectionRef(ref) || !ValidProviderModelID(model) {
+		return errChooseModel
+	}
+	a := s.ModelAccess(ref, model)
+	if !a.Scheduled {
+		return errors.New("scheduled model unavailable")
+	}
+	if !a.Shared {
+		return errors.New("Task sharing required in Settings → Permissions")
+	}
+	return nil
 }

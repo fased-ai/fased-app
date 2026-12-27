@@ -110,7 +110,7 @@ func openStore(dataDir string, nowFn func() time.Time, src providersecrets.Sourc
 	}
 	dbPath := filepath.Join(dir, automationDBName)
 	db, err := sqliteutil.Open(dbPath, sqliteutil.OpenOptions{
-		Durability:              sqliteutil.SynchronousNormal,
+		Durability:              sqliteutil.SynchronousFull,
 		CacheSizeKB:             -4000,
 		MmapBytes:               sqliteutil.DefaultMmapBytes,
 		EnableIncrementalVacuum: true,
@@ -831,4 +831,11 @@ func boolToInt(v bool) int {
 		return 1
 	}
 	return 0
+}
+
+func SuspendRestoredTriggers(ctx context.Context, tx *sql.Tx) error {
+	if err := sqliteutil.ExecIfPresent(ctx, tx, "control_state", "UPDATE control_state SET paused=1"); err != nil {
+		return err
+	}
+	return sqliteutil.ExecIfPresent(ctx, tx, "triggers", "UPDATE triggers SET enabled=0")
 }

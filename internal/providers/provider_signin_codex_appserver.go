@@ -95,12 +95,6 @@ type codexAppServerPool struct {
 	sessions []*codexAppServerSession
 }
 
-var defaultCodexAppServerPool = &codexAppServerPool{}
-
-func EvictCodexAppServerSessions() {
-	defaultCodexAppServerPool.evictAll()
-}
-
 func (p *codexAppServerPool) evictAll() {
 	p.mu.Lock()
 	p.gen++
@@ -585,7 +579,7 @@ func codexModels(ctx context.Context, runner CLIRunner, v AIConnectionView, now 
 	return failed
 }
 
-func runCodexAppServerTurn(ctx context.Context, runner CLIRunner, req codexAppServerTurnRequest) (codexAppServerTurnResult, bool, error) {
+func runCodexAppServerTurn(ctx context.Context, runner CLIRunner, pool *codexAppServerPool, req codexAppServerTurnRequest) (codexAppServerTurnResult, bool, error) {
 	interactive, ok := runner.(interactiveCLIRunner)
 	if !ok {
 		return codexAppServerTurnResult{}, false, errors.New("interactive runner unavailable")
@@ -616,7 +610,10 @@ func runCodexAppServerTurn(ctx context.Context, runner CLIRunner, req codexAppSe
 	var sess *codexAppServerSession
 	var gen uint64
 	if !isolated {
-		sess, gen = defaultCodexAppServerPool.checkout(key)
+		if pool == nil {
+			return codexAppServerTurnResult{}, true, errors.New("missing provider runtime")
+		}
+		sess, gen = pool.checkout(key)
 	}
 	if sess == nil {
 		fresh, spawnErr := spawnCodexAppServerSession(interactive, key, gen, req.ExtraArgs, req.ExtraEnv)
@@ -633,7 +630,7 @@ func runCodexAppServerTurn(ctx context.Context, runner CLIRunner, req codexAppSe
 			}
 			return codexAppServerTurnResult{}, false, initErr
 		}
-		if !isolated && !defaultCodexAppServerPool.registerAndCheckout(fresh, gen) {
+		if !isolated && !pool.registerAndCheckout(fresh, gen) {
 			fresh.close()
 			return codexAppServerTurnResult{}, false, errors.New("codex app-server pool invalidated")
 		}
@@ -647,7 +644,7 @@ func runCodexAppServerTurn(ctx context.Context, runner CLIRunner, req codexAppSe
 			return
 		}
 		// Processes carrying a turn credential cannot enter the reusable pool.
-		defaultCodexAppServerPool.release(sess, healthy && req.MCPURL == "")
+		pool.release(sess, healthy && req.MCPURL == "")
 	}()
 
 	if isolated && !sess.includedUsage(turnCtx) {

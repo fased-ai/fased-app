@@ -164,7 +164,7 @@ func TestPR5D1FullRangeGate1HeatmapFromToDatasetAndScriptVersions(t *testing.T) 
 	if err != nil {
 		t.Fatalf("RunBacktest with custom venue & FromSec/ToSec: %v", err)
 	}
-	if seenQuery.Venue != marketdata.VenueCustom || seenQuery.Limit != 500 || seenQuery.FromSec != 1795400000 || seenQuery.ToSec != 1795832000 {
+	if seenQuery.Venue != marketdata.VenueCustom || seenQuery.Limit != 501 || seenQuery.FromSec != 1795400000 || seenQuery.ToSec != 1795832000 {
 		t.Fatalf("unexpected CandleQuery passed through: %+v", seenQuery)
 	}
 }

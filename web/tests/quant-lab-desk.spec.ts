@@ -273,11 +273,14 @@ test("Quant Lab IDE, 4-Gate validation, Unified Paper Engine, Journal Analytics,
     page.getByRole("heading", { name: "Journal", exact: true, level: 1 }),
   ).toBeVisible();
   const closedTrades = page.getByTestId("desk-journal-list");
-  await expect(page.getByTestId("journal-scope-live")).toHaveAttribute(
+  await expect(page.getByTestId("journal-scope-paper")).toHaveAttribute(
     "aria-pressed",
     "true",
   );
+  await expect(closedTrades).toContainText("BTC");
+  await page.getByTestId("journal-scope-live").click();
   await expect(closedTrades).not.toContainText("BTC");
+  await expect(page.getByTestId("journal-kpi-strip")).toHaveCount(0);
   await page.getByTestId("journal-scope-paper").click();
   await expect(closedTrades).toContainText("BTC");
   await expect(page.getByTestId("journal-kpi-strip")).toBeVisible();
@@ -755,4 +758,35 @@ test("Hub desk blueprints install separately and survive Trade reload", async ({
   await page.getByTestId("trade-template-trigger").click();
   await expect(saved).toHaveCount(3);
   await expect(saved.filter({ hasText: original.name })).toHaveCount(2);
+});
+
+test("Wallet settings links and compact system rows stay usable", async ({
+  page,
+}) => {
+  await stop();
+  await start(true, "127.0.0.1:0", "local", false);
+  for (const tab of ["security", "permissions"]) {
+    await page.goto(url + "/#wallets/" + tab);
+    const dialog = page.getByRole("dialog");
+    await expect(dialog).toBeVisible();
+    await expect(dialog.locator('button[aria-current="page"]')).toHaveText(
+      new RegExp(tab, "i"),
+    );
+    await page.keyboard.press("Escape");
+    await expect(dialog).toHaveCount(0);
+  }
+  await page.setViewportSize({ width: 360, height: 740 });
+  await page.goto(url + "/#settings/system");
+  const rows = page.locator(".sys-db-row");
+  await expect(rows.first()).toBeVisible();
+  expect(
+    await rows.evaluateAll((items) =>
+      items.every((row) => {
+        const [name, size] = Array.from(row.children, (c) =>
+          c.getBoundingClientRect(),
+        );
+        return name.bottom <= size.top && row.scrollWidth <= row.clientWidth;
+      }),
+    ),
+  ).toBe(true);
 });

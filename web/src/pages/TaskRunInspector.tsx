@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { PaperExit } from "../components/tasks/PaperExit";
 import { ReflectionPanel } from "../components/tasks/ReflectionPanel";
 import {
   ChevronDown,
@@ -31,6 +32,7 @@ import {
   type TaskDetail,
   type TaskPersona,
   type TaskRevision,
+  type TaskRun,
   type UniversalTask,
 } from "../tasks";
 import { useUI } from "../ui-preferences";
@@ -733,7 +735,7 @@ export function TaskRunInspector({
                             );
                           })()}
                           {run.resultJson && (
-                            <ResearchResults raw={run.resultJson} />
+                            <ResearchResults run={run} raw={run.resultJson} />
                           )}
                           {run.resultJson && (
                             <pre className="tsk-run-json f-mono">
@@ -817,7 +819,7 @@ export function TaskRunInspector({
   );
 }
 
-function ResearchResults({ raw }: { raw: string }) {
+function ResearchResults({ raw, run }: { raw: string; run: TaskRun }) {
   const { t } = useUI();
   let data;
   try {
@@ -844,6 +846,9 @@ function ResearchResults({ raw }: { raw: string }) {
               {r.abstain ? t("Abstained") : t("Research only")}
             </strong>
             <p>{r.text}</p>
+            {row.kind === "classification" && !r.abstain && (
+              <PaperExit key={run.id} run={run} direction={r.signal} />
+            )}
             {typeof r.alternative === "string" && (
               <p>
                 {t("Alternative")} · {r.alternative}

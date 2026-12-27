@@ -36,6 +36,7 @@ type DesktopReleaseAssetView struct {
 }
 
 type DesktopReleaseCheckView struct {
+	expiresAt        int64
 	InstalledVersion string                    `json:"installedVersion"`
 	LatestVersion    string                    `json:"latestVersion"`
 	ReleaseTag       string                    `json:"releaseTag"`
@@ -164,7 +165,8 @@ func (h *HTTPHandler) checkDesktopRelease(ctx context.Context) (DesktopReleaseCh
 			c.mu.Unlock()
 			return DesktopReleaseCheckView{}, err
 		}
-		if c.cached != nil && c.clockNow().Sub(c.cachedAt) < desktopReleaseCacheTTL {
+		now := c.clockNow()
+		if c.cached != nil && !now.Before(c.cachedAt) && now.Sub(c.cachedAt) < desktopReleaseCacheTTL && (c.cached.expiresAt == 0 || now.Unix() < c.cached.expiresAt) {
 			out := *c.cached
 			out.Assets = slices.Clone(out.Assets)
 			c.mu.Unlock()
@@ -301,6 +303,7 @@ func fetchPublicDesktopRelease(
 		UpdateAvailable:  updateAvailable,
 		Signed:           signedForPlatform,
 		ManifestVerified: manifestVerified,
+		expiresAt:        manifest.ExpiresAt,
 		Platform:         targetOS,
 		Arch:             targetArch,
 		Assets:           assets,

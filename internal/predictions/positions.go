@@ -301,7 +301,7 @@ func (c *PolymarketClient) FetchUserPositions(ctx context.Context, walletID, add
 	return out, nil
 }
 
-// FetchUserTrades queries Polymarket Data API v2 (/v2/trades) for an EVM address for Journal sync.
+// FetchUserTrades reads a complete cursor chain. Never hand a prefix to FIFO.
 func (c *PolymarketClient) FetchUserTrades(ctx context.Context, address string, limit int) ([]PolymarketTradeFill, error) {
 	canonAddr, err := venuecrypto.ValidateEthereumAddress(address)
 	if err != nil {
@@ -348,25 +348,55 @@ func (c *PolymarketClient) FetchUserTrades(ctx context.Context, address string, 
 		}, nil
 	}
 
+	var history []PolymarketTradeFill
+	seen := map[string]bool{}
+	for cursor := ""; ; {
+		if seen[cursor] || len(seen) >= 100 {
+			return nil, errors.New("incomplete Polymarket trade history")
+		}
+		seen[cursor] = true
+		page, next, err := c.tradePage(ctx, canonAddr, limit, cursor)
+		if err != nil {
+			return nil, err
+		}
+		history = append(history, page...)
+		if next == "" {
+			return history, nil
+		}
+		cursor = next
+	}
+}
+
+func (c *PolymarketClient) tradePage(ctx context.Context, canonAddr string, limit int, cursor string) ([]PolymarketTradeFill, string, error) {
 	endpoint := fmt.Sprintf("%s/v2/trades?user=%s&limit=%d", c.dataBase, url.QueryEscape(canonAddr), limit)
+	if cursor != "" {
+		endpoint += "&cursor=" + url.QueryEscape(cursor)
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	req.Header.Set("Accept", "application/json")
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("polymarket data-api v2 trades failed: %w", err)
+		return nil, "", fmt.Errorf("polymarket data-api v2 trades failed: %w", err)
 	}
 	defer resp.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 2*1024*1024))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, (2<<20)+1))
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("polymarket data-api v2 trades HTTP %d", resp.StatusCode)
+		return nil, "", fmt.Errorf("polymarket data-api v2 trades HTTP %d", resp.StatusCode)
+	}
+	if len(body) > 2<<20 {
+		return nil, "", errors.New("Polymarket trades response too large")
 	}
 	var payload struct {
+		Pagination struct {
+			Next json.RawMessage `json:"next_cursor"`
+			More *bool           `json:"has_more"`
+		} `json:"pagination"`
 		Data []struct {
 			ProxyWallet     string  `json:"proxy_wallet"`
 			Side            string  `json:"side"`
@@ -384,20 +414,30 @@ func (c *PolymarketClient) FetchUserTrades(ctx context.Context, address string, 
 		} `json:"data"`
 	}
 	if err := json.Unmarshal(body, &payload); err != nil {
-		return nil, fmt.Errorf("decode polymarket trades: %w", err)
+		return nil, "", fmt.Errorf("decode polymarket trades: %w", err)
+	}
+	var next string
+	raw := payload.Pagination.Next
+	if len(raw) > 0 && (json.Unmarshal(raw, &next) != nil || (string(raw) != "null" && strings.TrimSpace(next) == "")) {
+		return nil, "", errors.New("invalid Polymarket trade cursor")
+	}
+	more := payload.Pagination.More
+	if payload.Data == nil || len(payload.Data) > limit || (more != nil && *more != (next != "")) || (len(payload.Data) == limit && more == nil && len(raw) == 0) {
+		return nil, "", errors.New("incomplete Polymarket trade page")
 	}
 	out := make([]PolymarketTradeFill, 0, len(payload.Data))
 	for _, t := range payload.Data {
-		if t.Size <= 0 || t.Price <= 0 {
-			continue
+		side := strings.ToUpper(strings.TrimSpace(t.Side))
+		if t.Size <= 0 || t.Price <= 0 || t.Price > 1 || t.Timestamp <= 0 || strings.TrimSpace(t.TransactionHash) == "" || strings.TrimSpace(t.TokenID) == "" || !strings.EqualFold(strings.TrimSpace(t.ProxyWallet), canonAddr) || (side != "BUY" && side != "SELL") {
+			return nil, "", errors.New("invalid Polymarket trade history row")
 		}
 		out = append(out, PolymarketTradeFill{
 			ProxyWallet:     strings.TrimSpace(t.ProxyWallet),
-			Side:            strings.ToUpper(strings.TrimSpace(t.Side)),
+			Side:            side,
 			TokenID:         strings.TrimSpace(t.TokenID),
 			ConditionID:     strings.TrimSpace(t.ConditionID),
-			Size:            round4(t.Size),
-			Price:           round4(t.Price),
+			Size:            t.Size,
+			Price:           t.Price,
 			Timestamp:       t.Timestamp,
 			Title:           strings.TrimSpace(t.Title),
 			Slug:            strings.TrimSpace(t.Slug),
@@ -407,7 +447,7 @@ func (c *PolymarketClient) FetchUserTrades(ctx context.Context, address string, 
 			TransactionHash: strings.TrimSpace(t.TransactionHash),
 		})
 	}
-	return out, nil
+	return out, next, nil
 }
 
 // SearchGammaMarkets searches the live Polymarket Gamma catalog (/public-search?q=...) for active markets.

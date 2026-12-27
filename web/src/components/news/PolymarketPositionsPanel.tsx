@@ -123,7 +123,10 @@ export function PolymarketPositionsPanel({
     setNotice("");
     try {
       const res = await syncPolymarketJournal(core);
-      setNotice(`${t("Journal synced")}: ${res.synced}`);
+      setNotice(
+        `${t("Journal synced")}: ${res.synced}` +
+          (res.feesUnavailable ? ` · ${t("Fees")} — ${t("Unavailable")}` : ""),
+      );
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {

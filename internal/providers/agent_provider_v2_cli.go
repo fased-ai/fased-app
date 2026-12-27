@@ -334,7 +334,7 @@ func streamProviderCLIV2(ctx context.Context, s *Connections, target Route, prom
 		}
 	}
 
-	res, err := streamCLIWithCred(ctx, runner, target, cred, prompt, lease, cb)
+	res, err := s.streamCLIWithCred(ctx, runner, target, cred, prompt, lease, cb)
 	if lease != nil {
 		calls, approvals, awaiting := lease.Snapshot()
 		res.CLIToolCalls = calls
@@ -390,7 +390,7 @@ func resolveCLIBinary(runner CLIRunner, cred cliProviderCredential) (string, err
 	return binPath, nil
 }
 
-func streamCLIWithCred(ctx context.Context, runner CLIRunner, target Route, cred cliProviderCredential, prompt agents.Prompt, lease *agents.Lease, cb agents.Callbacks) (Result, error) {
+func (s *Connections) streamCLIWithCred(ctx context.Context, runner CLIRunner, target Route, cred cliProviderCredential, prompt agents.Prompt, lease *agents.Lease, cb agents.Callbacks) (Result, error) {
 	if cred.Binary == "antigravity" {
 		return streamAntigravityACPV2(ctx, runner, target, cred, prompt, lease, cb)
 	}
@@ -485,7 +485,7 @@ func streamCLIWithCred(ctx context.Context, runner CLIRunner, target Route, cred
 
 	if cred.Binary == "codex" {
 		codexExtraArgs := append(append([]string(nil), extraArgs...), mcpArgs...)
-		appRes, used, appErr := runCodexAppServerTurn(ctx, runner, codexAppServerTurnRequest{
+		appRes, used, appErr := runCodexAppServerTurn(ctx, runner, &s.codex, codexAppServerTurnRequest{
 			BinPath:     binPath,
 			Cred:        cred,
 			Model:       target.Model,

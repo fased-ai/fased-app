@@ -112,3 +112,22 @@ func TestClientModelCatalogLimit(t *testing.T) {
 		t.Fatal("provider catalog unbounded")
 	}
 }
+
+func TestClientHubCatalogLimit(t *testing.T) {
+	size := 40000
+	c := Client{Endpoint: Endpoint{URL: "http://localhost"}, HTTP: &http.Client{Transport: clientAuthTransport(func(*http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"payload":"` + strings.Repeat("x", size) + `"}`))}, nil
+	})}}
+	var result struct{ Payload string }
+	const route = "/api/v1/hub/packages"
+	if err := c.Do(t.Context(), "GET", route, nil, &result); err != nil || len(result.Payload) != size {
+		t.Fatal(err)
+	}
+	if c.Do(t.Context(), "POST", route, nil, &result) == nil || c.Do(t.Context(), "GET", route+"/other", nil, &result) == nil {
+		t.Fatal("other paths inherited Hub size")
+	}
+	size = 8 << 20
+	if c.Do(t.Context(), "GET", route, nil, &result) == nil {
+		t.Fatal("unbounded Hub response")
+	}
+}

@@ -37,6 +37,7 @@ func HasDefinedRisk(e JournalEntry) bool {
 
 // JournalAnalysis provides portfolio, expectancy, MAE/MFE, and attribution summaries.
 type JournalAnalysis struct {
+	ExcludedGrossOnly int                        `json:"excludedGrossOnly,omitempty"`
 	TotalTrades       int                        `json:"totalTrades"`
 	Wins              int                        `json:"wins"`
 	Losses            int                        `json:"losses"`
@@ -203,7 +204,13 @@ func (s *Service) AnalyzeJournal(ctx context.Context, filter JournalFilter) (Jou
 		{Label: ">+3R", MinR: 3, MaxR: 999},
 	}
 
+	// Never project a gross-only result onto net equity or win rates.
+	excluded := 0
 	for _, e := range ordered {
+		if e.Source == "polymarket" && e.CycleID == polymarketRoundTrip {
+			excluded++
+			continue
+		}
 		netPnL += e.PnLUSD
 		totalFees += e.FeeUSD
 		if e.PnLUSD > 0.0001 {
@@ -281,7 +288,7 @@ func (s *Service) AnalyzeJournal(ctx context.Context, filter JournalFilter) (Jou
 		}
 	}
 
-	total := len(ordered)
+	total := len(ordered) - excluded
 	wr := 0.0
 	exp := 0.0
 	if total > 0 {
@@ -313,6 +320,7 @@ func (s *Service) AnalyzeJournal(ctx context.Context, filter JournalFilter) (Jou
 	}
 
 	return JournalAnalysis{
+		ExcludedGrossOnly: excluded,
 		TotalTrades:       total,
 		Wins:              wins,
 		Losses:            losses,

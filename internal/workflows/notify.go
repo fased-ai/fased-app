@@ -70,7 +70,7 @@ func (s Runtime) ProjectRunNotice(ctx context.Context, ev tasks.TaskEvent, recov
 	}
 	sev := automation.SeverityInfo
 	tone := "success"
-	eventKey := "runs"
+	eventKey := automation.TaskRunEvent
 	category := "task_run"
 	urgency := 0.55
 	sound := ""

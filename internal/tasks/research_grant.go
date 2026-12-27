@@ -16,6 +16,19 @@ var errResearchQuota = errors.New("daily local research quota exhausted, review 
 // prompts and node pins), scripts, objective, schedule, revision and limits.
 type ResearchTarget func(ref, model string) (string, error)
 
+// Chat and Tasks present the saved draft policy for approval. Pin the actual
+// source at save time too, without issuing a grant. Activation pins it again.
+func (s *Store) pinResearchDraft(ctx context.Context, t *Task) error {
+	if t.Status != StatusDraft || !t.ResearchGraph() || t.Imported() || t.Tainted || len(t.scripts()) == 0 {
+		return nil
+	}
+	if err := s.pinScripts(ctx, t); err != nil {
+		return err
+	}
+	t.PolicyHash = ComputeTaskPolicyHash(*t)
+	return nil
+}
+
 func (s *Store) checkResearchConstraints(t Task) error {
 	if err := t.CheckResearchGraph(); err != nil {
 		return err
@@ -80,10 +93,15 @@ func (s *Store) checkResearchGrant(t Task) error {
 	if err != nil {
 		return err
 	}
+	return t.matchResearchGrant(scope, false)
+}
+
+// A finished schedule may supply a receipt, never a new inference lease.
+func (t Task) matchResearchGrant(scope string, receipt bool) error {
 	id, bound, ok := strings.Cut(t.Attachments.GrantID, ".")
 	nonce, prefixed := strings.CutPrefix(id, "grant_")
 	d := permissions.Evaluate(permissions.TaskRun, permissions.Evidence{
-		permissions.Activity: permissions.Check(t.Status == StatusActive),
+		permissions.Activity: permissions.Check(t.Status == StatusActive || receipt && t.Status == StatusCompleted),
 		permissions.Grant:    permissions.Check(ok && prefixed && len(nonce) == 24 && strings.Trim(nonce, "0123456789abcdef") == "" && bound == scope),
 		permissions.Policy:   permissions.Check(t.PolicyHash == ComputeTaskPolicyHash(t)),
 	})
@@ -171,4 +189,53 @@ func (in RunInput) matchesExample(t Task) bool {
 		}
 	}
 	return false
+}
+
+// WithResearchReceipt pins the latest committed observation against pause,
+// cancellation and revision changes. The consumer must not call Tasks back.
+func (e *Engine) WithResearchReceipt(ctx context.Context, id, run string, consume func(context.Context, Task, TaskRun) error) error {
+	ctx, done, err := e.workContext(ctx)
+	if err != nil {
+		return err
+	}
+	defer done()
+	s := e.store
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	t, err := s.getTaskLocked(ctx, id)
+	if err != nil {
+		return err
+	}
+	if t.Tainted || t.Imported() || t.GoalDomain != GoalResearch || !t.ResearchGraph() || t.CheckResearchGraph() != nil || t.ScheduleKind != ScheduleInterval || t.Constraints.MaxSpendUSD != 0 || t.Constraints.ExpiresAt <= s.now().Unix() {
+		return errors.New("select an approved research schedule")
+	}
+	var row TaskRun
+	var policy string
+	err = s.db.QueryRowContext(ctx, `SELECT id, deployment_policy, finished_at, result_json FROM task_runs
+        WHERE task_id=? AND id=? AND id=(SELECT id FROM task_runs WHERE task_id=? ORDER BY started_at DESC,rowid DESC LIMIT 1)
+        AND trigger_source='scheduler' AND status='completed' AND tainted=0 AND cost_microusd=0 AND error='' AND revision_version=?`, id, run, id, t.ActiveRevision).Scan(&row.ID, &policy, &row.FinishedAt, &row.ResultJSON)
+	now := s.now().Unix()
+	if err != nil || policy == "" || policy != t.PolicyHash || row.FinishedAt > now || now-row.FinishedAt >= 300 {
+		return errors.New("a current, completed scheduled result is required")
+	}
+	scope, err := s.researchRoutes(t, nil)
+	if err != nil {
+		return err
+	}
+	if err = t.matchResearchGrant(scope, true); err != nil {
+		return err
+	}
+	for script := range t.scripts() {
+		if s.scriptSource == nil {
+			return errors.New("strategy source unavailable")
+		}
+		src, err := s.scriptSource(ctx, script)
+		if err != nil {
+			return err
+		}
+		if err = t.CheckSource(script, src); err != nil {
+			return err
+		}
+	}
+	return consume(ctx, t, row)
 }

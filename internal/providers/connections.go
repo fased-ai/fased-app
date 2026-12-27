@@ -27,6 +27,7 @@ var bind sync.Once
 func BindPlatform(p Platform) { bind.Do(func() { platform = p }) }
 
 type Connections struct {
+	codex       codexAppServerPool
 	privacyMu   sync.Mutex
 	disclosures map[privacyKey]Review
 	State       State

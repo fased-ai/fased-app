@@ -184,8 +184,8 @@ func (s *Service) syncSpotBalanceLocked(ctx context.Context, pos PaperPosition) 
 	if mark <= 0 {
 		mark = pos.EntryPrice
 	}
-	costBasis := roundUSD(pos.Quantity * pos.EntryPrice)
-	marketValue := roundUSD(pos.Quantity * mark)
+	costBasis := roundUSD6(pos.Quantity * pos.EntryPrice)
+	marketValue := roundUSD6(pos.Quantity * mark)
 	return s.store.savePaperSpotBalance(ctx, PaperSpotBalance{
 		Venue:            pos.Venue,
 		Symbol:           pos.Symbol,
@@ -195,7 +195,7 @@ func (s *Service) syncSpotBalanceLocked(ctx context.Context, pos PaperPosition) 
 		MarkPrice:        mark,
 		CostBasisUSD:     costBasis,
 		MarketValueUSD:   marketValue,
-		UnrealizedPnLUSD: roundUSD(marketValue - costBasis),
+		UnrealizedPnLUSD: roundUSD6(marketValue - costBasis),
 		RealizedPnLUSD:   pos.RealizedPnLUSD,
 		FeesUSD:          pos.FeesUSD,
 		UpdatedAt:        pos.UpdatedAt,
@@ -217,10 +217,10 @@ func computePaperAccountSummary(acc *PaperAccount, openPos []PaperPosition) {
 		usedMargin += p.IsolatedMarginUSD
 		totalMM += p.MaintenanceMarginUSD
 	}
-	acc.UnrealizedPnLUSD = roundUSD(totalUPnL)
+	acc.UnrealizedPnLUSD = roundUSD6(totalUPnL)
 	acc.UsedMarginUSD = roundUSD(usedMargin)
-	acc.EquityUSD = roundUSD(acc.CashUSD + totalUPnL)
-	acc.FreeMarginUSD = roundUSD(acc.EquityUSD - usedMargin)
+	acc.EquityUSD = roundUSD6(acc.CashUSD + totalUPnL)
+	acc.FreeMarginUSD = roundUSD6(acc.EquityUSD - usedMargin)
 	acc.OpenPositionsCount = openCount
 	if acc.EquityUSD > 0 {
 		acc.MarginRatioPct = roundUSD((totalMM / acc.EquityUSD) * 100)
@@ -344,6 +344,17 @@ func (s *Service) applyPaperFillLocked(ctx context.Context, spec paperFillSpec) 
 	if err != nil {
 		return res, err
 	}
+	return s.applyPaperFill(ctx, s.store, spec, acc, openPos, nowSec)
+}
+
+type paperFillWriter interface {
+	savePaperPosition(context.Context, PaperPosition) error
+	savePaperAccount(context.Context, PaperAccount) error
+	appendPaperFill(context.Context, PaperFill, bool, *paperCloseEvent) error
+}
+
+func (s *Service) applyPaperFill(ctx context.Context, writer paperFillWriter, spec paperFillSpec, acc PaperAccount, openPos []PaperPosition, nowSec int64) (paperFillResult, error) {
+	var res paperFillResult
 	computePaperAccountSummary(&acc, openPos)
 
 	execPrice := spec.RefPrice
@@ -438,7 +449,7 @@ func (s *Service) applyPaperFillLocked(ctx context.Context, spec paperFillSpec) 
 	res.FilledQty = execQty
 
 	persistFill := func(posID string, qty, realized float64, closeEvent *paperCloseEvent) error {
-		notional := roundUSD(qty * execPrice)
+		notional := roundUSD6(qty * execPrice)
 		fee := roundUSD6(qty * execPrice * feeRate)
 		fillID, idErr := newRandomHexID("pf-")
 		if idErr != nil {
@@ -472,7 +483,7 @@ func (s *Service) applyPaperFillLocked(ctx context.Context, spec paperFillSpec) 
 		if s.cfg.OnPaperPositionClosed == nil {
 			pendingClose = nil
 		}
-		if err := s.store.appendPaperFill(ctx, pf, s.cfg.OnPaperFill != nil, pendingClose); err != nil {
+		if err := writer.appendPaperFill(ctx, pf, s.cfg.OnPaperFill != nil, pendingClose); err != nil {
 			return err
 		}
 		if closeEvent != nil {
@@ -493,7 +504,7 @@ func (s *Service) applyPaperFillLocked(ctx context.Context, spec paperFillSpec) 
 			return res, idErr
 		}
 		mm := roundUSD((execQty * execPrice) * positionMaintenanceMarginRate(spec.Venue, spec.Symbol, spec.Side, lev))
-		uPnL := calcUnrealizedPnL(spec.Side, execQty, execPrice, spec.RefPrice)
+		uPnL := pricePnL(spec.Side, execQty, execPrice, spec.RefPrice)
 		initStop := spec.InitialStopPrice
 		if initStop <= 0 {
 			initStop = spec.StopPrice
@@ -584,7 +595,7 @@ func (s *Service) applyPaperFillLocked(ctx context.Context, spec paperFillSpec) 
 			existing.MarkPrice = spec.RefPrice
 			existing.IsolatedMarginUSD = roundUSD(existing.IsolatedMarginUSD + addedMargin)
 			existing.MaintenanceMarginUSD = roundUSD((totalQty * avgEntry) * positionMaintenanceMarginRate(existing.Venue, existing.Symbol, existing.Side, effLev))
-			existing.UnrealizedPnLUSD = calcUnrealizedPnL(existing.Side, existing.Quantity, existing.EntryPrice, spec.RefPrice)
+			existing.UnrealizedPnLUSD = pricePnL(existing.Side, existing.Quantity, existing.EntryPrice, spec.RefPrice)
 			existing.FeesUSD = roundUSD6(existing.FeesUSD + fee)
 			if existing.InitialQuantity <= 0 {
 				existing.InitialQuantity = existing.Quantity
@@ -639,7 +650,7 @@ func (s *Service) applyPaperFillLocked(ctx context.Context, spec paperFillSpec) 
 			closeQty := math.Min(execQty, existing.Quantity)
 			remOpenQty := execQty - closeQty
 			closeFee := roundUSD6(closeQty * execPrice * feeRate)
-			realized := calcRealizedPnL(existing.Side, closeQty, existing.EntryPrice, execPrice)
+			realized := pricePnL(existing.Side, closeQty, existing.EntryPrice, execPrice)
 			netClose := realized - closeFee
 			if spec.LiquidityOverride == "liquidation" && existing.MarginMode == "isolated" && existing.IsolatedMarginUSD >= 0 {
 				// Cap isolated liquidation loss at allocated isolated margin so cross cash is never bled.
@@ -657,7 +668,7 @@ func (s *Service) applyPaperFillLocked(ctx context.Context, spec paperFillSpec) 
 				res.LossDelta += roundUSD(-netClose)
 			}
 			res.FeeUSD = closeFee
-			res.RealizedPnLUSD = roundUSD(realized)
+			res.RealizedPnLUSD = roundUSD6(realized)
 			res.PositionID = existing.ID
 
 			UpdatePaperPositionExcursion(&existing, execPrice)
@@ -673,7 +684,7 @@ func (s *Service) applyPaperFillLocked(ctx context.Context, spec paperFillSpec) 
 				} else if reason == "" {
 					reason = "closed"
 				}
-				hadPriorPartials := existing.InitialQuantity > existing.Quantity+1e-9 || existing.RealizedPnLUSD != 0
+
 				closedPos := existing
 				closedPos.Status = closedStatus
 				closedPos.Quantity = closeQty
@@ -682,28 +693,20 @@ func (s *Service) applyPaperFillLocked(ctx context.Context, spec paperFillSpec) 
 				closedPos.MaintenanceMarginUSD = 0
 				closedPos.LiquidationPrice = 0
 				closedPos.UnrealizedPnLUSD = 0
-				closedPos.RealizedPnLUSD = roundUSD(existing.RealizedPnLUSD + realized)
+				closedPos.RealizedPnLUSD = roundUSD6(existing.RealizedPnLUSD + realized)
 				closedPos.FeesUSD = roundUSD6(existing.FeesUSD + closeFee)
 				closedPos.ClosedAt = nowSec
 				closedPos.UpdatedAt = nowSec
-				eventPos := closedPos
-				if hadPriorPartials {
-					// Emit only this final slice's PnL/fee/risk so partial closes + final close sum cleanly.
-					eventPos.RealizedPnLUSD = roundUSD(realized)
-					eventPos.FeesUSD = closeFee
-					if existing.InitialStopPrice > 0 && existing.EntryPrice > 0 {
-						eventPos.InitialRiskUSD = roundUSD(math.Abs(existing.EntryPrice-existing.InitialStopPrice) * closeQty)
-					} else if existing.InitialQuantity > 0 && existing.InitialRiskUSD > 0 {
-						eventPos.InitialRiskUSD = roundUSD(existing.InitialRiskUSD * (closeQty / existing.InitialQuantity))
-					}
-				}
+				eventPos := closedPos.JournalSlice()
 				if err := persistFill(existing.ID, closeQty, realized, &paperCloseEvent{Pos: eventPos, ExitPrice: execPrice, Reason: reason}); err != nil {
 					return res, err
 				}
-				if err := s.store.savePaperPosition(ctx, closedPos); err != nil {
+				if err := writer.savePaperPosition(ctx, closedPos); err != nil {
 					return res, err
 				}
-				_ = s.syncSpotBalanceLocked(ctx, closedPos)
+				if writer == s.store {
+					_ = s.syncSpotBalanceLocked(ctx, closedPos)
+				}
 				openPos = append(openPos[:existingIdx], openPos[existingIdx+1:]...)
 				if remOpenQty > 1e-9 && !spec.ReduceOnly && !isSpot {
 					computePaperAccountSummary(&acc, openPos)
@@ -713,10 +716,10 @@ func (s *Service) applyPaperFillLocked(ctx context.Context, spec paperFillSpec) 
 						// Persist the completed close before rejecting the unaffordable residual leg.
 						recomputeLiquidationsLocked(acc, openPos)
 						for _, p := range openPos {
-							_ = s.store.savePaperPosition(ctx, p)
+							_ = writer.savePaperPosition(ctx, p)
 						}
 						acc.UpdatedAt = nowSec
-						_ = s.store.savePaperAccount(ctx, acc)
+						_ = writer.savePaperAccount(ctx, acc)
 						return res, fmt.Errorf("%w: closed existing position, but insufficient free margin ($%.2f) for reverse residual ($%.2f)", ErrRiskRejected, acc.FreeMarginUSD, reqMargin+openFee)
 					}
 					newPosID, idErr := newRandomHexID("pp-")
@@ -746,7 +749,7 @@ func (s *Service) applyPaperFillLocked(ctx context.Context, spec paperFillSpec) 
 						MarkPrice:            spec.RefPrice,
 						IsolatedMarginUSD:    reqMargin,
 						MaintenanceMarginUSD: mm,
-						UnrealizedPnLUSD:     calcUnrealizedPnL(spec.Side, remOpenQty, execPrice, spec.RefPrice),
+						UnrealizedPnLUSD:     pricePnL(spec.Side, remOpenQty, execPrice, spec.RefPrice),
 						FeesUSD:              openFee,
 						LastFundingAt:        nowSec,
 						StopPrice:            spec.StopPrice,
@@ -779,8 +782,10 @@ func (s *Service) applyPaperFillLocked(ctx context.Context, spec paperFillSpec) 
 				partialPos.Status = "partial"
 				partialPos.Quantity = closeQty
 				partialPos.MarkPrice = execPrice
-				partialPos.RealizedPnLUSD = roundUSD(realized)
-				partialPos.FeesUSD = closeFee
+				partialPos.RealizedPnLUSD = roundUSD6(realized)
+				// Allocate the unposted entry fee pro rata. Leave funding for settlement.
+				partialPos.FeesUSD = roundUSD6(closeFee + (existing.FeesUSD-existing.postedFees)*(closeQty/existing.Quantity))
+				partialPos.FundingUSD = 0
 				if existing.InitialStopPrice > 0 && existing.EntryPrice > 0 {
 					partialPos.InitialRiskUSD = roundUSD(math.Abs(existing.EntryPrice-existing.InitialStopPrice) * closeQty)
 				} else if existing.InitialQuantity > 0 && existing.InitialRiskUSD > 0 {
@@ -796,12 +801,14 @@ func (s *Service) applyPaperFillLocked(ctx context.Context, spec paperFillSpec) 
 					return res, err
 				}
 
+				existing.postedFees = roundUSD6(existing.postedFees + partialPos.FeesUSD)
+				existing.postedGross = roundUSD6(existing.postedGross + realized)
 				existing.Quantity = remQty
 				existing.IsolatedMarginUSD = roundUSD(existing.IsolatedMarginUSD * ratio)
 				existing.MaintenanceMarginUSD = roundUSD((remQty * existing.EntryPrice) * positionMaintenanceMarginRate(existing.Venue, existing.Symbol, existing.Side, existing.Leverage))
 				existing.MarkPrice = spec.RefPrice
-				existing.UnrealizedPnLUSD = calcUnrealizedPnL(existing.Side, existing.Quantity, existing.EntryPrice, spec.RefPrice)
-				existing.RealizedPnLUSD = roundUSD(existing.RealizedPnLUSD + realized)
+				existing.UnrealizedPnLUSD = pricePnL(existing.Side, existing.Quantity, existing.EntryPrice, spec.RefPrice)
+				existing.RealizedPnLUSD = roundUSD6(existing.RealizedPnLUSD + realized)
 				existing.FeesUSD = roundUSD6(existing.FeesUSD + closeFee)
 				existing.UpdatedAt = nowSec
 				openPos[existingIdx] = existing
@@ -811,13 +818,15 @@ func (s *Service) applyPaperFillLocked(ctx context.Context, spec paperFillSpec) 
 
 	recomputeLiquidationsLocked(acc, openPos)
 	for _, p := range openPos {
-		if err := s.store.savePaperPosition(ctx, p); err != nil {
+		if err := writer.savePaperPosition(ctx, p); err != nil {
 			return res, err
 		}
-		_ = s.syncSpotBalanceLocked(ctx, p)
+		if writer == s.store {
+			_ = s.syncSpotBalanceLocked(ctx, p)
+		}
 	}
 	acc.UpdatedAt = nowSec
-	if err := s.store.savePaperAccount(ctx, acc); err != nil {
+	if err := writer.savePaperAccount(ctx, acc); err != nil {
 		return res, err
 	}
 	return res, nil
@@ -959,7 +968,7 @@ func (s *Service) checkAttachedTPSLAndLiquidationsLocked(ctx context.Context, no
 				continue
 			}
 			p.MarkPrice = tk.price
-			p.UnrealizedPnLUSD = calcUnrealizedPnL(p.Side, p.Quantity, p.EntryPrice, tk.price)
+			p.UnrealizedPnLUSD = pricePnL(p.Side, p.Quantity, p.EntryPrice, tk.price)
 			UpdatePaperPositionExcursion(p, tk.price)
 			if p.TrailPercent > 0 {
 				if p.TrailPeakPrice <= 0 {
@@ -1877,9 +1886,12 @@ func (s *Service) UpdatePaperAccount(ctx context.Context, upd PaperAccountUpdate
 		if math.IsNaN(v) || math.IsInf(v, 0) || v < 100 || v > 100_000_000 {
 			return PaperAccount{}, fmt.Errorf("%w: initialCapitalUsd must be between 100 and 100,000,000", ErrRiskRejected)
 		}
-		delta := v - acc.InitialCapitalUSD
-		acc.InitialCapitalUSD = v
-		acc.CashUSD = math.Max(0, roundUSD6(acc.CashUSD+delta))
+		v = roundUSD6(v)
+		cash := roundUSD6(acc.CashUSD + v - acc.InitialCapitalUSD)
+		if cash < 0 {
+			return PaperAccount{}, fmt.Errorf("%w: insufficient Paper cash for this withdrawal", ErrRiskRejected)
+		}
+		acc.InitialCapitalUSD, acc.CashUSD = v, cash
 	}
 	if upd.MakerFeeBps != nil {
 		v := *upd.MakerFeeBps
@@ -2102,7 +2114,7 @@ func (s *Service) commitPaperPlanOnSubmitLocked(ctx context.Context, plan *Order
 			return res, err
 		}
 		totalRes.FeeUSD = roundUSD6(totalRes.FeeUSD + res.FeeUSD)
-		totalRes.RealizedPnLUSD = roundUSD(totalRes.RealizedPnLUSD + res.RealizedPnLUSD)
+		totalRes.RealizedPnLUSD = roundUSD6(totalRes.RealizedPnLUSD + res.RealizedPnLUSD)
 		totalRes.LossDelta += res.LossDelta
 		totalRes.ClosedPositions = append(totalRes.ClosedPositions, res.ClosedPositions...)
 		totalRes.Alerts = append(totalRes.Alerts, res.Alerts...)
@@ -2140,7 +2152,7 @@ func (s *Service) commitPaperPlanOnSubmitLocked(ctx context.Context, plan *Order
 		if plan.Strategy == StrategyMarket {
 			plan.EntryPrice = res.FillPrice
 		}
-		plan.UnrealizedPnLUSD = calcUnrealizedPnL(plan.Side, res.FilledQty, res.FillPrice, markPrice)
+		plan.UnrealizedPnLUSD = pricePnL(plan.Side, res.FilledQty, res.FillPrice, markPrice)
 		if res.FilledQty >= plan.Quantity {
 			plan.Status = StatusFilled
 		} else {
@@ -2160,7 +2172,7 @@ func (s *Service) commitPaperPlanOnSubmitLocked(ctx context.Context, plan *Order
 		plan.AvgFillPrice = res.FillPrice
 		plan.FeeUSD = res.FeeUSD
 		plan.RealizedPnLUSD = res.RealizedPnLUSD
-		plan.UnrealizedPnLUSD = calcUnrealizedPnL(plan.Side, res.FilledQty, res.FillPrice, markPrice)
+		plan.UnrealizedPnLUSD = pricePnL(plan.Side, res.FilledQty, res.FillPrice, markPrice)
 
 	case StrategyLimit:
 		tif := strings.ToLower(strings.TrimSpace(plan.TimeInForce))
@@ -2181,7 +2193,7 @@ func (s *Service) commitPaperPlanOnSubmitLocked(ctx context.Context, plan *Order
 			plan.AvgFillPrice = res.FillPrice
 			plan.FeeUSD = res.FeeUSD
 			plan.RealizedPnLUSD = res.RealizedPnLUSD
-			plan.UnrealizedPnLUSD = calcUnrealizedPnL(plan.Side, res.FilledQty, res.FillPrice, markPrice)
+			plan.UnrealizedPnLUSD = pricePnL(plan.Side, res.FilledQty, res.FillPrice, markPrice)
 		} else if tif == "ioc" || tif == "fok" {
 			plan.Status = StatusCancelled
 			plan.LastError = fmt.Sprintf("Paper %s limit order did not cross market price %.4f", strings.ToUpper(tif), markPrice)
@@ -2241,7 +2253,7 @@ func (s *Service) commitPaperPlanOnSubmitLocked(ctx context.Context, plan *Order
 			plan.RealizedPnLUSD = res.RealizedPnLUSD
 			rem := math.Max(0, plan.Quantity-plan.FilledQty)
 			plan.ActiveClipQty = math.Min(plan.ClipSize, rem)
-			plan.UnrealizedPnLUSD = calcUnrealizedPnL(plan.Side, res.FilledQty, res.FillPrice, markPrice)
+			plan.UnrealizedPnLUSD = pricePnL(plan.Side, res.FilledQty, res.FillPrice, markPrice)
 			if rem <= 1e-9 {
 				plan.Status = StatusCompleted
 			} else {
@@ -2262,7 +2274,7 @@ func (s *Service) commitPaperPlanOnSubmitLocked(ctx context.Context, plan *Order
 			plan.AvgFillPrice = res.FillPrice
 			plan.FeeUSD = res.FeeUSD
 			plan.RealizedPnLUSD = res.RealizedPnLUSD
-			plan.UnrealizedPnLUSD = calcUnrealizedPnL(plan.Side, res.FilledQty, res.FillPrice, markPrice)
+			plan.UnrealizedPnLUSD = pricePnL(plan.Side, res.FilledQty, res.FillPrice, markPrice)
 		}
 		plan.Status = StatusActive
 
@@ -2282,7 +2294,7 @@ func (s *Service) commitPaperPlanOnSubmitLocked(ctx context.Context, plan *Order
 		} else {
 			plan.TrailingStopPrice = res.FillPrice + offset
 		}
-		plan.UnrealizedPnLUSD = calcUnrealizedPnL(plan.Side, res.FilledQty, res.FillPrice, markPrice)
+		plan.UnrealizedPnLUSD = pricePnL(plan.Side, res.FilledQty, res.FillPrice, markPrice)
 		plan.Status = StatusActive
 
 	case StrategyGrid:
@@ -2305,7 +2317,7 @@ func (s *Service) commitPaperPlanOnSubmitLocked(ctx context.Context, plan *Order
 		plan.FeeUSD = res.FeeUSD
 		plan.RealizedPnLUSD = res.RealizedPnLUSD
 		plan.LastEvaluatedAt = nowSec
-		plan.UnrealizedPnLUSD = calcUnrealizedPnL(plan.Side, res.FilledQty, res.FillPrice, markPrice)
+		plan.UnrealizedPnLUSD = pricePnL(plan.Side, res.FilledQty, res.FillPrice, markPrice)
 		if plan.Slices <= 1 {
 			plan.Status = StatusCompleted
 		} else {
@@ -2359,7 +2371,7 @@ func (s *Service) commitPaperPlanOnSubmitLocked(ctx context.Context, plan *Order
 				plan.AvgFillPrice = (prevNotional + res.FilledQty*res.FillPrice) / plan.FilledQty
 			}
 			plan.FeeUSD = roundUSD6(plan.FeeUSD + res.FeeUSD)
-			plan.RealizedPnLUSD = roundUSD(plan.RealizedPnLUSD + res.RealizedPnLUSD)
+			plan.RealizedPnLUSD = roundUSD6(plan.RealizedPnLUSD + res.RealizedPnLUSD)
 		}
 		if plan.GridFills >= n {
 			plan.Status = StatusCompleted
@@ -2460,9 +2472,9 @@ func (s *Service) stepPaperPlanLocked(ctx context.Context, p OrderPlan, candles 
 			}
 			p.FilledQty = res.FilledQty
 			p.AvgFillPrice = res.FillPrice
-			p.RealizedPnLUSD = roundUSD(p.RealizedPnLUSD + res.RealizedPnLUSD)
+			p.RealizedPnLUSD = roundUSD6(p.RealizedPnLUSD + res.RealizedPnLUSD)
 			p.Status = StatusFilled
-			p.UnrealizedPnLUSD = calcUnrealizedPnL(p.Side, p.FilledQty, p.AvgFillPrice, latest.Close)
+			p.UnrealizedPnLUSD = pricePnL(p.Side, p.FilledQty, p.AvgFillPrice, latest.Close)
 			completed = true
 			changed = true
 			alert = &TradeNotification{
@@ -2498,9 +2510,9 @@ func (s *Service) stepPaperPlanLocked(ctx context.Context, p OrderPlan, candles 
 			}
 			p.FilledQty = res.FilledQty
 			p.AvgFillPrice = res.FillPrice
-			p.RealizedPnLUSD = roundUSD(p.RealizedPnLUSD + res.RealizedPnLUSD)
+			p.RealizedPnLUSD = roundUSD6(p.RealizedPnLUSD + res.RealizedPnLUSD)
 			p.Status = StatusFilled
-			p.UnrealizedPnLUSD = calcUnrealizedPnL(p.Side, p.FilledQty, p.AvgFillPrice, latest.Close)
+			p.UnrealizedPnLUSD = pricePnL(p.Side, p.FilledQty, p.AvgFillPrice, latest.Close)
 			completed = true
 			changed = true
 			alert = &TradeNotification{
@@ -2561,10 +2573,10 @@ func (s *Service) stepPaperPlanLocked(ctx context.Context, p OrderPlan, candles 
 			if p.FilledQty > 0 {
 				p.AvgFillPrice = (prevNotional + res.FilledQty*res.FillPrice) / p.FilledQty
 			}
-			p.RealizedPnLUSD = roundUSD(p.RealizedPnLUSD + res.RealizedPnLUSD)
+			p.RealizedPnLUSD = roundUSD6(p.RealizedPnLUSD + res.RealizedPnLUSD)
 			remAfter := math.Max(0, p.Quantity-p.FilledQty)
 			p.ActiveClipQty = math.Min(p.ClipSize, remAfter)
-			p.UnrealizedPnLUSD = calcUnrealizedPnL(p.Side, p.FilledQty, p.AvgFillPrice, latest.Close)
+			p.UnrealizedPnLUSD = pricePnL(p.Side, p.FilledQty, p.AvgFillPrice, latest.Close)
 			if remAfter <= 1e-9 {
 				p.FilledQty = p.Quantity
 				p.Status = StatusCompleted
@@ -2599,7 +2611,7 @@ func (s *Service) stepPaperPlanLocked(ctx context.Context, p OrderPlan, candles 
 			}
 			p.FilledQty = res.FilledQty
 			p.AvgFillPrice = res.FillPrice
-			p.RealizedPnLUSD = roundUSD(p.RealizedPnLUSD + res.RealizedPnLUSD)
+			p.RealizedPnLUSD = roundUSD6(p.RealizedPnLUSD + res.RealizedPnLUSD)
 			p.Status = StatusTriggered
 			triggered = true
 			changed = true
@@ -2633,7 +2645,7 @@ func (s *Service) stepPaperPlanLocked(ctx context.Context, p OrderPlan, candles 
 				}
 				p.FilledQty = res.FilledQty
 				p.AvgFillPrice = res.FillPrice
-				p.RealizedPnLUSD = roundUSD(p.RealizedPnLUSD + res.RealizedPnLUSD)
+				p.RealizedPnLUSD = roundUSD6(p.RealizedPnLUSD + res.RealizedPnLUSD)
 				p.Status = StatusFilled
 				triggered = true
 				completed = true
@@ -2678,7 +2690,7 @@ func (s *Service) stepPaperPlanLocked(ctx context.Context, p OrderPlan, candles 
 			}
 			p.FilledQty = res.FilledQty
 			p.AvgFillPrice = res.FillPrice
-			p.RealizedPnLUSD = roundUSD(p.RealizedPnLUSD + res.RealizedPnLUSD)
+			p.RealizedPnLUSD = roundUSD6(p.RealizedPnLUSD + res.RealizedPnLUSD)
 			p.Status = StatusTriggered
 			triggered = true
 			completed = true
@@ -2729,7 +2741,7 @@ func (s *Service) stepPaperPlanLocked(ctx context.Context, p OrderPlan, candles 
 			if p.FilledQty > 0 {
 				p.AvgFillPrice = (prevNotional + res.FilledQty*res.FillPrice) / p.FilledQty
 			}
-			p.RealizedPnLUSD = roundUSD(p.RealizedPnLUSD + res.RealizedPnLUSD)
+			p.RealizedPnLUSD = roundUSD6(p.RealizedPnLUSD + res.RealizedPnLUSD)
 			changed = true
 			alert = &TradeNotification{
 				Severity: "info",
@@ -2778,7 +2790,7 @@ func (s *Service) stepPaperPlanLocked(ctx context.Context, p OrderPlan, candles 
 				}
 				p.FilledQty = res.FilledQty
 				p.AvgFillPrice = res.FillPrice
-				p.RealizedPnLUSD = roundUSD(p.RealizedPnLUSD + res.RealizedPnLUSD)
+				p.RealizedPnLUSD = roundUSD6(p.RealizedPnLUSD + res.RealizedPnLUSD)
 				p.Status = StatusTriggered
 				triggered = true
 				changed = true
@@ -2808,7 +2820,7 @@ func (s *Service) stepPaperPlanLocked(ctx context.Context, p OrderPlan, candles 
 				}
 				p.FilledQty = res.FilledQty
 				p.AvgFillPrice = res.FillPrice
-				p.RealizedPnLUSD = roundUSD(p.RealizedPnLUSD + res.RealizedPnLUSD)
+				p.RealizedPnLUSD = roundUSD6(p.RealizedPnLUSD + res.RealizedPnLUSD)
 				p.Status = StatusTriggered
 				triggered = true
 				changed = true
@@ -2903,7 +2915,7 @@ func (s *Service) stepPaperPlanLocked(ctx context.Context, p OrderPlan, candles 
 					}
 					leg.Triggered = true
 					p.FilledQty = math.Max(0, p.FilledQty-res.FilledQty)
-					p.RealizedPnLUSD = roundUSD(p.RealizedPnLUSD + res.RealizedPnLUSD)
+					p.RealizedPnLUSD = roundUSD6(p.RealizedPnLUSD + res.RealizedPnLUSD)
 					changed = true
 					beSuffix := ""
 					if p.BreakevenOnTP1 && !p.BreakevenMoved && p.FilledQty > 1e-9 && p.AvgFillPrice > 0 {
@@ -2916,7 +2928,7 @@ func (s *Service) stepPaperPlanLocked(ctx context.Context, p OrderPlan, candles 
 						p.Status = StatusTriggered
 						triggered = true
 					} else {
-						p.UnrealizedPnLUSD = calcUnrealizedPnL(p.Side, p.FilledQty, p.AvgFillPrice, latest.Close)
+						p.UnrealizedPnLUSD = pricePnL(p.Side, p.FilledQty, p.AvgFillPrice, latest.Close)
 					}
 					alert = &TradeNotification{
 						Severity: "info",
@@ -2936,7 +2948,7 @@ func (s *Service) stepPaperPlanLocked(ctx context.Context, p OrderPlan, candles 
 				if !ok {
 					break
 				}
-				p.RealizedPnLUSD = roundUSD(p.RealizedPnLUSD + res.RealizedPnLUSD)
+				p.RealizedPnLUSD = roundUSD6(p.RealizedPnLUSD + res.RealizedPnLUSD)
 				p.UnrealizedPnLUSD = 0
 				p.Status = StatusTriggered
 				triggered = true
@@ -2961,7 +2973,7 @@ func (s *Service) stepPaperPlanLocked(ctx context.Context, p OrderPlan, candles 
 					Body:     fmt.Sprintf("Closed @ %.4f (PnL $%.2f)", res.FillPrice, res.RealizedPnLUSD),
 				}
 			} else {
-				uPnL := calcUnrealizedPnL(p.Side, p.FilledQty, p.AvgFillPrice, latest.Close)
+				uPnL := pricePnL(p.Side, p.FilledQty, p.AvgFillPrice, latest.Close)
 				if uPnL != p.UnrealizedPnLUSD {
 					p.UnrealizedPnLUSD = uPnL
 					changed = true
@@ -2978,7 +2990,7 @@ func (s *Service) stepPaperPlanLocked(ctx context.Context, p OrderPlan, candles 
 					if !fillOK {
 						break
 					}
-					p.RealizedPnLUSD = roundUSD(p.RealizedPnLUSD + res.RealizedPnLUSD)
+					p.RealizedPnLUSD = roundUSD6(p.RealizedPnLUSD + res.RealizedPnLUSD)
 					p.UnrealizedPnLUSD = 0
 					p.Status = StatusTriggered
 					triggered = true
@@ -3000,7 +3012,7 @@ func (s *Service) stepPaperPlanLocked(ctx context.Context, p OrderPlan, candles 
 						p.TrailingStopPrice = cand
 						changed = true
 					}
-					uPnL := calcUnrealizedPnL(p.Side, p.FilledQty, p.AvgFillPrice, latest.Close)
+					uPnL := pricePnL(p.Side, p.FilledQty, p.AvgFillPrice, latest.Close)
 					if uPnL != p.UnrealizedPnLUSD {
 						p.UnrealizedPnLUSD = uPnL
 						changed = true
@@ -3012,7 +3024,7 @@ func (s *Service) stepPaperPlanLocked(ctx context.Context, p OrderPlan, candles 
 					if !fillOK {
 						break
 					}
-					p.RealizedPnLUSD = roundUSD(p.RealizedPnLUSD + res.RealizedPnLUSD)
+					p.RealizedPnLUSD = roundUSD6(p.RealizedPnLUSD + res.RealizedPnLUSD)
 					p.UnrealizedPnLUSD = 0
 					p.Status = StatusTriggered
 					triggered = true
@@ -3034,7 +3046,7 @@ func (s *Service) stepPaperPlanLocked(ctx context.Context, p OrderPlan, candles 
 						p.TrailingStopPrice = cand
 						changed = true
 					}
-					uPnL := calcUnrealizedPnL(p.Side, p.FilledQty, p.AvgFillPrice, latest.Close)
+					uPnL := pricePnL(p.Side, p.FilledQty, p.AvgFillPrice, latest.Close)
 					if uPnL != p.UnrealizedPnLUSD {
 						p.UnrealizedPnLUSD = uPnL
 						changed = true
@@ -3090,7 +3102,7 @@ func (s *Service) stepPaperPlanLocked(ctx context.Context, p OrderPlan, candles 
 			}
 		}
 		if p.FilledQty > 0 && p.AvgFillPrice > 0 {
-			uPnL := calcUnrealizedPnL(p.Side, p.FilledQty, p.AvgFillPrice, latest.Close)
+			uPnL := pricePnL(p.Side, p.FilledQty, p.AvgFillPrice, latest.Close)
 			if uPnL != p.UnrealizedPnLUSD {
 				p.UnrealizedPnLUSD = uPnL
 				changed = true
@@ -3120,9 +3132,9 @@ func (s *Service) stepPaperPlanLocked(ctx context.Context, p OrderPlan, candles 
 					p.FilledQty += res.FilledQty
 					p.AvgFillPrice = (prevNotional + res.FilledQty*res.FillPrice) / p.FilledQty
 				}
-				p.RealizedPnLUSD = roundUSD(p.RealizedPnLUSD + res.RealizedPnLUSD)
+				p.RealizedPnLUSD = roundUSD6(p.RealizedPnLUSD + res.RealizedPnLUSD)
 				p.LastEvaluatedAt = nowSec
-				p.UnrealizedPnLUSD = calcUnrealizedPnL(p.Side, p.FilledQty, p.AvgFillPrice, latest.Close)
+				p.UnrealizedPnLUSD = pricePnL(p.Side, p.FilledQty, p.AvgFillPrice, latest.Close)
 				alert = &TradeNotification{
 					Severity: "info",
 					Tone:     "success",
@@ -3137,7 +3149,7 @@ func (s *Service) stepPaperPlanLocked(ctx context.Context, p OrderPlan, candles 
 				changed = true
 			}
 		} else if p.FilledQty > 0 {
-			uPnL := calcUnrealizedPnL(p.Side, p.FilledQty, p.AvgFillPrice, latest.Close)
+			uPnL := pricePnL(p.Side, p.FilledQty, p.AvgFillPrice, latest.Close)
 			if uPnL != p.UnrealizedPnLUSD {
 				p.UnrealizedPnLUSD = uPnL
 				changed = true
@@ -3146,4 +3158,18 @@ func (s *Service) stepPaperPlanLocked(ctx context.Context, p OrderPlan, candles 
 	}
 
 	return p, changed, lossDelta, completed, triggered, alert, closes, fills
+}
+
+// JournalSlice projects only the remaining close. The stored position retains
+// lifetime totals for the account, including earlier partial closes.
+func (p PaperPosition) JournalSlice() PaperPosition {
+	if p.Status == "closed" || p.Status == "liquidated" {
+		p.RealizedPnLUSD = roundUSD6(p.RealizedPnLUSD - p.postedGross)
+		p.FeesUSD = roundUSD6(p.FeesUSD - p.postedFees)
+		p.postedFees, p.postedGross = 0, 0
+		if p.InitialQuantity > p.Quantity && p.InitialRiskUSD > 0 {
+			p.InitialRiskUSD = roundUSD(p.InitialRiskUSD * p.Quantity / p.InitialQuantity)
+		}
+	}
+	return p
 }

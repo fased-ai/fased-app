@@ -25,7 +25,8 @@ type Disclosure struct {
 	Review  string                 `json:"review,omitempty"`
 }
 type Review struct {
-	AccountName string `json:"accountName,omitempty"`
+	Access      *permissions.ModelAccess `json:"access,omitempty"`
+	AccountName string                   `json:"accountName,omitempty"`
 	Disclosure
 	Classes     permissions.DataRules `json:"classes"`
 	Instance    string                `json:"instance"`
@@ -104,6 +105,16 @@ func (s *Connections) describe(d Disclosure) (Review, error) {
 }
 
 func (s *Connections) ReviewDisclosure(d Disclosure) (Review, error) {
+	r, err := s.reviewDisclosure(d)
+	// Eligibility is a snapshot for the owner, never part of a stored approval.
+	if err == nil && d.Review == "" {
+		a := s.ModelAccess(d.Ref, d.Model)
+		r.Access = &a
+	}
+	return r, err
+}
+
+func (s *Connections) reviewDisclosure(d Disclosure) (Review, error) {
 	k := privacyKey{d.Ref, d.Model, d.Purpose}
 	s.privacyMu.Lock()
 	defer s.privacyMu.Unlock()
@@ -142,7 +153,13 @@ func (s *Connections) ReviewDisclosure(d Disclosure) (Review, error) {
 	return r, nil
 }
 
-func (s *Connections) privacyFor(t Route, purpose string) (agents.FieldPolicy, bool, error) {
+// Re-approving the same fields creates a different lifetime. It cannot
+// authorize a response that was already in flight under the old decision.
+func (r Review) sameApproval(current Review) bool {
+	return r.Review == current.Review && r.Until.Equal(current.Until)
+}
+
+func (s *Connections) sharingFor(t Route, purpose string) (Review, error) {
 	if purpose == "" {
 		purpose = "chat"
 	}
@@ -151,7 +168,7 @@ func (s *Connections) privacyFor(t Route, purpose string) (agents.FieldPolicy, b
 	defer s.privacyMu.Unlock()
 	old, ok := s.disclosures[privacyKey{t.Ref, t.Model, purpose}]
 	if local && !ok && !strings.Contains(strings.ToLower(t.Model), "cloud") {
-		return agents.FieldPolicy{}, true, nil
+		return Review{Disclosure: Disclosure{Mode: "local", Tools: true}}, nil
 	}
 	if ok && old.Approved && s.Now().Before(old.Until) {
 		r, err := s.describe(old.Disclosure)
@@ -160,10 +177,10 @@ func (s *Connections) privacyFor(t Route, purpose string) (agents.FieldPolicy, b
 			permissions.Destination: permissions.Check(r.Provider == t.Provider && r.Method == t.AuthMethod && r.Ref == t.Ref && r.Model == t.Model && r.Purpose == purpose),
 		})
 		if d.Effect == permissions.Allow {
-			return r.fields(), r.Tools, nil
+			return old, nil
 		}
 	}
-	return agents.FieldPolicy{}, false, errors.New("local only or approval expired. Review Settings → Permissions → Data before sending")
+	return Review{}, errors.New("local only or approval expired. Review Settings → Permissions → Data before sending")
 }
 
 func Stream(ctx context.Context, s *Connections, t Route, p agents.Prompt, cb agents.Callbacks) (Result, error) {
@@ -176,11 +193,14 @@ func Stream(ctx context.Context, s *Connections, t Route, p agents.Prompt, cb ag
 			return Result{}, err
 		}
 	}
+	var prior Review
 	var f agents.FieldPolicy
 	tools := true
 	var err error
-	if !(t.Fixture && s.ProviderFixture() && t.AuthMethod != "local" && t.AuthMethod != "cli") {
-		f, tools, err = s.privacyFor(t, p.Purpose)
+	check := !(t.Fixture && s.ProviderFixture() && t.AuthMethod != "local" && t.AuthMethod != "cli")
+	if check {
+		prior, err = s.sharingFor(t, p.Purpose)
+		f, tools = prior.fields(), prior.Tools
 		if err != nil {
 			return Result{}, err
 		}
@@ -207,6 +227,15 @@ func Stream(ctx context.Context, s *Connections, t Route, p agents.Prompt, cb ag
 			return Result{}, errors.New("sensitive provider error withheld")
 		}
 		return Result{}, err
+	}
+	if err := ctx.Err(); err != nil {
+		return Result{}, err
+	}
+	if check && p.Purpose == string(aiTaskGovernor) {
+		current, err := s.sharingFor(t, p.Purpose)
+		if err != nil || !prior.sameApproval(current) {
+			return Result{}, errors.New("Task sharing changed during inference")
+		}
 	}
 	if !tools && (len(res.ToolCalls) > 0 || len(res.CLIToolCalls) > 0) {
 		return Result{}, errors.New("tool context was not approved")

@@ -12,7 +12,9 @@ import {
 } from "../wallets";
 import {
   pauseUniversalTask,
-  type UniversalTask,
+  taskPermissions,
+  affectedTasks,
+  type TaskPermission,
   taskConfirmation,
   requestTaskStepUpToken,
   type ConfirmationMode,
@@ -63,6 +65,42 @@ export type Sharing = {
 const sharing = "agents/v2/ai-privacy/sharing";
 const expired = (v?: number) => !!v && v <= Date.now() / 1000;
 
+const reasons: Record<string, string> = {
+  "sharing expiry": "Sharing ends before run",
+  "task expiry": "Task ends before run",
+  sharing: "Sharing required",
+  model: "Model unavailable",
+  task: "Limit reached",
+  grant: "Review required",
+};
+function taskDetails(job: TaskPermission) {
+  const details: string[] = [];
+  const date = (label: string, time?: number) => {
+    if (time)
+      details.push(label + " · " + new Date(time * 1000).toLocaleString());
+  };
+  date("Next run", job.nextRunAt);
+  date("Task ends", job.expiresAt);
+  date("Start by", job.startUntil);
+  for (const r of job.routes ?? []) {
+    const available = r.researchNode ? r.research : r.scheduled;
+    const status = !available
+      ? "Unavailable"
+      : !r.shared
+        ? "Sharing required"
+        : r.researchNode
+          ? "Research"
+          : "Scheduled";
+    details.push(
+      [r.inherited ? "Task" : "Node", r.account, r.model, status]
+        .filter(Boolean)
+        .join(" · "),
+    );
+    date("Sharing ends", r.until);
+  }
+  return details;
+}
+
 export async function permissionRows(
   core: AgentV2CoreClient,
   tab: Tab,
@@ -73,6 +111,9 @@ export async function permissionRows(
       const grants = (await core.request<Sharing[]>(sharing)).filter(
         (g) => !account || g.connectionRef === account,
       );
+      const jobs = grants.some((g) => g.purpose === "governor")
+        ? await taskPermissions(core).catch(() => null)
+        : [];
       return [
         {
           name: "Remote sharing",
@@ -116,6 +157,11 @@ export async function permissionRows(
                     : "Masked",
             expiry: Date.parse(g.until) / 1000,
             details: [
+              ...(jobs
+                ? affectedTasks(jobs, g).map((j) => "Task · " + j.name)
+                : g.purpose === "governor"
+                  ? ["Affected Tasks unavailable"]
+                  : []),
               ...Object.entries(g.classes).map(
                 ([k, v]) => k + " · " + (active ? v : "off"),
               ),
@@ -260,18 +306,19 @@ export async function permissionRows(
       ];
     }
     case "Tasks":
-      return (
-        await core.request<
-          (Pick<UniversalTask, "id" | "name" | "status" | "approvalPolicy"> & {
-            expiresAt?: number;
-            startUntil?: number;
-          })[]
-        >("tasks?view=permissions", "GET")
-      ).map((x) => ({
+      return (await taskPermissions(core)).map((x) => ({
         name: x.name,
-        source: "Task · " + x.approvalPolicy,
-        status: x.startUntil ? "One start approved" : x.status,
-        expiry: x.startUntil ?? x.expiresAt,
+        source:
+          "Task · " +
+          x.approvalPolicy +
+          (x.limit === "sharing" ? " · Sharing limit" : ""),
+        status: x.blockedBy
+          ? (reasons[x.blockedBy] ?? "Review required")
+          : x.startUntil
+            ? "One start approved"
+            : x.status,
+        expiry: x.effectiveUntil ?? x.startUntil ?? x.expiresAt,
+        details: taskDetails(x),
         actions: x.startUntil
           ? [
               {
@@ -541,6 +588,19 @@ export function PermissionsPanel({
       live = false;
     };
   }, [core.request, core.instanceId, tab, rev, scope]);
+  useEffect(() => {
+    const deadline = rows?.reduce(
+      (first, r) =>
+        r.expiry && !expired(r.expiry) ? Math.min(first, r.expiry) : first,
+      Infinity,
+    );
+    if (!deadline || !Number.isFinite(deadline)) return;
+    const timer = window.setTimeout(
+      () => reload(tab),
+      Math.min(2147483647, Math.max(0, deadline * 1000 - Date.now()) + 5),
+    );
+    return () => window.clearTimeout(timer);
+  }, [rows, tab]);
   async function apply(action: Action) {
     wait(true);
     try {

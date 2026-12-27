@@ -300,7 +300,7 @@ func paperPosThresholdCrossed(p PaperPosition, price float64) bool {
 		}
 	}
 	if positionCanLiquidate(p) && p.MarginMode == "isolated" {
-		uPnL := calcUnrealizedPnL(p.Side, p.Quantity, p.EntryPrice, price)
+		uPnL := pricePnL(p.Side, p.Quantity, p.EntryPrice, price)
 		if p.IsolatedMarginUSD+uPnL <= p.MaintenanceMarginUSD*1.005 {
 			return true
 		}
@@ -319,7 +319,7 @@ func (idx *paperWatchIndex) crossMarginAtRisk(overrideIdx int, overridePrice flo
 			continue
 		}
 		if i == overrideIdx && isFinitePositive(overridePrice) {
-			crossUPnL += calcUnrealizedPnL(p.Side, p.Quantity, p.EntryPrice, overridePrice)
+			crossUPnL += pricePnL(p.Side, p.Quantity, p.EntryPrice, overridePrice)
 		} else {
 			crossUPnL += p.UnrealizedPnLUSD
 		}
@@ -339,7 +339,7 @@ func (idx *paperWatchIndex) crossMarginAtRiskMulti(overrides map[int]float64) bo
 			continue
 		}
 		if px, ok := overrides[i]; ok && isFinitePositive(px) {
-			crossUPnL += calcUnrealizedPnL(p.Side, p.Quantity, p.EntryPrice, px)
+			crossUPnL += pricePnL(p.Side, p.Quantity, p.EntryPrice, px)
 		} else {
 			crossUPnL += p.UnrealizedPnLUSD
 		}
@@ -471,8 +471,8 @@ func (s *Service) flushDirtyPaperMarksLocked(ctx context.Context) {
 		if mark <= 0 {
 			mark = pos.EntryPrice
 		}
-		costBasis := roundUSD(pos.Quantity * pos.EntryPrice)
-		marketValue := roundUSD(pos.Quantity * mark)
+		costBasis := roundUSD6(pos.Quantity * pos.EntryPrice)
+		marketValue := roundUSD6(pos.Quantity * mark)
 		spotUpdates = append(spotUpdates, PaperSpotBalance{
 			Venue:            pos.Venue,
 			Symbol:           pos.Symbol,
@@ -482,7 +482,7 @@ func (s *Service) flushDirtyPaperMarksLocked(ctx context.Context) {
 			MarkPrice:        mark,
 			CostBasisUSD:     costBasis,
 			MarketValueUSD:   marketValue,
-			UnrealizedPnLUSD: roundUSD(marketValue - costBasis),
+			UnrealizedPnLUSD: roundUSD6(marketValue - costBasis),
 			RealizedPnLUSD:   pos.RealizedPnLUSD,
 			FeesUSD:          pos.FeesUSD,
 			UpdatedAt:        pos.UpdatedAt,
@@ -638,7 +638,7 @@ func (s *Service) fastProcessTick(ctx context.Context, normVenue, normSym string
 			return false, nil
 		}
 		p.MarkPrice = price
-		p.UnrealizedPnLUSD = calcUnrealizedPnL(p.Side, p.Quantity, p.EntryPrice, price)
+		p.UnrealizedPnLUSD = pricePnL(p.Side, p.Quantity, p.EntryPrice, price)
 		UpdatePaperPositionExcursion(p, price)
 		p.UpdatedAt = tsSec
 		if !idx.positions[pi].dirty {
@@ -774,7 +774,7 @@ func (s *Service) fastProcessAllMids(ctx context.Context, normVenue string, mids
 			return false, nil
 		}
 		p.MarkPrice = px
-		p.UnrealizedPnLUSD = calcUnrealizedPnL(p.Side, p.Quantity, p.EntryPrice, px)
+		p.UnrealizedPnLUSD = pricePnL(p.Side, p.Quantity, p.EntryPrice, px)
 		UpdatePaperPositionExcursion(p, px)
 		p.UpdatedAt = tsSec
 		if !idx.positions[pi].dirty {

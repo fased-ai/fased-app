@@ -190,9 +190,20 @@ func TestDynamicDiscoveryOpenRouterAndLocalNewModels(t *testing.T) {
 	if err != nil || !modelChoice(lv, localNewModel).Selectable {
 		t.Fatalf("local dynamic model not selectable: %v %+v", err, lv.Catalog)
 	}
+	if lv.Model != localNewModel || lv.AdmissionPolicy.Model != localNewModel {
+		t.Errorf("local default %q differs from the sole installed model", lv.Model)
+	}
 	done, err := runV2TestTurn(t, s, localAcc.Ref, localNewModel, "Hello local model", localRT)
 	if err != nil || done.LastMessage == nil || done.LastMessage.Content != "Local dynamic qwen3 ready." {
 		t.Fatalf("local dynamic V2 chat failed: err=%v msg=%+v", err, done.LastMessage)
+	}
+	disabled := true
+	lv, err = s.AI.ChangeAIConnection(t.Context(), AIConnectionCommand{Action: "set-model-enabled", Ref: localAcc.Ref, ModelID: localNewModel, Disabled: &disabled})
+	if err != nil || lv.Model != "" || lv.AdmissionPolicy.Model != "" {
+		t.Fatal("disabled local model left a default", err, lv.Model)
+	}
+	if _, err = providers.Resolve(t.Context(), s.AI, localAcc.Ref, "", localNewModel, "", ""); err == nil {
+		t.Fatal("explicit disabled model silently switched")
 	}
 }
 

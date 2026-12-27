@@ -11,13 +11,62 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"runtime"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/fased-ai/fased-app/internal/netguard"
+	"github.com/fased-ai/fased-app/internal/vault"
 )
+
+func TestOwnerEnrollmentReleasesProductionWorkspace(t *testing.T) {
+	svc, err := NewService(Config{DataDir: t.TempDir(), FixtureMode: true, RequireOwnerAuth: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+	// A quiet signer must return the scratch space without waiting for allocation pressure.
+	defer debug.SetGCPercent(debug.SetGCPercent(-1))
+	runtime.GC()
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	checkReleased := func(operation string) {
+		t.Helper()
+		runtime.ReadMemStats(&after)
+		if after.HeapAlloc > before.HeapAlloc+16<<20 {
+			t.Errorf("%s retained %d KiB", operation, (after.HeapAlloc-before.HeapAlloc)/1024)
+		}
+	}
+	ctx := context.Background()
+	const password = "synthetic-owner-first-enrollment"
+	if err := svc.ConfigureOwnerAuth(ctx, password); err != nil {
+		t.Fatal(err)
+	}
+	checkReleased("enrollment")
+	var passes, memory uint32
+	var threads uint8
+	if err := svc.db.QueryRow("SELECT owner_pw_time, owner_pw_memory, owner_pw_threads FROM signer_meta WHERE id = 1").Scan(&passes, &memory, &threads); err != nil {
+		t.Fatal(err)
+	}
+	if passes != vault.ProdKDFTime || memory != vault.ProdKDFMemory || threads != vault.ProdKDFThreads {
+		t.Fatalf("unexpected signer KDF parameters %d/%d/%d", passes, memory, threads)
+	}
+	if _, err := svc.verifyOwnerPassword(ctx, password+"-wrong"); !errors.Is(err, ErrWrongPassword) {
+		t.Fatalf("wrong password returned %v", err)
+	}
+	checkReleased("rejected password")
+	if err := svc.RotateOwnerPassword(ctx, password, password+"-next"); err != nil {
+		t.Fatal(err)
+	}
+	checkReleased("rotation")
+	if _, err := svc.verifyOwnerPassword(ctx, password+"-next"); err != nil {
+		t.Fatal(err)
+	}
+	checkReleased("verification")
+}
 
 func TestWaveS1OwnerAuthNoAutoEnrollNoAppConfigureAndRateLimit(t *testing.T) {
 	ctx := context.Background()

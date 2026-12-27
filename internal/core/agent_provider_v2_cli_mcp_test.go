@@ -118,7 +118,6 @@ func postCLIMCPRPC(t *testing.T, url, bearer, body string) (int, map[string]any)
 }
 
 func TestCLIMCPBridgeEndToEnd(t *testing.T) {
-	t.Cleanup(providers.EvictCodexAppServerSessions)
 	s := fixtureStore(t)
 	s.AI.State.ApiCredentials = true // CLI process and model discovery use test runners only.
 

@@ -19,6 +19,7 @@ import (
 	"github.com/fased-ai/fased-app/internal/core"
 	"github.com/fased-ai/fased-app/internal/custody"
 	"github.com/fased-ai/fased-app/internal/providersecrets"
+	"github.com/fased-ai/fased-app/internal/sqliteutil"
 	"golang.org/x/term"
 )
 
@@ -549,7 +550,7 @@ func runStateRestore(args []string, defaultData string, out, errOut io.Writer) e
 	defer cleanup()
 
 	existingSrvCfg, _ := loadDoctorServerConfig(absData)
-	resolveSignerRoot := func(stagedDir string) string {
+	resolveSignerRoot := func() string {
 		if s := strings.TrimSpace(*signerDataDir); s != "" {
 			if abs, aErr := filepath.Abs(s); aErr == nil {
 				return normalizeSignerRootDir(abs)
@@ -557,9 +558,6 @@ func runStateRestore(args []string, defaultData string, out, errOut io.Writer) e
 		}
 		if existingSrvCfg != nil && strings.TrimSpace(existingSrvCfg.SignerDataDir) != "" {
 			return normalizeSignerRootDir(existingSrvCfg.SignerDataDir)
-		}
-		if stagedCfg, ok := loadDoctorServerConfig(stagedDir); ok && strings.TrimSpace(stagedCfg.SignerDataDir) != "" {
-			return normalizeSignerRootDir(stagedCfg.SignerDataDir)
 		}
 		return absData
 	}
@@ -580,13 +578,31 @@ func runStateRestore(args []string, defaultData string, out, errOut io.Writer) e
 		return filepath.Join(absData, filepath.FromSlash(name)), preserveUID, preserveGID, nil
 	}
 
-	addFiles := func(plan *backup.Restore, names []string, signerRoot string) error {
+	addFiles := func(ctx context.Context, plan *backup.Restore, names []string, signerRoot string) error {
+		var databases []string
 		for _, name := range names {
 			dst, uid, gid, err := resolveRestoreTarget(name, signerRoot)
 			if err != nil {
 				return err
 			}
-			plan.Add(filepath.Join(stageDir, filepath.FromSlash(name)), dst, uid, gid, core.IsSQLiteStateRelPath(name))
+			sqlite := core.IsSQLiteStateRelPath(name)
+			if sqlite {
+				databases = append(databases, dst)
+			}
+			plan.Add(filepath.Join(stageDir, filepath.FromSlash(name)), dst, uid, gid, sqlite)
+		}
+		if err := core.PrepareRestoredState(ctx, plan, stageDir, absData, names); err != nil {
+			return err
+		}
+		// Even opening a WAL can change its sidecars. Validate every target
+		// before touching the stopped databases, including those earlier in the plan.
+		if err := plan.ValidateTargets(); err != nil {
+			return err
+		}
+		for _, dst := range databases {
+			if err := sqliteutil.Checkpoint(ctx, nil, dst, true); err != nil {
+				return fmt.Errorf("checkpoint %s: %w", filepath.Base(dst), err)
+			}
 		}
 		return nil
 	}
@@ -610,7 +626,7 @@ func runStateRestore(args []string, defaultData string, out, errOut io.Writer) e
 		}
 		defer verified.Keybag.Clear()
 
-		signerRoot := resolveSignerRoot(stageDir)
+		signerRoot := resolveSignerRoot()
 		if verified.Manifest.CustodyVaultIncluded {
 			releaseSignerLock, lErr := custody.AcquireSignerLock(signerRoot)
 			if lErr != nil {
@@ -626,7 +642,7 @@ func runStateRestore(args []string, defaultData string, out, errOut io.Writer) e
 			}
 		}
 		restored := summary.Files
-		if err := addFiles(&restore, restored, signerRoot); err != nil {
+		if err := addFiles(ctx, &restore, restored, signerRoot); err != nil {
 			return err
 		}
 		if err := restore.Apply(ctx, func() error {
@@ -684,7 +700,7 @@ func runStateRestore(args []string, defaultData string, out, errOut io.Writer) e
 		}
 	}
 
-	signerRoot := resolveSignerRoot(stageDir)
+	signerRoot := resolveSignerRoot()
 	if hasCustody {
 		releaseSignerLock, lErr := custody.AcquireSignerLock(signerRoot)
 		if lErr != nil {
@@ -701,7 +717,7 @@ func runStateRestore(args []string, defaultData string, out, errOut io.Writer) e
 	}
 	sort.Strings(restored)
 	var restore backup.Restore
-	if err := addFiles(&restore, restored, signerRoot); err != nil {
+	if err := addFiles(ctx, &restore, restored, signerRoot); err != nil {
 		return err
 	}
 	if err := restore.Apply(ctx, nil); err != nil {

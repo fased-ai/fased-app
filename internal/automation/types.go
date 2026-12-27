@@ -277,6 +277,9 @@ type EngineNotificationChannels struct {
 	Webhook  bool `json:"webhook"`
 }
 
+// TaskRunEvent is the preference key for completed runs, including threshold hits.
+const TaskRunEvent = "runs"
+
 // EngineNotificationPref controls visual style, channels, and per-event filters for an engine.
 type EngineNotificationPref struct {
 	Enabled    bool                       `json:"enabled"`
@@ -410,7 +413,7 @@ func DefaultNotificationPreferences() NotificationPreferences {
 					InApp: true, Sound: false, OSPush: true, Telegram: true, Webhook: true,
 				},
 				Events: map[string]bool{
-					"runs": false, "failures": true, "approvals": true, "kill_switch": true, "macro_guard": true, "risk": true,
+					TaskRunEvent: false, "failures": true, "approvals": true, "kill_switch": true, "macro_guard": true, "risk": true,
 				},
 			},
 			SourceChat: {

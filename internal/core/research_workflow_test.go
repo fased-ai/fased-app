@@ -10,9 +10,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/fased-ai/fased-app/internal/desk"
 	"github.com/fased-ai/fased-app/internal/marketdata"
 	"github.com/fased-ai/fased-app/internal/quantlab"
 	"github.com/fased-ai/fased-app/internal/tasks"
+	"github.com/fased-ai/fased-app/internal/trade"
 	"github.com/fased-ai/fased-app/internal/workflows"
 	"github.com/fased-ai/fased-app/internal/worldintel"
 )
@@ -463,5 +465,129 @@ func TestResearchManualExample(t *testing.T) {
 	job.WorkflowGraph.Nodes = append(job.WorkflowGraph.Nodes, tasks.WorkflowNode{ID: "news", Kind: tasks.NodeKindData, Subtype: "world_intel"})
 	if job.CheckResearchGraph() == nil {
 		t.Fatal("live data admitted")
+	}
+}
+
+func TestPaperSignalScheduledReceipt(t *testing.T) {
+	ctx := t.Context()
+	s := fixtureStore(t)
+	s.providerFixture = true
+	seedNewsStoryForWorkflowTest(t, s, "BTC research fixture", "crypto", "regulatory", []string{"BTC"}, []string{"Reuters", "Bloomberg"})
+	rt := s.workflows()
+	now := s.now()
+	rt.Now = func() time.Time { return now }
+	rt.Ask = func(context.Context, tasks.Task, string, string, map[string]any) (workflows.Answer, error) {
+		return workflows.Answer{Provider: "local", Model: "local1", Text: `{"text":"regulatory risk","sources":[1],"abstain":false,"signal":"negative","confidence":0.85}`}, nil
+	}
+	target := "local"
+	cfg := tasks.Config{DataDir: t.TempDir(), Now: rt.Now, DomainRunner: rt.Run, ResearchTarget: func(string, string) (string, error) { return target, nil }}
+	e, err := tasks.NewEngine(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { e.Close() }()
+	rt.Tasks = func() (*tasks.Engine, error) { return e, nil }
+	j, err := e.CreateTask(ctx, tasks.Task{Name: "Paper research", GoalObjective: "Review public news", GoalDomain: tasks.GoalResearch, ExecMode: tasks.ExecAI, Status: tasks.StatusDraft, ScheduleKind: tasks.ScheduleInterval, ScheduleSpec: tasks.ScheduleSpec{IntervalSec: 60}, Constraints: tasks.TaskConstraints{MaxRuns: 1, ExpiresAt: now.Unix() + 3600}, Attachments: tasks.TaskAttachments{AIProvider: "acct", AIModel: "local1"}, WorkflowGraph: &tasks.WorkflowGraph{Version: 1, Nodes: []tasks.WorkflowNode{{ID: "news", Kind: tasks.NodeKindData, Subtype: "world_intel"}, {ID: "step-1", Kind: tasks.NodeKindAIGovernor, Subtype: "classification", Config: map[string]any{"useTaskObjective": true}}}, Edges: []tasks.WorkflowEdge{{ID: "input-1", Source: "news", Target: "step-1", Condition: tasks.EdgeOnSuccess}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	review, _, err := e.ReviewControl(ctx, tasks.Control{TaskID: j.ID, Action: "activate"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	j, err = e.ActivateReviewed(ctx, review)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	e.Tick(ctx)
+	var run tasks.TaskRun
+	for range 150 {
+		rows, err := e.Store().ListRuns(ctx, j.ID, 2)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(rows) > 0 {
+			run = rows[0]
+			if run.Status == "completed" {
+				break
+			}
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if run.Status != "completed" {
+		t.Fatal("schedule", run.Status, run.Error)
+	}
+	e.Close()
+	e, err = tasks.NewEngine(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts, err := rt.Trade()
+	if err != nil {
+		t.Fatal(err)
+	}
+	snap, err := ts.GetSnapshot(ctx)
+	if err != nil || len(snap.PaperPositions) != 0 {
+		t.Fatal("implicit action", err)
+	}
+	_, err = ts.SubmitOrder(ctx, trade.OrderRequest{AccountID: "paper", ExecutionMode: "paper", Venue: "hyperliquid", Symbol: "BTC", Strategy: "market", Side: "buy", Quantity: 0.001})
+	if err != nil {
+		t.Fatal(err)
+	}
+	snap, err = ts.GetSnapshot(ctx)
+	if err != nil || len(snap.PaperPositions) != 1 {
+		t.Fatal("entry", err)
+	}
+	rule := trade.PaperExitRule{RunID: run.ID, PositionID: snap.PaperPositions[0].ID, MaxUSD: 1000, MinConfidence: .75}
+	target = "changed"
+	if _, err = rt.PaperExit(ctx, j.ID, rule); err == nil {
+		t.Fatal("changed route permitted")
+	}
+	target = "local"
+	// Publish the reopened fixture scheduler to the ordinary owner handler.
+	s.taskSlot.current.Store(e)
+	defer s.taskSlot.current.CompareAndSwap(e, nil)
+	server, token, csrf := startV2HTTPTestServer(t, s)
+	post := func(input any, want int) trade.PaperExitReceipt {
+		t.Helper()
+		raw, err := json.Marshal(input)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp := doV2JSONRequest(t, http.MethodPost, server.URL+"/api/v1/tasks/"+j.ID+"/paper-exit", server.URL, token, csrf, string(raw), "application/json")
+		defer resp.Body.Close()
+		if resp.StatusCode != want {
+			b, _ := io.ReadAll(resp.Body)
+			t.Fatalf("exit status %d: %s", resp.StatusCode, b)
+		}
+		var got trade.PaperExitReceipt
+		if want == 200 {
+			if err := json.NewDecoder(resp.Body).Decode(&got); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return got
+	}
+	post(map[string]any{"runId": run.ID, "positionId": rule.PositionID, "executionMode": "live", "signal": "negative"}, 400)
+	preview := post(rule, 200)
+	if preview.Review == "" || preview.FillID != "" {
+		t.Fatal("preview", preview)
+	}
+	rule.Review = preview.Review
+	receipt := post(rule, 200)
+	if receipt.Pending || receipt.FillID == "" || receipt.Signal.Node != "step-1" {
+		t.Fatal("commit", receipt)
+	}
+	if post(rule, 200).FillID != receipt.FillID || post(trade.PaperExitRule{RunID: run.ID}, 200).FillID != receipt.FillID {
+		t.Fatal("receipt changed")
+	}
+	journal, err := s.deskService()
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries, err := journal.ListJournalFiltered(ctx, desk.JournalFilter{Source: "paper"})
+	if err != nil || len(entries) != 1 || entries[0].TicketID != rule.PositionID {
+		t.Fatal("journal", err, len(entries))
 	}
 }

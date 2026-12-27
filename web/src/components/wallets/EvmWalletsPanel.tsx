@@ -1,3 +1,4 @@
+import { WalletExplorerLink } from "./WalletExplorerLink";
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import {
   Activity,
@@ -5,7 +6,6 @@ import {
   Check,
   Copy,
   Download,
-  ExternalLink,
   Eye,
   Globe2,
   LockKeyhole,
@@ -46,6 +46,7 @@ import { ServiceQuotasSection } from "../ServiceQuotasSection";
 import { ReceiveModal } from "./ReceiveModal";
 import { DONUT_PALETTE, WalletDonutChart } from "./WalletDonutChart";
 import {
+  evmExplorerUrl,
   formatEndpointUrl,
   formatReadableAmount,
   shortAddress,
@@ -93,39 +94,6 @@ const PUBLIC_EVM_RPC_PRESETS = [
     url: "https://polygon-bor-rpc.publicnode.com",
   },
 ] as const;
-
-function evmExplorerBaseUrl(chainId: number): string {
-  switch (chainId) {
-    case 42161:
-      return "https://arbiscan.io";
-    case 8453:
-      return "https://basescan.org";
-    case 10:
-      return "https://optimistic.etherscan.io";
-    case 137:
-      return "https://polygonscan.com";
-    case 11155111:
-      return "https://sepolia.etherscan.io";
-    case 421614:
-      return "https://sepolia.arbiscan.io";
-    case 84532:
-      return "https://sepolia.basescan.org";
-    default:
-      return "https://etherscan.io";
-  }
-}
-
-function evmExplorerAddressUrl(chainId: number, address: string): string {
-  return `${evmExplorerBaseUrl(chainId)}/address/${encodeURIComponent(address)}`;
-}
-
-function evmExplorerTokenUrl(chainId: number, contract: string): string {
-  return `${evmExplorerBaseUrl(chainId)}/token/${encodeURIComponent(contract)}`;
-}
-
-function evmExplorerTxUrl(chainId: number, txHash: string): string {
-  return `${evmExplorerBaseUrl(chainId)}/tx/${encodeURIComponent(txHash)}`;
-}
 
 function evmWalletStatusBadge(w: EVMWallet): {
   label: string;
@@ -1597,19 +1565,14 @@ export function EvmWalletsPanel({
                           <Copy size={11} aria-hidden="true" />
                         )}
                       </button>
-                      <a
-                        className="wt-tok-ext-link"
-                        href={evmExplorerAddressUrl(
+                      <WalletExplorerLink
+                        href={evmExplorerUrl(
                           selected.rpc.chainId,
+                          "address",
                           selected.address,
                         )}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        data-tooltip={t("View on Explorer")}
-                        aria-label={t("View on Explorer")}
-                      >
-                        <ExternalLink size={12} aria-hidden="true" />
-                      </a>
+                        label={t("View on Explorer")}
+                      />
                     </div>
                   </div>
 
@@ -1789,18 +1752,16 @@ export function EvmWalletsPanel({
                                   {shortAddress(tx.toAddress, 6, 4)}
                                 </td>
                                 <td className="f-mono">
-                                  <a
-                                    className="wt-tok-ext-link"
-                                    href={evmExplorerTxUrl(
-                                      selected.rpc.chainId,
+                                  <WalletExplorerLink
+                                    href={evmExplorerUrl(
+                                      tx.chainId,
+                                      "tx",
                                       tx.txHash,
                                     )}
-                                    target="_blank"
-                                    rel="noopener noreferrer"
-                                    data-tooltip={tx.txHash}
+                                    label={tx.txHash}
                                   >
                                     {shortAddress(tx.txHash, 8, 6)}
-                                  </a>
+                                  </WalletExplorerLink>
                                 </td>
                                 <td>
                                   <span
@@ -1939,19 +1900,15 @@ export function EvmWalletsPanel({
                                     <Copy size={10} aria-hidden="true" />
                                   )}
                                 </button>
-                                <a
-                                  className="wt-tok-ext-link"
-                                  href={evmExplorerTokenUrl(
+                                <WalletExplorerLink
+                                  href={evmExplorerUrl(
                                     selected.rpc.chainId,
+                                    "token",
                                     tok.contract,
                                   )}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  data-tooltip={t("View on Explorer")}
-                                  aria-label={t("View on Explorer")}
-                                >
-                                  <ExternalLink size={10} aria-hidden="true" />
-                                </a>
+                                  label={t("View on Explorer")}
+                                  size={10}
+                                />
                               </div>
                             </div>
                           </div>

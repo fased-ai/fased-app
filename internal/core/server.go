@@ -18,6 +18,7 @@ import (
 	"github.com/fased-ai/fased-app/internal/marketdata"
 	"github.com/fased-ai/fased-app/internal/providers"
 	"github.com/fased-ai/fased-app/internal/providersecrets"
+	"github.com/fased-ai/fased-app/internal/sqliteutil"
 	"github.com/fased-ai/fased-app/internal/tailnet"
 	"github.com/fased-ai/fased-app/internal/trade"
 )
@@ -80,6 +81,9 @@ func prepareServer(ctx context.Context, dir, listen, publicOrigin string, assets
 	lock, err := LockInstance(filepath.Join(dir, "instance.lock"))
 	if err != nil {
 		return nil, err
+	}
+	if deferBackground {
+		sqliteutil.ConfigureCoreSync(lock.file)
 	}
 	store, err := openStoreWithTaskSecrets(dir, taskSecrets)
 	if err != nil {
@@ -631,7 +635,6 @@ func (s *Server) closeResources(ctx context.Context) error {
 	// Keep a stale endpoint harmless: clients verify the instance ID before sending credentials.
 	_ = os.Remove(filepath.Join(s.dir, "endpoint.json"))
 	_ = os.Remove(filepath.Join(s.dir, localBootstrapNonceFile))
-	providers.EvictCodexAppServerSessions()
 	cpCtx, cpCancel := context.WithTimeout(context.Background(), 3*time.Second)
 	if cpErr := s.Store.CheckpointWALOnShutdown(cpCtx); cpErr != nil {
 		coreLogger.Warn("sqlite WAL shutdown checkpoint incomplete", "err", providers.SanitizeDiagValue(cpErr.Error(), 200))

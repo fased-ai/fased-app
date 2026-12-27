@@ -17,6 +17,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/fased-ai/fased-app/internal/netguard"
 	"github.com/fased-ai/fased-app/internal/onchain"
@@ -41,14 +42,17 @@ type DesktopAsset struct {
 
 // PlatformSigningStatus tracks per-OS code signing, notarization, and provenance attestation.
 type PlatformSigningStatus struct {
-	Signed    bool  `json:"signed"`
-	Notarized *bool `json:"notarized,omitempty"`
-	Attested  *bool `json:"attested,omitempty"`
+	RPMSigner *string `json:"rpmSigner,omitempty"`
+	Signed    bool    `json:"signed"`
+	Notarized *bool   `json:"notarized,omitempty"`
+	Attested  *bool   `json:"attested,omitempty"`
 }
 
 // DesktopManifest binds the companion desktop and multi-OS CLI release inventory
 // to an exact semver product version and immutable release tag.
 type DesktopManifest struct {
+	IssuedAt          int64                            `json:"issuedAt,omitempty"`
+	ExpiresAt         int64                            `json:"expiresAt,omitempty"`
 	SchemaVersion     int                              `json:"schemaVersion"`
 	Version           string                           `json:"version"`
 	ReleaseTag        string                           `json:"releaseTag"`
@@ -90,7 +94,7 @@ func (a semverTriplet) compare(b semverTriplet) int {
 	return 0
 }
 
-func sourceCommitOK(s string) bool {
+func canonicalHex40(s string) bool {
 	b, err := hex.DecodeString(s)
 	return err == nil && len(b) == 20 && hex.EncodeToString(b) == s
 }
@@ -137,11 +141,24 @@ func ParseDesktopManifest(raw []byte) (DesktopManifest, error) {
 	if !validDesktopReleaseTag(m.ReleaseTag, m.Version) {
 		return DesktopManifest{}, errors.New("desktop manifest releaseTag mismatch")
 	}
-	if !sourceCommitOK(m.Source) {
+	if !canonicalHex40(m.Source) {
 		return DesktopManifest{}, errors.New("canonical 40-hex source commit required")
 	}
 	if len(m.Assets) == 0 || len(m.Assets) > MaxDesktopAssets {
 		return DesktopManifest{}, errors.New("desktop manifest requires 1..32 assets")
+	}
+	const certificate = "fased-rpm-signing-key.asc"
+	key, hasKey := m.Assets[certificate]
+	if hasKey && (key.Kind != "signing-key" || key.OS != "linux" || key.Arch != "all") {
+		return DesktopManifest{}, errors.New("invalid RPM certificate asset")
+	}
+	if hasKey != (m.SigningByPlatform["linux"].RPMSigner != nil) {
+		return DesktopManifest{}, errors.New("incomplete RPM certificate inventory")
+	}
+	for platform, status := range m.SigningByPlatform {
+		if status.RPMSigner != nil && (platform != "linux" || !canonicalHex40(strings.ToLower(*status.RPMSigner))) {
+			return DesktopManifest{}, errors.New("invalid RPM signer fingerprint")
+		}
 	}
 	wantPrefix := desktopReleaseDownloadBase + m.ReleaseTag + "/"
 	for filename, asset := range m.Assets {
@@ -154,7 +171,7 @@ func ParseDesktopManifest(raw []byte) (DesktopManifest, error) {
 		if !hashOK(asset.SHA256) || asset.Bytes <= 0 || asset.Bytes > MaxArtifact {
 			return DesktopManifest{}, errors.New("invalid desktop manifest asset checksum or byte size")
 		}
-		if !validDesktopOS(asset.OS) || !validDesktopArch(asset.Arch) || !validDesktopKind(asset.Kind) {
+		if !validDesktopOS(asset.OS) || !validDesktopArch(asset.Arch) || (filename != certificate && !validDesktopKind(asset.Kind)) {
 			return DesktopManifest{}, errors.New("invalid desktop manifest asset metadata")
 		}
 	}
@@ -224,7 +241,8 @@ func RequireManifestSignature() bool {
 // ParseVerifiedDesktopManifest parses desktop-release-manifest.json and enforces Ed25519
 // signature verification whenever sigRaw is non-empty, pubKey is configured, or RequireManifestSignature() is true.
 func ParseVerifiedDesktopManifest(rawManifest, sigRaw []byte, pubKey ed25519.PublicKey) (DesktopManifest, error) {
-	if RequireManifestSignature() || len(pubKey) > 0 || len(sigRaw) > 0 {
+	verified := RequireManifestSignature() || len(pubKey) > 0 || len(sigRaw) > 0
+	if verified {
 		if len(pubKey) != ed25519.PublicKeySize {
 			return DesktopManifest{}, errors.New("Ed25519 manifest signature requires a configured 32-byte public key")
 		}
@@ -235,17 +253,44 @@ func ParseVerifiedDesktopManifest(rawManifest, sigRaw []byte, pubKey ed25519.Pub
 			return DesktopManifest{}, err
 		}
 	}
-	return ParseDesktopManifest(rawManifest)
+	m, err := ParseDesktopManifest(rawManifest)
+	if err != nil {
+		return DesktopManifest{}, err
+	}
+	if verified || m.IssuedAt != 0 || m.ExpiresAt != 0 {
+		if err := m.checkFresh(time.Now()); err != nil {
+			return DesktopManifest{}, err
+		}
+	}
+	return m, nil
+}
+
+// The publisher selects the validity interval. A first install has no local
+// release history, so even a correctly signed offer must carry both bounds.
+func (m DesktopManifest) checkFresh(now time.Time) error {
+	if m.IssuedAt <= 0 || m.IssuedAt > now.Unix() || now.Unix() >= m.ExpiresAt {
+		return errors.New("release manifest outside its signed validity interval")
+	}
+	return nil
 }
 
 // SelectCLIAsset finds the matching OS/arch CLI archive in a validated DesktopManifest.
 func SelectCLIAsset(m DesktopManifest, goos, goarch string) (string, DesktopAsset, error) {
 	wantOS := strings.ToLower(strings.TrimSpace(goos))
 	wantArch := strings.ToLower(strings.TrimSpace(goarch))
-	for name, asset := range m.Assets {
+	// Darwin publishes both formats. Match the bootstrap installer's ZIP preference.
+	var fallback string
+	for _, name := range m.AssetsFor(wantOS, wantArch) {
+		asset := m.Assets[name]
 		if asset.Kind == "cli" && asset.OS == wantOS && asset.Arch == wantArch {
-			return name, asset, nil
+			if wantOS != "darwin" || strings.HasSuffix(name, ".zip") {
+				return name, asset, nil
+			}
+			fallback = name
 		}
+	}
+	if fallback != "" {
+		return fallback, m.Assets[fallback], nil
 	}
 	return "", DesktopAsset{}, fmt.Errorf("no CLI release archive in %s for %s/%s", m.ReleaseTag, wantOS, wantArch)
 }
@@ -271,7 +316,7 @@ func DesktopReleaseVersion(base *url.URL, location string) (string, error) {
 func (m DesktopManifest) AssetsFor(targetOS, arch string) []string {
 	var names []string
 	for name, a := range m.Assets {
-		if (a.OS == targetOS || a.OS == "all") && (a.Arch == arch || a.Arch == "all") {
+		if a.Kind != "signing-key" && (a.OS == targetOS || a.OS == "all") && (a.Arch == arch || a.Arch == "all") {
 			names = append(names, name)
 		}
 	}

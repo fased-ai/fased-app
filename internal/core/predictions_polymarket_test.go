@@ -3,8 +3,11 @@ package core
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -272,5 +275,109 @@ func TestE3PolymarketExpiredReview(t *testing.T) {
 	}
 	if rows, err := rt.Store.ListOrders(ctx, "", 50); err != nil || len(rows) != 0 {
 		t.Errorf("expired review persisted %d orders: %v", len(rows), err)
+	}
+}
+
+func TestPolymarketPaperAndJournalEvidence(t *testing.T) {
+	var fault atomic.Value
+	fault.Store("")
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		state := fault.Load().(string)
+		if r.URL.Path == state {
+			http.Error(w, "unavailable", 503)
+			return
+		}
+		switch r.URL.Path {
+		case "/markets/123":
+			fmt.Fprintf(w, `{"id":"123","version":"v2","conditionId":"abc","positionIds":["111","222"],"outcomes":["Yes","No"],"question":"Does BTC close above $100000?","description":"This market resolves to YES if the official closing price of BTC is above $100000 at the end of the specified trading day.","resolutionSource":"https://example.com/price","endDateIso":%q,"active":true,"acceptingOrders":true,"liquidityNum":250000,"volume24hr":90000}`, time.Now().Add(96*time.Hour).UTC().Format(time.RFC3339))
+		case "/clob-markets/abc":
+			fmt.Fprint(w, `{"t":[{"o":"YES","t":"111"},{"o":"NO","t":"222"}],"fd":{"r":0.05,"e":1,"to":true}}`)
+		case "/book":
+			token := r.URL.Query().Get("token_id")
+			if state == "mismatch" {
+				token = "999"
+			}
+			stamp := time.Now().UnixMilli()
+			if state == "stale" {
+				stamp -= 120000
+			}
+			fmt.Fprintf(w, `{"timestamp":"%d","market":"abc","asset_id":%q,"version":"v2","tick_size":"0.01","min_order_size":"5","bids":[{"price":"0.62","size":"100"}],"asks":[{"price":"0.64","size":"60"},{"price":"0.63","size":"40"}]}`, stamp, token)
+			if state == "extra" {
+				fmt.Fprint(w, `{}`)
+			}
+		case "/v2/trades":
+			switch state {
+			case "truncated":
+				fmt.Fprint(w, `{"data":[`)
+			case "missing":
+				fmt.Fprint(w, `{}`)
+			case "next":
+				if r.URL.Query().Get("cursor") != "page+2" {
+					fmt.Fprint(w, `{"data":[],"pagination":{"next_cursor":"page+2"}}`)
+					return
+				}
+				http.Error(w, "retry", 503)
+			default:
+				fmt.Fprint(w, `{"data":[],"pagination":{"next_cursor":null}}`)
+			}
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer upstream.Close()
+	s := fixtureStore(t)
+	s.providerFixture = true
+	rt, err := s.predictionsService()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt.Client = predictions.NewPolymarketClient(predictions.ClientConfig{HTTPClient: upstream.Client(), GammaBase: upstream.URL, CLOBBase: upstream.URL, DataBase: upstream.URL})
+	cs, err := s.custodyBackend()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = cs.CreateNativeEVMWallet(t.Context(), custody.EVMCreateWalletRequest{Name: "Paper test", Role: custody.EVMRoleTrading}); err != nil {
+		t.Fatal(err)
+	}
+	ts, token, csrf := startV2HTTPTestServer(t, s)
+	post := func(path string, body map[string]any) (int, []byte) {
+		return doPR5G1Req(t, http.MethodPost, ts.URL+"/api/v1/predictions/polymarket/"+path, ts.URL, token, csrf, "", body)
+	}
+	for _, tc := range []struct {
+		name, fault string
+		px, amount  float64
+	}{
+		{"below ask", "", 0.50, 25},
+		{"insufficient depth", "", 0.64, 128},
+		{"book failed", "/book", 0.63, 18.90},
+		{"missing fees", "/clob-markets/abc", 0.63, 18.90},
+		{"wrong token", "mismatch", 0.63, 18.90},
+		{"expired book", "stale", 0.63, 18.90},
+		{"trailing JSON", "extra", 0.63, 18.90},
+	} {
+		fault.Store(tc.fault)
+		code, _ := post("order", map[string]any{"marketId": "123", "outcome": "YES", "side": "buy", "notionalUsd": tc.amount, "limitPrice": tc.px, "executionMode": "paper"})
+		if code < 400 {
+			t.Errorf("%s accepted: %d", tc.name, code)
+		}
+	}
+	if history, err := rt.Store.ListOrders(t.Context(), "123", 20); err != nil || len(history) != 0 {
+		t.Errorf("invalid fills persisted: %d %v", len(history), err)
+	}
+	fault.Store("")
+	code, b := post("order", map[string]any{"marketId": "123", "outcome": "YES", "side": "buy", "notionalUsd": 32, "limitPrice": 0.64, "executionMode": "paper"})
+	if code != 200 {
+		t.Fatalf("valid sweep: %d %.170s", code, b)
+	}
+	rows, err := rt.Store.ListOrders(t.Context(), "123", 20)
+	if err != nil || len(rows) != 1 || rows[0].Shares != 50 || rows[0].NotionalUSD != 31.60 || rows[0].FeeUSD != 0.5814 {
+		t.Errorf("expected one 40@.63 + 10@.64 fill, %d rows, %v", len(rows), err)
+	}
+	for _, v := range []string{"/v2/trades", "truncated", "missing", "next", ""} {
+		fault.Store(v)
+		code, data := post("journal/sync", map[string]any{})
+		if (code == 200) != (v == "") {
+			t.Errorf("journal %q: %d %.120s", v, code, data)
+		}
 	}
 }

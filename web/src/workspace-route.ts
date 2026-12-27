@@ -27,8 +27,10 @@ export function settingsTabFromHash(rawHash: string): SettingsTab | null {
       return "general";
     case "settings/shortcuts":
       return "shortcuts";
+    case "wallets/permissions":
     case "settings/permissions":
       return "permissions";
+    case "wallets/security":
     case "settings/security":
     case "settings/instance":
     case "settings/connection":
@@ -108,7 +110,7 @@ export function workspaceRoute(hash: string) {
   )
     return "mine";
   if (route === "wallets") return "wallets/overview";
-  return /^(overview|mine(\/(assets|strategies|portfolio|stake))?|trade|strategies(\/indicators)?|journal|tasks|news(\/(wire|calendar|predictions|map|intel|macro|pulse|study))?|chat(\/agents)?|data(\/(ai|exchanges|macro|solana|storage|custom|quotas))?|notifications(\/(inbox|rules|telegram|webhooks))?|wallets\/(overview|accounts|permissions|security|activity|solana|evm|api|watch|usage))$/.test(
+  return /^(overview|mine(\/(assets|strategies|portfolio|stake))?|trade|strategies(\/indicators)?|journal|tasks|news(\/(wire|calendar|predictions|map|intel|macro|pulse|study))?|chat(\/agents)?|data(\/(ai|exchanges|macro|solana|storage|custom|quotas))?|notifications(\/(inbox|rules|telegram|webhooks))?|wallets\/(overview|accounts|activity|solana|evm|api|watch|usage))$/.test(
     route,
   )
     ? route
