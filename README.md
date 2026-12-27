@@ -16,7 +16,7 @@ Self-hosted desktop and Linux server app for **WEN mining**, **AI chat**, **auto
 
 These features describe the source tree. Check the release notes and the installed build for platform support and availability.
 
-- **Mine** _(Live)_: WEN mining terminal with live 10-minute BTC/USD rounds, multi-wallet support, automated 24/7 rounds, claiming, and staking.
+- **Mine** includes the WEN terminal for ten-minute BTC/USD rounds, claims and staking. Network availability and access to automation depend on the deployment and your eligibility.
 - **Chat & AI Providers** _(Live)_: Connect OpenAI, Anthropic, Google, xAI, local models, or host CLIs in one workspace with local memory and MCP support.
 - **Tasks** _(Live)_: Run scheduled or event-driven automation workflows with approval cards and Telegram alerts.
 - **Wallets** _(Live)_: Self-custodial Solana wallets with Passkey unlock, spending caps, Helius/custom RPC, and encrypted backups.
@@ -24,6 +24,14 @@ These features describe the source tree. Check the release notes and the install
 - **News** links headlines, prediction markets and chart events.
 
 ---
+
+## Financial risk
+
+Fased provides self-hosted tools for research, simulation, trading and automation. Charts, AI responses, strategies and examples are informational and do not constitute financial, investment, legal or tax advice.
+
+Trading, mining and staking can cause losses. Simulated and historical results do not predict future performance. Review each decision, permission, fee and applicable restriction before authorizing an action.
+
+[Fased risk disclosure](https://fased.ai/risk) · [Website terms](https://fased.ai/terms) · [WEN mining risks](https://wen.network/risk) · [App privacy](PRIVACY.md)
 
 ## Install
 
