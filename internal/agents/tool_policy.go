@@ -5,9 +5,11 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
+	"unicode"
 )
 
 const (
@@ -144,6 +146,47 @@ func EncodeToolResultJSON(v any) string {
 		"preview":   string(b[:maxBytes-256]),
 	})
 	return string(truncated)
+}
+
+var ErrChatContextLimit = errors.New("model context full: shorten the conversation, specify one tool or use a larger context")
+
+// On small local models prefer an exact tool name, otherwise require a
+// unique best match in the offered catalog. Never rank history or tool output.
+func focusedTool(query string, offered []AgentToolSpec) (AgentToolSpec, bool) {
+	words := func(s string) []string {
+		return strings.FieldsFunc(strings.ToLower(s), func(r rune) bool {
+			return !unicode.IsLetter(r) && !unicode.IsDigit(r) && r != '_'
+		})
+	}
+	terms := make(map[string]bool)
+	for _, word := range words(query) {
+		if len(word) >= 4 {
+			terms[word] = true
+		}
+	}
+	var best AgentToolSpec
+	high, ties := 0, 0
+	for _, spec := range offered {
+		score := 0
+		if terms[spec.Name] {
+			score = len(terms) + 1
+		} else {
+			seen := make(map[string]bool)
+			for _, word := range words(strings.ReplaceAll(spec.Name, "_", " ") + " " + spec.Description) {
+				if terms[word] && !seen[word] {
+					seen[word] = true
+					score++
+				}
+			}
+		}
+		if score > high {
+			best, high, ties = spec, score, 1
+		} else if score == high {
+			ties++
+		}
+	}
+	// A single generic word must not select a tool.
+	return best, high >= 2 && ties == 1
 }
 
 // Granted requires both the tool name and its current authority tier to match

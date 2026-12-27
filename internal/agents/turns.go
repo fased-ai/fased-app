@@ -452,7 +452,7 @@ func (s *Turns) loop(ctx context.Context, threadID, latestQuery, handoffNote, hi
 			roundImages = agentV2TurnImagesFromCtx(ctx)
 		}
 		cliAwaitingApproval := false
-		turn, streamErr := s.Stream(ctx, target, Prompt{
+		prompt := Prompt{
 			Instructions:      instructions,
 			Messages:          windowMsgs,
 			Tools:             specs,
@@ -461,7 +461,8 @@ func (s *Turns) loop(ctx context.Context, threadID, latestQuery, handoffNote, hi
 			MessageID:         assistantMsgID,
 			TurnTainted:       turnTainted,
 			CurrentTurnImages: roundImages,
-		}, Callbacks{
+		}
+		callbacks := Callbacks{
 			OnTextDelta: func(delta string) {
 				emitEvent(emit, AgentStreamEvent{
 					Type:      "text_delta",
@@ -506,7 +507,17 @@ func (s *Turns) loop(ctx context.Context, threadID, latestQuery, handoffNote, hi
 			OnTainted: func(_ string) {
 				turnTainted = true
 			},
-		})
+		}
+		turn, streamErr := s.Stream(ctx, target, prompt, callbacks)
+		// Only an explicit pre-stream context rejection can retry. Narrow both
+		// the schemas on the wire and the dispatch grant for the rest of the turn.
+		if target.Provider == "local" && errors.Is(streamErr, ErrChatContextLimit) && len(specs) > 1 && ctx.Err() == nil {
+			if spec, ok := focusedTool(latestQuery, specs); ok && Granted(s.Specs(), spec) {
+				specs = []AgentToolSpec{spec}
+				prompt.Tools = specs
+				turn, streamErr = s.Stream(ctx, target, prompt, callbacks)
+			}
+		}
 		if streamErr != nil {
 			errCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 			defer cancel()
@@ -861,17 +872,19 @@ func (s *Turns) resolveApproval(ctx context.Context, approvalID, decision, note 
 		if tc.ToolName != ap.ToolName {
 			return AgentV2ApprovalResult{}, s.History.Conflict
 		}
+		args := tc.ArgsJSON
 		if ap.ToolName != "workflow_trade_order" {
 			entry, ok := s.currentTool(ap.ToolName)
 			if !ok || entry.Spec.Tier != ToolTierAction || tc.Tier != ToolTierAction {
 				return AgentV2ApprovalResult{}, errors.New("tool no longer available")
 			}
 			switch ap.ToolName {
-			case "draft_lab_script", "edit_workflow_graph", "draft_task_control", "draft_event_trigger", "draft_live_trade_order", "draft_trade_order", "draft_hub_install":
+			case "draft_lab_script", "edit_workflow_graph", "draft_task", "draft_task_control", "draft_event_trigger", "draft_live_trade_order", "draft_trade_order", "draft_hub_install":
 				draft, err := entry.Preview(ctx, thread.ProfileID, json.RawMessage(tc.ArgsJSON))
 				if err != nil || draft.PayloadJSON != ap.PayloadJSON {
 					return AgentV2ApprovalResult{}, errors.New("review changed, request fresh approval")
 				}
+				args = ap.PayloadJSON
 			}
 		}
 		var res any
@@ -909,11 +922,6 @@ func (s *Turns) resolveApproval(ctx context.Context, approvalID, decision, note 
 			} else if entry, ok := s.currentTool(ap.ToolName); !ok || entry.Spec.Tier != ToolTierAction {
 				execErr = errors.New("tool no longer registered")
 			} else {
-				args := tc.ArgsJSON
-				switch ap.ToolName {
-				case "draft_live_trade_order", "draft_lab_script", "draft_trade_order", "draft_task_control", "edit_workflow_graph", "draft_event_trigger", "draft_hub_install":
-					args = ap.PayloadJSON
-				}
 				res, execErr = entry.Execute(execCtx, thread.ProfileID, json.RawMessage(args))
 			}
 		}

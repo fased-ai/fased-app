@@ -468,9 +468,9 @@ func Catalog() []AgentToolSpec {
 			Parameters: objectParameters(map[string]any{
 				"name":            map[string]any{"type": "string", "description": "Task draft name."},
 				"description":     map[string]any{"type": "string", "description": "What the task monitors or checks."},
-				"intervalSeconds": map[string]any{"type": "integer", "description": "Suggested check interval in seconds (60-86400)."},
+				"intervalSeconds": map[string]any{"type": "integer", "minimum": 60, "maximum": 86400, "description": "Owner-requested interval in seconds. Ask if unclear."},
 				"profileId":       map[string]any{"type": "string", "description": "Target profile ID."},
-			}, "name", "description"),
+			}, "name", "description", "intervalSeconds"),
 		},
 		{
 			Name:        "draft_swap",

@@ -10,6 +10,44 @@ import {
 
 installCoreFixture(false);
 
+for (const decision of ["Approve", "Reject"]) {
+  test(`Chat clears pending indicators on ${decision} before conversation refresh`, async ({
+    page,
+  }) => {
+    await start(true, "127.0.0.1:0", "local", false);
+    await page.goto(url + "/#chat");
+    await page.getByLabel("Message", { exact: true }).fill("Draft a task");
+    await page.getByRole("button", { name: "Send", exact: true }).click();
+    const card = page.getByRole("article", {
+      name: "Draft task: SOL Volatility Watch",
+    });
+    const count = page
+      .locator(".wt-tbar-item")
+      .filter({ hasText: "Pending approval" });
+    await expect(card).toContainText("Approval required");
+    await expect(count).toHaveCount(1);
+    // Hold both final reads so only the decision event can reconcile the UI.
+    let release!: () => void;
+    const hold = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await page.route("**/agents/v2/threads**", async (route) => {
+      if (route.request().method() === "GET") await hold;
+      await route.continue();
+    });
+    try {
+      await card.getByRole("button", { name: decision, exact: true }).click();
+      await expect(card).toContainText(
+        decision === "Approve" ? "Approved" : "Rejected",
+      );
+      await expect(count).toHaveCount(0, { timeout: 1500 });
+      await expect(page.getByLabel("Pending approval")).toHaveCount(0);
+    } finally {
+      release();
+    }
+  });
+}
+
 test("T3Code streaming chat, Tier-1 tool execution, inline swap approval cards, and FTS5 memory work end-to-end", async ({
   page,
   isMobile,

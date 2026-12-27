@@ -58,11 +58,8 @@ func ParseTaskDraft(raw json.RawMessage, decode func(json.RawMessage, any) error
 	if len(a.Name) > 100 || len(a.Description) > 2000 {
 		return a, errors.New("task draft fields exceed size limit")
 	}
-	if a.IntervalSeconds == 0 {
-		a.IntervalSeconds = 300
-	}
 	if a.IntervalSeconds < 60 || a.IntervalSeconds > 86400 {
-		return a, errors.New("intervalSeconds must be between 60 and 86400")
+		return a, errors.New("intervalSeconds must be between 60 and 86400. Ask the owner if timing is unclear")
 	}
 	return a, nil
 }

@@ -84,6 +84,18 @@ func TestFetchJSONAndSearchParsers(t *testing.T) {
 	}
 }
 
+func TestTaskApprovalRequiresExplicitInterval(t *testing.T) {
+	for _, args := range []string{`{"name":"Stretch","description":"Break"}`, `{"name":"Stretch","description":"Break","intervalSeconds":0}`} {
+		if draft, err := PreviewDraftTask(json.RawMessage(args)); err == nil {
+			t.Errorf("missing interval silently became a scheduled suggestion: %s", draft.Summary)
+		}
+	}
+	draft, err := PreviewDraftTask(json.RawMessage(`{"name":"Stretch","description":"Break","intervalSeconds":3600}`))
+	if err != nil || !strings.Contains(draft.PayloadJSON, `"intervalSeconds":3600`) {
+		t.Fatalf("wrong review interval: %+v %v", draft, err)
+	}
+}
+
 func TestG5MemoryPreviewBounds(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
