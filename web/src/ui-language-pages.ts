@@ -197,7 +197,24 @@ Unheld USDC	Незарезервированные USDC	USDC sin retener	未冻�
 Google account	Аккаунт Google	Cuenta de Google	Google 帐号	Google 계정	Google hesabı
 Preference	Настройка	Preferencia	偏好设置	환경설정	Tercih
 Grant attached	Разрешение выдано	Permiso asociado	已关联授权	권한 연결됨	İzin bağlı
-Review these assignments before continuing. No replacement will be selected.	Проверьте назначения. Замена не будет выбрана автоматически.	Revisa las asignaciones antes de continuar. No se elegirá un sustituto.	请先检查这些分配。系统不会自动选择替代项。	계속하기 전에 할당을 검토하세요. 대체 항목은 선택되지 않습니다.	Devam etmeden önce atamaları inceleyin. Yerine başka bir seçenek atanmaz.
+Remove this saved connection from Fased? Your provider account and history will remain.	Удалить сохранённое подключение из Fased? Аккаунт провайдера и история сохранятся.	¿Eliminar esta conexión guardada de Fased? Se conservarán tu cuenta del proveedor y el historial.	要从 Fased 移除此已保存的连接吗？你的服务商账号和历史记录将保留。	Fased에서 이 연결을 삭제할까요? 제공업체 계정과 기록은 유지됩니다.	Bu kayıtlı bağlantı Fased'den kaldırılsın mı? Sağlayıcı hesabınız ve geçmişiniz korunur.
+Tasks losing access	Задачи, которые потеряют доступ	Tareas que perderán el acceso	将失去访问权限的任务	접근 권한을 잃는 작업	Erişimi kaybedecek görevler
+Node	Узел	Nodo	节点	노드	Düğüm
+Assignments	Назначения	Asignaciones	分配项	할당	Atamalar
+No replacement will be selected.	Замена не будет выбрана автоматически.	No se elegirá un sustituto.	系统不会自动选择替代项。	대체 항목은 선택되지 않습니다.	Yerine başka bir seçenek atanmaz.
+Sharing ends before run	Доступ к данным истекает до запуска	El permiso para compartir caduca antes de la ejecución	共享授权将在运行前到期	실행 전 공유 권한 만료	Paylaşım izni çalıştırmadan önce sona eriyor
+Task ends before run	Срок задачи истекает до запуска	La tarea caduca antes de la ejecución	任务将在运行前到期	실행 전 작업 만료	Görev çalıştırmadan önce sona eriyor
+Sharing required	Нужен доступ к данным	Se requiere permiso para compartir	需要共享授权	공유 권한 필요	Paylaşım izni gerekli
+Limit reached	Лимит исчерпан	Límite alcanzado	已达上限	한도 도달	Sınıra ulaşıldı
+Review required	Нужна проверка	Revisión necesaria	需要审核	검토 필요	İnceleme gerekli
+One start approved	Разрешён один запуск	Una ejecución autorizada	已批准运行一次	한 번 실행 승인됨	Tek çalıştırma onaylandı
+Sharing ends	Доступ к данным истекает	Fin del permiso para compartir	共享授权到期	공유 만료	Paylaşım bitişi
+Start by	Запустить до	Iniciar antes de	最晚启动时间	시작 기한	Son başlatma zamanı
+Task ends	Задача истекает	Fin de la tarea	任务到期	작업 만료	Görev bitişi
+active	активна	activa	运行中	활성	etkin
+stopped	остановлена	detenida	已停止	중지됨	durduruldu
+killed	принудительно остановлена	detenida a la fuerza	已强制停止	강제 종료됨	zorla durduruldu
+error	ошибка	error	错误	오류	hata
 No linked chats, agents, preferences or Tasks.	Нет связанных чатов, агентов, настроек или задач.	No hay chats, agentes, preferencias ni tareas vinculados.	未关联聊天、智能体、偏好设置或任务。	연결된 채팅, 에이전트, 환경설정 또는 작업이 없습니다.	Bağlı sohbet, ajan, tercih veya görev yok.
 Could not verify linked work. Refresh and try again.	Не удалось проверить связи. Обновите и повторите попытку.	No se pudieron verificar los vínculos. Actualiza e inténtalo de nuevo.	无法验证关联项。请刷新后重试。	연결 항목을 확인할 수 없습니다. 새로고침 후 다시 시도하세요.	Bağlantılar doğrulanamadı. Yenileyip tekrar deneyin.
 Checking linked work…	Проверка связей…	Verificando vínculos…	正在检查关联项…	연결 항목 확인 중…	Bağlantılar kontrol ediliyor…

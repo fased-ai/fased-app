@@ -1,5 +1,10 @@
 import { readFileSync, readdirSync } from "node:fs";
 import { describe, expect, it } from "vitest";
+import {
+  taskAccessStatus,
+  taskAccessSummary,
+  type TaskPermission,
+} from "./tasks";
 import { compileCatalog, dictionaries } from "./ui-language-catalog";
 
 function extractPlaceholders(text: string): string {
@@ -29,6 +34,44 @@ describe("UI translation catalog hygiene", () => {
       );
       expect(invalid).toEqual([]);
     }
+  });
+
+  it("translates Task access reasons and deadlines shown in connection reviews", () => {
+    const job: TaskPermission = {
+      id: "t",
+      name: "News",
+      status: "active",
+      approvalPolicy: "manual",
+      effectiveUntil: 1,
+    };
+    const check = (key: string) => {
+      expect.soft(dictionaries.ru[key], key).toBeTruthy();
+      return key;
+    };
+    for (const blockedBy of [
+      "sharing expiry",
+      "task expiry",
+      "sharing",
+      "model",
+      "task",
+      "grant",
+    ])
+      taskAccessSummary({ ...job, blockedBy }, check);
+    check(taskAccessStatus(job));
+    taskAccessSummary({ ...job, limit: "sharing" }, check);
+    taskAccessSummary(
+      { ...job, status: "draft", startUntil: 1, limit: "start" },
+      check,
+    );
+    for (const status of [
+      "draft",
+      "paused",
+      "completed",
+      "stopped",
+      "killed",
+      "error",
+    ] as const)
+      taskAccessSummary({ ...job, status }, check);
   });
 
   it("has zero missing translation keys across active Core UI components", () => {
