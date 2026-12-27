@@ -418,10 +418,12 @@ jobs:
           subject-path: |
             .evidence/dual-track-release/*.rpm
             .evidence/dual-track-release/fased-rpm-signing-key.asc
-      - name: Attest dual-track release manifest and checksums
+      - name: Attest final installers, release manifest and checksums
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-path: |
+            .evidence/dual-track-release/install.sh
+            .evidence/dual-track-release/install.ps1
             .evidence/dual-track-release/SHA256SUMS.txt
             .evidence/dual-track-release/desktop-release-manifest.json*
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

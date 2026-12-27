@@ -505,6 +505,20 @@ test("production packaging pins the desktop build and verifies the tag and prove
     workflow.includes("gh attestation verify") &&
       workflow.includes("--source-digest"),
   );
+  // Signed assembly renders new installer bytes after the CLI build.
+  const finalAttestation = workflow
+    .split(/^      - /m)
+    .find(
+      (step) =>
+        step.includes("uses: actions/attest@") &&
+        step.includes(".evidence/dual-track-release/SHA256SUMS.txt"),
+    );
+  for (const entry of ["install.sh", "install.ps1"]) {
+    assert.ok(
+      finalAttestation?.includes(`.evidence/dual-track-release/${entry}\n`),
+      `Missing final installer attestation for ${entry}`,
+    );
+  }
   assert.ok(
     workflow.includes(
       "inputs.publish_prerelease == true && inputs.require_signed == true",
