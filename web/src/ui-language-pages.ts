@@ -6,6 +6,18 @@ export const pageCopy = {
     "所有持仓",
     "모든 포지션",
   ],
+  "Check amount and price": [
+    "Проверьте сумму и цену",
+    "Revisa el importe y el precio",
+    "请检查金额和价格",
+    "금액과 가격을 확인하세요",
+  ],
+  "Quote unavailable": [
+    "Котировка недоступна",
+    "Cotización no disponible",
+    "暂无报价",
+    "시세를 확인할 수 없습니다",
+  ],
   "Live orders unavailable": [
     "Реальные заявки недоступны",
     "Órdenes reales no disponibles",

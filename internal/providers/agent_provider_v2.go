@@ -1269,14 +1269,18 @@ func readProviderHTTPError(resp *http.Response) error {
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 	var parsed struct {
 		Error *struct {
-			Message string `json:"message"`
-			Type    string `json:"type"`
-			Code    string `json:"code"`
+			Message string          `json:"message"`
+			Type    string          `json:"type"`
+			Code    json.RawMessage `json:"code"`
 		} `json:"error"`
 		Message string `json:"message"`
 	}
 	msg := ""
 	if json.Unmarshal(raw, &parsed) == nil {
+		if resp.StatusCode == http.StatusBadRequest && parsed.Error != nil &&
+			(parsed.Error.Type == "exceed_context_size_error" || string(parsed.Error.Code) == `"context_length_exceeded"`) {
+			return agents.ErrChatContextLimit
+		}
 		if parsed.Error != nil && parsed.Error.Message != "" {
 			msg = parsed.Error.Message
 		} else if parsed.Message != "" {

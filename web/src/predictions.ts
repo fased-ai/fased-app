@@ -543,6 +543,8 @@ export async function syncPolymarketJournal(core: AgentV2CoreClient): Promise<{
   );
 }
 
+export const maxPolymarketOrderUSD = 250_000;
+
 // Whole hundredths of shares, four price decimals and six collateral decimals.
 export function polymarketQuote(
   book:
@@ -557,7 +559,8 @@ export function polymarketQuote(
   if (
     !book?.fees ||
     !["v1", "v2"].includes(book.version ?? "") ||
-    !validApprovalLimit(amount)
+    !validApprovalLimit(amount) ||
+    Number(amount) > maxPolymarketOrderUSD
   )
     return null;
   const px = Math.round(price * 10000),

@@ -579,6 +579,93 @@ func TestAgentV2WireAdaptersAllFamilies(t *testing.T) {
 	})
 }
 
+func TestLocalChatApprovalContext(t *testing.T) {
+	for decision, query := range map[string]string{"approve": "Call only draft_task for an hourly stretch break.", "reject": "Propose an hourly stretch reminder for review."} {
+		t.Run(query, func(t *testing.T) {
+			s := fixtureStore(t)
+			conn := addLocalFixtureAccount(t, s)
+			thread, err := s.History.CreateThread(t.Context(), "trading-analyst", "Approval", conn.Ref, "gemma4:e2b")
+			if err != nil {
+				t.Fatal(err)
+			}
+			calls := 0
+			s.agentV2TransportOverride = aiTestTransport(func(r *http.Request) (*http.Response, error) {
+				var turn struct {
+					Tools []struct{ Name string }
+				}
+				if err := json.NewDecoder(r.Body).Decode(&turn); err != nil {
+					t.Fatal(err)
+				}
+				calls++
+				if len(turn.Tools) > 1 {
+					return &http.Response{StatusCode: 400, Body: io.NopCloser(strings.NewReader(`{"error":{"code":400,"type":"exceed_context_size_error","message":"request exceeds context"}}`))}, nil
+				}
+				if len(turn.Tools) != 1 || turn.Tools[0].Name != "draft_task" {
+					t.Fatalf("unexpected selection: %v", turn.Tools)
+				}
+				return sseHTTPResponse(
+					`data: {"type":"response.output_item.added","output_index":0,"item":{"id":"fc_1","type":"function_call","call_id":"call_d","name":"draft_task","arguments":"{\"name\":\"Stretch\",\"description\":\"Break\",\"intervalSeconds\":3600}"}}`,
+					"",
+					`data: {"type":"response.completed","response":{"id":"r1","status":"completed"}}`,
+				), nil
+			})
+			run, err := s.Turns.Run(t.Context(), thread.ID, AgentV2PromptInput{Content: query}, nil)
+			if err != nil || len(run.PendingApprovals) != 1 || calls != 2 {
+				t.Fatalf("requests=%d approvals=%d err=%v", calls, len(run.PendingApprovals), err)
+			}
+			got, err := s.Turns.ResolveApproval(t.Context(), run.PendingApprovals[0].ID, decision, "", nil, false, nil)
+			if err != nil || got.AwaitingApproval {
+				t.Fatalf("decision: %s %v", got.Approval.Status, err)
+			}
+			if decision == "reject" {
+				if got.Approval.Status != "rejected" || got.ToolCall.Status != "rejected" {
+					t.Fatal("draft was not rejected")
+				}
+			} else if got.Approval.Status != "approved" || !strings.Contains(got.ToolCall.ResultJSON, `"intervalSeconds":3600`) || !strings.Contains(got.ToolCall.ResultJSON, `"liveExecution":false`) {
+				t.Fatalf("unexpected saved draft: %s", got.ToolCall.ResultJSON)
+			}
+		})
+	}
+}
+
+func TestLocalChatContextStops(t *testing.T) {
+	const sizeError = `{"error":{"code":"context_length_exceeded"}}`
+	for _, tc := range []struct {
+		name, query, response string
+	}{
+		{"ambiguous", "draft_task or save_memory", sizeError},
+		{"no match", "hello", sizeError},
+		{"other rejection", "draft_task", `{"error":{"code":400,"message":"bad request"}}`},
+		{"revoked", "draft_task", sizeError},
+		{"still too large", "draft_task", sizeError},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := fixtureStore(t)
+			conn := addLocalFixtureAccount(t, s)
+			thread, err := s.History.CreateThread(t.Context(), "trading-analyst", "Context", conn.Ref, "gemma4:e2b")
+			if err != nil {
+				t.Fatal(err)
+			}
+			calls := 0
+			s.agentV2TransportOverride = aiTestTransport(func(*http.Request) (*http.Response, error) {
+				calls++
+				if tc.name == "revoked" {
+					s.Turns.Specs = func() []agents.AgentToolSpec { return nil }
+				}
+				return &http.Response{StatusCode: 400, Body: io.NopCloser(strings.NewReader(tc.response))}, nil
+			})
+			_, err = s.Turns.Run(t.Context(), thread.ID, AgentV2PromptInput{Content: tc.query}, nil)
+			want := 1
+			if tc.name == "still too large" {
+				want = 2
+			}
+			if err == nil || calls != want || errors.Is(err, agents.ErrChatContextLimit) != (tc.response == sizeError) {
+				t.Fatalf("requests=%d want %d, err=%v", calls, want, err)
+			}
+		})
+	}
+}
+
 func TestAgentV2SSEToolLoopAndApprovals(t *testing.T) {
 	t.Parallel()
 	s := fixtureStore(t)

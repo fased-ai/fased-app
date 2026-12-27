@@ -16,6 +16,7 @@ import type { PredictionMarket } from "../../news";
 import {
   approvePolymarketContracts,
   polymarketQuote,
+  maxPolymarketOrderUSD,
   cancelPolymarketOrder,
   derivePolymarketL2Creds,
   fetchPolymarketBook,
@@ -50,7 +51,7 @@ export function PolymarketTradeModal({
   const core = useCore();
   const { t } = useUI();
   const { navigate } = useWorkspace();
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [data, setData] = useState<PolymarketBookResponse | null>(null);
   const [orders, setOrders] = useState<PolymarketOrderRecord[]>([]);
@@ -87,6 +88,9 @@ export function PolymarketTradeModal({
     if (!market) return;
     let cancelled = false;
     setLoading(true);
+    setData(null);
+    setOrders([]);
+    setWalletId("");
     setError("");
     setNotice("");
     setExecMode("paper");
@@ -426,13 +430,7 @@ export function PolymarketTradeModal({
   }
 
   async function handleSubmit() {
-    if (!market) return;
-    const amt = Number(notionalUsd);
-    if (!Number.isFinite(amt) || amt <= 0) {
-      setError(t("Enter a positive USD amount."));
-      return;
-    }
-    const px = limitPrice.trim() ? Number(limitPrice) : undefined;
+    if (!market || !quote || !audit?.passed) return;
     setSubmitting(true);
     setError("");
     setNotice("");
@@ -443,9 +441,9 @@ export function PolymarketTradeModal({
         question: book?.question || market.question,
         outcome,
         side,
-        notionalUsd: amt,
-        limitPrice: px ?? defaultPx,
-        ...(execMode === "live" && quote
+        notionalUsd: Number(notionalUsd),
+        limitPrice: price,
+        ...(execMode === "live"
           ? {
               expectedSpend: String(quote.totalAtoms),
               expectedAsset: asset,
@@ -462,8 +460,7 @@ export function PolymarketTradeModal({
             : undefined,
       };
       if (execMode === "live") {
-        if (!liveOrdersSupported || !quote)
-          throw new Error(t("Live orders unavailable"));
+        if (!liveOrdersSupported) throw new Error(t("Live orders unavailable"));
         if (!walletId) {
           setError(t("Select an EVM trading wallet for live execution."));
           return;
@@ -727,8 +724,9 @@ export function PolymarketTradeModal({
                 <span>{t("Notional USD")}</span>
                 <input
                   type="number"
-                  min="1"
-                  step="5"
+                  min="0.000001"
+                  max={maxPolymarketOrderUSD}
+                  step="0.000001"
                   value={notionalUsd}
                   onChange={(e) => setNotionalUsd(e.target.value)}
                 />
@@ -957,7 +955,14 @@ export function PolymarketTradeModal({
                 {quote.shares} × {price} · {t("Fee")} ≈ {quote.fee} pUSD
               </span>
             )}
-            {execMode === "live" && !liveOrdersSupported && (
+            {!quote && !error && (
+              <span role="status" className="nws-poly-field-wide">
+                {book?.fees
+                  ? t("Check amount and price")
+                  : t("Quote unavailable")}
+              </span>
+            )}
+            {execMode === "live" && quote && !liveOrdersSupported && (
               <span className="f-pill is-warn">
                 {t("Live orders unavailable")}
               </span>
@@ -970,7 +975,8 @@ export function PolymarketTradeModal({
                   submitting ||
                   derivingL2 ||
                   approving ||
-                  (audit != null && !audit.passed) ||
+                  !quote ||
+                  !audit?.passed ||
                   (execMode === "live" && !liveOrdersSupported)
                 }
                 onClick={() => void handleSubmit()}

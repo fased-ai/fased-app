@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { parseChatSlashCommand } from "./agents/agents-v2-format";
 import {
   compactThreadV2,
@@ -275,9 +275,10 @@ export function useAgentsV2(core: AgentV2CoreClient, profileId: string) {
           if (!cur || cur.thread.id !== updatedAp.threadId) return cur;
           return {
             ...cur,
-            pendingApprovals: cur.pendingApprovals.filter(
-              (a) => a.id !== updatedAp.id,
-            ),
+            pendingApprovals:
+              updatedAp.status === "pending"
+                ? mergeApproval(cur.pendingApprovals, updatedAp)
+                : cur.pendingApprovals.filter((a) => a.id !== updatedAp.id),
             messages: cur.messages.map((m) =>
               m.id !== updatedAp.messageId
                 ? m
@@ -315,6 +316,14 @@ export function useAgentsV2(core: AgentV2CoreClient, profileId: string) {
     }
     if (kind === "approval_required" && ev.approval) {
       const ap = ev.approval;
+      setDetail((cur) =>
+        cur?.thread.id === ap.threadId
+          ? {
+              ...cur,
+              pendingApprovals: mergeApproval(cur.pendingApprovals, ap),
+            }
+          : cur,
+      );
       setStreamDraft((cur) => ({
         messageId: ev.messageId || cur?.messageId || ap.messageId || "pending",
         provider: cur?.provider,
@@ -685,8 +694,22 @@ export function useAgentsV2(core: AgentV2CoreClient, profileId: string) {
     [activeThreadId, core, refreshThreads],
   );
 
+  // The decision is committed before the model resumes. The thread list
+  // won't refresh until that reply finishes, so use the streamed count now.
+  const currentId = detail?.thread.id;
+  const pending = detail?.pendingApprovals.length;
+  const visibleThreads = useMemo(
+    () =>
+      threads.map((item) =>
+        item.id === currentId && pending !== (item.pendingApprovals ?? 0)
+          ? { ...item, pendingApprovals: pending }
+          : item,
+      ),
+    [threads, currentId, pending],
+  );
+
   return {
-    threads,
+    threads: visibleThreads,
     showArchived,
     setShowArchived,
     activeThreadId,
