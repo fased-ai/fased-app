@@ -178,8 +178,7 @@ func providerEntries() []ProviderEntry {
 }
 
 type AccountCapabilities struct {
-	Runtime string `json:"runtime"
-	"slices"`
+	Runtime           string `json:"runtime"`
 	Discovery         string `json:"discovery"`
 	Expiry            string `json:"expiry"`
 	Destination       string `json:"destination"`
