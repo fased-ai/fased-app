@@ -1943,6 +1943,14 @@ func (s *Service) GetVerifiedMiningManifest(ctx context.Context) (*onchain.WENMi
 	return s.getVerifiedMiningManifestLocked(ctx)
 }
 
+// VerifyMiningManifestCandidate checks a mirror response without changing custody.
+// SetVerifiedMiningManifest still verifies the winner against the stored sequence.
+func (s *Service) VerifyMiningManifestCandidate(raw []byte) (onchain.WENMiningVerifiedManifest, error) {
+	return onchain.VerifyWENMiningManifest(raw, onchain.WENMiningManifestVerifyOptions{
+		NowUnix: s.now().UTC().Unix(), ExtraKeysHex: s.cfg.ManifestVerifyKeys,
+	})
+}
+
 // SetVerifiedMiningManifest verifies Ed25519 signature, anti-rollback sequence, and timestamps
 // inside fased-signer and persists the signed envelope into signer_meta.
 func (s *Service) SetVerifiedMiningManifest(ctx context.Context, rawEnvelope []byte) (onchain.WENMiningVerifiedManifest, error) {

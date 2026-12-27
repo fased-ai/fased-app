@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+
+	"github.com/fased-ai/fased-app/manifests"
 )
 
 // Real signed manifest emitted by token/sat and published in wen/public/.well-known/wen-lean-v1.json.
@@ -194,4 +196,62 @@ func FuzzVerifyWENMiningManifest(f *testing.F) {
 	f.Fuzz(func(t *testing.T, data []byte) {
 		_, _ = VerifyWENMiningManifest(data, WENMiningManifestVerifyOptions{NowUnix: 1796201000})
 	})
+}
+
+func TestPublishedManifestCompatibility(t *testing.T) {
+	var env WENMiningManifestEnvelope
+	if err := json.Unmarshal(manifests.WENLeanV1JSON, &env); err != nil {
+		t.Fatal(err)
+	}
+	var meta struct{ IssuedAt int64 }
+	if err := json.Unmarshal(env.Payload, &meta); err != nil {
+		t.Fatal(err)
+	}
+	vm, err := VerifyWENMiningManifest(manifests.WENLeanV1JSON, WENMiningManifestVerifyOptions{NowUnix: meta.IssuedAt + 1, MinSequence: 11})
+	if err != nil || !vm.Compatible {
+		t.Fatalf("published deployment rejected: %v %s", err, vm.CompatibilityError)
+	}
+	if vm.SequenceNum == 11 && (vm.Payload.Clusters["devnet"].LedgerID != "4HoH9ijFWL9GDmkQbRxA1P2pbJqgijsXx9PMa4tyUYvg" || vm.Payload.Clusters["mainnet-beta"].Status != "pending") {
+		t.Fatal("incorrect release identity")
+	}
+}
+
+func TestSignedWriterProfileValidation(t *testing.T) {
+	var env WENMiningManifestEnvelope
+	if err := json.Unmarshal(manifests.WENLeanV1JSON, &env); err != nil {
+		t.Fatal(err)
+	}
+	var p WENMiningManifestPayload
+	if err := json.Unmarshal(env.Payload, &p); err != nil {
+		t.Fatal(err)
+	}
+	pub, priv, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest := sha256.Sum256(pub)
+	id := hex.EncodeToString(digest[:])
+	opts := WENMiningManifestVerifyOptions{NowUnix: p.IssuedAt + 1, ExtraKeysHex: map[string]string{id: hex.EncodeToString(pub)}}
+	original := p.PaidWriter
+	for key, value := range map[string]any{"schema": "wen-paid-writer/2", "executor": "bad", "shards": 0, "reimbursement": nil, "primary": "bad", "unknown": true, "entire": nil} {
+		var fields map[string]any
+		if err := json.Unmarshal(original, &fields); err != nil {
+			t.Fatal(err)
+		}
+		fields[key] = value
+		p.PaidWriter, err = json.Marshal(fields)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if key == "entire" {
+			p.PaidWriter = []byte("null")
+		}
+		body, err := json.Marshal(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := VerifyWENMiningManifest(signTestManifest(t, priv, id, body), opts); err == nil || !strings.Contains(err.Error(), "paidWriter") {
+			t.Fatalf("accepted %s or wrong rejection: %v", key, err)
+		}
+	}
 }

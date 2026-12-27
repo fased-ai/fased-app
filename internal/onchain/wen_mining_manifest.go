@@ -84,6 +84,8 @@ type WENMiningManifestCluster struct {
 
 // WENMiningManifestPayload captures the signed inner deployment payload.
 type WENMiningManifestPayload struct {
+	// Signed deployment metadata only. It never grants a wallet or writer permission.
+	PaidWriter         json.RawMessage                     `json:"paidWriter,omitempty"`
 	Schema             string                              `json:"schema"`
 	Sequence           string                              `json:"sequence"`
 	IssuedAt           int64                               `json:"issuedAt"`
@@ -238,8 +240,13 @@ func VerifyWENMiningManifest(raw []byte, opts WENMiningManifestVerifyOptions) (W
 	if strings.TrimSpace(payload.Schema) != WENMiningManifestSchema {
 		return WENMiningVerifiedManifest{}, fmt.Errorf("unexpected manifest schema %q", payload.Schema)
 	}
-	seqNum, err := strconv.ParseUint(strings.TrimSpace(payload.Sequence), 10, 64)
-	if err != nil || seqNum == 0 {
+	if len(payload.PaidWriter) != 0 {
+		if err := validatePaidWriter(payload.PaidWriter); err != nil {
+			return WENMiningVerifiedManifest{}, fmt.Errorf("invalid paidWriter: %w", err)
+		}
+	}
+	seqNum, err := strconv.ParseUint(strings.TrimSpace(payload.Sequence), 10, 63)
+	if err != nil || seqNum == 0 || strconv.FormatUint(seqNum, 10) != payload.Sequence {
 		return WENMiningVerifiedManifest{}, fmt.Errorf("invalid manifest sequence %q", payload.Sequence)
 	}
 	if opts.MinSequence > 0 && seqNum < opts.MinSequence {
@@ -255,7 +262,7 @@ func VerifyWENMiningManifest(raw []byte, opts WENMiningManifestVerifyOptions) (W
 	if payload.IssuedAt > nowUnix+wenMiningManifestMaxSkewSec {
 		return WENMiningVerifiedManifest{}, errors.New("manifest issuedAt is in the future")
 	}
-	if nowUnix > payload.ExpiresAt {
+	if nowUnix >= payload.ExpiresAt {
 		return WENMiningVerifiedManifest{}, errors.New("manifest expired")
 	}
 	for cname, cl := range payload.Clusters {
@@ -351,4 +358,46 @@ func VerifyWENMiningManifest(raw []byte, opts WENMiningManifestVerifyOptions) (W
 		Payload:            payload,
 		RawEnvelope:        cpRaw,
 	}, nil
+}
+
+// Keep the v1 extension narrow. A future schema must be reviewed before use.
+func validatePaidWriter(raw json.RawMessage) error {
+	var w struct {
+		Schema        string `json:"schema"`
+		Previous      string `json:"previous"`
+		Admission     *bool  `json:"admission"`
+		Broadcast     *bool  `json:"broadcast"`
+		Reimbursement *bool  `json:"reimbursement"`
+		Executor      string `json:"executor"`
+		Effective     uint64 `json:"effective"`
+		Revision      uint64 `json:"revision"`
+		Shards        uint32 `json:"shards"`
+		Tariff        uint64 `json:"tariff"`
+		Profile       string `json:"profile"`
+		ProfileHash   string `json:"profileHash"`
+		Horizon       uint64 `json:"horizon"`
+		FundingSlots  uint64 `json:"fundingSlots"`
+		Primary       string `json:"primary"`
+		Standby       string `json:"standby"`
+	}
+	if err := decodeStrictJSONSingle(raw, &w); err != nil {
+		return err
+	}
+	if w.Schema != "wen-paid-writer/1" || w.Admission == nil || w.Broadcast == nil || w.Reimbursement == nil ||
+		w.Effective == 0 || w.Revision == 0 || w.Shards == 0 || w.Tariff == 0 || w.Horizon == 0 || w.FundingSlots == 0 ||
+		w.Primary == w.Standby || w.Profile == w.Executor {
+		return errors.New("unsupported or incomplete writer profile")
+	}
+	for _, addr := range []string{w.Executor, w.Profile} {
+		if _, err := Key(addr); err != nil {
+			return fmt.Errorf("invalid writer address: %w", err)
+		}
+	}
+	for _, digest := range []string{w.Previous, w.ProfileHash, w.Primary, w.Standby} {
+		b, err := hex.DecodeString(digest)
+		if err != nil || len(b) != sha256.Size || hex.EncodeToString(b) != digest {
+			return errors.New("invalid writer digest")
+		}
+	}
+	return nil
 }

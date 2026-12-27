@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -70,12 +72,27 @@ func TestSyncManifestMirrorAndEmbeddedFallback(t *testing.T) {
 	sum := sha256.Sum256(pub)
 	keyID := hex.EncodeToString(sum[:])
 
-	nowUnix := int64(1796431000)
+	var seed struct {
+		Payload onchain.WENMiningManifestPayload
+	}
+	if err := json.Unmarshal(manifests.WENLeanV1JSON, &seed); err != nil {
+		t.Fatal(err)
+	}
+	nowUnix := seed.Payload.IssuedAt + 60
+	base, err := strconv.ParseUint(seed.Payload.Sequence, 10, 63)
+	if err != nil {
+		t.Fatal(err)
+	}
 	var serveMirrorOnline atomic.Bool
-	var serveSeq5 atomic.Bool
-	seq5Bytes := signManifestForTest(t, priv, keyID, "5", nowUnix)
+	var serveNewer atomic.Bool
+	newerBytes := signManifestForTest(t, priv, keyID, strconv.FormatUint(base+1, 10), nowUnix)
 
+	var stalePrimary atomic.Bool
 	primaryDown := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if stalePrimary.Load() {
+			_, _ = w.Write(manifests.WENLeanV1JSON)
+			return
+		}
 		http.Error(w, "edge outage", http.StatusServiceUnavailable)
 	}))
 	defer primaryDown.Close()
@@ -85,8 +102,8 @@ func TestSyncManifestMirrorAndEmbeddedFallback(t *testing.T) {
 			http.Error(w, "mirror unavailable", http.StatusServiceUnavailable)
 			return
 		}
-		if serveSeq5.Load() {
-			_, _ = w.Write(seq5Bytes)
+		if serveNewer.Load() {
+			_, _ = w.Write(newerBytes)
 			return
 		}
 		_, _ = w.Write(manifests.WENLeanV1JSON)
@@ -123,7 +140,7 @@ func TestSyncManifestMirrorAndEmbeddedFallback(t *testing.T) {
 	if err != nil {
 		t.Fatalf("expected mirror fallback SyncManifest to succeed, got %v", err)
 	}
-	if !st1.Pinned || st1.Sequence != 4 || !st1.Compatible {
+	if !st1.Pinned || st1.Sequence != base || !st1.Compatible {
 		t.Fatalf("unexpected mirror-synced manifest status: %+v", st1)
 	}
 	if st1.Source != secondaryMirror.URL || st1.LastSyncError != "" {
@@ -131,7 +148,7 @@ func TestSyncManifestMirrorAndEmbeddedFallback(t *testing.T) {
 	}
 
 	// 2. All HTTP mirrors unreachable on fresh custody -> seeds compiled-in embedded manifest,
-	//    then upgrades cleanly when a seq=5 mirror comes online, and never rolls back on outage.
+	//    then upgrades cleanly when a newer mirror comes online, and never rolls back on outage.
 	cust2, err := custody.NewService(custody.Config{
 		DataDir:            t.TempDir(),
 		FastKDF:            true,
@@ -163,31 +180,85 @@ func TestSyncManifestMirrorAndEmbeddedFallback(t *testing.T) {
 	if err != nil {
 		t.Fatalf("expected embedded fallback SyncManifest to succeed during outage, got %v", err)
 	}
-	if !st2.Pinned || st2.Sequence != 4 || !st2.Compatible || st2.Source != "embedded" {
+	if !st2.Pinned || st2.Sequence != base || !st2.Compatible || st2.Source != "embedded" {
 		t.Fatalf("unexpected embedded-seeded status: %+v", st2)
 	}
 	if !strings.Contains(st2.LastSyncError, "embedded") {
 		t.Fatalf("expected LastSyncError to note embedded fallback, got %q", st2.LastSyncError)
 	}
 
-	// 3. Mirror recovers with signed sequence 5 -> upgrades cleanly over embedded seq 4.
-	serveSeq5.Store(true)
+	// 3. Mirror recovers with signed sequence 5 -> upgrades cleanly over embedded seed.
+	stalePrimary.Store(true)
+	serveNewer.Store(true)
 	serveMirrorOnline.Store(true)
 	st3, err := eng2.SyncManifest(ctx)
 	if err != nil {
-		t.Fatalf("expected seq 5 upgrade SyncManifest to succeed, got %v", err)
+		t.Fatalf("expected new sequence upgrade SyncManifest to succeed, got %v", err)
 	}
-	if !st3.Pinned || st3.Sequence != 5 || st3.Source != secondaryMirror.URL || st3.LastSyncError != "" {
+	if !st3.Pinned || st3.Sequence != base+1 || st3.Source != secondaryMirror.URL || st3.LastSyncError != "" {
 		t.Fatalf("unexpected upgraded manifest status: %+v", st3)
 	}
 
-	// 4. Subsequent total outage preserves pinned seq 5 (never rolls back to embedded seq 4).
+	// A still-valid old primary cannot undo an upgrade.
+	serveNewer.Store(false)
+	if st, err := eng2.SyncManifest(ctx); err == nil || st.Sequence != base+1 {
+		t.Fatalf("rollback accepted: %+v %v", st, err)
+	}
+	stalePrimary.Store(false)
+	// 4. Subsequent total outage preserves pinned new sequence (never rolls back to embedded seed).
 	serveMirrorOnline.Store(false)
 	st4, err := eng2.SyncManifest(ctx)
 	if err == nil {
-		t.Fatal("expected error when live mirrors fail after already pinning seq 5")
+		t.Fatal("expected error when live mirrors fail after already pinning new sequence")
 	}
-	if !st4.Pinned || st4.Sequence != 5 {
-		t.Fatalf("expected seq 5 preserved without rollback, got %+v", st4)
+	if !st4.Pinned || st4.Sequence != base+1 {
+		t.Fatalf("expected new sequence preserved without rollback, got %+v", st4)
+	}
+}
+
+func TestConflictingSignedMirrorsDoNotPin(t *testing.T) {
+	pub, priv, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hash := sha256.Sum256(pub)
+	id := hex.EncodeToString(hash[:])
+	now := time.Now().Unix()
+	store, err := custody.NewService(custody.Config{DataDir: t.TempDir(), FastKDF: true, ManifestVerifyKeys: map[string]string{id: hex.EncodeToString(pub)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	var urls []string
+	for _, delta := range []int64{0, 1} {
+		body := signManifestForTest(t, priv, id, "12", now+delta)
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(body) }))
+		defer srv.Close()
+		urls = append(urls, srv.URL)
+	}
+	eng, err := NewEngine(Config{DataDir: t.TempDir(), Custody: store, FixtureMode: true, HTTPClient: http.DefaultClient, ManifestURLs: urls, KeeperInterval: time.Hour})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer eng.Close()
+	if st, err := eng.SyncManifest(t.Context()); err == nil || !strings.Contains(err.Error(), "conflicting") || st.Pinned {
+		t.Fatalf("expected conflict before custody write: %+v %v", st, err)
+	}
+}
+
+func TestPublishedManifestRecorderPins(t *testing.T) {
+	seed, err := embeddedFloor(manifests.WENLeanV1JSON)
+	if err != nil {
+		t.Fatal(err)
+	}
+	eng := &Engine{fixture: true}
+	b := clusterBinding{Cluster: "devnet", Manifest: &seed}
+	signed := seed.Payload.Clusters[b.Cluster]
+	expected := signed.OracleEndpoints
+	if len(expected) == 0 {
+		expected = DefaultOracleEndpoints[:]
+	}
+	if !slices.Equal(eng.resolveOracleEndpoints(b), expected) || len(signed.OraclePubkeys) != 3 || !slices.Equal(eng.resolveOracleExpectedPubkeys(t.Context(), b), signed.OraclePubkeys) {
+		t.Fatal("did not retain signed recorder keys with the selected endpoints")
 	}
 }
