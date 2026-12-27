@@ -1220,3 +1220,14 @@ it("matches the Polygon share lot and taker fee before approval", () => {
   expect(polymarketQuote(b, "50", 0.501)).toBeNull();
   expect(polymarketQuote({ ...b, fees: undefined }, "50", 0.5)).toBeNull();
 });
+
+it("bounds Polymarket ticket amounts at the order limit, independently of approval caps", () => {
+  const book = {
+    version: "v2",
+    tickSize: 0.01,
+    minOrderSize: 5,
+    fees: { r: 0, e: 1, to: true },
+  } as const;
+  expect(polymarketQuote(book, "250000", 0.5)?.shares).toBe(500000);
+  expect(polymarketQuote(book, "250000.000001", 0.5)).toBeNull();
+});

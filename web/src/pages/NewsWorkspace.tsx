@@ -152,6 +152,7 @@ export function NewsWorkspace() {
       />
 
       <PolymarketTradeModal
+        key={session.tradePolyMarket?.id}
         market={session.tradePolyMarket}
         initialOutcome={session.tradePolyOutcome}
         onClose={() => session.setTradePolyMarket(null)}

@@ -657,3 +657,75 @@ test("News quick trade opens only the newly saved task suggestion", async ({
   await expect(dlg.getByTestId("composer-attached-dag")).toHaveCount(0);
   expect(await page.evaluate((k) => sessionStorage.getItem(k), key)).toBeNull();
 });
+
+test("Polymarket Paper rejects invalid inputs and stale quotes after a failed refresh", async ({
+  page,
+}) => {
+  await start(true, "127.0.0.1:0", "local", false);
+  const market = {
+    id: "123",
+    slug: "quote-check",
+    question: "Quote check?",
+    yesProb: 0.5,
+    noProb: 0.5,
+    volumeUsd: 100,
+    liquidityUsd: 100,
+  };
+  await page.route("**/predictions/polymarket/search?*", (route) =>
+    route.fulfill({ json: { markets: [market], count: 1 } }),
+  );
+  let failed = false;
+  await page.route("**/predictions/polymarket/book?*", (route) =>
+    failed
+      ? route.fulfill({ status: 502, json: { error: "Book unavailable" } })
+      : route.fulfill({
+          json: {
+            book: {
+              marketId: market.id,
+              version: "v2",
+              yesBestBid: 0.49,
+              yesBestAsk: 0.5,
+              spreadPct: 2,
+              fees: { r: 0.01, e: 1, to: true },
+              tickSize: 0.01,
+              minOrderSize: 5,
+              acceptingOrders: true,
+              yesTokenId: "111",
+            },
+            builder: { enabled: false },
+            ruleAudit: { passed: true },
+          },
+        }),
+  );
+  await page.goto(url + "/#news");
+  await page.getByTestId("news-tab-predictions").click();
+  await page.getByPlaceholder("Search Polymarket…").fill("quote");
+  await page.getByRole("button", { name: "Search", exact: true }).click();
+  const open = page
+    .getByTestId("polymarket-search-results")
+    .getByRole("button", { name: "Trade" });
+  await open.click();
+  const submit = page.getByRole("button", { name: "Buy YES (Paper)" });
+  const amount = page.getByLabel("Notional USD");
+  const fee = page.getByText(/Fee.*0\.25.*pUSD/);
+  await expect(fee).toBeVisible();
+  await expect(submit).toBeEnabled();
+  await amount.fill("50.0000001");
+  await expect(fee).toHaveCount(0);
+  await expect.soft(submit).toBeDisabled({ timeout: 1000 });
+  await amount.fill("50.123456");
+  await expect(submit).toBeEnabled();
+  await page.getByLabel("Limit Price").fill("0.501");
+  await expect.soft(submit).toBeDisabled({ timeout: 1000 });
+  await page.getByLabel("Limit Price").fill("0.50");
+  await expect(submit).toBeEnabled();
+  await page
+    .locator(".nws-poly-head")
+    .getByRole("button", { name: "Close" })
+    .click();
+  failed = true;
+  await open.click();
+  await expect(page.locator(".nws-poly-error")).toBeVisible();
+  await expect(page.locator(".nws-poly-modal")).not.toContainText("pUSD");
+  await expect(submit).toBeDisabled();
+});
