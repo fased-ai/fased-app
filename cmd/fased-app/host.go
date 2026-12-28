@@ -304,11 +304,11 @@ func hostCommand(args []string, out, errOut io.Writer) error {
 			fmt.Fprintln(out, url)
 			return nil
 		case "status":
-			state, err := localinstall.Status(ctx, paths)
+			state, err := localinstall.InspectService(ctx, paths, f.NFlag() == 0)
 			if err != nil {
 				return err
 			}
-			if state.Active {
+			if state.Active && state.URL == "" {
 				state.URL, _ = waitForCore(ctx, *data, readyTimeout)
 			}
 			return json.NewEncoder(out).Encode(state)

@@ -108,8 +108,8 @@ func systemctl(ctx context.Context, args ...string) (string, error) {
 	}
 	return string(output), nil
 }
-func properties(ctx context.Context, m Manifest) (map[string]string, error) {
-	output, err := systemctl(ctx, "show", unitName, "--property=LoadState,ActiveState,FragmentPath,UnitFileState,CanStart,RefuseManualStart,NeedDaemonReload")
+func serviceProperties(ctx context.Context) (map[string]string, error) {
+	output, err := systemctl(ctx, "show", unitName, "--property=LoadState,ActiveState,MainPID,FragmentPath,UnitFileState,CanStart,RefuseManualStart,NeedDaemonReload")
 	p := map[string]string{}
 	for _, line := range strings.Split(output, "\n") {
 		key, value, ok := strings.Cut(line, "=")
@@ -122,6 +122,13 @@ func properties(ctx context.Context, m Manifest) (map[string]string, error) {
 	}
 	if err != nil {
 		return nil, err
+	}
+	return p, nil
+}
+func properties(ctx context.Context, m Manifest) (map[string]string, error) {
+	p, err := serviceProperties(ctx)
+	if err != nil || p["LoadState"] == "not-found" {
+		return p, err
 	}
 	actual, err := filepath.EvalSymlinks(p["FragmentPath"])
 	if err != nil || actual != filepath.Join(m.Root, unitName) {
