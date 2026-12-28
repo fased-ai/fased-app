@@ -131,12 +131,16 @@ func properties(ctx context.Context, m Manifest) (map[string]string, error) {
 }
 
 // A disabled unit can be manually started. Never swap during a transition.
-func validateUpdateService(p map[string]string) error {
+func validateUpdateService(p map[string]string, m Manifest) error {
 	if p["ActiveState"] != "active" && p["ActiveState"] != "inactive" {
 		return errors.New("Fased service is not in a stable state")
 	}
 	if p["LoadState"] != "loaded" || p["CanStart"] != "yes" || p["RefuseManualStart"] != "no" || p["NeedDaemonReload"] != "no" || p["UnitFileState"] == "masked" || p["UnitFileState"] == "masked-runtime" {
 		return errors.New("Fased service is not ready to restart; the installation is preserved")
+	}
+	if m.Files[engineName] == released076 {
+		_, _, err := planSwapUnit(m)
+		return err
 	}
 	return nil
 }
@@ -270,7 +274,7 @@ func status(ctx context.Context, m Manifest) (State, error) {
 	if err != nil {
 		return State{}, err
 	}
-	return State{Installed: true, Active: p["ActiveState"] == "active", Autostart: p["UnitFileState"] == "enabled", UpdateBlocked: validateUpdateService(p) != nil}, nil
+	return State{Installed: true, Active: p["ActiveState"] == "active", Autostart: p["UnitFileState"] == "enabled", UpdateBlocked: validateUpdateService(p, m) != nil}, nil
 }
 func unregister(ctx context.Context, m Manifest) error {
 	p, err := properties(ctx, m)

@@ -34,25 +34,34 @@ func rollbackUnit(m Manifest, unit string, protected bool) (string, error) {
 	return strings.Replace(plain, "ExecStart=", "ExecStart="+prefix, 1), nil
 }
 
-func writeSwapReceipt(m Manifest) error {
+// Use the same read-only plan before stopping the service and again under
+// install.lock when recording the actual swap.
+func planSwapUnit(m Manifest) ([]byte, string, error) {
 	path := filepath.Join(m.Root, definitionName)
 	b, err := core.ReadPrivateFile(path)
 	if err != nil {
-		return err
+		return nil, "", err
 	}
 	// Bind the bytes used for the rewrite to the verified installation.
 	previous := bytesDigest(b)
 	if previous != m.Files[definitionName] {
-		return errors.New("installed service changed before swap receipt")
+		return nil, "", errors.New("installed service changed before swap receipt")
 	}
 	protected, err := ProtectedLocalSigner(m.Data)
 	if err != nil {
-		return err
+		return nil, "", err
 	}
 	unit, err := rollbackUnit(m, string(b), protected)
+	return b, unit, err
+}
+
+func writeSwapReceipt(m Manifest) error {
+	b, unit, err := planSwapUnit(m)
 	if err != nil {
 		return err
 	}
+	path := filepath.Join(m.Root, definitionName)
+	previous := m.Files[definitionName]
 	receipt := filepath.Join(m.Root, "install.json")
 	if unit == string(b) {
 		return core.WritePrivateJSON(receipt, m)
