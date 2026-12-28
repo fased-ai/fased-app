@@ -2,6 +2,30 @@
 
 Check the installed version, platform and available [GitHub Releases](https://github.com/fased-ai/fased-app/releases/latest). The self-updater verifies the signed manifest with its configured public key and checks the selected artifact. If verification, compatibility or recovery checks fail, stop and inspect the reported reason. Keep the current installation and its protected state until the replacement passes its startup checks.
 
+## Verify a signed Linux x64 download before running it
+
+Use a current independently trusted Fased checkout, Node 24 and GitHub CLI with attestation verification. Keep downloaded files in a separate private directory. Obtain the approved 40-character source revision, version and packaging run with its attempt from the publisher through a trusted channel. Never take the verifier, pins or expected values from that download.
+
+Download `desktop-release-manifest.json`, its `.sig`, `SHA256SUMS.txt` and the selected files below.
+
+| Target     | Files                                                       |
+| ---------- | ----------------------------------------------------------- |
+| `cli`      | `install.sh` and `fased-app-linux-amd64.tar.gz`             |
+| `portable` | `fased-desktop-linux-amd64.tar.gz`                          |
+| `deb`      | `fased-app-linux-amd64.deb`                                 |
+| `rpm`      | `fased-app-linux-amd64.rpm` and `fased-rpm-signing-key.asc` |
+| `AppImage` | `fased-app-linux-amd64.AppImage`                            |
+
+From the trusted checkout, set `RUN` to the approved value in the form `12345/attempts/1`. For the terminal installer run
+
+```sh
+node scripts/linux-trust.mjs bootstrap "$DOWNLOADS" "$SOURCE" "$VERSION" "$RUN" cli
+```
+
+Replace `cli` with the selected target. The command verifies provenance and inventory without launching downloaded files. Stop on any failure or missing identity. Preserve the verified files unchanged. For RPM, also check the certificate fingerprint against the approved policy and require the package manager to verify the package signature. The verifier does not import keys, install software or change trust on existing machines.
+
+## Update safeguards
+
 **Installer validity.** Signed release assembly gives the shell and PowerShell installers the same start and expiry times as the signed manifest. Installation and upgrade check the clock before setup and again before unpacking. If the installer has expired, check the clock and obtain a current installer from a trusted source. Existing service controls remain available. These time checks do not authenticate the script itself. Verify its provenance independently before running it.
 
 **Signed update history.** The CLI and in-app updater remember the highest signed version admitted for replacement and its exact manifest digest in `.fased-release/stable.json` beside the executable. A failed activation may restore the previous binaries. Retry the same signed manifest or use a newer signed release. If Fased reports a history conflict, stop and check the publisher's release inventory. Preserve the history during recovery. A check alone never advances it. A manually pinned offline archive is a separate recovery path and its checksum must come from an independently trusted source.

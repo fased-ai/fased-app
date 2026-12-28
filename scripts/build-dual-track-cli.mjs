@@ -26,6 +26,12 @@ export const CLI_TARGETS = [
   { os: "windows", arch: "arm64" },
 ];
 
+export function cliTargets(linuxOnly) {
+  return linuxOnly
+    ? CLI_TARGETS.filter(({ os, arch }) => os === "linux" && arch === "amd64")
+    : CLI_TARGETS;
+}
+
 export const LINUX_PLATFORM_FILES = {
   "bwrap-userns-restrict": "packaging/linux/apparmor/bwrap-userns-restrict",
   "APPARMOR-COPYING": "packaging/linux/apparmor/COPYING",
@@ -137,10 +143,15 @@ function createCLIArchive(outDir, folderName, archivePath) {
 
 // Render both entry points from the final archive set. Signed assembly
 // binds the same publication interval into the scripts and their inventory.
-export function writeCLIInstallers(outDir, assets, release) {
+export function writeCLIInstallers(
+  outDir,
+  assets,
+  release,
+  targets = CLI_TARGETS,
+) {
   const windows = [],
     unix = [];
-  for (const { os, arch } of CLI_TARGETS) {
+  for (const { os, arch } of targets) {
     const ext = os === "linux" ? "tar.gz" : "zip";
     const name = `fased-app-${os}-${arch}.${ext}`;
     const archive = readFileSync(path.join(outDir, name));
@@ -152,6 +163,7 @@ export function writeCLIInstallers(outDir, assets, release) {
     ["install.sh", "all", renderDualTrackCliEntry, unix],
     ["install.ps1", "windows", renderWindowsEntry, windows],
   ]) {
+    if (!targets.length) continue;
     const template = readFileSync(
       new URL("../" + name, import.meta.url),
       "utf8",
@@ -263,7 +275,8 @@ export function main() {
   ].join(" ");
   const assets = {};
 
-  for (const { os, arch } of CLI_TARGETS) {
+  const targets = cliTargets(process.env.FASED_LINUX_X64_ONLY === "true");
+  for (const { os, arch } of targets) {
     const folder = `fased-app-${os}-${arch}`;
     const stage = path.join(outDir, folder);
     mkdirSync(stage, { recursive: true, mode: 0o755 });
@@ -342,7 +355,7 @@ export function main() {
     rmSync(stage, { recursive: true, force: true });
   }
 
-  writeCLIInstallers(outDir, assets, { version });
+  writeCLIInstallers(outDir, assets, { version }, targets);
 
   // Dual-track release bundles expose install.sh across Linux/macOS targets.
   const desktopManifest = buildDesktopReleaseManifest({

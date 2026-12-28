@@ -50,6 +50,7 @@ test("hosted notarization needs credentials to populate a fresh keychain", () =>
     );
   }
   const rpm = ["FASED_RPM_PRIVATE_KEY", "FASED_RPM_FINGERPRINT"];
+  assert.equal(evaluateSigningSecrets(keys, rpm).linuxCredentialsPresent, true);
   const missing = evaluateSigningSecrets([...native, ...keys]);
   assert.equal(missing.allSignedReady, false);
   assert.deepEqual(missing.missingRpm, rpm);
@@ -62,6 +63,7 @@ test("hosted notarization needs credentials to populate a fresh keychain", () =>
     rpm,
   );
   assert.deepEqual(fullRes, {
+    linuxCredentialsPresent: true,
     manifestReady: true,
     missingManifest: [],
     macosReady: true,

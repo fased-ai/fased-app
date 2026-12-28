@@ -2,6 +2,10 @@ name: Dual-track desktop & CLI packages
 on:
   workflow_dispatch:
     inputs:
+      linux_x64_only:
+        description: Assemble only signed Linux x64 packages (requires require_signed)
+        type: boolean
+        default: false
       manifest_expires_at:
         description: Signed manifest expiry (absolute Unix time in seconds)
         required: true
@@ -55,10 +59,15 @@ jobs:
       - run: npm run build
       - name: Validate install entry scripts
         run: |
+          if [[ "${{ inputs.linux_x64_only }}" == true && "${{ inputs.require_signed }}" != true ]]; then
+            echo "Linux x64 requires signed assembly" >&2
+            exit 1
+          fi
           /bin/bash -n install.sh
-          node --test scripts/install-entry.test.mjs scripts/linux-desktop-package.test.mjs scripts/build-dual-track-cli.test.mjs scripts/signing-helpers.test.mjs scripts/smoke-dual-track-installers.test.mjs scripts/assemble-dual-track-release.test.mjs scripts/check-release-tag.test.mjs scripts/check-signing-readiness.test.mjs scripts/build-core.test.mjs
+          node --test scripts/linux-trust.test.mjs scripts/install-entry.test.mjs scripts/linux-desktop-package.test.mjs scripts/build-dual-track-cli.test.mjs scripts/signing-helpers.test.mjs scripts/smoke-dual-track-installers.test.mjs scripts/assemble-dual-track-release.test.mjs scripts/check-release-tag.test.mjs scripts/check-signing-readiness.test.mjs scripts/build-core.test.mjs
       - name: Cross-build headless CLI archives and installers
         env:
+          FASED_LINUX_X64_ONLY: ${{ inputs.linux_x64_only }}
           FASED_RELEASE_VERSION: ${{ inputs.release_version }}
           FASED_MANIFEST_PUBKEY_HEX: ${{ secrets.FASED_MANIFEST_PUBKEY_HEX }}
           FASED_SOLANA_FEE_TREASURY: ${{ vars.FASED_SOLANA_FEE_TREASURY }}
@@ -68,10 +77,8 @@ jobs:
           FASED_LIGHTER_INTEGRATOR_MAKER_FEE: ${{ vars.FASED_LIGHTER_INTEGRATOR_MAKER_FEE }}
           FASED_POLYMARKET_BUILDER_CODE: ${{ vars.FASED_POLYMARKET_BUILDER_CODE }}
         run: |
-          if [ -z "${FASED_MANIFEST_PUBKEY_HEX:-}" ]; then
-            echo "FASED_MANIFEST_PUBKEY_HEX secret is required" >&2
-            exit 1
-          fi
+          reader=$(node scripts/linux-trust.mjs reader)
+          export FASED_MANIFEST_PUBKEY_HEX="$reader"
           node scripts/build-dual-track-cli.mjs
       - name: Attest CLI archives in-job (SLSA Build L3)
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
@@ -93,7 +100,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-15, windows-2025]
+        os: ${{ fromJSON(inputs.linux_x64_only && '["ubuntu-24.04"]' || '["ubuntu-24.04","ubuntu-24.04-arm","macos-15","windows-2025"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     permissions:
@@ -168,10 +175,8 @@ jobs:
           FASED_LIGHTER_INTEGRATOR_MAKER_FEE: ${{ vars.FASED_LIGHTER_INTEGRATOR_MAKER_FEE }}
           FASED_POLYMARKET_BUILDER_CODE: ${{ vars.FASED_POLYMARKET_BUILDER_CODE }}
         run: |
-          if [ -z "${FASED_MANIFEST_PUBKEY_HEX:-}" ]; then
-            echo "FASED_MANIFEST_PUBKEY_HEX secret is required" >&2
-            exit 1
-          fi
+          reader=$(node scripts/linux-trust.mjs reader)
+          export FASED_MANIFEST_PUBKEY_HEX="$reader"
           node scripts/build-core.mjs --version=${{ env.FASED_RELEASE_VERSION }}
       - name: Linux desktop packaging unit checks
         if: runner.os == 'Linux'
@@ -301,7 +306,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-15, windows-2025]
+        os: ${{ fromJSON(inputs.linux_x64_only && '["ubuntu-24.04"]' || '["ubuntu-24.04","ubuntu-24.04-arm","macos-15","windows-2025"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
@@ -366,14 +371,17 @@ jobs:
           name: fased-desktop-ubuntu-24.04
           path: .evidence/desktop-artifacts/ubuntu-24.04
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: ${{ !inputs.linux_x64_only }}
         with:
           name: fased-desktop-ubuntu-24.04-arm
           path: .evidence/desktop-artifacts/ubuntu-24.04-arm
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: ${{ !inputs.linux_x64_only }}
         with:
           name: fased-desktop-macos-15
           path: .evidence/desktop-artifacts/macos-15
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: ${{ !inputs.linux_x64_only }}
         with:
           name: fased-desktop-windows-2025
           path: .evidence/desktop-artifacts/windows-2025
@@ -395,8 +403,17 @@ jobs:
               --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/dual-track-package.yml" \
               --source-digest "$GITHUB_SHA" --source-ref "$GITHUB_REF"
           done < "$RUNNER_TEMP/fased-inputs"
+      - name: Verify approved signing identities before assembly
+        env:
+          FASED_REQUIRE_SIGNED: ${{ inputs.require_signed }}
+          FASED_RPM_FINGERPRINT: ${{ inputs.require_signed && secrets.FASED_RPM_FINGERPRINT || '' }}
+          FASED_MANIFEST_PUBKEY_HEX: ${{ secrets.FASED_MANIFEST_PUBKEY_HEX }}
+          FASED_MANIFEST_ED25519_PRIVATE_KEY: ${{ secrets.FASED_MANIFEST_ED25519_PRIVATE_KEY }}
+          FASED_NEXT_MANIFEST_ED25519_PRIVATE_KEY: ${{ secrets.FASED_NEXT_MANIFEST_ED25519_PRIVATE_KEY }}
+        run: node scripts/linux-trust.mjs prove
       - name: Assemble unified dual-track release directory
         env:
+          FASED_LINUX_X64_ONLY: ${{ inputs.linux_x64_only }}
           FASED_PROVENANCE_VERIFIED: "true"
           FASED_RPM_PRIVATE_KEY: ${{ inputs.require_signed && secrets.FASED_RPM_PRIVATE_KEY || '' }}
           FASED_RPM_FINGERPRINT: ${{ inputs.require_signed && secrets.FASED_RPM_FINGERPRINT || '' }}
@@ -424,6 +441,7 @@ jobs:
           subject-path: |
             .evidence/dual-track-release/install.sh
             .evidence/dual-track-release/install.ps1
+            .evidence/dual-track-release/fased-desktop-linux-amd64.tar.gz
             .evidence/dual-track-release/SHA256SUMS.txt
             .evidence/dual-track-release/desktop-release-manifest.json*
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

@@ -1,0 +1,262 @@
+// Use from a trusted checkout, never from the downloaded release directory.
+import { execFileSync } from "node:child_process";
+import { createHash, createPublicKey, randomBytes, verify } from "node:crypto";
+import { readFileSync, lstatSync } from "node:fs";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+import { signManifestBytes } from "./assemble-dual-track-release.mjs";
+const repo = "fased-ai/fased-app";
+function requireThat(ok, reason) {
+  if (!ok) throw Error(reason);
+}
+export function admit(policy, pin) {
+  const { signer, reader, revoked, rpm, revokedRpm } = policy;
+  requireThat(
+    Array.isArray(revoked) &&
+      Array.isArray(revokedRpm) &&
+      [signer, reader, ...revoked].every(
+        (k) => typeof k === "string" && /^[0-9a-f]{64}$/.test(k),
+      ),
+    "Invalid key policy",
+  );
+  requireThat(
+    pin === signer && !revoked.includes(signer) && !revoked.includes(reader),
+    "Unapproved or revoked manifest identity",
+  );
+  requireThat(
+    [...revokedRpm, ...(rpm === null ? [] : [rpm])].every(
+      (k) => typeof k === "string" && /^[A-F0-9]{40}$/.test(k),
+    ) && !revokedRpm.includes(rpm),
+    "Invalid or revoked RPM identity",
+  );
+  return reader;
+}
+export function comparePolicy(before, after) {
+  admit(before, before.signer);
+  admit(after, after.signer);
+  for (const key of [...before.revoked, before.signer, before.reader]) {
+    if (
+      before.revoked.includes(key) ||
+      (key === before.signer && key !== after.signer) ||
+      (key !== after.signer && key !== after.reader)
+    )
+      requireThat(after.revoked.includes(key), "Missing manifest revocation");
+  }
+  for (const key of [...before.revokedRpm, before.rpm]) {
+    if (key && key !== after.rpm)
+      requireThat(after.revokedRpm.includes(key), "Missing RPM revocation");
+  }
+}
+export function prove(policy, pin, key, next) {
+  const reader = admit(policy, pin);
+  const challenge = Buffer.concat([
+    Buffer.from("Fased signing readiness only\0"),
+    randomBytes(32),
+  ]);
+  signManifestBytes(challenge, key, pin);
+  if (reader !== pin) signManifestBytes(challenge, next, reader);
+}
+export function verifyOrigin(records, run) {
+  requireThat(
+    /^[1-9]\d*\/attempts\/[1-9]\d*$/.test(run) &&
+      records.some(
+        (r) =>
+          r.verificationResult.statement.predicate.runDetails.metadata
+            .invocationId ===
+          "https://github.com/" + repo + "/actions/runs/" + run,
+      ),
+    "Unapproved packaging run",
+  );
+}
+export function verifyInventory(
+  policy,
+  source,
+  version,
+  raw,
+  signature,
+  sums,
+  files,
+  now,
+) {
+  admit(policy, policy.signer);
+  const key = createPublicKey({
+    format: "jwk",
+    key: {
+      kty: "OKP",
+      crv: "Ed25519",
+      x: Buffer.from(policy.signer, "hex").toString("base64url"),
+    },
+  });
+  requireThat(verify(null, raw, key, signature), "Invalid manifest signature");
+  const m = JSON.parse(raw);
+  requireThat(
+    /^[0-9a-f]{40}$/.test(source) &&
+      /^\d+\.\d+\.\d+$/.test(version) &&
+      m.schemaVersion === 1 &&
+      m.source === source &&
+      m.version === version &&
+      m.releaseTag === "v" + version,
+    "Unexpected release identity",
+  );
+  requireThat(
+    Number.isSafeInteger(m.issuedAt) &&
+      Number.isSafeInteger(m.expiresAt) &&
+      m.issuedAt > 0 &&
+      m.issuedAt <= now &&
+      now < m.expiresAt,
+    "Inventory outside signed dates",
+  );
+  const linux = m.signingByPlatform.linux;
+  requireThat(
+    m.signed === true &&
+      linux.attested === true &&
+      policy.rpm &&
+      linux.rpmSigner === policy.rpm,
+    "Linux publisher mismatch",
+  );
+  const checks = new Map();
+  for (const line of sums.trimEnd().split("\n")) {
+    const match = /^([0-9a-f]{64})  (.+)$/.exec(line);
+    requireThat(
+      match && !checks.has(match[2]),
+      "Invalid or duplicate checksum",
+    );
+    checks.set(match[2], match[1]);
+  }
+  for (const [name, bytes] of files) {
+    const asset = m.assets[name],
+      digest = createHash("sha256").update(bytes).digest("hex");
+    requireThat(
+      asset?.url ===
+        "https://github.com/" +
+          repo +
+          "/releases/download/v" +
+          version +
+          "/" +
+          name &&
+        asset.bytes === bytes.length &&
+        asset.sha256 === digest &&
+        checks.get(name) === digest,
+      "Asset mismatch: " + name,
+    );
+  }
+}
+export function bootstrapFiles(target) {
+  const targets = {
+    cli: ["install.sh", "fased-app-linux-amd64.tar.gz"],
+    portable: ["fased-desktop-linux-amd64.tar.gz"],
+    deb: ["fased-app-linux-amd64.deb"],
+    rpm: ["fased-app-linux-amd64.rpm", "fased-rpm-signing-key.asc"],
+    AppImage: ["fased-app-linux-amd64.AppImage"],
+  };
+  requireThat(
+    Object.hasOwn(targets, target),
+    "Expected cli, portable, deb, rpm or AppImage",
+  );
+  return targets[target];
+}
+function bootstrap(
+  policy,
+  [dir, source, version, run, target = "cli", ...extra],
+) {
+  requireThat(
+    dir && /^[a-f0-9]{40}$/.test(source) && version && run && !extra.length,
+    "Expected directory, reviewed commit, version and run/attempts/N",
+  );
+  const manifest = "desktop-release-manifest.json",
+    files = new Map();
+  for (const name of [
+    manifest,
+    manifest + ".sig",
+    "SHA256SUMS.txt",
+    ...bootstrapFiles(target),
+  ]) {
+    const path = join(dir, name);
+    requireThat(!path.startsWith("-"), "Use an absolute directory path");
+    requireThat(lstatSync(path).isFile(), "Expected regular file");
+    const bytes = readFileSync(path);
+    const records = JSON.parse(
+      execFileSync(
+        "gh",
+        [
+          "attestation",
+          "verify",
+          path,
+          "--repo",
+          repo,
+          "--signer-workflow",
+          repo + "/.github/workflows/dual-track-package.yml",
+          "--source-ref",
+          "refs/heads/main",
+          "--source-digest",
+          source,
+          "--format",
+          "json",
+        ],
+        { encoding: "utf8", maxBuffer: 8 * 1024 * 1024 },
+      ),
+    );
+    verifyOrigin(records, run);
+    requireThat(
+      bytes.equals(readFileSync(path)),
+      "File changed during verification",
+    );
+    files.set(name, bytes);
+  }
+  const raw = files.get(manifest),
+    signature = Buffer.from(
+      files
+        .get(manifest + ".sig")
+        .toString()
+        .trim(),
+      "base64",
+    ),
+    sums = files.get("SHA256SUMS.txt").toString();
+  for (const name of [manifest, manifest + ".sig", "SHA256SUMS.txt"])
+    files.delete(name);
+  verifyInventory(
+    policy,
+    source,
+    version,
+    raw,
+    signature,
+    sums,
+    files,
+    Math.floor(Date.now() / 1000),
+  );
+  console.log("Linux x64 bootstrap verified. No downloaded code executed.");
+}
+if (
+  process.argv[1] &&
+  pathToFileURL(process.argv[1]).href === import.meta.url
+) {
+  const policy = JSON.parse(
+    readFileSync(new URL("../release/trust.json", import.meta.url)),
+  );
+  const [mode, ...args] = process.argv.slice(2);
+  const env = process.env,
+    pin = env.FASED_MANIFEST_PUBKEY_HEX?.trim().toLowerCase();
+  if (mode === "bootstrap") bootstrap(policy, args);
+  else if (mode === "compare") {
+    comparePolicy(JSON.parse(readFileSync(0, "utf8")), policy);
+  } else if (mode === "reader") console.log(admit(policy, pin));
+  else if (mode === "prove") {
+    try {
+      prove(
+        policy,
+        pin,
+        env.FASED_MANIFEST_ED25519_PRIVATE_KEY,
+        env.FASED_NEXT_MANIFEST_ED25519_PRIVATE_KEY,
+      );
+      if (env.FASED_REQUIRE_SIGNED === "true")
+        requireThat(
+          policy.rpm &&
+            policy.rpm === env.FASED_RPM_FINGERPRINT?.trim().toUpperCase(),
+          "RPM identity missing or mismatched",
+        );
+    } catch {
+      throw Error("Production signing identity check failed");
+    }
+    console.log("Configured signing identities match reviewed policy");
+  } else throw Error("Expected bootstrap, reader or prove");
+}

@@ -230,6 +230,18 @@ function createFixtureDirs(root, { signed = false, badSource = false } = {}) {
   return { cliDir, desktopRoot, outDir };
 }
 
+function keepLinuxCLI(cliDir) {
+  const file = path.join(cliDir, "desktop-release-manifest.json");
+  const manifest = JSON.parse(readFileSync(file));
+  for (const name of Object.keys(manifest.assets)) {
+    if (name === "install.sh" || name === "fased-app-linux-amd64.tar.gz")
+      continue;
+    delete manifest.assets[name];
+    rmSync(path.join(cliDir, name));
+  }
+  writeFileSync(file, JSON.stringify(manifest));
+}
+
 test("assembleDualTrackRelease merges CLI + 3-OS desktop packages without overwriting CLI pins", () => {
   const root = mkdtempSync(path.join(tmpdir(), "fased-assemble-"));
   try {
@@ -513,7 +525,11 @@ test("production packaging pins the desktop build and verifies the tag and prove
         step.includes("uses: actions/attest@") &&
         step.includes(".evidence/dual-track-release/SHA256SUMS.txt"),
     );
-  for (const entry of ["install.sh", "install.ps1"]) {
+  for (const entry of [
+    "install.sh",
+    "install.ps1",
+    "fased-desktop-linux-amd64.tar.gz",
+  ]) {
     assert.ok(
       finalAttestation?.includes(`.evidence/dual-track-release/${entry}\n`),
       `Missing final installer attestation for ${entry}`,
@@ -713,8 +729,36 @@ test(
     writeFileSync(metadata, saved);
     const result = assembleDualTrackRelease(options);
     assert.ok(result.manifestSigned && result.signed);
+    keepLinuxCLI(inputs.cliDir);
+    const linux = assembleDualTrackRelease({
+      ...options,
+      linuxOnly: true,
+      outDir: path.join(root, "linux-only"),
+    });
+    assert.ok(linux.manifestSigned && linux.signed);
     const read = (name) => readFileSync(path.join(inputs.outDir, name));
     const manifest = JSON.parse(read("desktop-release-manifest.json"));
+    const linuxOut = path.join(root, "linux-only");
+    const inventory = JSON.parse(
+      readFileSync(path.join(linuxOut, "desktop-release-manifest.json")),
+    );
+    assert.equal(Object.keys(inventory.assets).length, 7);
+    assert.ok(
+      Object.values(inventory.assets).every(
+        (a) =>
+          ["linux", "all"].includes(a.os) && ["amd64", "all"].includes(a.arch),
+      ),
+    );
+    assert.ok(!existsSync(path.join(linuxOut, "install.ps1")));
+    const shell = readFileSync(path.join(linuxOut, "install.sh"), "utf8");
+    for (const [name, entry] of Object.entries(manifest.assets)) {
+      if (entry.kind === "cli")
+        assert.equal(
+          shell.includes(entry.sha256),
+          name === "fased-app-linux-amd64.tar.gz",
+          name,
+        );
+    }
     assert.equal(manifest.signingByPlatform.linux.rpmSigner, rpmFingerprint);
     assert.equal(
       manifest.assets["fased-rpm-signing-key.asc"].sha256,
@@ -728,3 +772,65 @@ test(
     }
   },
 );
+
+test("Linux x64 scope excludes other platforms and still requires signing and provenance", (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), "linux-assembly-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const options = {
+    ...createFixtureDirs(root),
+    linuxOnly: true,
+    expectedSource: "a".repeat(40),
+  };
+  keepLinuxCLI(options.cliDir);
+  assert.throws(() => assembleDualTrackRelease(options), /requires signed/);
+  assert.throws(
+    () => assembleDualTrackRelease({ ...options, linuxOnly: false }),
+    /Missing CLI target/,
+  );
+  assert.throws(
+    () => assembleDualTrackRelease({ ...options, requireSigned: true }),
+    /provenance/,
+  );
+  assert.throws(
+    () =>
+      assembleDualTrackRelease({
+        ...options,
+        requireSigned: true,
+        provenanceVerified: true,
+      }),
+    /signature required/,
+  );
+});
+
+test("Linux portable desktop cannot be replaced by the CLI archive", (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), "linux-portable-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const options = createFixtureDirs(root);
+  keepLinuxCLI(options.cliDir);
+  const file = path.join(
+    options.desktopRoot,
+    "ubuntu-24.04",
+    "native-package-result.json",
+  );
+  const meta = JSON.parse(readFileSync(file));
+  delete meta.files["fased-app-linux-amd64.tar.gz"];
+  writeFileSync(file, JSON.stringify(meta));
+  assert.throws(
+    () =>
+      assembleDualTrackRelease({
+        ...options,
+        linuxOnly: true,
+        requireSigned: true,
+        expectedSource: "a".repeat(40),
+      }),
+    /linux amd64 \.tar\.gz installer/,
+  );
+});
+
+test("Linux portable bootstrap selects the final desktop name", async () => {
+  const { bootstrapFiles } = await import("./linux-trust.mjs");
+  assert.deepEqual(bootstrapFiles("portable"), [
+    "fased-desktop-linux-amd64.tar.gz",
+  ]);
+  assert.throws(() => bootstrapFiles("unknown"), /Expected/);
+});
