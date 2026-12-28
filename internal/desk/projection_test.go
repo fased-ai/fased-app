@@ -150,6 +150,11 @@ func TestJournalMarketIdentity(t *testing.T) {
 	}
 	b.MarketID = 1
 	b.Symbol = "BTC-PERP"
+	invalid := a
+	invalid.Price = 0
+	if got := MatchLighterRoundTrips("a", "mainnet", 5, tradeexec.LighterJournal([]lighter.AccountTrade{invalid, a, a, b}, 5, nil, 0)); len(got) != 1 || got[0].PnLUSD != 10 {
+		t.Errorf("invalid fill hid the valid replay: %+v", got)
+	}
 	if got := MatchLighterRoundTrips("a", "mainnet", 5, tradeexec.LighterJournal([]lighter.AccountTrade{b, a, a}, 5, nil, 0)); len(got) != 1 || got[0].PnLUSD != 10 {
 		t.Errorf("lost market on rename: %+v", got)
 	}
@@ -161,7 +166,12 @@ func TestJournalMarketIdentity(t *testing.T) {
 	if got := MatchLighterRoundTrips("a", "mainnet", 5, tradeexec.LighterJournal([]lighter.AccountTrade{a, b}, 5, nil, 0)); len(got) != 0 {
 		t.Error("non-finite fill reached journal")
 	}
-
+	fill := hyperliquid.UserFill{Coin: "BTC", Tid: 8, Px: "20", Sz: "1", Dir: "Open Long"}
+	bad := fill
+	bad.Sz = "NaN"
+	if got := tradeexec.HyperliquidJournal([]hyperliquid.UserFill{bad, fill, fill}, nil, 0); len(got) != 1 || got[0].Size != 1 {
+		t.Errorf("expected one valid Hyperliquid fill: %+v", got)
+	}
 }
 func TestJournalExactInventoryAndScope(t *testing.T) {
 	event := func(id, qty, cash string, at int64) trade.Effect {

@@ -33,11 +33,9 @@ func journalRows[T any, K comparable](batch []T, less func(a, b T) bool, key fun
 	rows := make([]JournalFill, 0, len(batch))
 	for _, i := range order {
 		raw := batch[i]
-		if id, ok := key(raw); ok {
-			if seen[id] {
-				continue
-			}
-			seen[id] = true
+		id, identified := key(raw)
+		if identified && seen[id] {
+			continue
 		}
 		f, ok := project(raw)
 		if !ok || f.Price <= 0 || f.Size <= 0 {
@@ -45,6 +43,9 @@ func journalRows[T any, K comparable](batch []T, less func(a, b T) bool, key fun
 		}
 		total := f.Price + f.Size + f.FeeUSD + f.ClosedPnL
 		if !math.IsInf(total, 0) && !math.IsNaN(total) {
+			if identified {
+				seen[id] = true
+			}
 			rows = append(rows, f)
 		}
 	}
