@@ -84,8 +84,8 @@ func TestStreamingEncryptedArchiveRoundTripAndTamperRejection(t *testing.T) {
 		AppDEKs: map[string][]byte{
 			"ai-vault.key": bytes.Repeat([]byte{0x42}, 32),
 		},
-		SignerMasterKey: bytes.Repeat([]byte{0x99}, 32),
-		CustodyMeta:     &CustodyMeta{SolanaWallets: 2, EVMWallets: 1, HyperliquidKeys: 1},
+		SignerBundle: bytes.Repeat([]byte{0x99}, 32),
+		CustodyMeta:  &CustodyMeta{SolanaWallets: 2, EVMWallets: 1, HyperliquidKeys: 1},
 	}
 
 	var archiveBuf bytes.Buffer
@@ -117,8 +117,8 @@ func TestStreamingEncryptedArchiveRoundTripAndTamperRejection(t *testing.T) {
 		t.Fatalf("ExtractAndVerifyEncrypted failed: %v", err)
 	}
 	defer verified.Keybag.Clear()
-	if verified.Keybag == nil || !bytes.Equal(verified.Keybag.SignerMasterKey, bytes.Repeat([]byte{0x99}, 32)) {
-		t.Fatalf("restored keybag signer master key mismatch")
+	if verified.Keybag == nil || !bytes.Equal(verified.Keybag.SignerBundle, bytes.Repeat([]byte{0x99}, 32)) {
+		t.Fatalf("restored signer bundle mismatch")
 	}
 	if !bytes.Equal(verified.Keybag.AppDEKs["ai-vault.key"], bytes.Repeat([]byte{0x42}, 32)) {
 		t.Fatalf("restored keybag AppDEK mismatch")

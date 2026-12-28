@@ -28,23 +28,26 @@ const (
 	custodyBackupExclusionNote = "Custody wallet vault (custody.sqlite) is not included in app-state backups by default. Run `fased-app backup --full --out <file.fasedbackup>` for a complete encrypted portable backup, or re-run with --include-custody."
 )
 
-func locateCustodySQLite(absData, explicitSignerDir string, srvCfg *serverConfig) string {
-	var candidates []string
-	if trimmed := strings.TrimSpace(explicitSignerDir); trimmed != "" {
-		if abs, err := filepath.Abs(trimmed); err == nil {
-			candidates = append(candidates,
-				filepath.Join(abs, "signer-vault", "custody.sqlite"),
-				filepath.Join(abs, "custody.sqlite"),
-			)
+func selectedSignerDir(data, explicit string) (string, error) {
+	dir := strings.TrimSpace(explicit)
+	if dir == "" {
+		if cfg, ok := loadDoctorServerConfig(data); ok {
+			dir = strings.TrimSpace(cfg.SignerDataDir)
 		}
 	}
-	if srvCfg != nil && strings.TrimSpace(srvCfg.SignerDataDir) != "" {
-		candidates = append(candidates,
-			filepath.Join(srvCfg.SignerDataDir, "signer-vault", "custody.sqlite"),
-			filepath.Join(srvCfg.SignerDataDir, "custody.sqlite"),
-		)
+	if dir == "" {
+		return "", nil
 	}
-	candidates = append(candidates, filepath.Join(absData, "signer-vault", "custody.sqlite"))
+	return filepath.Abs(dir)
+}
+
+// A selected signer is authoritative. Never substitute a co-located vault
+// when an isolated signer is missing or inaccessible.
+func locateCustodySQLite(absData, signerDir string) string {
+	candidates := []string{filepath.Join(absData, "signer-vault", "custody.sqlite")}
+	if signerDir != "" {
+		candidates = []string{filepath.Join(signerDir, "signer-vault", "custody.sqlite"), filepath.Join(signerDir, "custody.sqlite")}
+	}
 	for _, p := range candidates {
 		if info, err := os.Lstat(p); err == nil && info.Mode().IsRegular() {
 			return p
@@ -111,18 +114,44 @@ func readBackupPassphrase(passFile, passEnv string, confirm bool, errOut io.Writ
 	return string(first), nil
 }
 
-func stateBackupCommand(action string, args []string, out, errOut io.Writer) error {
+type backupCLI struct{ signer custody.Config }
+
+func (cli backupCLI) command(action string, args []string, out, errOut io.Writer) error {
 	defaultData, err := defaultDir()
 	if err != nil {
 		return err
 	}
 	if action == "backup" {
-		if len(args) > 0 && args[0] == "verify" {
-			return runStateBackupVerify(args[1:], out, errOut)
+		if len(args) > 0 && args[0] == "signer-key" {
+			f := flag.NewFlagSet("backup signer-key", flag.ContinueOnError)
+			f.SetOutput(errOut)
+			root := f.String("signer-data-dir", defaultData, "signer state root")
+			dst := f.String("out", "", "save independent recovery key to a new private file")
+			src := f.String("from", "", "import a separate signer recovery key")
+			if err := f.Parse(args[1:]); err != nil {
+				return err
+			}
+			if f.NArg() != 0 || strings.TrimSpace(*root) == "" || (*dst == "") == (*src == "") {
+				return errors.New("usage: backup signer-key [--signer-data-dir dir] (--out file | --from file)")
+			}
+			rootPath, err := filepath.Abs(*root)
+			if err != nil {
+				return err
+			}
+			rootPath = normalizeSignerRootDir(rootPath)
+			release, err := custody.AcquireSignerLock(rootPath)
+			if err != nil {
+				return errors.New("stop the signer before provisioning its recovery key")
+			}
+			defer release()
+			return custody.ProvisionSignerRecovery(context.Background(), rootPath, cli.signer, *dst, *src)
 		}
-		return runStateBackup(args, defaultData, out, errOut)
+		if len(args) > 0 && args[0] == "verify" {
+			return cli.runStateBackupVerify(args[1:], out, errOut)
+		}
+		return cli.runStateBackup(args, defaultData, out, errOut)
 	}
-	return runStateRestore(args, defaultData, out, errOut)
+	return cli.runStateRestore(args, defaultData, out, errOut)
 }
 
 // Publish only after the stream, sync and close have succeeded.
@@ -145,18 +174,31 @@ func publishBackup(ctx context.Context, dst string, write func(io.Writer) error)
 	return os.Rename(f.Name(), dst)
 }
 
-func runStateBackupVerify(args []string, out, errOut io.Writer) error {
+func extractOffline(ctx context.Context, src io.Reader, stage, pass string, recovery *custody.OfflineRecovery) (*backup.VerifiedArchive, core.BackupVerifyResult, error) {
+	v, err := backup.ExtractForOffline(ctx, src, stage, pass, core.IsAllowedBackupStatePath, recovery.Legacy)
+	if err != nil {
+		return nil, core.BackupVerifyResult{}, err
+	}
+	return core.ValidateBackupFiles(ctx, stage, v, recovery.Verify)
+}
+
+func (cli backupCLI) runStateBackupVerify(args []string, out, errOut io.Writer) error {
 	f := flag.NewFlagSet("backup verify", flag.ContinueOnError)
 	f.SetOutput(errOut)
 	fromPath := f.String("from", "", "source .fasedbackup archive path")
+	defaultRoot, err := defaultDir()
+	if err != nil {
+		return err
+	}
+	signerDir := f.String("signer-data-dir", defaultRoot, "signer state root for vault verification")
 	passFile := f.String("passphrase-file", "", "read passphrase or recovery key from file")
 	passEnv := f.String("passphrase-env", "FASED_BACKUP_PASSPHRASE", "environment variable holding backup passphrase")
 	jsonOut := f.Bool("json", false, "output JSON")
 	if err := f.Parse(args); err != nil {
 		return err
 	}
-	if f.NArg() != 0 || strings.TrimSpace(*fromPath) == "" {
-		return errors.New("usage: fased-app backup verify --from <file.fasedbackup> [--passphrase-file <path>] [--passphrase-env <VAR>] [--json]")
+	if f.NArg() != 0 || strings.TrimSpace(*fromPath) == "" || strings.TrimSpace(*signerDir) == "" {
+		return errors.New("usage: fased-app backup verify --from <file.fasedbackup> [--signer-data-dir <dir>] [--passphrase-file <path>] [--passphrase-env <VAR>] [--json]")
 	}
 	absFrom, err := filepath.Abs(*fromPath)
 	if err != nil {
@@ -169,7 +211,22 @@ func runStateBackupVerify(args []string, out, errOut io.Writer) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
 
-	res, err := core.VerifyEncryptedBackupFile(ctx, absFrom, passphrase)
+	input, err := os.Open(absFrom)
+	if err != nil {
+		return err
+	}
+	defer input.Close()
+	stage, cleanup, err := backup.NewStage("")
+	if err != nil {
+		return err
+	}
+	defer cleanup()
+	recovery := custody.OfflineRecovery{Config: cli.signer, Root: normalizeSignerRootDir(*signerDir)}
+	defer recovery.Clear()
+	archive, res, err := extractOffline(ctx, input, stage, passphrase, &recovery)
+	if err == nil {
+		archive.Keybag.Clear()
+	}
 	if err != nil {
 		return err
 	}
@@ -188,7 +245,7 @@ func runStateBackupVerify(args []string, out, errOut io.Writer) error {
 	return nil
 }
 
-func runStateBackup(args []string, defaultData string, out, errOut io.Writer) error {
+func (cli backupCLI) runStateBackup(args []string, defaultData string, out, errOut io.Writer) error {
 	f := flag.NewFlagSet("backup", flag.ContinueOnError)
 	f.SetOutput(errOut)
 	dataDir := f.String("data-dir", defaultData, "private instance state directory")
@@ -211,6 +268,9 @@ func runStateBackup(args []string, defaultData string, out, errOut io.Writer) er
 	}
 	visited := map[string]bool{}
 	f.Visit(func(fl *flag.Flag) { visited[fl.Name] = true })
+	if visited["signer-data-dir"] && strings.TrimSpace(*signerDataDir) == "" {
+		return errors.New("--signer-data-dir requires a directory")
+	}
 	if *fullMode && *zeroSecrets {
 		return errors.New("--full and --zero-secrets cannot be combined")
 	}
@@ -233,7 +293,11 @@ func runStateBackup(args []string, defaultData string, out, errOut io.Writer) er
 	if _, err := os.Stat(coreDBPath); err != nil {
 		return fmt.Errorf("core.sqlite not found in %s", absData)
 	}
-	srvCfg, _ := loadDoctorServerConfig(absData)
+	signerDir, err := selectedSignerDir(absData, *signerDataDir)
+	if err != nil {
+		return err
+	}
+	custodyPath := locateCustodySQLite(absData, signerDir)
 	fallbackServerCfg := ""
 	if hCfgPath := hardenedConfigPath(absData); hCfgPath != filepath.Join(absData, serverConfigFile) {
 		fallbackServerCfg = hCfgPath
@@ -246,14 +310,16 @@ func runStateBackup(args []string, defaultData string, out, errOut io.Writer) er
 		if visited["include-custody"] {
 			wantCustody = *includeCustody
 		}
-		return runFullEncryptedCLIBackup(fullCLIBackupOpts{
+		if wantCustody && custodyPath == "" && (signerDir != "" || *includeCustody) {
+			return errors.New("custody.sqlite not found for the requested signer (check --signer-data-dir)")
+		}
+		return cli.runFullEncryptedCLIBackup(fullCLIBackupOpts{
 			absData:           absData,
 			absOut:            absOut,
-			explicitSignerDir: *signerDataDir,
-			srvCfg:            srvCfg,
+			custodyPath:       custodyPath,
 			fallbackServerCfg: fallbackServerCfg,
 			wantCustody:       wantCustody,
-			explicitCustody:   visited["include-custody"] && *includeCustody,
+
 			excludeVaultKeys:  *excludeVaultKeys,
 			includeMarketData: *includeMarketData,
 			genRecoveryKey:    *genRecoveryKey,
@@ -280,7 +346,6 @@ func runStateBackup(args []string, defaultData string, out, errOut io.Writer) er
 	if err != nil {
 		return err
 	}
-	custodyPath := locateCustodySQLite(absData, *signerDataDir, srvCfg)
 	if *includeCustody && !*zeroSecrets {
 		if custodyPath == "" {
 			return errors.New("--include-custody requested, but custody.sqlite was not found (specify --signer-data-dir if stored separately)")
@@ -334,11 +399,9 @@ func runStateBackup(args []string, defaultData string, out, errOut io.Writer) er
 type fullCLIBackupOpts struct {
 	absData           string
 	absOut            string
-	explicitSignerDir string
-	srvCfg            *serverConfig
+	custodyPath       string
 	fallbackServerCfg string
 	wantCustody       bool
-	explicitCustody   bool
 	excludeVaultKeys  bool
 	includeMarketData bool
 	genRecoveryKey    bool
@@ -347,7 +410,7 @@ type fullCLIBackupOpts struct {
 	jsonOut           bool
 }
 
-func runFullEncryptedCLIBackup(opts fullCLIBackupOpts, out, errOut io.Writer) error {
+func (cli backupCLI) runFullEncryptedCLIBackup(opts fullCLIBackupOpts, out, errOut io.Writer) error {
 	var passphrase string
 	var generatedRecoveryKey string
 	if opts.genRecoveryKey {
@@ -392,15 +455,9 @@ func runFullEncryptedCLIBackup(opts fullCLIBackupOpts, out, errOut io.Writer) er
 	}
 	defer keybag.Clear()
 	manifest := files.FullManifest(core.Version, time.Now().Unix(), opts.excludeVaultKeys, opts.includeMarketData)
-	custodyPath := locateCustodySQLite(opts.absData, opts.explicitSignerDir, opts.srvCfg)
+	custodyPath := opts.custodyPath
 	if opts.wantCustody && custodyPath != "" {
 		signerRoot := signerRootFromCustodyPath(custodyPath)
-		masterKey, _, mkErr := custody.LoadMasterKeyFromDir(ctx, signerRoot, custody.Config{})
-		if mkErr != nil {
-			return fmt.Errorf("load signer master key from %s: %w", signerRoot, mkErr)
-		}
-		defer clear(masterKey)
-
 		dstCustody := filepath.Join(stageDir, filepath.FromSlash(custodyBackupArchiveEntry))
 		if err := os.MkdirAll(filepath.Dir(dstCustody), 0o700); err != nil {
 			return err
@@ -413,7 +470,8 @@ func runFullEncryptedCLIBackup(opts fullCLIBackupOpts, out, errOut io.Writer) er
 				return err
 			}
 		}
-		cMeta, vErr := custody.VerifyCustodySnapshotWithMasterKey(ctx, dstCustody, masterKey)
+		bundle, vErr := custody.SealOfflineSnapshot(ctx, signerRoot, dstCustody, cli.signer)
+		cMeta := bundle.Meta
 		if vErr != nil {
 			return vErr
 		}
@@ -423,9 +481,7 @@ func runFullEncryptedCLIBackup(opts fullCLIBackupOpts, out, errOut io.Writer) er
 		manifest.CustodyVaultIncluded = true
 		cMeta.VaultKeysExcluded = opts.excludeVaultKeys
 		manifest.CustodyMeta = (*backup.CustodyMeta)(&cMeta)
-		keybag.SignerMasterKey = masterKey
-	} else if opts.explicitCustody && custodyPath == "" {
-		return errors.New("--include-custody requested, but custody.sqlite was not found (specify --signer-data-dir if stored separately)")
+		keybag.SignerBundle = bundle.SealedKey
 	}
 
 	var written int64
@@ -481,7 +537,7 @@ func readCoreInstanceIDOffline(ctx context.Context, coreDBPath string) string {
 	return strings.TrimSpace(id)
 }
 
-func runStateRestore(args []string, defaultData string, out, errOut io.Writer) error {
+func (cli backupCLI) runStateRestore(args []string, defaultData string, out, errOut io.Writer) error {
 	f := flag.NewFlagSet("restore", flag.ContinueOnError)
 	f.SetOutput(errOut)
 	dataDir := f.String("data-dir", defaultData, "target private instance state directory")
@@ -499,6 +555,9 @@ func runStateRestore(args []string, defaultData string, out, errOut io.Writer) e
 	}
 	visited := map[string]bool{}
 	f.Visit(func(fl *flag.Flag) { visited[fl.Name] = true })
+	if visited["signer-data-dir"] && strings.TrimSpace(*signerDataDir) == "" {
+		return errors.New("--signer-data-dir requires a directory")
+	}
 	if !visited["data-dir"] && runtime.GOOS == "linux" && os.Geteuid() == 0 {
 		if hCfg, ok := loadDoctorServerConfig(hardenedDefaultAppDataDir); ok && hCfg.Hardened && strings.TrimSpace(hCfg.DataDir) != "" {
 			*dataDir = hCfg.DataDir
@@ -549,17 +608,13 @@ func runStateRestore(args []string, defaultData string, out, errOut io.Writer) e
 	}
 	defer cleanup()
 
-	existingSrvCfg, _ := loadDoctorServerConfig(absData)
-	resolveSignerRoot := func() string {
-		if s := strings.TrimSpace(*signerDataDir); s != "" {
-			if abs, aErr := filepath.Abs(s); aErr == nil {
-				return normalizeSignerRootDir(abs)
-			}
-		}
-		if existingSrvCfg != nil && strings.TrimSpace(existingSrvCfg.SignerDataDir) != "" {
-			return normalizeSignerRootDir(existingSrvCfg.SignerDataDir)
-		}
-		return absData
+	signerDir, err := selectedSignerDir(absData, *signerDataDir)
+	if err != nil {
+		return err
+	}
+	signerRoot := absData
+	if signerDir != "" {
+		signerRoot = normalizeSignerRootDir(signerDir)
 	}
 
 	resolveRestoreTarget := func(name, signerRoot string) (string, int, int, error) {
@@ -620,13 +675,14 @@ func runStateRestore(args []string, defaultData string, out, errOut io.Writer) e
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 		defer cancel()
 
-		verified, summary, vErr := core.ExtractVerifiedBackup(ctx, fIn, stageDir, passphrase)
+		recovery := custody.OfflineRecovery{Config: cli.signer, Root: signerRoot}
+		defer recovery.Clear()
+		verified, summary, vErr := extractOffline(ctx, fIn, stageDir, passphrase, &recovery)
 		if vErr != nil {
 			return vErr
 		}
 		defer verified.Keybag.Clear()
 
-		signerRoot := resolveSignerRoot()
 		if verified.Manifest.CustodyVaultIncluded {
 			releaseSignerLock, lErr := custody.AcquireSignerLock(signerRoot)
 			if lErr != nil {
@@ -649,8 +705,7 @@ func runStateRestore(args []string, defaultData string, out, errOut io.Writer) e
 			if !verified.Manifest.CustodyVaultIncluded {
 				return nil
 			}
-			_, err := custody.ResealMasterKey(ctx, signerRoot, custody.Config{}, verified.Keybag.SignerMasterKey)
-			return err
+			return recovery.Reseal(ctx)
 		}); err != nil {
 			return err
 		}
@@ -700,7 +755,6 @@ func runStateRestore(args []string, defaultData string, out, errOut io.Writer) e
 		}
 	}
 
-	signerRoot := resolveSignerRoot()
 	if hasCustody {
 		releaseSignerLock, lErr := custody.AcquireSignerLock(signerRoot)
 		if lErr != nil {

@@ -108,15 +108,26 @@ Pass `--keep-public-ssh` (`... | sudo bash -s -- --server --keep-public-ssh`) on
 
 ## Backup, restore & uninstall
 
+New wallet backups require an independent signer recovery file in addition to the archive password or 24 words. Create it once as the signer user with OS protection available. Keep it offline outside both data directories, separate from the archive and password. Never upload it through the app. The signer retains a sealed copy for future backups. Import the matching file before verification or recovery on a new machine. Importing allows restore only. Before the next backup on that machine, save its own recovery file using a new filename. Older encrypted wallet archives still use offline `backup verify` and `restore` with their original password alone. App-only backups with `--include-custody=false` omit wallets.
+
 Keep the encrypted archive outside the application directory. Save the passphrase separately. Confirm the archive covers the intended data and signer before relying on it. Market recordings require `--include-marketdata`.
 
 ```bash
-# Create an encrypted backup and check it with the same passphrase
-fased backup --full --out "$HOME/fased.fasedbackup"
-fased backup verify --from "$HOME/fased.fasedbackup"
+# Stop Core and signer first. Set both paths from the installed service arguments.
+# Linux example with separate Local services. For a shared root use signer="$app".
+app="$HOME/.local/share/fased-app-v2"
+signer="$HOME/.local/share/fased-signer"
+factor=/path/to/private-offline-storage/signer.key
+fased backup signer-key --signer-data-dir "$signer" --out "$factor"
+
+# Create an encrypted backup and check both factors
+fased backup --full --data-dir "$app" --include-custody --signer-data-dir "$signer" --out "$HOME/fased.fasedbackup"
+fased backup verify --signer-data-dir "$signer" --from "$HOME/fased.fasedbackup"
 
 # Restore into an empty, private directory with the writer stopped
-fased restore --from "$HOME/fased.fasedbackup" --data-dir "$HOME/fased-restored"
+target="$HOME/fased-restored"
+fased backup signer-key --signer-data-dir "$target" --from "$factor"
+fased restore --from "$HOME/fased.fasedbackup" --data-dir "$target" --signer-data-dir "$target"
 
 # Uninstall (keeps wallets & data by default)
 fased uninstall
@@ -142,6 +153,7 @@ umask 077
 app=/var/lib/fased-app
 signer=/var/lib/fased-signer
 archive=/root/fased.fasedbackup
+factor=/path/to/private-offline-storage/signer.key
 pass=/run/fased-backup.pass
 test "$(stat -c %u:%a "$pass")" = 0:600
 systemctl stop fased-updater.timer fased-updater.path
@@ -155,7 +167,7 @@ protected_cli() {
 }
 ```
 
-**Create and verify** a new archive. The snapshot keeps the original signer ownership unchanged. A nonempty SQLite WAL means the copy may be incomplete. Stop and investigate without deleting the WAL.
+**Create and verify** a new archive. Use a unique recovery file for each staged backup. The snapshot keeps the original signer ownership unchanged. A nonempty SQLite WAL means the copy may be incomplete. Stop and investigate without deleting the WAL.
 
 ```bash
 (
@@ -164,7 +176,7 @@ protected_cli() {
   test ! -s "$vault/custody.sqlite-wal"
   test ! -s "$vault/custody.sqlite-journal"
   stage=$(mktemp -d /root/fased-backup.XXXXXXXX)
-  trap 'rm -f -- "$stage/signer-vault/"{custody.sqlite,custody.sqlite-wal,custody.sqlite-shm,signer-master.key.sealed}; rmdir "$stage/signer-vault" "$stage"' EXIT
+  trap 'rm -f -- "$stage/signer-vault/"{custody.sqlite,custody.sqlite-wal,custody.sqlite-shm,signer-master.key.sealed,signer.lock,backup-recovery.sealed}; rmdir "$stage/signer-vault" "$stage"' EXIT
   install -d -m 700 "$stage/signer-vault"
   for name in custody.sqlite signer-master.key.sealed; do
     src=$vault/$name
@@ -173,24 +185,28 @@ protected_cli() {
     test "$(stat -c %U:%h "$src")" = fased-signer:1
     install -m 600 "$src" "$stage/signer-vault/$name"
   done
+  protected_cli backup signer-key --signer-data-dir "$stage" --out "$factor"
   protected_cli backup --full --include-custody --data-dir "$app" \
     --signer-data-dir "$stage" --passphrase-file "$pass" --out "$archive"
+  protected_cli backup verify --signer-data-dir "$stage" --from "$archive" --passphrase-file "$pass" --json
 )
-/usr/local/bin/fased-app backup verify --from "$archive" --passphrase-file "$pass" --json
 ```
 
 Check that `valid` and `custodyIncluded` are true. After a backup, proceed directly to restart. Store the verified encrypted archive offline, separate from its passphrase.
 
-**Restore only during recovery.** Use the preparation above and verify the archive first. Preserve the old directories separately. Use empty targets with the service accounts, systemd units and credentials already provisioned. Never run this against a populated target. The privileged restore creates a root-owned lock and sealed envelope. Return those two files to the signer before starting it.
+**Restore only during recovery.** Use the preparation above and verify the archive first. Preserve the old directories separately. Use empty targets with the service accounts, systemd units and credentials already provisioned. Never run this against a populated target. The privileged restore creates a lock and sealed files. Return them to the signer before starting it. This example assumes a new protected wallet archive.
 
 ```bash
 test ! -e "$app"
 test ! -e "$signer"
 install -d -o fased-app -g fased-app -m 700 "$app"
 install -d -o fased-signer -g fased-signer -m 700 "$signer"
+protected_cli backup signer-key --signer-data-dir "$signer" --from "$factor"
+protected_cli backup verify --signer-data-dir "$signer" --from "$archive" --passphrase-file "$pass" --json
 protected_cli restore --from "$archive" --passphrase-file "$pass" \
   --data-dir "$app" --signer-data-dir "$signer"
 chown --no-dereference fased-signer:fased-signer \
+  "$signer/signer-vault" "$signer/signer-vault"/backup-import-*.sealed \
   "$signer/signer-vault/signer.lock" "$signer/signer-vault/signer-master.key.sealed"
 ```
 

@@ -66,6 +66,21 @@ func (m *prs4MachineKeyring) Key(_ context.Context, instanceID string, create bo
 
 func (m *prs4MachineKeyring) Description() string { return "test-os-keyring" }
 
+type refuseRestoreKeyring struct {
+	*prs4MachineKeyring
+	reads int
+}
+
+func (k *refuseRestoreKeyring) Key(ctx context.Context, name string, create bool) ([]byte, error) {
+	if !create && name == providersecrets.SignerKEKName {
+		k.reads++
+		if k.reads == 2 {
+			return nil, errors.New("restore keyring unavailable")
+		}
+	}
+	return k.prs4MachineKeyring.Key(ctx, name, create)
+}
+
 func TestPRS4CrossMachineDisasterRecoveryEndToEnd(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -96,6 +111,10 @@ func TestPRS4CrossMachineDisasterRecoveryEndToEnd(t *testing.T) {
 		t.Fatalf("custody.NewService A: %v", err)
 	}
 	t.Cleanup(func() { _ = custA.Close() })
+	factor := filepath.Join(t.TempDir(), "recovery")
+	if err := custody.ProvisionSignerRecovery(ctx, signerDirA, custody.Config{RequireOSKEK: true, KEKSource: keyringA}, factor, ""); err != nil {
+		t.Fatal(err)
+	}
 	storeA.custodySvc = custA
 
 	// 1. Create Solana Trader, Solana Vault, HD cluster, EVM Trader, EVM Vault, and Hyperliquid Agent Key.
@@ -315,6 +334,9 @@ func TestPRS4CrossMachineDisasterRecoveryEndToEnd(t *testing.T) {
 		t.Fatalf("custody.NewService B: %v", err)
 	}
 	t.Cleanup(func() { _ = custB.Close() })
+	if err := custody.ProvisionSignerRecovery(ctx, signerDirB, custody.Config{RequireOSKEK: true, KEKSource: keyringB}, "", factor); err != nil {
+		t.Fatal(err)
+	}
 	storeB.custodySvc = custB
 
 	// Wrong passphrase MUST fail verification with ErrInvalidPassphrase.
@@ -322,7 +344,7 @@ func TestPRS4CrossMachineDisasterRecoveryEndToEnd(t *testing.T) {
 		t.Fatalf("expected ErrInvalidPassphrase, got %v", err)
 	}
 
-	// Correct 24-word recovery key verifies cleanly.
+	// Verify after importing the separate signer recovery file.
 	verifyRes, err := storeB.VerifyEncryptedBackupStream(ctx, bytes.NewReader(archiveBuf.Bytes()), recoveryKey)
 	if err != nil || !verifyRes.Valid || verifyRes.AppDEKCount != 6 || !verifyRes.CustodyIncluded {
 		t.Fatalf("VerifyEncryptedBackupStream failed: %+v err=%v", verifyRes, err)
@@ -333,16 +355,22 @@ func TestPRS4CrossMachineDisasterRecoveryEndToEnd(t *testing.T) {
 		t.Fatalf("prime destination session: %v", err)
 	}
 	// A signer refusal after file replacement must restore the original app.
-	refused, err := custody.NewService(custody.Config{DataDir: t.TempDir(), RequireOSKEK: true, KEKSource: keyringB})
+	refuseDir := t.TempDir()
+	cfg := custody.Config{RequireOSKEK: true, DataDir: refuseDir, KEKSource: keyringB}
+	if err := custody.ProvisionSignerRecovery(ctx, refuseDir, cfg, "", factor); err != nil {
+		t.Fatal(err)
+	}
+	refusal := &refuseRestoreKeyring{prs4MachineKeyring: keyringB}
+	cfg.KEKSource = refusal
+	refused, err := custody.NewService(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := refused.Close(); err != nil {
-		t.Fatal(err)
-	}
+	defer refused.Close()
+	refusal.reads = 0
 	oldID := storeB.instanceID
 	storeB.custodySvc = refused
-	if _, err := storeB.ApplyEncryptedBackupRestore(ctx, bytes.NewReader(archiveBuf.Bytes()), recoveryKey, "owner-b"); err == nil || !strings.Contains(err.Error(), "custody service closed") {
+	if _, err := storeB.ApplyEncryptedBackupRestore(ctx, bytes.NewReader(archiveBuf.Bytes()), recoveryKey, "owner-b"); err == nil || !strings.Contains(err.Error(), "restore keyring unavailable") || refusal.reads != 2 {
 		t.Fatalf("expected signer refusal: %v", err)
 	}
 	if storeB.instanceID != oldID || !storeB.Session(ctx, oldSession) {
@@ -534,6 +562,9 @@ func TestPRS4ExcludeVaultKeysAndHonestZeroSecretsExport(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = cust.Close() })
 	store.custodySvc = cust
+	if err := custody.ProvisionSignerRecovery(ctx, signerDir, custody.Config{RequireOSKEK: true, KEKSource: kr}, filepath.Join(t.TempDir(), "recovery"), ""); err != nil {
+		t.Fatal(err)
+	}
 
 	if _, err := cust.CreateNativeWallet(ctx, "SolTrader", custody.RoleTrading, "https://api.devnet.solana.com"); err != nil {
 		t.Fatal(err)
@@ -710,6 +741,10 @@ func TestPRS4HTTPBackupRestoreFreshnessAndOnboarding(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = custA.Close() })
+	factor := filepath.Join(t.TempDir(), "recovery")
+	if err := custody.ProvisionSignerRecovery(ctx, signerDirA, custody.Config{RequireOSKEK: true, KEKSource: krA}, factor, ""); err != nil {
+		t.Fatal(err)
+	}
 	storeA.custodySvc = custA
 
 	ownerPW := "OwnerPassPRS4!2026"
@@ -853,6 +888,9 @@ func TestPRS4HTTPBackupRestoreFreshnessAndOnboarding(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = custB.Close() })
+	if err := custody.ProvisionSignerRecovery(ctx, signerDirB, custody.Config{RequireOSKEK: true, KEKSource: krB}, "", factor); err != nil {
+		t.Fatal(err)
+	}
 	storeB.custodySvc = custB
 
 	claimB, err := storeB.IssueClaimCode(ctx)

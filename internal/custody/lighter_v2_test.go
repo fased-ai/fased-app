@@ -19,10 +19,10 @@ func TestPR5H2LighterCustodyV2SocketIPCAndHardening(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()
 	svc, err := NewService(Config{
-		DataDir:             dir,
-		AllowInsecureDevKEK: true,
-		RequireOwnerAuth:    true,
-		FastKDF:             true,
+		DataDir:          dir,
+		KEKSource:        m31KEKSource{key: bytes.Repeat([]byte{12}, 32)},
+		RequireOwnerAuth: true,
+		FastKDF:          true,
 	})
 	if err != nil {
 		t.Fatalf("NewService: %v", err)
@@ -327,20 +327,22 @@ func TestPR5H2LighterCustodyV2SocketIPCAndHardening(t *testing.T) {
 
 	// 8. Backup & cross-machine restore preserves lighter_keys and counts Meta.LighterKeys == 2!
 	var backupBuf bytes.Buffer
+	prepareBackupTest(t, svc)
 	bundle, err := svc.ExportCustodyBackup(ctx, &backupBuf, CustodyBackupOptions{}, "owner")
 	if err != nil {
 		t.Fatalf("ExportCustodyBackup: %v", err)
 	}
-	defer clear(bundle.MasterKey)
+	defer clear(bundle.SealedKey)
 	if bundle.Meta.LighterKeys != 2 {
 		t.Fatalf("expected Meta.LighterKeys=2, got %+v", bundle.Meta)
 	}
-	svcB, err := NewService(Config{DataDir: t.TempDir(), AllowInsecureDevKEK: true, RequireOwnerAuth: true, FastKDF: true})
+	svcB, err := NewService(Config{DataDir: t.TempDir(), KEKSource: m31KEKSource{key: bytes.Repeat([]byte{12}, 32)}, RequireOwnerAuth: true, FastKDF: true})
 	if err != nil {
 		t.Fatalf("NewService B: %v", err)
 	}
 	defer svcB.Close()
-	restoredMeta, err := svcB.RestoreCustodyBackup(ctx, bytes.NewReader(backupBuf.Bytes()), bundle.MasterKey, "owner")
+	prepareBackupTest(t, svc, svcB)
+	restoredMeta, err := svcB.RestoreCustodyBackup(ctx, bytes.NewReader(backupBuf.Bytes()), bundle.SealedKey, "owner")
 	if err != nil {
 		t.Fatalf("RestoreCustodyBackup: %v", err)
 	}

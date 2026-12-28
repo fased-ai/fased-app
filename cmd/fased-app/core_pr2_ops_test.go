@@ -198,7 +198,7 @@ func TestCorePR2BackupCustodyNoticeAndIncludeCustodyRestore(t *testing.T) {
 	// 1. Default backup warns that custody.sqlite is excluded.
 	defaultArchive := filepath.Join(t.TempDir(), "default.tar.gz")
 	var out, errOut bytes.Buffer
-	if err := runStateBackup([]string{"--data-dir", srcDir, "--out", defaultArchive, "--json"}, srcDir, &out, &errOut); err != nil {
+	if err := (backupCLI{}).runStateBackup([]string{"--data-dir", srcDir, "--out", defaultArchive, "--json"}, srcDir, &out, &errOut); err != nil {
 		t.Fatalf("default backup: %v", err)
 	}
 	var defRes map[string]any
@@ -216,7 +216,7 @@ func TestCorePR2BackupCustodyNoticeAndIncludeCustodyRestore(t *testing.T) {
 	fullArchive := filepath.Join(t.TempDir(), "full.tar.gz")
 	out.Reset()
 	errOut.Reset()
-	if err := runStateBackup([]string{"--data-dir", srcDir, "--out", fullArchive, "--include-custody", "--json"}, srcDir, &out, &errOut); err != nil {
+	if err := (backupCLI{}).runStateBackup([]string{"--data-dir", srcDir, "--out", fullArchive, "--include-custody", "--json"}, srcDir, &out, &errOut); err != nil {
 		t.Fatalf("full backup: %v", err)
 	}
 	var fullRes map[string]any
@@ -230,7 +230,7 @@ func TestCorePR2BackupCustodyNoticeAndIncludeCustodyRestore(t *testing.T) {
 	dstDir := filepath.Join(t.TempDir(), "dst")
 	dstSignerDir := filepath.Join(t.TempDir(), "dst-signer")
 	out.Reset()
-	if err := runStateRestore([]string{"--data-dir", dstDir, "--signer-data-dir", dstSignerDir, "--from", fullArchive, "--json"}, dstDir, &out, &errOut); err != nil {
+	if err := (backupCLI{}).runStateRestore([]string{"--data-dir", dstDir, "--signer-data-dir", dstSignerDir, "--from", fullArchive, "--json"}, dstDir, &out, &errOut); err != nil {
 		t.Fatalf("full restore: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(dstDir, "core.sqlite")); err != nil {

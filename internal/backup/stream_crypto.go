@@ -79,12 +79,12 @@ type CustodyMeta struct {
 	VaultKeysExcluded bool `json:"vaultKeysExcluded,omitempty"`
 }
 
-// PortableKeybag holds unwrapped raw 32-byte DEKs + optional signer master key inside keybag.enc.
+// PortableKeybag holds unwrapped raw 32-byte DEKs + optional opaque signer bundle inside keybag.enc.
 type PortableKeybag struct {
-	Version         int               `json:"version"`
-	AppDEKs         map[string][]byte `json:"appDeks,omitempty"`
-	SignerMasterKey []byte            `json:"signerMasterKey,omitempty"`
-	CustodyMeta     *CustodyMeta      `json:"custodyMeta,omitempty"`
+	Version      int               `json:"version"`
+	AppDEKs      map[string][]byte `json:"appDeks,omitempty"`
+	SignerBundle []byte            `json:"signerBundle,omitempty"`
+	CustodyMeta  *CustodyMeta      `json:"custodyMeta,omitempty"`
 }
 
 // Clear wipes every raw key byte held in memory.
@@ -96,8 +96,8 @@ func (k *PortableKeybag) Clear() {
 		clear(raw)
 		delete(k.AppDEKs, name)
 	}
-	clear(k.SignerMasterKey)
-	k.SignerMasterKey = nil
+	clear(k.SignerBundle)
+	k.SignerBundle = nil
 }
 
 // IsEncryptedBackupPrefix reports whether prefix starts with the fased-backup/2 magic bytes.
@@ -195,7 +195,7 @@ func SealKeybag(streamKey []byte, bag PortableKeybag) ([]byte, error) {
 }
 
 // OpenKeybag decrypts and decodes keybag.enc using an HKDF-derived subkey from streamKey.
-func OpenKeybag(streamKey, raw []byte) (PortableKeybag, error) {
+func openKeybag(streamKey, raw []byte, legacy func([]byte) error) (PortableKeybag, error) {
 	if len(streamKey) != 32 {
 		return PortableKeybag{}, errors.New("invalid stream key length")
 	}
@@ -219,9 +219,26 @@ func OpenKeybag(streamKey, raw []byte) (PortableKeybag, error) {
 	}
 	defer clear(plain)
 
-	var bag PortableKeybag
-	if err := json.Unmarshal(plain, &bag); err != nil || bag.Version != 2 {
+	var decoded struct {
+		PortableKeybag
+		Legacy []byte `json:"signerMasterKey"`
+	}
+	err = json.Unmarshal(plain, &decoded)
+	defer clear(decoded.Legacy)
+	bag := decoded.PortableKeybag
+	if err != nil || bag.Version != 2 {
+		bag.Clear()
 		return PortableKeybag{}, ErrArchiveCorrupt
+	}
+	if decoded.Legacy != nil {
+		if legacy == nil || len(decoded.Legacy) != 32 || bag.SignerBundle != nil {
+			bag.Clear()
+			return PortableKeybag{}, errors.New("legacy signer backup requires offline CLI recovery")
+		}
+		if err := legacy(decoded.Legacy); err != nil {
+			bag.Clear()
+			return PortableKeybag{}, err
+		}
 	}
 	return bag, nil
 }

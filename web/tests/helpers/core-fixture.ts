@@ -2,6 +2,7 @@ import { expect, test, type Page } from "@playwright/test";
 import { spawn, type ChildProcess, execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { randomBytes } from "node:crypto";
 import { basename, join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { once } from "node:events";
@@ -150,6 +151,7 @@ export const binary = resolve(
 export const fixturePassword = "generated-browser-fixture-password";
 export let dir: string;
 let child: ChildProcess | undefined;
+let backupCredentials: string | undefined;
 export let url: string;
 export let output = "";
 // Only this test's spawned cores are trusted. Keep their earlier ports during
@@ -182,7 +184,10 @@ export async function start(
     {
       env: {
         ...process.env,
-        FASED_ALLOW_INSECURE_DEV_KEK: "1",
+        ...(backupCredentials
+          ? { CREDENTIALS_DIRECTORY: backupCredentials }
+          : {}),
+        FASED_ALLOW_INSECURE_DEV_KEK: backupCredentials ? "0" : "1",
         FASED_ALLOW_LOOPBACK_RPC: "1",
       },
     },
@@ -242,12 +247,39 @@ export async function captureScreenshot(
 
 export function installCoreFixture(autoStart = true) {
   test.use({ colorScheme: "dark" });
-  test.beforeEach(async () => {
+  test.beforeEach(async ({}, info) => {
     ownedFixtureOrigins.clear();
     const root = resolve(".evidence/core-browser-fixtures");
     await mkdir(root, { recursive: true, mode: 0o700 });
     // Disposable, reconstructible state; keep IPC independent of checkout length.
     dir = await mkdtemp(join(tmpdir(), "fcu-"));
+    if (info.tags.includes("@protected-backup")) {
+      // Use distinct synthetic credentials for each browser worker. Keep
+      // the offline copy outside the profile and out of Playwright artifacts.
+      const parent = `/run/user/${process.getuid!()}/credentials`;
+      await mkdir(parent, { recursive: true, mode: 0o700 });
+      backupCredentials = await mkdtemp(join(parent, "fased-e2e-"));
+      for (const name of ["fased-signer-kek", "fased-provider-task-key"]) {
+        await writeFile(join(backupCredentials, name), randomBytes(32), {
+          mode: 0o600,
+        });
+      }
+      await exec(
+        binary,
+        [
+          "backup",
+          "signer-key",
+          "--signer-data-dir",
+          dir,
+          "--out",
+          join(backupCredentials, "offline.key"),
+        ],
+        {
+          env: { ...process.env, CREDENTIALS_DIRECTORY: backupCredentials },
+        },
+      );
+      await rm(join(backupCredentials, "offline.key"));
+    }
     if (autoStart) {
       await start();
     }
@@ -260,6 +292,11 @@ export function installCoreFixture(autoStart = true) {
       try {
         await stop();
       } finally {
+        if (backupCredentials) {
+          const credentials = backupCredentials;
+          backupCredentials = undefined;
+          await rm(credentials, { recursive: true, force: true });
+        }
         if (dir) await rm(dir, { recursive: true, force: true });
       }
     }

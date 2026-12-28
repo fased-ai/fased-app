@@ -1,6 +1,7 @@
 package custody
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"database/sql"
@@ -43,15 +44,13 @@ type CustodyBackupMeta struct {
 	VaultKeysExcluded bool `json:"vaultKeysExcluded,omitempty"`
 }
 
-// CustodyBackupBundle returns the raw 32-byte signer master key (for immediate sealing into
-// the passphrase-encrypted portable keybag.enc) alongside custody metadata. Caller MUST clear MasterKey.
+// The app transports only signer-protected bytes and the filtered snapshot.
 type CustodyBackupBundle struct {
-	MasterKey []byte
+	SealedKey []byte
 	Meta      CustodyBackupMeta
 }
-
 type custodyWireHeader struct {
-	MasterKey []byte            `json:"masterKey"`
+	SealedKey []byte            `json:"sealedKey"`
 	Meta      CustodyBackupMeta `json:"meta,omitempty"`
 	Actor     string            `json:"actor,omitempty"`
 }
@@ -126,12 +125,12 @@ func (s *Service) ExportCustodyBackup(ctx context.Context, dstSQLite io.Writer, 
 		return CustodyBackupBundle{}, ErrVaultLocked
 	}
 	masterCopy := append([]byte(nil), s.masterKey...)
+	defer clear(masterCopy)
 	meta := countCustodyMeta(ctx, s.db, opts.ExcludeVaultKeys)
 
 	tmpFile, err := os.CreateTemp(s.dir, ".custody-backup-*.sqlite")
 	if err != nil {
 		s.mu.Unlock()
-		clear(masterCopy)
 		return CustodyBackupBundle{}, err
 	}
 	tmpPath := tmpFile.Name()
@@ -141,33 +140,41 @@ func (s *Service) ExportCustodyBackup(ctx context.Context, dstSQLite io.Writer, 
 
 	if _, err := s.db.ExecContext(ctx, "VACUUM INTO ?", tmpPath); err != nil {
 		s.mu.Unlock()
-		clear(masterCopy)
 		return CustodyBackupBundle{}, fmt.Errorf("snapshot custody.sqlite: %w", err)
 	}
 	_ = os.Chmod(tmpPath, 0o600)
-	_ = s.appendAuditLocked(ctx, "", "custody.backup.exported", firstStr(strings.TrimSpace(actor), "owner"), fmt.Sprintf("sol=%d evm=%d hl=%d excludeVault=%t", meta.SolanaWallets, meta.EVMWallets, meta.HyperliquidKeys, opts.ExcludeVaultKeys), "")
+
 	s.mu.Unlock()
 
 	if opts.ExcludeVaultKeys {
 		if err := ExcludeVaultKeysFromSnapshot(ctx, tmpPath); err != nil {
-			clear(masterCopy)
 			return CustodyBackupBundle{}, err
 		}
 	}
 
+	if _, err := VerifyCustodySnapshotWithMasterKey(ctx, tmpPath, masterCopy); err != nil {
+		return CustodyBackupBundle{}, err
+	}
+	sealed, err := protectSnapshot(ctx, s.dir, s.cfg, tmpPath, masterCopy)
+	if err != nil {
+		return CustodyBackupBundle{}, err
+	}
 	f, err := os.Open(tmpPath)
 	if err != nil {
-		clear(masterCopy)
 		return CustodyBackupBundle{}, err
 	}
 	defer f.Close()
 	copyBuf := make([]byte, 32*1024)
 	if _, err := io.CopyBuffer(dstSQLite, f, copyBuf); err != nil {
-		clear(masterCopy)
 		return CustodyBackupBundle{}, err
 	}
+	s.mu.Lock()
+	if !s.closed && bytes.Equal(s.masterKey, masterCopy) {
+		_ = s.appendAuditLocked(ctx, "", "custody.backup.exported", firstStr(strings.TrimSpace(actor), "owner"), fmt.Sprintf("sol=%d evm=%d hl=%d excludeVault=%t", meta.SolanaWallets, meta.EVMWallets, meta.HyperliquidKeys, opts.ExcludeVaultKeys), "")
+	}
+	s.mu.Unlock()
 	return CustodyBackupBundle{
-		MasterKey: masterCopy,
+		SealedKey: sealed,
 		Meta:      meta,
 	}, nil
 }
@@ -203,15 +210,15 @@ func verifyStagedCustodyDB(ctx context.Context, dbPath string, rawMasterKey []by
 	return hmacKey, meta, nil
 }
 
-// RestoreCustodyBackup verifies a staged custody.sqlite against rawMasterKey, atomically swaps it
+// RestoreCustodyBackup verifies a staged custody.sqlite against its sealed key, atomically swaps it
 // into place, re-seals rawMasterKey under the destination machine's OS KEK / systemd-creds, and
 // hot-reloads the live custody store.
-func (s *Service) RestoreCustodyBackup(ctx context.Context, srcSQLite io.Reader, rawMasterKey []byte, actor string) (CustodyBackupMeta, error) {
+func (s *Service) RestoreCustodyBackup(ctx context.Context, srcSQLite io.Reader, sealed []byte, actor string) (CustodyBackupMeta, error) {
 	if srcSQLite == nil {
 		return CustodyBackupMeta{}, errors.New("source reader required")
 	}
-	if len(rawMasterKey) != masterKeyBytes {
-		return CustodyBackupMeta{}, errors.New("signer master key must be 32 bytes")
+	if !ValidSignerBundle(sealed) {
+		return CustodyBackupMeta{}, errors.New("protected signer bundle required")
 	}
 
 	tmp, err := os.CreateTemp(s.dir, ".custody-restore-*.sqlite")
@@ -238,6 +245,21 @@ func (s *Service) RestoreCustodyBackup(ctx context.Context, srcSQLite io.Reader,
 		return CustodyBackupMeta{}, err
 	}
 
+	s.mu.Lock()
+	closed := s.closed
+	s.mu.Unlock()
+	if closed {
+		return CustodyBackupMeta{}, errors.New("custody service closed")
+	}
+	hash, _, err := backup.FileSHA256(tmpPath)
+	if err != nil {
+		return CustodyBackupMeta{}, err
+	}
+	rawMasterKey, err := openSnapshot(ctx, s.dir, s.cfg, hash, sealed)
+	if err != nil {
+		return CustodyBackupMeta{}, err
+	}
+	defer clear(rawMasterKey)
 	meta, err := VerifyCustodySnapshotWithMasterKey(ctx, tmpPath, rawMasterKey)
 	if err != nil {
 		return CustodyBackupMeta{}, err
@@ -399,7 +421,7 @@ func (c *SocketClient) ExportCustodyBackup(ctx context.Context, dstSQLite io.Wri
 	}
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://fased-signer/v1/owner/custody-backup", strings.NewReader(string(payload)))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://fased-signer/v1/owner/protected-backup", strings.NewReader(string(payload)))
 	if err != nil {
 		return CustodyBackupBundle{}, err
 	}
@@ -428,32 +450,32 @@ func (c *SocketClient) ExportCustodyBackup(ctx context.Context, dstSQLite io.Wri
 	if err != nil {
 		return CustodyBackupBundle{}, fmt.Errorf("read custody backup header: %w", err)
 	}
-	if len(hdr.MasterKey) != masterKeyBytes {
-		clear(hdr.MasterKey)
-		return CustodyBackupBundle{}, errors.New("invalid master key in custody backup response")
+	if !ValidSignerBundle(hdr.SealedKey) {
+		clear(hdr.SealedKey)
+		return CustodyBackupBundle{}, errors.New("invalid protected signer bundle")
 	}
 	copyBuf := make([]byte, 32*1024)
 	if _, err := io.CopyBuffer(dstSQLite, io.LimitReader(resp.Body, MaxCustodyRestoreSQLiteBytes+1), copyBuf); err != nil {
-		clear(hdr.MasterKey)
+		clear(hdr.SealedKey)
 		return CustodyBackupBundle{}, err
 	}
 	return CustodyBackupBundle{
-		MasterKey: hdr.MasterKey,
+		SealedKey: hdr.SealedKey,
 		Meta:      hdr.Meta,
 	}, nil
 }
 
-func (c *SocketClient) RestoreCustodyBackup(ctx context.Context, srcSQLite io.Reader, rawMasterKey []byte, actor string) (CustodyBackupMeta, error) {
+func (c *SocketClient) RestoreCustodyBackup(ctx context.Context, srcSQLite io.Reader, sealed []byte, actor string) (CustodyBackupMeta, error) {
 	if srcSQLite == nil {
 		return CustodyBackupMeta{}, errors.New("source reader required")
 	}
-	if len(rawMasterKey) != masterKeyBytes {
-		return CustodyBackupMeta{}, errors.New("signer master key must be 32 bytes")
+	if !ValidSignerBundle(sealed) {
+		return CustodyBackupMeta{}, errors.New("protected signer bundle required")
 	}
 	pr, pw := io.Pipe()
 	go func() {
 		err := writeCustodyWireHeader(pw, custodyWireHeader{
-			MasterKey: rawMasterKey,
+			SealedKey: sealed,
 			Actor:     actor,
 		})
 		if err == nil {
@@ -465,7 +487,7 @@ func (c *SocketClient) RestoreCustodyBackup(ctx context.Context, srcSQLite io.Re
 
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://fased-signer/v1/owner/custody-restore", pr)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://fased-signer/v1/owner/protected-restore", pr)
 	if err != nil {
 		_ = pr.Close()
 		return CustodyBackupMeta{}, err

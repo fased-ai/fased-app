@@ -280,7 +280,7 @@ func (s *Store) CreateFullEncryptedBackupStream(ctx context.Context, w io.Writer
 		bundle, eErr := cs.ExportCustodyBackup(ctx, f, custody.CustodyBackupOptions{
 			ExcludeVaultKeys: opts.ExcludeVaultKeys,
 		}, actor)
-		keybag.SignerMasterKey = bundle.MasterKey
+		keybag.SignerBundle = bundle.SealedKey
 		if err := errors.Join(eErr, f.Close()); err != nil {
 			return 0, backup.ManifestV2{}, err
 		}
@@ -319,19 +319,41 @@ func (s *Store) CreateZeroSecretsBackupStream(ctx context.Context, w io.Writer, 
 	return written, err
 }
 
-// ExtractVerifiedBackup validates an encrypted archive in a private staging
+// extractVerifiedBackup validates an encrypted archive in a private staging
 // directory. Only the caller that succeeds owns the returned keybag.
-func ExtractVerifiedBackup(ctx context.Context, src io.Reader, stageDir, passphrase string) (*backup.VerifiedArchive, BackupVerifyResult, error) {
+func (s *Store) extractVerifiedBackup(ctx context.Context, src io.Reader, stageDir, passphrase string) (*backup.VerifiedArchive, BackupVerifyResult, error) {
 	verified, err := backup.ExtractAndVerifyEncrypted(ctx, src, stageDir, passphrase, IsAllowedBackupStatePath)
 	if err != nil {
 		return nil, BackupVerifyResult{}, err
 	}
+	return ValidateBackupFiles(ctx, stageDir, verified, func(ctx context.Context, path string, b []byte) (custody.CustodyBackupMeta, error) {
+		if !custody.ValidSignerBundle(b) {
+			return custody.CustodyBackupMeta{}, backup.ErrArchiveCorrupt
+		}
+		cs, err := s.custodyBackend()
+		if err != nil {
+			return custody.CustodyBackupMeta{}, err
+		}
+		if err = cs.VerifySignerBundle(ctx, b, verified.Manifest.Files[backup.CustodyArchiveEntry].SHA256); err != nil {
+			return custody.CustodyBackupMeta{}, err
+		}
+		if verified.Manifest.CustodyMeta == nil {
+			return custody.CustodyBackupMeta{}, backup.ErrArchiveCorrupt
+		}
+		return custody.CustodyBackupMeta(*verified.Manifest.CustodyMeta), nil
+	})
+}
+
+func ValidateBackupFiles(ctx context.Context, stageDir string, verified *backup.VerifiedArchive, verify func(context.Context, string, []byte) (custody.CustodyBackupMeta, error)) (*backup.VerifiedArchive, BackupVerifyResult, error) {
 	accepted := false
 	defer func() {
 		if !accepted {
 			verified.Keybag.Clear()
 		}
 	}()
+	if !verified.Manifest.CustodyVaultIncluded && verified.Keybag != nil && len(verified.Keybag.SignerBundle) > 0 {
+		return nil, BackupVerifyResult{}, backup.ErrArchiveCorrupt
+	}
 	if _, present := verified.Manifest.Files[backup.CustodyArchiveEntry]; present != verified.Manifest.CustodyVaultIncluded {
 		return nil, BackupVerifyResult{}, fmt.Errorf("%w: inconsistent custody entry", backup.ErrArchiveCorrupt)
 	}
@@ -359,12 +381,12 @@ func ExtractVerifiedBackup(ctx context.Context, src io.Reader, stageDir, passphr
 			res.DatabaseCount++
 			dbPath := filepath.Join(stageDir, filepath.FromSlash(name))
 			if name == backup.CustodyArchiveEntry {
-				if verified.Keybag == nil || len(verified.Keybag.SignerMasterKey) != 32 {
-					return nil, BackupVerifyResult{}, fmt.Errorf("%w: custody.sqlite present without signer master key in keybag", backup.ErrArchiveCorrupt)
+				if verified.Keybag == nil {
+					return nil, BackupVerifyResult{}, fmt.Errorf("%w: missing signer keybag", backup.ErrArchiveCorrupt)
 				}
-				cMeta, cErr := custody.VerifyCustodySnapshotWithMasterKey(ctx, dbPath, verified.Keybag.SignerMasterKey)
+				cMeta, cErr := verify(ctx, dbPath, verified.Keybag.SignerBundle)
 				if cErr != nil {
-					return nil, BackupVerifyResult{}, fmt.Errorf("%w: %v", backup.ErrArchiveCorrupt, cErr)
+					return nil, BackupVerifyResult{}, fmt.Errorf("signer backup verification: %w", cErr)
 				}
 				cMeta.VaultKeysExcluded = verified.Manifest.VaultKeysExcluded
 				res.CustodyMeta = (*backup.CustodyMeta)(&cMeta)
@@ -398,16 +420,12 @@ func (s *Store) VerifyEncryptedBackupStream(ctx context.Context, src io.Reader, 
 	if s == nil || strings.TrimSpace(s.dir) == "" {
 		return BackupVerifyResult{}, errors.New("state directory unavailable")
 	}
-	return verifyBackup(ctx, s.dir, src, passphrase)
-}
-
-func verifyBackup(ctx context.Context, baseDir string, src io.Reader, passphrase string) (BackupVerifyResult, error) {
-	stageDir, cleanup, err := backup.NewStage(baseDir)
+	stageDir, cleanup, err := backup.NewStage(s.dir)
 	if err != nil {
 		return BackupVerifyResult{}, err
 	}
 	defer cleanup()
-	verified, res, err := ExtractVerifiedBackup(ctx, src, stageDir, passphrase)
+	verified, res, err := s.extractVerifiedBackup(ctx, src, stageDir, passphrase)
 	if err != nil {
 		return BackupVerifyResult{}, err
 	}
@@ -415,18 +433,6 @@ func verifyBackup(ctx context.Context, baseDir string, src io.Reader, passphrase
 	return res, nil
 }
 
-// VerifyEncryptedBackupFile verifies an encrypted .fasedbackup file on disk (used by CLI `backup verify`).
-func VerifyEncryptedBackupFile(ctx context.Context, archivePath, passphrase string) (BackupVerifyResult, error) {
-	f, err := os.Open(archivePath)
-	if err != nil {
-		return BackupVerifyResult{}, err
-	}
-	defer f.Close()
-	return verifyBackup(ctx, "", f, passphrase)
-}
-
-// VerifyUnclaimedClaimCode checks whether this workspace is still unclaimed and code matches
-// the active claim code hash (for pre-auth first-run onboarding restore).
 func (s *Store) VerifyUnclaimedClaimCode(ctx context.Context, code string) bool {
 	if s == nil || s.db == nil || strings.TrimSpace(code) == "" {
 		return false
@@ -541,7 +547,7 @@ func (s *Store) restoreExclusive(ctx context.Context, src io.Reader, passphrase,
 		return BackupRestoreResult{}, err
 	}
 	defer cleanup()
-	verified, summary, err := ExtractVerifiedBackup(ctx, src, stageDir, passphrase)
+	verified, summary, err := s.extractVerifiedBackup(ctx, src, stageDir, passphrase)
 	if err != nil {
 		return BackupRestoreResult{}, err
 	}
@@ -561,7 +567,7 @@ func (s *Store) restoreExclusive(ctx context.Context, src io.Reader, passphrase,
 			if oErr != nil {
 				return oErr
 			}
-			meta, rErr := cs.RestoreCustodyBackup(ctx, cf, verified.Keybag.SignerMasterKey, actor)
+			meta, rErr := cs.RestoreCustodyBackup(ctx, cf, verified.Keybag.SignerBundle, actor)
 			_ = cf.Close()
 			if rErr != nil {
 				return fmt.Errorf("restore custody vault: %w", rErr)

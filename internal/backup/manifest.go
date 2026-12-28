@@ -153,6 +153,7 @@ type ManifestV1 struct {
 
 // ManifestV2 is written as backup-manifest.json inside fased-backup/2 archives.
 type ManifestV2 struct {
+	ProtectedSigner      bool                  `json:"protectedSigner,omitempty"`
 	Format               string                `json:"format"`
 	Schema               int                   `json:"schema"`
 	Version              string                `json:"version"`
@@ -430,6 +431,7 @@ func StreamEncryptedArchive(ctx context.Context, dst io.Writer, stageDir string,
 	manifest.Format = FormatV2
 	manifest.Schema = 2
 	if keybag != nil {
+		manifest.ProtectedSigner = len(keybag.SignerBundle) > 0
 		kbRaw, kbErr := SealKeybag(streamKey, *keybag)
 		if kbErr != nil {
 			return 0, kbErr
@@ -577,6 +579,12 @@ func ExtractAndVerifyPlain(ctx context.Context, src io.Reader, stage string, all
 // ExtractAndVerifyEncrypted streams a .fasedbackup archive directly into stageDir on disk,
 // verifying every AES-GCM chunk, manifest SHA-256 checksum, path allowlist, and keybag.enc.
 func ExtractAndVerifyEncrypted(ctx context.Context, src io.Reader, stageDir, passphrase string, isAllowed func(string) bool) (*VerifiedArchive, error) {
+	return ExtractForOffline(ctx, src, stageDir, passphrase, isAllowed, nil)
+}
+
+// ExtractForOffline routes historical keys directly to an offline recovery
+// consumer. The live application never registers such a consumer.
+func ExtractForOffline(ctx context.Context, src io.Reader, stageDir, passphrase string, isAllowed func(string) bool, legacy func([]byte) error) (*VerifiedArchive, error) {
 	dr, hdr, streamKey, err := NewDecryptReader(src, passphrase)
 	if err != nil {
 		return nil, err
@@ -622,6 +630,12 @@ func ExtractAndVerifyEncrypted(ctx context.Context, src io.Reader, stageDir, pas
 		}
 	}
 
+	if manifest.CustodyVaultIncluded && !manifest.ProtectedSigner && legacy == nil {
+		return nil, errors.New("legacy signer backup requires offline CLI recovery")
+	}
+	if !manifest.CustodyVaultIncluded || manifest.ProtectedSigner {
+		legacy = nil
+	}
 	var keybag *PortableKeybag
 	if manifest.HasKeybag {
 		kbRec, ok := extracted[KeybagEntryName]
@@ -632,9 +646,13 @@ func ExtractAndVerifyEncrypted(ctx context.Context, src io.Reader, stageDir, pas
 		if err != nil {
 			return nil, err
 		}
-		bag, err := OpenKeybag(streamKey, kbRaw)
+		bag, err := openKeybag(streamKey, kbRaw, legacy)
 		if err != nil {
 			return nil, err
+		}
+		if manifest.ProtectedSigner != (len(bag.SignerBundle) > 0) {
+			bag.Clear()
+			return nil, ErrArchiveCorrupt
 		}
 		keybag = &bag
 	}
