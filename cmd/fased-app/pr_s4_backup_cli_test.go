@@ -198,6 +198,9 @@ func TestPRS4CLIFullEncryptedBackupVerifyRestoreAndLockGuard(t *testing.T) {
 func TestBackupHonorsExplicitSignerRoot(t *testing.T) {
 	t.Setenv("CREDENTIALS_DIRECTORY", "")
 	data := t.TempDir()
+	if err := os.Chmod(data, 0700); err != nil {
+		t.Fatal(err)
+	}
 	store, err := core.OpenStore(data)
 	if err != nil {
 		t.Fatal(err)
