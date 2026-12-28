@@ -194,3 +194,59 @@ func TestPRS4CLIFullEncryptedBackupVerifyRestoreAndLockGuard(t *testing.T) {
 		t.Fatalf("unexpected zero-secrets result: %+v err=%v", zsRes, err)
 	}
 }
+
+func TestBackupHonorsExplicitSignerRoot(t *testing.T) {
+	t.Setenv("CREDENTIALS_DIRECTORY", "")
+	data := t.TempDir()
+	store, err := core.OpenStore(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	missing := t.TempDir()
+	cli := backupCLI{signer: custody.Config{KEKSource: backupTestKeyring{}, RequireOSKEK: true}}
+	archive := filepath.Join(t.TempDir(), "wallet.fasedbackup")
+	if err = cli.command("backup", []string{"--full", "--generate-recovery-key", "--data-dir", data, "--signer-data-dir", missing, "--out", archive}, io.Discard, io.Discard); err == nil || !strings.Contains(err.Error(), "custody.sqlite") {
+		t.Errorf("expected explicit missing signer to stop full backup, got %v", err)
+	}
+	if _, err = os.Stat(archive); !os.IsNotExist(err) {
+		t.Error("published an archive without the requested signer")
+	}
+	vault := filepath.Join(data, "signer-vault")
+	if err = os.MkdirAll(vault, 0700); err != nil {
+		t.Fatal(err)
+	}
+	db := filepath.Join(vault, "custody.sqlite")
+	if err = os.WriteFile(db, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if got := locateCustodySQLite(data, missing); got != "" {
+		t.Error("explicit path fell back to unrelated signer")
+	}
+	raw, err := json.Marshal(serverConfig{SignerDataDir: missing})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(filepath.Join(data, serverConfigFile), raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := selectedSignerDir(data, ""); err != nil || got != missing {
+		t.Fatal("configured signer was ignored", err)
+	}
+	if got, err := selectedSignerDir(data, vault); err != nil || got != vault {
+		t.Fatal("explicit signer did not override configuration", err)
+	}
+	if err = cli.command("backup", []string{"--full", "--generate-recovery-key", "--data-dir", data, "--out", archive}, io.Discard, io.Discard); err == nil || !strings.Contains(err.Error(), "custody.sqlite") {
+		t.Fatalf("configured signer silently replaced: %v", err)
+	}
+	if err := cli.command("backup", []string{"--full", "--generate-recovery-key", "--data-dir", data, "--signer-data-dir", missing, "--include-custody=false", "--out", archive}, io.Discard, io.Discard); err != nil {
+		t.Fatal("explicit app-only backup failed", err)
+	}
+	for _, root := range []string{data, vault, ""} {
+		if got := locateCustodySQLite(data, root); got != db {
+			t.Errorf("valid signer %q not selected", root)
+		}
+	}
+}
