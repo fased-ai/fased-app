@@ -40,6 +40,11 @@ func writeSwapReceipt(m Manifest) error {
 	if err != nil {
 		return err
 	}
+	// Bind the bytes used for the rewrite to the verified installation.
+	previous := bytesDigest(b)
+	if previous != m.Files[definitionName] {
+		return errors.New("installed service changed before swap receipt")
+	}
 	protected, err := ProtectedLocalSigner(m.Data)
 	if err != nil {
 		return err
@@ -58,7 +63,7 @@ func writeSwapReceipt(m Manifest) error {
 	}
 	m.Files[definitionName] = hash
 	if err = core.WritePrivateJSON(receipt, m); err != nil {
-		return errors.Join(err, writeNew(path, strings.NewReader(string(b)), 0600, bytesDigest(b)))
+		return errors.Join(err, writeNew(path, strings.NewReader(string(b)), 0600, previous))
 	}
 	return nil
 }
