@@ -137,10 +137,15 @@ function createCLIArchive(outDir, folderName, archivePath) {
 
 // Render both entry points from the final archive set. Signed assembly
 // binds the same publication interval into the scripts and their inventory.
-export function writeCLIInstallers(outDir, assets, release) {
+export function writeCLIInstallers(
+  outDir,
+  assets,
+  release,
+  targets = CLI_TARGETS,
+) {
   const windows = [],
     unix = [];
-  for (const { os, arch } of CLI_TARGETS) {
+  for (const { os, arch } of targets) {
     const ext = os === "linux" ? "tar.gz" : "zip";
     const name = `fased-app-${os}-${arch}.${ext}`;
     const archive = readFileSync(path.join(outDir, name));
@@ -152,6 +157,7 @@ export function writeCLIInstallers(outDir, assets, release) {
     ["install.sh", "all", renderDualTrackCliEntry, unix],
     ["install.ps1", "windows", renderWindowsEntry, windows],
   ]) {
+    if (!targets.length) continue;
     const template = readFileSync(
       new URL("../" + name, import.meta.url),
       "utf8",

@@ -55,6 +55,7 @@ export function evaluateSigningSecrets(secretNames, releaseNames = []) {
     missingManifest,
     rpmReady,
     missingRpm,
+    linuxCredentialsPresent: manifestReady && rpmReady,
     allSignedReady: macosReady && windowsReady && manifestReady && rpmReady,
     linuxDesktopSigned: false,
     linuxSigningNote:
@@ -129,7 +130,7 @@ if (
       console.log(JSON.stringify(status, null, 2));
     } else {
       console.log(
-        `Signing secret names present for macOS ${status.macosReady}, Windows ${status.windowsReady}, RPM ${status.rpmReady}, manifest ${status.manifestReady}, allSignedReady ${status.allSignedReady}`,
+        `Signing secret names present for Linux ${status.linuxCredentialsPresent}, macOS ${status.macosReady}, Windows ${status.windowsReady}, RPM ${status.rpmReady}, manifest ${status.manifestReady}, allSignedReady ${status.allSignedReady}`,
       );
       if (status.missingRpm.length)
         console.log("Missing RPM secrets: " + status.missingRpm.join(", "));

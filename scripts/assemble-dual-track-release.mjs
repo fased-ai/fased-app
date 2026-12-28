@@ -202,12 +202,15 @@ export function assembleDualTrackRelease({
   requireSig = false,
   expiresAt = 0,
   requireSigned = false,
+  linuxOnly = false,
   expectedSource = "",
   publicKeyHex = "",
   provenanceVerified = false,
   rpmPrivateKey = "",
   rpmFingerprint = "",
 }) {
+  if (linuxOnly && !requireSigned)
+    throw Error("Linux x64 requires signed assembly");
   if (!cliDir || !existsSync(cliDir)) {
     throw new Error(`CLI archive directory not found: ${cliDir}`);
   }
@@ -264,6 +267,11 @@ export function assembleDualTrackRelease({
     if (path.basename(name) !== name) {
       throw new Error(`Unsafe CLI asset name: ${name}`);
     }
+    if (
+      linuxOnly &&
+      !["install.sh", "fased-app-linux-amd64.tar.gz"].includes(name)
+    )
+      continue;
     const src = path.join(cliDir, name);
     if (!existsSync(src)) {
       throw new Error(`Missing CLI asset referenced by manifest: ${name}`);
@@ -290,6 +298,7 @@ export function assembleDualTrackRelease({
   for (const dir of resolvedDesktopDirs) {
     const metaPath = path.join(dir, "native-package-result.json");
     const meta = JSON.parse(readFileSync(metaPath, "utf8"));
+    if (linuxOnly && meta.platform !== "linux") continue;
     if (meta.source !== source) {
       throw new Error(
         `Source commit mismatch in ${metaPath}: expected ${source}, got ${meta.source}`,
@@ -320,7 +329,7 @@ export function assembleDualTrackRelease({
         meta.platform,
         meta.files,
       );
-      if (!classified) continue;
+      if (!classified || (linuxOnly && classified.arch !== "amd64")) continue;
       if (
         classified.os !==
           (meta.platform === "win32" ? "windows" : meta.platform) ||
@@ -378,6 +387,7 @@ export function assembleDualTrackRelease({
     ["darwin", "arm64", [".dmg"]],
     ["windows", "amd64", [".exe"]],
   ]) {
+    if (linuxOnly && (os !== "linux" || arch !== "amd64")) continue;
     for (const ext of extensions) {
       const matches = Object.entries(assets).filter(
         ([name, a]) =>
@@ -395,7 +405,7 @@ export function assembleDualTrackRelease({
     (!assets["fased-app-macos.dmg"] || !assets["fased-app-windows-setup.exe"])
   )
     throw new Error("Inconsistent native signing metadata");
-  if (requireSigned && !nativeReady)
+  if (requireSigned && !linuxOnly && !nativeReady)
     throw new Error("Verified native signing and notarization required");
   if (requireSigned && !/^[a-f0-9]{40}$/.test(expectedSource))
     throw new Error("Verified source commit required for signed assembly");
@@ -452,8 +462,13 @@ export function assembleDualTrackRelease({
     }
   }
   if (rawSigningKey)
-    writeCLIInstallers(outDir, assets, { version, issuedAt, expiresAt });
-  const signed = nativeReady && Boolean(rpmSigner);
+    writeCLIInstallers(
+      outDir,
+      assets,
+      { version, issuedAt, expiresAt },
+      linuxOnly ? [{ os: "linux", arch: "amd64" }] : CLI_TARGETS,
+    );
+  const signed = (linuxOnly || nativeReady) && Boolean(rpmSigner);
   // 3. Emit unified desktop-release-manifest.json and SHA256SUMS.txt.
   const sortedAssets = {};
   for (const key of Object.keys(assets).sort()) {
@@ -535,6 +550,7 @@ function parseArgs(argv) {
     desktopDirs: [],
     outDir: ".evidence/dual-track-release",
     signingKeyFile: "",
+    linuxOnly: process.env.FASED_LINUX_X64_ONLY === "true",
     rpmPrivateKey: process.env.FASED_RPM_PRIVATE_KEY,
     rpmFingerprint: process.env.FASED_RPM_FINGERPRINT,
     requireSig: false,

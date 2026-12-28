@@ -713,8 +713,35 @@ test(
     writeFileSync(metadata, saved);
     const result = assembleDualTrackRelease(options);
     assert.ok(result.manifestSigned && result.signed);
+    const linux = assembleDualTrackRelease({
+      ...options,
+      linuxOnly: true,
+      outDir: path.join(root, "linux-only"),
+    });
+    assert.ok(linux.manifestSigned && linux.signed);
     const read = (name) => readFileSync(path.join(inputs.outDir, name));
     const manifest = JSON.parse(read("desktop-release-manifest.json"));
+    const linuxOut = path.join(root, "linux-only");
+    const inventory = JSON.parse(
+      readFileSync(path.join(linuxOut, "desktop-release-manifest.json")),
+    );
+    assert.equal(Object.keys(inventory.assets).length, 7);
+    assert.ok(
+      Object.values(inventory.assets).every(
+        (a) =>
+          ["linux", "all"].includes(a.os) && ["amd64", "all"].includes(a.arch),
+      ),
+    );
+    assert.ok(!existsSync(path.join(linuxOut, "install.ps1")));
+    const shell = readFileSync(path.join(linuxOut, "install.sh"), "utf8");
+    for (const [name, entry] of Object.entries(manifest.assets)) {
+      if (entry.kind === "cli")
+        assert.equal(
+          shell.includes(entry.sha256),
+          name === "fased-app-linux-amd64.tar.gz",
+          name,
+        );
+    }
     assert.equal(manifest.signingByPlatform.linux.rpmSigner, rpmFingerprint);
     assert.equal(
       manifest.assets["fased-rpm-signing-key.asc"].sha256,
@@ -728,3 +755,27 @@ test(
     }
   },
 );
+
+test("Linux x64 scope excludes other platforms and still requires signing and provenance", (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), "linux-assembly-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const options = {
+    ...createFixtureDirs(root),
+    linuxOnly: true,
+    expectedSource: "a".repeat(40),
+  };
+  assert.throws(() => assembleDualTrackRelease(options), /requires signed/);
+  assert.throws(
+    () => assembleDualTrackRelease({ ...options, requireSigned: true }),
+    /provenance/,
+  );
+  assert.throws(
+    () =>
+      assembleDualTrackRelease({
+        ...options,
+        requireSigned: true,
+        provenanceVerified: true,
+      }),
+    /signature required/,
+  );
+});
