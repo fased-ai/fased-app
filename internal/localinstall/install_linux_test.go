@@ -509,3 +509,57 @@ func TestUnregisterPreservesUpdatersWithoutServiceOwnership(t *testing.T) {
 		}
 	}
 }
+
+func TestLegacySignerReceiptReadOnly(t *testing.T) {
+	p, engine := installFixture(t)
+	m, err := Install(t.Context(), p, Options{Engine: engine, Location: "local"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.Version = "0.1.10"
+	signer := filepath.Join(p.Root, "fased-signer")
+	if err = os.WriteFile(signer, []byte("old"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	m.Files["fased-signer"] = bytesDigest([]byte("old"))
+	check := func(recognized bool) {
+		t.Helper()
+		if err := core.WritePrivateJSON(filepath.Join(p.Root, "install.json"), m); err != nil {
+			t.Fatal(err)
+		}
+		_, err := Load(p)
+		if err == nil || strings.Contains(err.Error(), "0.1.10") != recognized {
+			t.Fatalf("legacy recognition = %v, got %v", recognized, err)
+		}
+		if _, err := Status(t.Context(), p); err == nil {
+			t.Fatal("legacy admitted to updater")
+		}
+		if _, err := RecordEngineSwap(p, "0.7.7", m.Files[engineName]); err == nil {
+			t.Fatal("legacy admitted to mutation")
+		}
+	}
+	check(true)
+	m.ApplicationSequence = 8
+	m.ApplicationReleaseSHA256 = bytesDigest([]byte("release"))
+	check(true)
+	m.Files["other"] = m.Files["fased-signer"]
+	check(false)
+	delete(m.Files, "other")
+	m.Version = "0.7.7"
+	check(false)
+	m.Version = "0.1.10"
+	m.Files["fased-signer"] = bytesDigest([]byte("changed"))
+	check(false)
+}
+
+func TestLocalServiceArgs(t *testing.T) {
+	base := []string{"fased-app", "serve", "--data-dir", "/tmp/home", "--listen", "127.0.0.1:7332", "--instance-location", "local"}
+	if d, l := localServiceArgs(base); d != base[3] || l != base[5] {
+		t.Fatal("missed active service")
+	}
+	for _, args := range [][]string{base[:7], append(base, "--data-dir", "/other"), append(base, "--instance-location=remote"), append(base, "--public-origin", "https://remote"), base[1:]} {
+		if d, _ := localServiceArgs(args); d != "" {
+			t.Fatal("accepted ambiguous or remote service")
+		}
+	}
+}

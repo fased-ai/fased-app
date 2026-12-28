@@ -61,27 +61,42 @@ func (c *snapshots) get(w custody.WalletPublic, summary bool) (custody.BalanceRe
 	c.mu.Lock()
 	ent, ok := c.data[cacheKey{w.ID, summary}]
 	c.mu.Unlock()
-	if !ok || ent.genesis != w.RPC.GenesisHash || ent.host != w.RPC.Host || !time.Now().Before(ent.expires) || !matches(w, ent.value) {
+	if !ok || !ent.valid(w) {
 		return custody.BalanceResult{}, false
 	}
 	return cloneBalance(ent.value), true
 }
 
-func (c *snapshots) save(epoch uint64, w custody.WalletPublic, b custody.BalanceResult, summary bool) {
-	ttl := 30 * time.Second
-	if summary {
-		ttl = 20 * time.Second
-	}
-	entry := snapshot{w.RPC.GenesisHash, w.RPC.Host, cloneBalance(b), time.Now().Add(ttl)}
+func (ent snapshot) valid(w custody.WalletPublic) bool {
+	return ent.genesis == w.RPC.GenesisHash && ent.host == w.RPC.Host && time.Now().Before(ent.expires) && matches(w, ent.value)
+}
+
+func (c *snapshots) save(epoch uint64, w custody.WalletPublic, b custody.BalanceResult, summary bool) custody.BalanceResult {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.epoch != epoch {
-		return
+		return b
 	}
 	if c.data == nil {
 		c.data = make(map[cacheKey]snapshot)
 	}
-	c.data[cacheKey{b.WalletID, summary}] = entry
+	expires := time.Now().Add(30 * time.Second)
+	if summary {
+		expires = time.Now().Add(20 * time.Second)
+		// A refreshed summary shadows the older SOL amount only until the
+		// original full snapshot expires. It cannot renew token evidence.
+		if full, ok := c.data[cacheKey{w.ID, false}]; ok && full.valid(w) {
+			expires = full.expires
+			b.Tokens = cloneBalance(full.value).Tokens
+			for _, tok := range b.Tokens {
+				b.TotalUSD += tok.ValueUSD
+			}
+		}
+	} else {
+		delete(c.data, cacheKey{w.ID, true})
+	}
+	c.data[cacheKey{b.WalletID, summary}] = snapshot{w.RPC.GenesisHash, w.RPC.Host, cloneBalance(b), expires}
+	return b
 }
 
 func (s *Service) Invalidate(id string) { s.balances.invalidate(id) }
@@ -148,7 +163,30 @@ func (s *Service) Balance(ctx context.Context, svc custody.Backend, id string, f
 }
 
 func (s *Service) Summary(ctx context.Context, svc custody.Backend, force bool) (map[string]custody.BalanceResult, int, error) {
-	epoch := s.balances.version()
+	// A wallet event can invalidate an in-flight dashboard read. Re-list
+	// once, without retrying signer errors or publishing the stale snapshot.
+	total := 0
+	for attempt := 0; attempt < 2; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return nil, total, err
+		}
+		epoch := s.balances.version()
+		out, calls, err := s.readSummary(ctx, svc, force, epoch)
+		total += calls
+		if err != nil {
+			return nil, total, err
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, total, err
+		}
+		if epoch == s.balances.version() {
+			return out, total, nil
+		}
+	}
+	return nil, total, custody.ErrPolicyConflict
+}
+
+func (s *Service) readSummary(ctx context.Context, svc custody.Backend, force bool, epoch uint64) (map[string]custody.BalanceResult, int, error) {
 	wallets, err := listWallets(ctx, svc)
 	if err != nil {
 		return nil, 0, err
@@ -174,11 +212,11 @@ func (s *Service) Summary(ctx context.Context, svc custody.Backend, force bool) 
 			continue
 		}
 		if !force {
-			if cached, ok := s.balances.get(wal, false); ok {
+			if cached, ok := s.balances.get(wal, true); ok {
 				out[wal.ID] = cached
 				continue
 			}
-			if cached, ok := s.balances.get(wal, true); ok {
+			if cached, ok := s.balances.get(wal, false); ok {
 				out[wal.ID] = cached
 				continue
 			}
@@ -217,14 +255,6 @@ func (s *Service) Summary(ctx context.Context, svc custody.Backend, force bool) 
 			for idx, wal := range chunk {
 				lamps := res.Lamports[idx]
 				solVal := (float64(lamps) / 1e9) * solPriceUSD
-				totalUSD := solVal
-				var prevTokens []custody.TokenBalance
-				if prev, ok := s.balances.get(wal, false); ok {
-					prevTokens = prev.Tokens
-					for _, tok := range prevTokens {
-						totalUSD += tok.ValueUSD
-					}
-				}
 				summaryEnt := custody.BalanceResult{
 					WalletID:        wal.ID,
 					PublicKey:       wal.PublicKey,
@@ -235,21 +265,12 @@ func (s *Service) Summary(ctx context.Context, svc custody.Backend, force bool) 
 					SOLPriceUSD:     solPriceUSD,
 					SOLValueUSD:     solVal,
 					SOLChange24hPct: solChgPct,
-					TotalUSD:        totalUSD,
-					DASUsed:         false,
-					Tokens:          prevTokens,
+					TotalUSD:        solVal,
 					LatencyMs:       latMs,
 				}
-				// Keep the full balance TTL authoritative for token values.
-				if len(prevTokens) == 0 {
-					s.balances.save(epoch, wal, summaryEnt, true)
-				}
-				out[wal.ID] = summaryEnt
+				out[wal.ID] = s.balances.save(epoch, wal, summaryEnt, true)
 			}
 		}
-	}
-	if epoch != s.balances.version() {
-		return nil, batchedCalls, custody.ErrPolicyConflict
 	}
 	return out, batchedCalls, nil
 }

@@ -981,6 +981,8 @@ test("Trade workspace renders 1x1..2x2 Lightweight Charts, DOM & Tape dock, Unif
     await expect(page.getByTestId("trade-pro-rail")).toBeVisible();
   }
 
+  // Keep the Testnet amount and header controls on screen at narrow widths.
+  if (isMobile) await page.setViewportSize({ width: 360, height: 800 });
   // Opt-in modular layout via Templates popover + reset + restore Compact.
   await page.getByTestId("trade-template-trigger").click();
   await page.getByTestId("trade-template-btn-scalper").click();

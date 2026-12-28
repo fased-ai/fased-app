@@ -1020,13 +1020,18 @@
   }
   .wt .shell-wallet-anchor {
     position: static;
+    min-width: 0;
+    flex-shrink: 1;
   }
   .wt button.shell-wallets-pill {
+    min-width: 0;
     padding: 0 7px;
     gap: 4px;
     font-size: 11px;
   }
   .wt .shell-wallet-eq {
+    white-space: normal;
+    line-height: 1.2;
     font-size: 11px;
   }
   .wt .shell-wallet-pos-badge {
@@ -1062,6 +1067,7 @@
     display: none;
   }
   .wt .shell-tools {
+    min-width: 0;
     gap: 2px;
   }
   .wt .shell-header button.shell-icon {

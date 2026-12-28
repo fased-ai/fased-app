@@ -1102,3 +1102,81 @@ func TestH1WatchEditWhileChecking(t *testing.T) {
 		t.Fatalf("stale result %+v %v", got, err)
 	}
 }
+
+type changingSummary struct {
+	balancesStub
+	change func()
+	reads  int
+}
+
+func (b *changingSummary) ReadWalletAccountsSlicedRPC(context.Context, string, []string, int, int) (custody.WalletAccountsRPCResult, error) {
+	b.reads++
+	b.change()
+	return custody.WalletAccountsRPCResult{Cluster: b.wallet.RPC.Cluster, Lamports: []uint64{uint64(b.reads)}}, nil
+}
+
+func TestSummaryConcurrentWalletChange(t *testing.T) {
+	for _, mode := range []string{"replace", "churn", "cancel"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			s := Service{Fixture: func() bool { return false }, Tokens: func() (*soltokens.Engine, error) { return nil, nil }}
+			b := &changingSummary{}
+			b.wallet.ID, b.wallet.PublicKey = "old", "old-pk"
+			b.wallet.RPC.Configured, b.wallet.RPC.Cluster = true, "devnet"
+			b.change = func() {
+				if b.reads == 1 || mode == "churn" {
+					s.Invalidate(b.wallet.ID)
+					b.wallet.ID, b.wallet.PublicKey = "new", "new-pk"
+				}
+				if mode == "cancel" {
+					cancel()
+				}
+			}
+			got, calls, err := s.Summary(ctx, b, false)
+			if calls != b.reads {
+				t.Fatal("lost batch accounting")
+			}
+			switch mode {
+			case "replace":
+				if err != nil || calls != 2 || len(got) != 1 || got["new"].Lamports != 2 || got["new"].PublicKey != "new-pk" {
+					t.Fatal("expected only fresh wallet", calls, err)
+				}
+			case "churn":
+				if !errors.Is(err, custody.ErrPolicyConflict) || got != nil || calls != 2 {
+					t.Fatal("unbounded or stale result", calls, err)
+				}
+			case "cancel":
+				if !errors.Is(err, context.Canceled) || got != nil || calls != 1 {
+					t.Fatal("cancelled refresh", calls, err)
+				}
+			}
+		})
+	}
+}
+
+func TestSummaryRefreshAfterFullBalance(t *testing.T) {
+	w := custody.WalletPublic{ID: "wallet", PublicKey: "key"}
+	w.RPC.Configured, w.RPC.Cluster = true, "devnet"
+	b := balancesStub{wallet: w}
+	s := Service{Fixture: func() bool { return false }, Tokens: func() (*soltokens.Engine, error) { return nil, nil }}
+	full := custody.BalanceResult{WalletID: w.ID, PublicKey: w.PublicKey, Cluster: w.RPC.Cluster, Lamports: 1, Tokens: []custody.TokenBalance{{Mint: "kept", ValueUSD: 9}}}
+	s.balances.save(0, w, full, false)
+	expiry := s.balances.data[cacheKey{w.ID, false}].expires
+	for _, force := range []bool{true, false} {
+		rows, n, err := s.Summary(t.Context(), b, force)
+		row := rows[w.ID]
+		if err != nil || row.Lamports != 100 || len(row.Tokens) != 1 || row.TotalUSD != 9 || force != (n == 1) {
+			t.Fatal("stale summary after refresh", force, row, n, err)
+		}
+	}
+	if !expiry.Equal(s.balances.data[cacheKey{w.ID, false}].expires) || !expiry.Equal(s.balances.data[cacheKey{w.ID, true}].expires) {
+		t.Fatal("refresh extended token lifetime")
+	}
+	full.Lamports = 200
+	s.balances.save(0, w, full, false)
+	rows, n, err := s.Summary(t.Context(), b, false)
+	if err != nil || n != 0 || rows[w.ID].Lamports != 200 {
+		t.Fatal("new full balance shadowed")
+	}
+}

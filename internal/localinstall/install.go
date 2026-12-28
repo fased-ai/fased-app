@@ -50,6 +50,8 @@ type Manifest struct {
 	ProviderFixture          bool              `json:"providerFixture,omitempty"`
 }
 type State struct {
+	ReadOnly      bool   `json:"readOnly,omitempty"`
+	LegacyReceipt string `json:"legacyReceipt,omitempty"`
 	UpdateBlocked bool   `json:"-"`
 	Installed     bool   `json:"installed"`
 	Active        bool   `json:"active"`
@@ -137,6 +139,9 @@ func validExpectedDigest(value string) bool {
 	_, err := hex.DecodeString(value)
 	return err == nil
 }
+
+var errLegacySigner = errors.New("0.1.10 signer installation is read-only; automatic changes are unsupported")
+
 func Load(paths Paths) (Manifest, error) {
 	p, err := normalize(paths)
 	if err != nil {
@@ -153,13 +158,23 @@ func Load(paths Paths) (Manifest, error) {
 	if (m.ApplicationSequence == 0) != (m.ApplicationReleaseSHA256 == "") || m.ApplicationReleaseSHA256 != "" && !validExpectedDigest(m.ApplicationReleaseSHA256) {
 		return m, errors.New("invalid installed application release identity")
 	}
+	legacy := runtime.GOOS == "linux" && m.Version == "0.1.10" && m.Location == "local" && m.Phase == "ready" && !m.ProviderFixture && m.PublicOrigin == "" && m.Files["fased-signer"] != ""
 	for name := range m.Files {
+		if legacy && name == "fased-signer" {
+			continue
+		}
 		if name != engineName && name != desktopName && name != definitionName && name != shortcutName {
 			return m, errors.New("unknown installation file in receipt")
 		}
 	}
 	if m.Files[engineName] == "" || m.Files[definitionName] == "" {
 		return m, errors.New("incomplete installation identity")
+	}
+	if legacy {
+		if err := verify(m); err != nil {
+			return m, err
+		}
+		return m, errLegacySigner
 	}
 	return m, nil
 }
