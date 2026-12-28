@@ -13,6 +13,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -533,5 +534,55 @@ func TestN3DurableConsumption(t *testing.T) {
 	}
 	if _, err := os.Stat(req + ".ack"); !os.IsNotExist(err) {
 		t.Fatal("ack retained after terminal")
+	}
+}
+
+func TestProtectedLocalRecoveryHealth(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("Linux Local")
+	}
+	dir := shortFixtureDir(t, "rb-")
+	srv, err := core.Start(t.Context(), dir, "127.0.0.1:0", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = srv.Serve() }()
+	defer srv.Close(context.Background())
+	if err := waitForHealthyCore(t.Context(), dir, 3*time.Second, core.Version, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := waitForHealthyCore(t.Context(), dir, time.Second, "wrong-generation", false); err == nil {
+		t.Fatal("accepted the rejected Core generation")
+	}
+	if err := waitForHealthyCore(t.Context(), dir, 400*time.Millisecond, core.Version, true); !errors.Is(err, errLocalSignerOffline) {
+		t.Fatalf("Core alone passed protected recovery: %v", err)
+	}
+}
+
+func TestRestoredLocalRestart(t *testing.T) {
+	for _, tc := range []struct {
+		first, second error
+		calls         int
+	}{
+		{nil, nil, 1},
+		{errors.New("stop refused"), nil, 1},
+		{fmt.Errorf("restart: %w", errLocalSignerOffline), nil, 2},
+		{errLocalSignerOffline, errLocalSignerOffline, 2},
+	} {
+		calls := 0
+		err := restartRestoredLocal(t.Context(), func(context.Context) error {
+			calls++
+			if calls == 1 {
+				return tc.first
+			}
+			return tc.second
+		})
+		want := tc.first
+		if tc.calls == 2 {
+			want = tc.second
+		}
+		if calls != tc.calls || err != want {
+			t.Fatalf("calls %d, error %v", calls, err)
+		}
 	}
 }

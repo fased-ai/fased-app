@@ -450,13 +450,13 @@ func TestSystemdUpdateRequiresStableService(t *testing.T) {
 	props := map[string]string{"LoadState": "loaded", "CanStart": "yes", "RefuseManualStart": "no", "NeedDaemonReload": "no", "UnitFileState": "disabled"}
 	for _, state := range []string{"active", "inactive", "activating", "deactivating", "reloading", "failed", ""} {
 		props["ActiveState"] = state
-		if got := validateUpdateService(props) == nil; got != (state == "active" || state == "inactive") {
+		if got := validateUpdateService(props, Manifest{}) == nil; got != (state == "active" || state == "inactive") {
 			t.Errorf("state %q accepted=%v", state, got)
 		}
 	}
 	props["ActiveState"] = "active"
 	props["NeedDaemonReload"] = "yes"
-	if validateUpdateService(props) == nil {
+	if validateUpdateService(props, Manifest{}) == nil {
 		t.Error("pending daemon reload permitted")
 	}
 }

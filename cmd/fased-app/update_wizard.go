@@ -117,7 +117,9 @@ func loadUpdateSession(ctx context.Context, c *core.Client, dir string) error {
 	return c.LocalOwner(ctx)
 }
 
-func waitForHealthyCore(ctx context.Context, dataDir string, timeout time.Duration) error {
+var errLocalSignerOffline = errors.New("protected Local signer offline: unlock the original login keyring and restart Local")
+
+func waitForHealthyCore(ctx context.Context, dataDir string, timeout time.Duration, version string, protected bool) error {
 	deadline, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	ticker := time.NewTicker(100 * time.Millisecond)
@@ -129,6 +131,26 @@ func waitForHealthyCore(ctx context.Context, dataDir string, timeout time.Durati
 			hErr := c.Do(deadline, http.MethodGet, "/api/v1/health", nil, &health)
 			c.Close()
 			if hErr == nil && health.Status == "ok" && health.MiningStartupIssue == "" {
+				if version != "" && version != "offline-archive" && strings.TrimPrefix(health.Version, "v") != strings.TrimPrefix(version, "v") {
+					return fmt.Errorf("running Core version %q does not match restored version %q", health.Version, version)
+				}
+				if protected {
+					if err := custody.VerifyLocalSignerProcess(deadline, dataDir); err != nil {
+						return fmt.Errorf("%w: %w", errLocalSignerOffline, err)
+					}
+					client, err := custody.NewSocketClient(custody.DefaultAppEndpoint(dataDir))
+					if err != nil {
+						return err
+					}
+					defer client.Close()
+					status, err := client.SecurityStatus(deadline)
+					if err != nil {
+						return fmt.Errorf("%w: %w", errLocalSignerOffline, err)
+					}
+					if status.KEKProtection != custody.KEKOSKeychain && status.KEKProtection != custody.KEKSystemdCreds || !status.AuditAnchorValid {
+						return errors.New("protected Local signer failed key protection or audit verification")
+					}
+				}
 				return nil
 			}
 		}
@@ -321,6 +343,21 @@ func findHardenedServerConfig(resolvedData, absTarget string) (serverConfig, boo
 	return serverConfig{}, false
 }
 
+// A locked keyring can leave the old Core healthy without a supervised
+// signer. Retry the service once, never the update or an owner operation.
+func restartRestoredLocal(ctx context.Context, restart func(context.Context) error) error {
+	err := restart(ctx)
+	if !errors.Is(err, errLocalSignerOffline) {
+		return err
+	}
+	select {
+	case <-ctx.Done():
+		return errors.Join(err, ctx.Err())
+	case <-time.After(time.Second):
+		return restart(ctx)
+	}
+}
+
 func buildSelfUpdateLifecycleHooks(dataDir, targetDir string, noRestart bool) (
 	before func(context.Context) (bool, error),
 	after func(context.Context, bool, string, map[string]string) error,
@@ -343,17 +380,6 @@ func buildSelfUpdateLifecycleHooks(dataDir, targetDir string, noRestart bool) (
 		m, loadErr := localinstall.Load(paths)
 		priorVersion := m.Version
 		protected, protectErr := localinstall.ProtectedLocalSigner(resolvedData)
-		waitLocal := func(ctx context.Context) error {
-			if err := waitForHealthyCore(ctx, resolvedData, 15*time.Second); err != nil {
-				return err
-			}
-			if protected {
-				if ok, _ := custody.ProbeSocketAt(ctx, custody.DefaultAppEndpoint(resolvedData)); !ok {
-					return errors.New("Core restarted without the protected Local signer")
-				}
-			}
-			return nil
-		}
 		engineKey := localinstall.EngineName()
 		priorSHA := m.Files[engineKey]
 		before = func(ctx context.Context) (bool, error) {
@@ -398,23 +424,25 @@ func buildSelfUpdateLifecycleHooks(dataDir, targetDir string, noRestart bool) (
 			if startErr := localinstall.Start(ctx, paths); startErr != nil {
 				return startErr
 			}
-			return waitLocal(ctx)
+			return waitForHealthyCore(ctx, resolvedData, 15*time.Second, newVer, protected)
 		}
 		rollback = func(ctx context.Context, wasRunning bool) error {
-			var errs []error
-			if priorSHA != "" {
-				if _, recErr := localinstall.RecordEngineSwap(paths, priorVersion, priorSHA); recErr != nil {
-					errs = append(errs, recErr)
-				}
+			// Activation may have exhausted its context or left the rejected
+			// Core alive. Starting an active service does not reload its image.
+			recovery, cancel := context.WithTimeout(context.WithoutCancel(ctx), 90*time.Second)
+			defer cancel()
+			if _, err := localinstall.RecordEngineSwap(paths, priorVersion, priorSHA); err != nil || !wasRunning {
+				return err
 			}
-			if wasRunning {
-				if startErr := localinstall.Start(ctx, paths); startErr != nil {
-					errs = append(errs, startErr)
-				} else if hErr := waitLocal(ctx); hErr != nil {
-					errs = append(errs, hErr)
+			return restartRestoredLocal(recovery, func(ctx context.Context) error {
+				if err := localinstall.Stop(ctx, paths); err != nil {
+					return err
 				}
-			}
-			return errors.Join(errs...)
+				if err := localinstall.Start(ctx, paths); err != nil {
+					return err
+				}
+				return waitForHealthyCore(ctx, resolvedData, 15*time.Second, priorVersion, protected)
+			})
 		}
 		return before, after, rollback
 	}
@@ -491,7 +519,7 @@ func buildSelfUpdateLifecycleHooks(dataDir, targetDir string, noRestart bool) (
 			if startErr := controlServerService(ctx, manager, unitPath, "start"); startErr != nil {
 				return startErr
 			}
-			return waitForHealthyCore(ctx, resolvedData, 15*time.Second)
+			return waitForHealthyCore(ctx, resolvedData, 15*time.Second, "", false)
 		}
 		rollback = func(ctx context.Context, wasRunning bool) error {
 			if !wasRunning {
@@ -500,7 +528,7 @@ func buildSelfUpdateLifecycleHooks(dataDir, targetDir string, noRestart bool) (
 			if startErr := controlServerService(ctx, manager, unitPath, "start"); startErr != nil {
 				return startErr
 			}
-			return waitForHealthyCore(ctx, resolvedData, 15*time.Second)
+			return waitForHealthyCore(ctx, resolvedData, 15*time.Second, "", false)
 		}
 		return before, after, rollback
 	}

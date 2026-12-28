@@ -671,7 +671,7 @@ func RecordEngineSwap(paths Paths, newVersion, newEngineSHA256 string) (Manifest
 	if err := verify(m); err != nil {
 		return Manifest{}, err
 	}
-	if err := core.WritePrivateJSON(filepath.Join(m.Root, "install.json"), m); err != nil {
+	if err := writeSwapReceipt(m); err != nil {
 		return Manifest{}, err
 	}
 	return m, nil
