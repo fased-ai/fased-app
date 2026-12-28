@@ -557,6 +557,9 @@ func (s SolanaExecution) Reconcile(ctx context.Context, ts *trade.Service) (int,
 			pairs[k] = pages
 		}
 		active, history := pages[0], pages[1]
+		if active.err != nil || history.err != nil {
+			return "", "", "", errors.New("jupiter on-chain order status unavailable")
+		}
 		if o, found := history.orders[id]; found {
 			if _, activeToo := active.orders[id]; activeToo {
 				return "", "", "", trade.ErrExecutionUncertain
@@ -577,9 +580,6 @@ func (s SolanaExecution) Reconcile(ctx context.Context, ts *trade.Service) (int,
 		}
 		if _, ok := active.orders[id]; ok {
 			return trade.TriggerStatusActive, "", "", nil
-		}
-		if active.err != nil || history.err != nil {
-			return "", "", "", errors.New("jupiter on-chain order status unavailable")
 		}
 		// A passed deadline is not a venue receipt. Keep tracking until confirmed.
 		return "", "", "", nil

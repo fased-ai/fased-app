@@ -1873,7 +1873,7 @@ export const OrderExecutionWidget = memo(function OrderExecutionWidget({
                 >
                   <span className="trd-builder-fee-label">
                     <ShieldCheck size={13} aria-hidden="true" />
-                    <span>{`${t("Builder fee")} (${selectedVenueAccount.builderFeeRatePct || "0.03%"})`}</span>
+                    <span>{`${t("Builder fee cap")} (${selectedVenueAccount.builderFeeRatePct || "0.03%"})`}</span>
                   </span>
                   <button
                     type="button"
@@ -3339,7 +3339,7 @@ export const OrderExecutionWidget = memo(function OrderExecutionWidget({
                           "Covers native Perps, Spot & all HIP-3 (xyz) markets",
                         )}
                       >
-                        {t("Builder fee")}
+                        {t("Builder fee cap")}
                       </span>
                       {selectedVenueAccount.builderFeeApproved ? (
                         <strong className="mono wt-pos">
