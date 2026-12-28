@@ -342,9 +342,19 @@ test("installation guide supplies the required archive flags", () => {
   const commands = guide
     .split("\n")
     .filter((line) => /^(?:sudo )?fased (backup|restore)\b/.test(line));
+  const signerFlags = new Set();
   for (const line of commands) {
+    if (/fased backup signer-key\b/.test(line)) {
+      assert.match(line, / --signer-data-dir \S+/);
+      const flags = line.match(/ --(?:from|out)\b/g) ?? [];
+      assert.equal(flags.length, 1, line);
+      assert.match(line, / --(?:from|out) "\$factor"(?: |$)/);
+      signerFlags.add(flags[0].trim());
+      continue;
+    }
     const needsInput = /fased (backup verify|restore)\b/.test(line);
     assert.match(line, needsInput ? / --from \S+/ : / --out \S+/);
   }
+  assert.deepEqual(signerFlags, new Set(["--out", "--from"]));
   assert.ok(commands.some((line) => line.startsWith("fased backup verify ")));
 });
