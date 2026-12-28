@@ -86,7 +86,7 @@ func run(args []string, in *os.File, out, errOut io.Writer) error {
 		return doctorCommand(args[1:], out, errOut)
 	}
 	if len(args) > 0 && (args[0] == "backup" || args[0] == "restore") {
-		return stateBackupCommand(args[0], args[1:], out, errOut)
+		return (backupCLI{}).command(args[0], args[1:], out, errOut)
 	}
 	if len(args) > 1 && args[0] == "updates" && args[1] == "preferences" {
 		return updatePreferencesCommand(args[2:], in, out, errOut)

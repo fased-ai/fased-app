@@ -15,7 +15,15 @@ import (
 	"github.com/fased-ai/fased-app/internal/custody"
 )
 
+type backupTestKeyring struct{}
+
+func (backupTestKeyring) Key(context.Context, string, bool) ([]byte, error) {
+	return bytes.Repeat([]byte{23}, 32), nil
+}
+
 func TestPRS4CLIFullEncryptedBackupVerifyRestoreAndLockGuard(t *testing.T) {
+	t.Setenv("CREDENTIALS_DIRECTORY", "")
+	cli := backupCLI{signer: custody.Config{KEKSource: backupTestKeyring{}, RequireOSKEK: true}}
 	ctx := context.Background()
 	srcData := filepath.Join(t.TempDir(), "src-data")
 	srcSigner := filepath.Join(t.TempDir(), "src-signer")
@@ -38,7 +46,7 @@ func TestPRS4CLIFullEncryptedBackupVerifyRestoreAndLockGuard(t *testing.T) {
 		body := `{"jsonrpc":"2.0","id":1,"result":"` + custody.SolanaDevnetGenesis + `"}`
 		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
 	})
-	cs, err := custody.NewService(custody.Config{DataDir: srcSigner, AllowInsecureDevKEK: true, RPCTransport: genesis})
+	cs, err := custody.NewService(custody.Config{DataDir: srcSigner, KEKSource: backupTestKeyring{}, RequireOSKEK: true, RPCTransport: genesis})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -58,10 +66,14 @@ func TestPRS4CLIFullEncryptedBackupVerifyRestoreAndLockGuard(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	factor := filepath.Join(t.TempDir(), "signer.key")
+	if err := cli.command("backup", []string{"signer-key", "--signer-data-dir", srcSigner, "--out", factor}, io.Discard, io.Discard); err != nil {
+		t.Fatal(err)
+	}
 	// 1. CLI `backup --full --generate-recovery-key` writes .fasedbackup.
 	archivePath := filepath.Join(t.TempDir(), "full-cli.fasedbackup")
 	var out, errOut bytes.Buffer
-	if err := stateBackupCommand("backup", []string{
+	if err := cli.command("backup", []string{
 		"--full",
 		"--generate-recovery-key",
 		"--data-dir", srcData,
@@ -91,8 +103,9 @@ func TestPRS4CLIFullEncryptedBackupVerifyRestoreAndLockGuard(t *testing.T) {
 	// 2. CLI `backup verify` succeeds with 24-word recovery key.
 	out.Reset()
 	errOut.Reset()
-	if err := stateBackupCommand("backup", []string{
+	if err := cli.command("backup", []string{
 		"verify",
+		"--signer-data-dir", srcSigner,
 		"--from", archivePath,
 		"--passphrase-file", passFile,
 		"--json",
@@ -108,13 +121,19 @@ func TestPRS4CLIFullEncryptedBackupVerifyRestoreAndLockGuard(t *testing.T) {
 	dstData := filepath.Join(t.TempDir(), "dst-data")
 	dstSigner := filepath.Join(t.TempDir(), "dst-signer")
 	_ = core.EnsurePrivateDirectory(dstSigner)
-	liveSigner, err := custody.NewService(custody.Config{DataDir: dstSigner, AllowInsecureDevKEK: true})
+	if err := cli.command("backup", []string{"verify", "--from", archivePath, "--passphrase-file", passFile, "--signer-data-dir", dstSigner}, io.Discard, io.Discard); err == nil {
+		t.Fatal("verified without signer recovery key")
+	}
+	if err := cli.command("backup", []string{"signer-key", "--signer-data-dir", dstSigner, "--from", factor}, io.Discard, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	liveSigner, err := custody.NewService(custody.Config{DataDir: dstSigner, KEKSource: backupTestKeyring{}, RequireOSKEK: true})
 	if err != nil {
 		t.Fatal(err)
 	}
 	out.Reset()
 	errOut.Reset()
-	if err := stateBackupCommand("restore", []string{
+	if err := cli.command("restore", []string{
 		"--data-dir", dstData,
 		"--signer-data-dir", dstSigner,
 		"--from", archivePath,
@@ -129,7 +148,7 @@ func TestPRS4CLIFullEncryptedBackupVerifyRestoreAndLockGuard(t *testing.T) {
 	// 4. Once signer is stopped, CLI `restore` writes signer-vault/custody.sqlite + re-seals master key + restores wallet!
 	out.Reset()
 	errOut.Reset()
-	if err := stateBackupCommand("restore", []string{
+	if err := cli.command("restore", []string{
 		"--data-dir", dstData,
 		"--signer-data-dir", dstSigner,
 		"--from", archivePath,
@@ -148,7 +167,7 @@ func TestPRS4CLIFullEncryptedBackupVerifyRestoreAndLockGuard(t *testing.T) {
 	if got, err := os.ReadFile(filepath.Join(dstData, "ai-roles.json")); err != nil || !bytes.Equal(got, roles) {
 		t.Fatalf("AI preferences missing or changed after restore: %v", err)
 	}
-	restoredCust, err := custody.NewService(custody.Config{DataDir: dstSigner, AllowInsecureDevKEK: true})
+	restoredCust, err := custody.NewService(custody.Config{DataDir: dstSigner, KEKSource: backupTestKeyring{}, RequireOSKEK: true})
 	if err != nil {
 		t.Fatalf("reopen restored custody service: %v", err)
 	}
@@ -162,7 +181,7 @@ func TestPRS4CLIFullEncryptedBackupVerifyRestoreAndLockGuard(t *testing.T) {
 	zsPath := filepath.Join(t.TempDir(), "zero-secrets.tar.gz")
 	out.Reset()
 	errOut.Reset()
-	if err := stateBackupCommand("backup", []string{
+	if err := cli.command("backup", []string{
 		"--zero-secrets",
 		"--data-dir", srcData,
 		"--out", zsPath,

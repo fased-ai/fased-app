@@ -132,8 +132,9 @@ type Backend interface {
 	ExportEVMEncryptedRecovery(ctx context.Context, walletID, passphrase, actor string) ([]byte, string, error)
 	ImportEVMEncryptedRecovery(ctx context.Context, archiveRaw []byte, passphrase, name, role, primaryRPCURL string) (EVMWalletPublic, error)
 
+	VerifySignerBundle(context.Context, []byte, string) error
 	ExportCustodyBackup(ctx context.Context, dstSQLite io.Writer, opts CustodyBackupOptions, actor string) (CustodyBackupBundle, error)
-	RestoreCustodyBackup(ctx context.Context, srcSQLite io.Reader, rawMasterKey []byte, actor string) (CustodyBackupMeta, error)
+	RestoreCustodyBackup(ctx context.Context, srcSQLite io.Reader, sealed []byte, actor string) (CustodyBackupMeta, error)
 }
 
 var (

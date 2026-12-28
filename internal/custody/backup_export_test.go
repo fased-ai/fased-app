@@ -3,7 +3,9 @@ package custody
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 
@@ -43,15 +45,16 @@ func TestRestoreSignerInterruptedKeyring(t *testing.T) {
 	defer clear(original)
 	src := open(Config{DataDir: t.TempDir(), FixtureMode: true, KEKSource: m31KEKSource{key: bytes.Repeat([]byte{4}, 32)}})
 	var snapshot bytes.Buffer
+	prepareBackupTest(t, src, dst)
 	bundle, err := src.ExportCustodyBackup(ctx, &snapshot, CustodyBackupOptions{}, "fixture")
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer clear(bundle.MasterKey)
+	defer clear(bundle.SealedKey)
 	interrupted, cancel := context.WithCancel(ctx)
 	defer cancel()
 	keyring.cancel = cancel
-	_, err = dst.RestoreCustodyBackup(interrupted, bytes.NewReader(snapshot.Bytes()), bundle.MasterKey, "fixture")
+	_, err = dst.RestoreCustodyBackup(interrupted, bytes.NewReader(snapshot.Bytes()), bundle.SealedKey, "fixture")
 	keyring.cancel = nil
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("expected canceled restore, got %v", err)
@@ -75,7 +78,7 @@ func TestRestoreSignerInterruptedKeyring(t *testing.T) {
 	dst = open(cfg)
 	check(dst, original)
 	keyring.err = errors.New("keyring locked")
-	if _, err = dst.RestoreCustodyBackup(ctx, bytes.NewReader(snapshot.Bytes()), bundle.MasterKey, "fixture"); !errors.Is(err, ErrProtectedKEKUnavailable) {
+	if _, err = dst.RestoreCustodyBackup(ctx, bytes.NewReader(snapshot.Bytes()), bundle.SealedKey, "fixture"); !errors.Is(err, ErrProtectedKEKUnavailable) {
 		t.Fatalf("expected locked keyring, got %v", err)
 	}
 	keyring.err = nil
@@ -83,13 +86,13 @@ func TestRestoreSignerInterruptedKeyring(t *testing.T) {
 	if _, err = dst.db.ExecContext(ctx, "SELECT 1 FROM signer_meta WHERE id=1"); err != nil {
 		t.Fatalf("previous database not usable: %v", err)
 	}
-	if _, err = dst.RestoreCustodyBackup(ctx, bytes.NewReader(snapshot.Bytes()), bundle.MasterKey, "fixture"); err != nil {
+	if _, err = dst.RestoreCustodyBackup(ctx, bytes.NewReader(snapshot.Bytes()), bundle.SealedKey, "fixture"); err != nil {
 		t.Fatal(err)
 	}
 	if err := dst.Close(); err != nil {
 		t.Fatal(err)
 	}
-	check(open(cfg), bundle.MasterKey)
+	check(open(cfg), src.masterKey)
 }
 
 type lostRestoreReply struct {
@@ -124,11 +127,12 @@ func TestRestoreLostReply(t *testing.T) {
 	}
 	src, dst := open(1), open(2)
 	var snap bytes.Buffer
+	prepareBackupTest(t, src, dst)
 	b, err := src.ExportCustodyBackup(t.Context(), &snap, CustodyBackupOptions{}, "fixture")
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer clear(b.MasterKey)
+	defer clear(b.SealedKey)
 	server, err := StartSocketServer(dst)
 	if err != nil {
 		t.Fatal(err)
@@ -141,9 +145,9 @@ func TestRestoreLostReply(t *testing.T) {
 	transport := &lostRestoreReply{next: client.client.Transport}
 	client.client.Transport = transport
 	defer func() { client.client.Transport = transport.next; _ = client.Close() }()
-	meta, err := client.RestoreCustodyBackup(t.Context(), bytes.NewReader(snap.Bytes()), b.MasterKey, "fixture")
+	meta, err := client.RestoreCustodyBackup(t.Context(), bytes.NewReader(snap.Bytes()), b.SealedKey, "fixture")
 	dst.mu.Lock()
-	matched := bytes.Equal(dst.masterKey, b.MasterKey)
+	matched := bytes.Equal(dst.masterKey, src.masterKey)
 	dst.mu.Unlock()
 	if !matched {
 		t.Fatal("signer did not commit", err)
@@ -152,7 +156,7 @@ func TestRestoreLostReply(t *testing.T) {
 		t.Fatalf("lost response must reconcile committed restore without replay: %v (posts %d)", err, transport.posts)
 	}
 	for _, id := range []string{"", "another-restore"} {
-		req, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://fased-signer/v1/owner/custody-restore", nil)
+		req, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://fased-signer/v1/owner/protected-restore", nil)
 		req.Header.Set(restoreIDHeader, id)
 		resp, e := client.client.Do(req)
 		if e != nil {
@@ -237,16 +241,17 @@ func TestPass3SnapshotPath(t *testing.T) {
 	}
 	defer svc.Close()
 	var b bytes.Buffer
+	prepareBackupTest(t, svc)
 	bundle, err := svc.ExportCustodyBackup(t.Context(), &b, CustodyBackupOptions{}, "fixture")
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer clear(bundle.MasterKey)
+	defer clear(bundle.SealedKey)
 	path := filepath.Join(dir, "snapshot #1.sqlite")
 	if err = os.WriteFile(path, b.Bytes(), 0600); err != nil {
 		t.Fatal(err)
 	}
-	key, _, err := verifyStagedCustodyDB(t.Context(), path, bundle.MasterKey)
+	key, _, err := verifyStagedCustodyDB(t.Context(), path, svc.masterKey)
 	clear(key)
 	if err != nil {
 		t.Fatal(err)
@@ -345,4 +350,104 @@ func TestRestoreRefusesNewerSignerSchema(t *testing.T) {
 		next.Close()
 		t.Error("opened newer signer schema")
 	}
+}
+
+func TestProtectedBackupSocket(t *testing.T) {
+	t.Setenv("CREDENTIALS_DIRECTORY", "")
+	src, err := NewService(Config{DataDir: t.TempDir(), RequireOSKEK: true, KEKSource: m31KEKSource{key: bytes.Repeat([]byte{9}, 32)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer src.Close()
+	server, err := StartSocketServer(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer server.Close(context.Background())
+	c, err := NewSocketClient(server.sockPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	if _, err := c.ExportCustodyBackup(t.Context(), io.Discard, CustodyBackupOptions{}, "fixture"); err == nil {
+		t.Fatal("exported before recovery provisioning")
+	}
+	factor := prepareBackupTest(t, src)
+	var snapshot bytes.Buffer
+	b, err := c.ExportCustodyBackup(t.Context(), &snapshot, CustodyBackupOptions{}, "fixture")
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := os.ReadFile(factor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer clear(key)
+	if !ValidSignerBundle(b.SealedKey) || bytes.Contains(b.SealedKey, key) || bytes.Contains(b.SealedKey, src.masterKey) || bytes.Contains(snapshot.Bytes(), src.masterKey) || bytes.Contains(snapshot.Bytes(), key) {
+		t.Fatal("signer returned its raw master key to the app socket client")
+	}
+	ctx := t.Context()
+	digest := fmt.Sprintf("%x", sha256.Sum256(snapshot.Bytes()))
+	if err = c.VerifySignerBundle(ctx, b.SealedKey, digest); err != nil {
+		t.Fatal(err)
+	}
+	bad := bytes.Clone(b.SealedKey)
+	bad[len(bad)-1] ^= 1
+	if c.VerifySignerBundle(ctx, bad, digest) == nil {
+		t.Fatal("accepted changed envelope")
+	}
+	cfg := Config{DataDir: t.TempDir(), RequireOSKEK: true, KEKSource: m31KEKSource{key: bytes.Repeat([]byte{8}, 32)}}
+	dst, err := NewService(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dst.Close()
+	original := bytes.Clone(dst.masterKey)
+	defer clear(original)
+	restore := func(data []byte) error {
+		_, err := dst.RestoreCustodyBackup(ctx, bytes.NewReader(data), b.SealedKey, "fixture")
+		return err
+	}
+	if restore(snapshot.Bytes()) == nil {
+		t.Fatal("missing key accepted")
+	}
+	prepareBackupTest(t, dst)
+	if restore(snapshot.Bytes()) == nil {
+		t.Fatal("unrelated key accepted")
+	}
+	if err = ProvisionSignerRecovery(ctx, cfg.DataDir, cfg, "", factor); err != nil {
+		t.Fatal(err)
+	}
+	if restore(append(bytes.Clone(snapshot.Bytes()), 0)) == nil || !bytes.Equal(original, dst.masterKey) {
+		t.Fatal("changed snapshot accepted or destination modified")
+	}
+	if err = restore(snapshot.Bytes()); err != nil {
+		t.Fatal(err)
+	}
+	if err = dst.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := NewService(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	if !bytes.Equal(reopened.masterKey, src.masterKey) {
+		t.Fatal("recovered key mismatch")
+	}
+
+}
+
+func prepareBackupTest(t *testing.T, src *Service, others ...*Service) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "recovery")
+	if err := ProvisionSignerRecovery(t.Context(), filepath.Dir(src.dir), src.cfg, path, ""); err != nil {
+		t.Fatal(err)
+	}
+	for _, dst := range others {
+		if err := ProvisionSignerRecovery(t.Context(), filepath.Dir(dst.dir), dst.cfg, "", path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return path
 }

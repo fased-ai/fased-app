@@ -104,8 +104,9 @@ func startSocketServer(svc *Service, sockPath string, allowedPeerUID int, mode o
 	mux.HandleFunc("/v1/owner/batch-manifest", ss.handleOwnerBatchManifest)
 	mux.HandleFunc("/v1/owner/passkeys", ss.handleOwnerPasskeys)
 	mux.HandleFunc("/v1/owner/passkeys/", ss.handleOwnerPasskeySubroute)
-	mux.HandleFunc("/v1/owner/custody-backup", ss.handleOwnerCustodyBackup)
-	mux.HandleFunc("/v1/owner/custody-restore", ss.handleOwnerCustodyRestore)
+	mux.HandleFunc("/v1/owner/protected-verify", ss.handleBundleCheck)
+	mux.HandleFunc("/v1/owner/protected-backup", ss.handleOwnerCustodyBackup)
+	mux.HandleFunc("/v1/owner/protected-restore", ss.handleOwnerCustodyRestore)
 	if isOwnerSocket {
 		mux.HandleFunc("/v1/owner/import-raw", ss.handleOwnerImportRaw)
 	}
@@ -2286,13 +2287,13 @@ func (s *SocketServer) handleOwnerCustodyBackup(w http.ResponseWriter, r *http.R
 	bundle, err := s.svc.ExportCustodyBackup(r.Context(), tmp, CustodyBackupOptions{ExcludeVaultKeys: req.ExcludeVaultKeys}, req.Actor)
 	closeErr := tmp.Close()
 	if err != nil {
-		if bundle.MasterKey != nil {
-			clear(bundle.MasterKey)
+		if bundle.SealedKey != nil {
+			clear(bundle.SealedKey)
 		}
 		writeSockErr(w, err)
 		return
 	}
-	defer clear(bundle.MasterKey)
+	defer clear(bundle.SealedKey)
 	if closeErr != nil {
 		writeSockErr(w, closeErr)
 		return
@@ -2308,7 +2309,7 @@ func (s *SocketServer) handleOwnerCustodyBackup(w http.ResponseWriter, r *http.R
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusOK)
 	if err := writeCustodyWireHeader(w, custodyWireHeader{
-		MasterKey: bundle.MasterKey,
+		SealedKey: bundle.SealedKey,
 		Meta:      bundle.Meta,
 	}); err != nil {
 		return
@@ -2355,8 +2356,8 @@ func (s *SocketServer) handleOwnerCustodyRestore(w http.ResponseWriter, r *http.
 		writeSockErr(w, fmt.Errorf("invalid custody restore header: %w", err))
 		return
 	}
-	defer clear(hdr.MasterKey)
-	meta, err := s.svc.RestoreCustodyBackup(r.Context(), r.Body, hdr.MasterKey, hdr.Actor)
+	defer clear(hdr.SealedKey)
+	meta, err := s.svc.RestoreCustodyBackup(r.Context(), r.Body, hdr.SealedKey, hdr.Actor)
 	if err != nil {
 		writeSockErr(w, err)
 		return

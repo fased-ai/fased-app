@@ -111,18 +111,44 @@ func readBackupPassphrase(passFile, passEnv string, confirm bool, errOut io.Writ
 	return string(first), nil
 }
 
-func stateBackupCommand(action string, args []string, out, errOut io.Writer) error {
+type backupCLI struct{ signer custody.Config }
+
+func (cli backupCLI) command(action string, args []string, out, errOut io.Writer) error {
 	defaultData, err := defaultDir()
 	if err != nil {
 		return err
 	}
 	if action == "backup" {
-		if len(args) > 0 && args[0] == "verify" {
-			return runStateBackupVerify(args[1:], out, errOut)
+		if len(args) > 0 && args[0] == "signer-key" {
+			f := flag.NewFlagSet("backup signer-key", flag.ContinueOnError)
+			f.SetOutput(errOut)
+			root := f.String("signer-data-dir", defaultData, "signer state root")
+			dst := f.String("out", "", "save independent recovery key to a new private file")
+			src := f.String("from", "", "import a separate signer recovery key")
+			if err := f.Parse(args[1:]); err != nil {
+				return err
+			}
+			if f.NArg() != 0 || strings.TrimSpace(*root) == "" || (*dst == "") == (*src == "") {
+				return errors.New("usage: backup signer-key [--signer-data-dir dir] (--out file | --from file)")
+			}
+			rootPath, err := filepath.Abs(*root)
+			if err != nil {
+				return err
+			}
+			rootPath = normalizeSignerRootDir(rootPath)
+			release, err := custody.AcquireSignerLock(rootPath)
+			if err != nil {
+				return errors.New("stop the signer before provisioning its recovery key")
+			}
+			defer release()
+			return custody.ProvisionSignerRecovery(context.Background(), rootPath, cli.signer, *dst, *src)
 		}
-		return runStateBackup(args, defaultData, out, errOut)
+		if len(args) > 0 && args[0] == "verify" {
+			return cli.runStateBackupVerify(args[1:], out, errOut)
+		}
+		return cli.runStateBackup(args, defaultData, out, errOut)
 	}
-	return runStateRestore(args, defaultData, out, errOut)
+	return cli.runStateRestore(args, defaultData, out, errOut)
 }
 
 // Publish only after the stream, sync and close have succeeded.
@@ -145,10 +171,23 @@ func publishBackup(ctx context.Context, dst string, write func(io.Writer) error)
 	return os.Rename(f.Name(), dst)
 }
 
-func runStateBackupVerify(args []string, out, errOut io.Writer) error {
+func extractOffline(ctx context.Context, src io.Reader, stage, pass string, recovery *custody.OfflineRecovery) (*backup.VerifiedArchive, core.BackupVerifyResult, error) {
+	v, err := backup.ExtractForOffline(ctx, src, stage, pass, core.IsAllowedBackupStatePath, recovery.Legacy)
+	if err != nil {
+		return nil, core.BackupVerifyResult{}, err
+	}
+	return core.ValidateBackupFiles(ctx, stage, v, recovery.Verify)
+}
+
+func (cli backupCLI) runStateBackupVerify(args []string, out, errOut io.Writer) error {
 	f := flag.NewFlagSet("backup verify", flag.ContinueOnError)
 	f.SetOutput(errOut)
 	fromPath := f.String("from", "", "source .fasedbackup archive path")
+	defaultRoot, err := defaultDir()
+	if err != nil {
+		return err
+	}
+	signerDir := f.String("signer-data-dir", defaultRoot, "signer state root for vault verification")
 	passFile := f.String("passphrase-file", "", "read passphrase or recovery key from file")
 	passEnv := f.String("passphrase-env", "FASED_BACKUP_PASSPHRASE", "environment variable holding backup passphrase")
 	jsonOut := f.Bool("json", false, "output JSON")
@@ -169,7 +208,22 @@ func runStateBackupVerify(args []string, out, errOut io.Writer) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
 
-	res, err := core.VerifyEncryptedBackupFile(ctx, absFrom, passphrase)
+	input, err := os.Open(absFrom)
+	if err != nil {
+		return err
+	}
+	defer input.Close()
+	stage, cleanup, err := backup.NewStage("")
+	if err != nil {
+		return err
+	}
+	defer cleanup()
+	recovery := custody.OfflineRecovery{Config: cli.signer, Root: normalizeSignerRootDir(*signerDir)}
+	defer recovery.Clear()
+	archive, res, err := extractOffline(ctx, input, stage, passphrase, &recovery)
+	if err == nil {
+		archive.Keybag.Clear()
+	}
 	if err != nil {
 		return err
 	}
@@ -188,7 +242,7 @@ func runStateBackupVerify(args []string, out, errOut io.Writer) error {
 	return nil
 }
 
-func runStateBackup(args []string, defaultData string, out, errOut io.Writer) error {
+func (cli backupCLI) runStateBackup(args []string, defaultData string, out, errOut io.Writer) error {
 	f := flag.NewFlagSet("backup", flag.ContinueOnError)
 	f.SetOutput(errOut)
 	dataDir := f.String("data-dir", defaultData, "private instance state directory")
@@ -246,7 +300,7 @@ func runStateBackup(args []string, defaultData string, out, errOut io.Writer) er
 		if visited["include-custody"] {
 			wantCustody = *includeCustody
 		}
-		return runFullEncryptedCLIBackup(fullCLIBackupOpts{
+		return cli.runFullEncryptedCLIBackup(fullCLIBackupOpts{
 			absData:           absData,
 			absOut:            absOut,
 			explicitSignerDir: *signerDataDir,
@@ -347,7 +401,7 @@ type fullCLIBackupOpts struct {
 	jsonOut           bool
 }
 
-func runFullEncryptedCLIBackup(opts fullCLIBackupOpts, out, errOut io.Writer) error {
+func (cli backupCLI) runFullEncryptedCLIBackup(opts fullCLIBackupOpts, out, errOut io.Writer) error {
 	var passphrase string
 	var generatedRecoveryKey string
 	if opts.genRecoveryKey {
@@ -395,12 +449,6 @@ func runFullEncryptedCLIBackup(opts fullCLIBackupOpts, out, errOut io.Writer) er
 	custodyPath := locateCustodySQLite(opts.absData, opts.explicitSignerDir, opts.srvCfg)
 	if opts.wantCustody && custodyPath != "" {
 		signerRoot := signerRootFromCustodyPath(custodyPath)
-		masterKey, _, mkErr := custody.LoadMasterKeyFromDir(ctx, signerRoot, custody.Config{})
-		if mkErr != nil {
-			return fmt.Errorf("load signer master key from %s: %w", signerRoot, mkErr)
-		}
-		defer clear(masterKey)
-
 		dstCustody := filepath.Join(stageDir, filepath.FromSlash(custodyBackupArchiveEntry))
 		if err := os.MkdirAll(filepath.Dir(dstCustody), 0o700); err != nil {
 			return err
@@ -413,7 +461,8 @@ func runFullEncryptedCLIBackup(opts fullCLIBackupOpts, out, errOut io.Writer) er
 				return err
 			}
 		}
-		cMeta, vErr := custody.VerifyCustodySnapshotWithMasterKey(ctx, dstCustody, masterKey)
+		bundle, vErr := custody.SealOfflineSnapshot(ctx, signerRoot, dstCustody, cli.signer)
+		cMeta := bundle.Meta
 		if vErr != nil {
 			return vErr
 		}
@@ -423,7 +472,7 @@ func runFullEncryptedCLIBackup(opts fullCLIBackupOpts, out, errOut io.Writer) er
 		manifest.CustodyVaultIncluded = true
 		cMeta.VaultKeysExcluded = opts.excludeVaultKeys
 		manifest.CustodyMeta = (*backup.CustodyMeta)(&cMeta)
-		keybag.SignerMasterKey = masterKey
+		keybag.SignerBundle = bundle.SealedKey
 	} else if opts.explicitCustody && custodyPath == "" {
 		return errors.New("--include-custody requested, but custody.sqlite was not found (specify --signer-data-dir if stored separately)")
 	}
@@ -481,7 +530,7 @@ func readCoreInstanceIDOffline(ctx context.Context, coreDBPath string) string {
 	return strings.TrimSpace(id)
 }
 
-func runStateRestore(args []string, defaultData string, out, errOut io.Writer) error {
+func (cli backupCLI) runStateRestore(args []string, defaultData string, out, errOut io.Writer) error {
 	f := flag.NewFlagSet("restore", flag.ContinueOnError)
 	f.SetOutput(errOut)
 	dataDir := f.String("data-dir", defaultData, "target private instance state directory")
@@ -620,7 +669,9 @@ func runStateRestore(args []string, defaultData string, out, errOut io.Writer) e
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 		defer cancel()
 
-		verified, summary, vErr := core.ExtractVerifiedBackup(ctx, fIn, stageDir, passphrase)
+		recovery := custody.OfflineRecovery{Config: cli.signer, Root: resolveSignerRoot()}
+		defer recovery.Clear()
+		verified, summary, vErr := extractOffline(ctx, fIn, stageDir, passphrase, &recovery)
 		if vErr != nil {
 			return vErr
 		}
@@ -649,8 +700,7 @@ func runStateRestore(args []string, defaultData string, out, errOut io.Writer) e
 			if !verified.Manifest.CustodyVaultIncluded {
 				return nil
 			}
-			_, err := custody.ResealMasterKey(ctx, signerRoot, custody.Config{}, verified.Keybag.SignerMasterKey)
-			return err
+			return recovery.Reseal(ctx)
 		}); err != nil {
 			return err
 		}
