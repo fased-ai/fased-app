@@ -525,7 +525,11 @@ test("production packaging pins the desktop build and verifies the tag and prove
         step.includes("uses: actions/attest@") &&
         step.includes(".evidence/dual-track-release/SHA256SUMS.txt"),
     );
-  for (const entry of ["install.sh", "install.ps1"]) {
+  for (const entry of [
+    "install.sh",
+    "install.ps1",
+    "fased-desktop-linux-amd64.tar.gz",
+  ]) {
     assert.ok(
       finalAttestation?.includes(`.evidence/dual-track-release/${entry}\n`),
       `Missing final installer attestation for ${entry}`,
@@ -796,4 +800,37 @@ test("Linux x64 scope excludes other platforms and still requires signing and pr
       }),
     /signature required/,
   );
+});
+
+test("Linux portable desktop cannot be replaced by the CLI archive", (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), "linux-portable-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const options = createFixtureDirs(root);
+  keepLinuxCLI(options.cliDir);
+  const file = path.join(
+    options.desktopRoot,
+    "ubuntu-24.04",
+    "native-package-result.json",
+  );
+  const meta = JSON.parse(readFileSync(file));
+  delete meta.files["fased-app-linux-amd64.tar.gz"];
+  writeFileSync(file, JSON.stringify(meta));
+  assert.throws(
+    () =>
+      assembleDualTrackRelease({
+        ...options,
+        linuxOnly: true,
+        requireSigned: true,
+        expectedSource: "a".repeat(40),
+      }),
+    /linux amd64 \.tar\.gz installer/,
+  );
+});
+
+test("Linux portable bootstrap selects the final desktop name", async () => {
+  const { bootstrapFiles } = await import("./linux-trust.mjs");
+  assert.deepEqual(bootstrapFiles("portable"), [
+    "fased-desktop-linux-amd64.tar.gz",
+  ]);
+  assert.throws(() => bootstrapFiles("unknown"), /Expected/);
 });

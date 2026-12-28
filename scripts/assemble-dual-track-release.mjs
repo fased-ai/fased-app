@@ -376,7 +376,7 @@ export function assembleDualTrackRelease({
   );
 
   for (const [os, arch, extensions] of [
-    ["linux", "amd64", [".deb", ".rpm", ".AppImage"]],
+    ["linux", "amd64", [".tar.gz", ".deb", ".rpm", ".AppImage"]],
     ["linux", "arm64", [".deb", ".rpm", ".AppImage"]],
     ["darwin", "arm64", [".dmg"]],
     ["windows", "amd64", [".exe"]],

@@ -441,6 +441,7 @@ jobs:
           subject-path: |
             .evidence/dual-track-release/install.sh
             .evidence/dual-track-release/install.ps1
+            .evidence/dual-track-release/fased-desktop-linux-amd64.tar.gz
             .evidence/dual-track-release/SHA256SUMS.txt
             .evidence/dual-track-release/desktop-release-manifest.json*
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

@@ -11,6 +11,7 @@ Download `desktop-release-manifest.json`, its `.sig`, `SHA256SUMS.txt` and the s
 | Target     | Files                                                       |
 | ---------- | ----------------------------------------------------------- |
 | `cli`      | `install.sh` and `fased-app-linux-amd64.tar.gz`             |
+| `portable` | `fased-desktop-linux-amd64.tar.gz`                          |
 | `deb`      | `fased-app-linux-amd64.deb`                                 |
 | `rpm`      | `fased-app-linux-amd64.rpm` and `fased-rpm-signing-key.asc` |
 | `AppImage` | `fased-app-linux-amd64.AppImage`                            |

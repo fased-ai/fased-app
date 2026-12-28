@@ -141,6 +141,20 @@ export function verifyInventory(
     );
   }
 }
+export function bootstrapFiles(target) {
+  const targets = {
+    cli: ["install.sh", "fased-app-linux-amd64.tar.gz"],
+    portable: ["fased-desktop-linux-amd64.tar.gz"],
+    deb: ["fased-app-linux-amd64.deb"],
+    rpm: ["fased-app-linux-amd64.rpm", "fased-rpm-signing-key.asc"],
+    AppImage: ["fased-app-linux-amd64.AppImage"],
+  };
+  requireThat(
+    Object.hasOwn(targets, target),
+    "Expected cli, portable, deb, rpm or AppImage",
+  );
+  return targets[target];
+}
 function bootstrap(
   policy,
   [dir, source, version, run, target = "cli", ...extra],
@@ -149,23 +163,13 @@ function bootstrap(
     dir && /^[a-f0-9]{40}$/.test(source) && version && run && !extra.length,
     "Expected directory, reviewed commit, version and run/attempts/N",
   );
-  const targets = {
-    cli: ["install.sh", "fased-app-linux-amd64.tar.gz"],
-    deb: ["fased-app-linux-amd64.deb"],
-    rpm: ["fased-app-linux-amd64.rpm", "fased-rpm-signing-key.asc"],
-    AppImage: ["fased-app-linux-amd64.AppImage"],
-  };
-  requireThat(
-    Object.hasOwn(targets, target),
-    "Expected cli, deb, rpm or AppImage",
-  );
   const manifest = "desktop-release-manifest.json",
     files = new Map();
   for (const name of [
     manifest,
     manifest + ".sig",
     "SHA256SUMS.txt",
-    ...targets[target],
+    ...bootstrapFiles(target),
   ]) {
     const path = join(dir, name);
     requireThat(!path.startsWith("-"), "Use an absolute directory path");
