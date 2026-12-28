@@ -138,3 +138,31 @@ test("policy cannot drop a revocation or silently abandon a signing identity", a
   comparePolicy(current, { ...newRPM, revokedRpm: [rpm] });
   assert.throws(() => comparePolicy({ ...current, reader: b.pub }, current));
 });
+
+test("0.7.6 manual recovery requires the independently confirmed successor and retirement", async () => {
+  const { readFileSync } = await import("node:fs");
+  const { recovery076 } = await import("./linux-trust.mjs");
+  const live = JSON.parse(
+    readFileSync(new URL("../release/trust.json", import.meta.url)),
+  );
+  const fingerprint = createHash("sha256")
+    .update(Buffer.from(b.pub, "hex"))
+    .digest("hex");
+  const old =
+    "8cdea0eca3575cedc652dc4976c328abc84a261f9354db0a3470e81926a9d2ec";
+  assert.ok(live.revoked.includes(old));
+  assert.throws(() => admit(live, old));
+  const policy = { ...current, signer: b.pub, reader: b.pub, revoked: [old] };
+  recovery076(policy, fingerprint, "0.7.7");
+  for (const change of [
+    { reader: old },
+    { revoked: [] },
+    { signer: old },
+    { rpm: null },
+  ])
+    assert.throws(() =>
+      recovery076({ ...policy, ...change }, fingerprint, "0.7.7"),
+    );
+  assert.throws(() => recovery076(policy, "0".repeat(64), "0.7.7"));
+  assert.throws(() => recovery076(policy, fingerprint, "0.7.6"));
+});
