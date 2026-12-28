@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-
 	"os"
 	"path/filepath"
 	"testing"
@@ -450,4 +449,41 @@ func prepareBackupTest(t *testing.T, src *Service, others ...*Service) string {
 		}
 	}
 	return path
+}
+
+func TestProtectedBackupProvisionRequiresOfflineCopy(t *testing.T) {
+	t.Setenv("CREDENTIALS_DIRECTORY", "")
+	cfg := Config{DataDir: t.TempDir(), RequireOSKEK: true, KEKSource: m31KEKSource{key: bytes.Repeat([]byte{8}, 32)}}
+	dest := filepath.Join(t.TempDir(), "existing")
+	if err := os.WriteFile(dest, []byte("untouched"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	provision := func(out string) error { return ProvisionSignerRecovery(t.Context(), cfg.DataDir, cfg, out, "") }
+	if err := provision(dest); !errors.Is(err, os.ErrExist) {
+		t.Fatalf("existing file: %v", err)
+	}
+	if data, err := os.ReadFile(dest); err != nil || string(data) != "untouched" {
+		t.Fatal("overwrote existing file")
+	}
+	if _, err := os.Lstat(filepath.Join(cfg.DataDir, vaultDirName, recoveryName)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("activated new factor without offline copy: %v", err)
+	}
+	for _, suffix := range []string{".first", ".second"} {
+		if err := provision(dest + suffix); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a, err := os.ReadFile(dest + ".first")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer clear(a)
+	b, err := os.ReadFile(dest + ".second")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer clear(b)
+	if len(a) != 32 || !bytes.Equal(a, b) {
+		t.Fatal("re-export rotated recovery key")
+	}
 }

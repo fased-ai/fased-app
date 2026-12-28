@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 
 	"github.com/fased-ai/fased-app/internal/backup"
 	"github.com/fased-ai/fased-app/internal/vault"
@@ -126,6 +127,14 @@ func ProvisionSignerRecovery(ctx context.Context, root string, cfg Config, out, 
 		if e != nil {
 			return e
 		}
+		// Do not enable backups under a new key until the owner has a
+		// synced offline copy. Imports already have one.
+		if out != "" {
+			if e = saveRecoveryCopy(out, key); e != nil {
+				return e
+			}
+			out = ""
+		}
 		if e = writePrivateAtomicFile(path, b); e != nil {
 			return e
 		}
@@ -140,9 +149,13 @@ func ProvisionSignerRecovery(ctx context.Context, root string, cfg Config, out, 
 	if subtle.ConstantTimeCompare(stored, key) != 1 {
 		return errors.New("signer recovery key mismatch")
 	}
-	if from != "" {
-		return nil
+	if out != "" {
+		return saveRecoveryCopy(out, key)
 	}
+	return nil
+}
+
+func saveRecoveryCopy(out string, key []byte) error {
 	f, err := os.OpenFile(out, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil {
 		return err
@@ -150,8 +163,16 @@ func ProvisionSignerRecovery(ctx context.Context, root string, cfg Config, out, 
 	_, err = f.Write(key)
 	if err = errors.Join(err, f.Sync(), f.Close()); err != nil {
 		_ = os.Remove(out)
+		return err
 	}
-	return err
+	if runtime.GOOS == "windows" {
+		return nil
+	}
+	parent, err := os.Open(filepath.Dir(out))
+	if err != nil {
+		return err
+	}
+	return errors.Join(parent.Sync(), parent.Close())
 }
 
 const bundleVersion = "FSB1"
