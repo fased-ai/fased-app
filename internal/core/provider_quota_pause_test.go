@@ -600,7 +600,7 @@ func BenchmarkCompletion2QuotaDefaults(b *testing.B) {
 }
 
 func TestQuotaCloseReportsUnwrittenUsage(t *testing.T) {
-	s, err := OpenStore(t.TempDir())
+	s, err := OpenStore(fixtureDir(t))
 	if err != nil {
 		t.Fatal(err)
 	}
