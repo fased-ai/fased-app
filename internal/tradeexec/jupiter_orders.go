@@ -98,9 +98,11 @@ func (j JupiterOrders) Orders(ctx context.Context, maker, status string, recurri
 	total := 0
 	for n := 1; ; n++ {
 		var out struct {
-			User             string
-			Page, TotalPages int
-			Orders, Time     []JupiterSnapshot
+			User         string
+			Page         int
+			TotalPages   *int
+			HasMoreData  *bool
+			Orders, Time []JupiterSnapshot
 		}
 		if n > 1 {
 			q.Set("page", strconv.Itoa(n))
@@ -108,11 +110,25 @@ func (j JupiterOrders) Orders(ctx context.Context, maker, status string, recurri
 		if err := j.request(ctx, product, op, nil, q, &out); err != nil {
 			return nil, err
 		}
-		if out.User != "" && out.User != maker || out.TotalPages < 0 || out.TotalPages > maxPages ||
-			(out.Page != 0 || n > 1 || out.TotalPages > 1) && out.Page != n || n > 1 && out.TotalPages != total {
+		if out.User != "" && out.User != maker || out.Page != 0 && out.Page != n {
 			return nil, trade.ErrExecutionUncertain
 		}
-		total = out.TotalPages
+		// V1 documents both numbered pages and a continuation-only response.
+		// Never accept a missing or contradictory end marker after page one.
+		more := out.HasMoreData != nil && *out.HasMoreData
+		if out.TotalPages != nil {
+			count := *out.TotalPages
+			if count < 0 || count > maxPages || count > 1 && out.Page != n ||
+				n > 1 && count != total || out.HasMoreData != nil && more != (n < count) {
+				return nil, trade.ErrExecutionUncertain
+			}
+			total, more = count, n < count
+		} else if n > 1 && (total != 0 || out.HasMoreData == nil) {
+			return nil, trade.ErrExecutionUncertain
+		}
+		if more && n >= maxPages {
+			return nil, trade.ErrExecutionUncertain
+		}
 		batch := out.Orders
 		if recurring && out.Time != nil {
 			batch = out.Time
@@ -126,7 +142,7 @@ func (j JupiterOrders) Orders(ctx context.Context, maker, status string, recurri
 			}
 		}
 		rows = append(rows, batch...)
-		if n >= total {
+		if !more {
 			return rows, nil
 		}
 	}

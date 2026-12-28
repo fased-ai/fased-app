@@ -880,3 +880,34 @@ func TestJupiterOrderPages(t *testing.T) {
 		}
 	}
 }
+
+func TestJupiterContinuationFlag(t *testing.T) {
+	for _, mode := range []string{"flag", "conflict", "missing", "unbounded"} {
+		t.Run(mode, func(t *testing.T) {
+			calls := 0
+			j := JupiterOrders{Client: &http.Client{Transport: accountReply(func(r *http.Request) (*http.Response, error) {
+				calls++
+				if calls > 32 || calls == 2 && r.URL.Query().Get("page") != "2" {
+					t.Fatal("bad continuation", calls)
+				}
+				body := `{"hasMoreData":true,"orders":[{"orderKey":"first"}]}`
+				if mode == "conflict" {
+					body = `{"page":1,"totalPages":1,"hasMoreData":true,"orders":[]}`
+				} else if calls == 2 && mode == "flag" {
+					body = `{"hasMoreData":false,"orders":[{"orderKey":"second"}]}`
+				} else if calls == 2 && mode == "missing" {
+					body = `{"orders":[]}`
+				}
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
+			})}}
+			rows, err := j.Orders(t.Context(), "maker", "history", false)
+			if mode == "flag" {
+				if err != nil || len(rows) != 2 || rows[1].OrderKey != "second" {
+					t.Fatal("lost the next page", err)
+				}
+			} else if err == nil || len(rows) != 0 {
+				t.Fatal("accepted incomplete history")
+			}
+		})
+	}
+}
