@@ -235,7 +235,7 @@ export function AIConnectionSettings({
           </div>
           {view?.ref && providerSetup.review && (
             <AccessReview
-              key={view.ref}
+              key={`review:${view.ref}`}
               view={view}
               review={providerSetup.review}
               busy={providerSetup.busy}
@@ -282,7 +282,7 @@ export function AIConnectionSettings({
           <ProviderAuthDialogs providerSetup={providerSetup} />{" "}
           {view?.ref && (
             <ProviderModelsPanel
-              key={view.ref}
+              key={`models:${view.ref}`}
               view={view}
               provider={providerSetup.provider}
               busy={providerSetup.busy}
