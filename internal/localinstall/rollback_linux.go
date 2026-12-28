@@ -1,0 +1,64 @@
+package localinstall
+
+import (
+	"errors"
+	"path/filepath"
+	"strings"
+
+	"github.com/fased-ai/fased-app/internal/core"
+)
+
+// The published amd64 engine starts background reads before its signer.
+// Start the signer inside the same service sandbox first. Pass paths as
+// positional arguments, never shell source. exec preserves the parent PID.
+const released076 = "fe192f8855a3d28e0560ce16fb4c581021b876ce86d7292fe5476be17e619815"
+const signerFirst = `vault="$4/signer-vault";
+"$1" signer-daemon --data-dir "$4" --require-os-kek --min-owner-password 6 --parent-pid "$$" --socket "$vault/app.sock" --owner-socket "$vault/owner.sock" & pid=$!;
+i=0;
+while [ ! -S "$vault/owner.sock" ] && kill -0 "$pid" 2>/dev/null && [ "$i" -lt 100 ];
+do /bin/sleep .05;
+i=$((i+1));
+done;
+exec "$@" --custody-socket "$vault/app.sock" --custody-owner-socket "$vault/owner.sock"`
+
+func rollbackUnit(m Manifest, unit string, protected bool) (string, error) {
+	prefix := "/bin/sh -ec '" + strings.NewReplacer("\n", " ", "$", "$$").Replace(signerFirst) + "' fased-rollback "
+	plain := strings.Replace(unit, "ExecStart="+prefix, "ExecStart=", 1)
+	if !protected || m.Files[engineName] != released076 || m.Location == "remote" || m.ProviderFixture {
+		return plain, nil
+	}
+	launch := "ExecStart=" + quote(filepath.Join(m.Root, engineName)) + " serve --data-dir " + quote(m.Data) + " --listen "
+	if !strings.Contains(plain, "\n"+launch) && !strings.HasPrefix(plain, launch) {
+		return "", errors.New("unsupported protected 0.7.6 service launcher")
+	}
+	return strings.Replace(plain, "ExecStart=", "ExecStart="+prefix, 1), nil
+}
+
+func writeSwapReceipt(m Manifest) error {
+	path := filepath.Join(m.Root, definitionName)
+	b, err := core.ReadPrivateFile(path)
+	if err != nil {
+		return err
+	}
+	protected, err := ProtectedLocalSigner(m.Data)
+	if err != nil {
+		return err
+	}
+	unit, err := rollbackUnit(m, string(b), protected)
+	if err != nil {
+		return err
+	}
+	receipt := filepath.Join(m.Root, "install.json")
+	if unit == string(b) {
+		return core.WritePrivateJSON(receipt, m)
+	}
+	hash := bytesDigest([]byte(unit))
+	if err = writeNew(path, strings.NewReader(unit), 0600, hash); err != nil {
+		return err
+	}
+	m.Files[definitionName] = hash
+	if err = core.WritePrivateJSON(receipt, m); err != nil {
+		return errors.Join(err, writeNew(path, strings.NewReader(string(b)), 0600, bytesDigest(b)))
+	}
+	return nil
+}
