@@ -1332,11 +1332,11 @@ export function VenueAccountsPanel({
       {!isLighterAccount(selected) &&
         selected.network === "mainnet" &&
         selected.builderAddress && (
-          <section className="wt-wcard" aria-label={t("Builder fee")}>
+          <section className="wt-wcard" aria-label={t("Builder fee cap")}>
             <div className="wt-wcard-head">
               <div className="wt-wcard-title">
                 <ShieldCheck size={15} aria-hidden="true" />
-                <h3>{t("Builder fee")}</h3>
+                <h3>{t("Builder fee cap")}</h3>
               </div>
               <span
                 className={`f-pill ${selected.builderFeeApproved ? "is-ok" : "is-warn"}`}
@@ -1354,7 +1354,7 @@ export function VenueAccountsPanel({
               onClick={() => void handleApproveBuilderFee(selected)}
             >
               {selected.builderFeeApproved
-                ? `${t("Builder fee")} (${selected.builderFeeRatePct || "0.03%"})`
+                ? `${t("Builder fee cap")} (${selected.builderFeeRatePct || "0.03%"})`
                 : `${t("Approve builder fee")} (${selected.builderFeeRatePct || "0.03%"})`}
             </button>
           </section>

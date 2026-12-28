@@ -17,11 +17,19 @@ Self-hosted desktop and Linux server app for **WEN mining**, **AI chat**, **auto
 These features describe the source tree. Check the release notes and the installed build for platform support and availability.
 
 - **Mine** _(Live)_: WEN mining terminal with live 10-minute BTC/USD rounds, multi-wallet support, automated 24/7 rounds, claiming, and staking.
-- **Chat & AI Providers** _(Live)_: Connect OpenAI, Anthropic, Google, xAI, local models, or host CLIs in one workspace with local memory and MCP support.
-- **Tasks** _(Live)_: Run scheduled or event-driven automation workflows with approval cards and Telegram alerts.
-- **Wallets** _(Live)_: Self-custodial Solana wallets with Passkey unlock, spending caps, Helius/custom RPC, and encrypted backups.
+- **Chat & AI Providers** connect supported accounts, local models and agent runtimes. Available models depend on the account and host. A Chat connection alone does not authorize scheduled use.
+- **Tasks** run scheduled or event-driven workflows with scoped permissions. External alerts require a configured destination. Check delivery separately from Task completion.
+- **Wallets** support self-custody, spending limits and encrypted backups. New wallet archives require the separate [signer recovery file](docs/install.md#backup-restore--uninstall).
 - **Trade** supports charting and local Paper simulation. Hyperliquid and Lighter API wallets, Solana and Polymarket require separate setup and authorization. Hyperliquid and Lighter Testnet accounts stay separate from production.
 - **News** links headlines, prediction markets and chart events.
+
+### Before trading
+
+Paper simulates fills. A quote, signed request or accepted order does not prove settlement. Check the venue receipt and balance changes before retrying. Use the installed release notes to confirm the supported venue and network.
+
+The Solana escrow controls use [Jupiter Trigger V1](https://developers.jup.ag/docs/trigger/v1/execute-order) and [Recurring V1](https://developers.jup.ag/docs/recurring/create-order). Both are legacy integrations. New orders and cancellation depend on continued V1 availability. Check existing orders directly with Jupiter if a status is missing. These controls do not manage Trigger V2 vaults.
+
+Where enabled, standard Fased charges are 0.50% on eligible Solana swaps, 0.03% on Hyperliquid builder orders and 0.03% taker or 0.01% maker on Lighter integrator orders. Configuration, eligibility and discounts can change these rates. Plain sends have no Fased fee. Polymarket builder attribution is separate. Check the recipient and terms in the order review. Approval limits and ticket estimates are not final charges. Venue and network fees may also apply.
 
 ---
 

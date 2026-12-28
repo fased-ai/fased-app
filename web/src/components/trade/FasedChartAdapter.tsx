@@ -778,6 +778,7 @@ export function FasedChartAdapter({
         textColor: p.muted,
         fontFamily: "inherit",
         fontSize: 11,
+        // The built-in logo injects inline CSS blocked by the app CSP.
         attributionLogo: false,
       },
       grid: {
@@ -5624,5 +5625,18 @@ export function FasedChartAdapter({
     }
   }, [showCompositePane, showOiFundingPane, compositeHistory, candles]);
 
-  return <div ref={hostRef} className="trade-chart-host" />;
+  return (
+    <>
+      <div ref={hostRef} className="trade-chart-host" />
+      <a
+        className="trade-chart-credit"
+        href="https://www.tradingview.com/"
+        target="_blank"
+        rel="noopener noreferrer"
+        referrerPolicy="no-referrer"
+      >
+        TradingView Lightweight Charts™
+      </a>
+    </>
+  );
 }

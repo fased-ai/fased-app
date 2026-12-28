@@ -217,6 +217,7 @@ func TestPR5A2JupiterTriggerV1SafetyUSDTZeroTakingAndReconcile(t *testing.T) {
 	}
 
 	var gotCreateBody string
+	failActive := true
 	s.providerFixture = false
 	s.marketDataTransport = pr5a2RoundTripFunc(func(r *http.Request) (*http.Response, error) {
 		switch {
@@ -224,8 +225,16 @@ func TestPR5A2JupiterTriggerV1SafetyUSDTZeroTakingAndReconcile(t *testing.T) {
 			raw, _ := io.ReadAll(r.Body)
 			gotCreateBody = string(raw)
 			return pr5a2JSONResponse(http.StatusOK, `{"order":"OrdUSDT11111111111111111111111111111111111","transaction":""}`), nil
+		case r.URL.Path == "/recurring/v1/getRecurringOrders":
+			if r.URL.Query().Get("orderStatus") == "active" {
+				return pr5a2JSONResponse(http.StatusOK, `{"time":[]}`), nil
+			}
+			return pr5a2JSONResponse(http.StatusOK, `{"time":[{"orderKey":"dca-close","userClosed":true,"closeTx":"sig-dca-close"},{"orderKey":"dca-partial","userClosed":false,"closeTx":null}]}`), nil
 		case strings.HasPrefix(r.URL.Path, "/trigger/v1/getTriggerOrders"):
 			if r.URL.Query().Get("orderStatus") == "active" {
+				if failActive {
+					return pr5a2JSONResponse(http.StatusServiceUnavailable, "{}"), nil
+				}
 				return pr5a2JSONResponse(http.StatusOK, `{"orders":[]}`), nil
 			}
 			return pr5a2JSONResponse(http.StatusOK, `{"orders":[{"orderKey":"OrdReconcileFill1111111111111111111111111111","status":"Completed","closeTx":"sig_jup_fill_1"},{"orderKey":"OrdReconcileCan11111111111111111111111111111","status":"Cancelled","closeTx":"sig_jup_can_1"}]}`), nil
@@ -305,6 +314,27 @@ func TestPR5A2JupiterTriggerV1SafetyUSDTZeroTakingAndReconcile(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	if _, err := s.evaluateSolanaTriggers(ctx, ts); err == nil {
+		t.Fatal("missing active page was not reported")
+	}
+	pending, err := ts.ListSolanaTriggers(ctx, w.ID, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range pending {
+		if (row.ID == trFill.ID || row.ID == trCan.ID) && row.Status != trade.TriggerStatusActive {
+			t.Fatal("incomplete snapshot applied a terminal receipt")
+		}
+	}
+	failActive = false
+	var dca []trade.SolanaTrigger
+	for _, key := range []string{"dca-close", "dca-partial"} {
+		row, err := ts.CreateSolanaTrigger(ctx, trade.CreateSolanaTriggerRequest{WalletID: w.ID, Kind: trade.TriggerKindDCA, Engine: trade.TriggerEngineOnchainJupRecurring, InputMint: onchain.USDC, OutputMint: onchain.SOL, AmountHuman: "50", TotalSlices: 3, IntervalSeconds: 3600, OnchainOrderPubkey: key})
+		if err != nil {
+			t.Fatal(err)
+		}
+		dca = append(dca, row)
+	}
 	if _, err := s.evaluateSolanaTriggers(ctx, ts); err != nil {
 		t.Fatalf("evaluateSolanaTriggers: %v", err)
 	}
@@ -319,8 +349,11 @@ func TestPR5A2JupiterTriggerV1SafetyUSDTZeroTakingAndReconcile(t *testing.T) {
 	if byID[trCan.ID].Status != trade.TriggerStatusCancelled {
 		t.Fatalf("expected onchain trigger cancelled via reconcile, got %+v", byID[trCan.ID])
 	}
-	if byID[trExp.ID].Status != trade.TriggerStatusExpired {
-		t.Fatalf("expected expired missing onchain trigger to mark expired, got %+v", byID[trExp.ID])
+	if closed := byID[dca[0].ID]; closed.Status != trade.TriggerStatusCancelled || closed.LastTxSignature != "sig-dca-close" || byID[dca[1].ID].Status != trade.TriggerStatusActive {
+		t.Fatal("recurring closure receipt or partial order lost")
+	}
+	if byID[trExp.ID].Status != trade.TriggerStatusActive {
+		t.Fatalf("missing history must not establish on-chain expiry, got %+v", byID[trExp.ID])
 	}
 }
 

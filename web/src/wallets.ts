@@ -1248,6 +1248,7 @@ export interface VenueAccountPublic {
   builderFeeRatePct?: string;
   builderAddress?: string;
   approvedBuilderFeeTenthsBps?: number;
+  builderFeeTenthsBps?: number;
   integratorAccountIndex?: number;
   integratorTakerFee?: number;
   integratorMakerFee?: number;
@@ -1936,6 +1937,23 @@ export function normalizeLighterUserTier(raw?: string | null): string {
 export function isLighterIntegratorTierEligible(raw?: string | null): boolean {
   const tier = normalizeLighterUserTier(raw);
   return tier === "plus" || tier === "advanced";
+}
+
+// The amount approved on the venue is a ceiling, never the quoted charge.
+export function venueFeeBps(a: VenueAccountPublic | null, maker: boolean) {
+  if (a?.network !== "mainnet") return 0;
+  if (a.accountType === "lighter_api") {
+    if (
+      !a.integratorFeeApproved ||
+      !(Number(a.integratorAccountIndex) > 0) ||
+      !isLighterIntegratorTierEligible(a.lighterUserTier)
+    )
+      return 0;
+    const ticks = maker ? a.integratorMakerFee : a.integratorTakerFee;
+    return (ticks ?? 0) / 100;
+  }
+  if (!a.builderFeeApproved || !a.builderAddress) return 0;
+  return (a.builderFeeTenthsBps ?? 0) / 10;
 }
 
 export async function changeLighterAccountTier(
