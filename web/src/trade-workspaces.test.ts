@@ -813,6 +813,7 @@ describe("3.10 workspace boundaries", () => {
       .toBe(false);
     const chart = (await import("./components/trade/FasedChartAdapter.tsx?raw"))
       .default;
+    expect(chart).toContain('href="https://www.tradingview.com/"');
     expect
       .soft(chart.includes("function applyChartAppearanceOptions"))
       .toBe(false);
@@ -852,4 +853,35 @@ it("labels the selected ticket independently of other connected accounts", () =>
   expect(tradeExecutionLabel("venue:hl", "testnet")).toBe("Testnet");
   expect(tradeExecutionLabel("venue:hl", "mainnet")).toBe("Live execution");
   expect(tradeExecutionLabel("venue:stale", undefined)).toBe("Unavailable");
+});
+
+it("separates venue charges from spending approvals and Testnet", async () => {
+  const { venueFeeBps } = await import("./wallets");
+  const account = {
+    network: "mainnet",
+    accountType: "hyperliquid_api",
+    builderFeeApproved: true,
+    approvedBuilderFeeTenthsBps: 100,
+    builderFeeRatePct: "0.03%",
+    builderFeeTenthsBps: 15,
+    builderAddress: "builder",
+  } as import("./wallets").VenueAccountPublic;
+  expect(venueFeeBps(account, false)).toBe(1.5);
+  expect(venueFeeBps({ ...account, network: "testnet" }, false)).toBe(0);
+  expect(venueFeeBps({ ...account, builderFeeApproved: false }, false)).toBe(0);
+  const lighter = {
+    ...account,
+    accountType: "lighter_api" as const,
+    integratorFeeApproved: true,
+    integratorAccountIndex: 12,
+    lighterUserTier: "plus",
+    integratorTakerFee: 250,
+    integratorMakerFee: 70,
+  };
+  expect(venueFeeBps(lighter, false)).toBe(2.5);
+  expect(venueFeeBps(lighter, true)).toBe(0.7);
+  expect(venueFeeBps({ ...lighter, lighterUserTier: "standard" }, true)).toBe(
+    0,
+  );
+  expect(venueFeeBps({ ...lighter, network: "testnet" }, false)).toBe(0);
 });

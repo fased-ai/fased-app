@@ -3171,6 +3171,8 @@ Lighter API key registered	API-ключ Lighter зарегистрирован	C
 Could not register Lighter API key	Не удалось зарегистрировать API-ключ Lighter	No se pudo registrar la clave API de Lighter	无法注册 Lighter API 密钥	Lighter API 키를 등록할 수 없습니다	Lighter API anahtarı kaydedilemedi
 Lighter integrator approved	Интегратор Lighter одобрен	Integrador de Lighter aprobado	Lighter 集成商已授权	Lighter 통합자가 승인되었습니다	Lighter entegratörü onaylandı
 Could not approve Lighter integrator	Не удалось одобрить интегратора Lighter	No se pudo aprobar el integrador de Lighter	无法授权 Lighter 集成商	Lighter 통합자를 승인할 수 없습니다	Lighter entegratörü onaylanamadı
+Integrator fee / Slip	Интегратор / Проск.	Integrador / Desliz.	集成商费用 / 滑点	통합 수수료 / 슬리피지	Entegratör / Kayma
+Jupiter V1 · Legacy escrow. Check availability before signing.	Jupiter V1 · Старое эскроу. Проверьте доступность до подписи.	Jupiter V1 · Depósito anterior. Comprueba la disponibilidad antes de firmar.	Jupiter V1 · 旧版托管。签名前请确认可用性。	Jupiter V1 · 이전 에스크로입니다. 서명 전 이용 가능 여부를 확인하세요.	Jupiter V1 · Eski emanet. İmzalamadan önce kullanılabilirliği kontrol edin.
 Integrator fee	Комиссия интегратора	Comisión del integrador	集成商费用	통합자 수수료	Entegratör ücreti
 Taker	Тейкер	Taker	吃单	테이커	Taker
 Maker	Мейкер	Maker	挂单	메이커	Maker

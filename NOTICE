@@ -12,6 +12,9 @@ including React/React DOM (MIT), Lucide (ISC), and TradingView Lightweight Chart
 installed packages contain their own license texts. These terms are not replaced
 by the application license.
 
+TradingView Lightweight Charts™
+Copyright (c) 2026 TradingView, Inc. https://www.tradingview.com/
+
 The Go core includes modernc.org/sqlite (BSD-3-Clause), golang.org/x/crypto,
 golang.org/x/sys and golang.org/x/term (BSD-3-Clause), Microsoft/go-winio (MIT),
 github.com/coder/websocket (ISC), github.com/decred/dcrd/dcrec/secp256k1/v4 (ISC),

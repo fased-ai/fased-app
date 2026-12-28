@@ -35,6 +35,7 @@ import {
   type JupiterSwapQuoteResponse,
   type SolanaTokenMeta,
   type VenueAccountPublic,
+  venueFeeBps,
   type WalletBalanceResult,
   type WalletPublic,
   isLighterIntegratorTierEligible,
@@ -768,25 +769,20 @@ export const OrderExecutionWidget = memo(function OrderExecutionWidget({
     strategy !== "twap" &&
     (timeInForce === "Alo" || timeInForce === "Gtc");
 
-  const estFeeBps = useMemo(() => {
-    if (execMode === "paper" && paperAccount) {
-      return isMakerEst ? paperAccount.makerFeeBps : paperAccount.takerFeeBps;
-    }
-    const baseBps = isHlSpot
+  const liveLighter = execMode === "live" && isLighterVenue;
+  const platformBps =
+    execMode === "live" && selectedVenueAccount?.venue === effectiveVenue
+      ? venueFeeBps(selectedVenueAccount, isMakerEst)
+      : 0;
+  const baseBps = isHlSpot ? (isMakerEst ? 2 : 7) : isMakerEst ? 1.5 : 4.5;
+  const estFeeBps =
+    execMode === "paper" && paperAccount
       ? isMakerEst
-        ? 2.0
-        : 7.0
-      : isMakerEst
-        ? 1.5
-        : 4.5;
-    const builderBps =
-      selectedVenueAccount &&
-      selectedVenueAccount.network !== "testnet" &&
-      selectedVenueAccount.builderFeeApproved
-        ? (selectedVenueAccount.approvedBuilderFeeTenthsBps ?? 30) / 10
-        : 0;
-    return baseBps + builderBps;
-  }, [execMode, isHlSpot, isMakerEst, paperAccount, selectedVenueAccount]);
+        ? paperAccount.makerFeeBps
+        : paperAccount.takerFeeBps
+      : (liveLighter ? 0 : baseBps) + platformBps;
+  // Retain the sizing buffer separately from the displayed venue estimate.
+  const sizingFeeBps = liveLighter ? baseBps + platformBps : estFeeBps;
 
   const estSlippageBps = useMemo(() => {
     if (isMakerEst) return 0;
@@ -875,7 +871,7 @@ export const OrderExecutionWidget = memo(function OrderExecutionWidget({
       return Math.max(0, effectiveSpotBaseAvail ?? 0);
     }
     if (refMarkPrice <= 0 || availableUsdc <= 0) return 0;
-    const feeSlipBuf = 1 + (estFeeBps + estSlippageBps + 5) / 10000;
+    const feeSlipBuf = 1 + (sizingFeeBps + estSlippageBps + 5) / 10000;
     const maxNotional =
       (availableUsdc * (showPerpControls ? clampedLev : 1)) / feeSlipBuf;
     return maxNotional > 0 ? maxNotional / refMarkPrice : 0;
@@ -883,7 +879,7 @@ export const OrderExecutionWidget = memo(function OrderExecutionWidget({
     availableUsdc,
     clampedLev,
     effectiveSpotBaseAvail,
-    estFeeBps,
+    sizingFeeBps,
     estSlippageBps,
     refMarkPrice,
     showPerpControls,
@@ -917,7 +913,7 @@ export const OrderExecutionWidget = memo(function OrderExecutionWidget({
     }
     if (refMarkPrice <= 0 || availableUsdc <= 0) return;
     const feeSlipBuf =
-      pct >= 1 ? 1 + (estFeeBps + estSlippageBps + 5) / 10000 : 1;
+      pct >= 1 ? 1 + (sizingFeeBps + estSlippageBps + 5) / 10000 : 1;
     const targetNotional =
       (availableUsdc * pct * (showPerpControls ? clampedLev : 1)) / feeSlipBuf;
     setQty(floorDec(targetNotional / refMarkPrice));
@@ -2989,7 +2985,11 @@ export const OrderExecutionWidget = memo(function OrderExecutionWidget({
                   )}
                   {computedNotionalUsdc > 0 && (
                     <div>
-                      <span>{t("Est. Fee / Slip")}</span>
+                      <span>
+                        {liveLighter
+                          ? t("Integrator fee / Slip")
+                          : t("Est. Fee / Slip")}
+                      </span>
                       <strong className="mono" data-testid="ticket-est-fee">
                         {`${isHlVenue ? `${estFeeUsd.toFixed(2)} USDC` : formatCurrencyUSD(estFeeUsd)} (${estFeeBps.toFixed(1)}bp${estSlippageBps > 0 ? ` · ~${estSlippageBps.toFixed(1)}bp` : ""})`}
                       </strong>

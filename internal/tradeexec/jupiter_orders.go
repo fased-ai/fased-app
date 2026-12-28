@@ -19,6 +19,8 @@ import (
 )
 
 type JupiterSnapshot struct {
+	UserPubkey  string `json:"userPubkey"`
+	UserClosed  bool   `json:"userClosed"`
 	OrderKey    string `json:"orderKey"`
 	Order       string `json:"order"`
 	Status      string `json:"status"`
@@ -90,20 +92,44 @@ func (j JupiterOrders) Orders(ctx context.Context, maker, status string, recurri
 		q.Set("recurringType", "time")
 		q.Set("includeFailedTx", "false")
 	}
-	var out struct {
-		Orders []JupiterSnapshot `json:"orders"`
-		Time   []JupiterSnapshot `json:"time"`
+	// Never publish a partial wallet history as a complete snapshot.
+	const maxPages = 32
+	rows := []JupiterSnapshot{}
+	total := 0
+	for n := 1; ; n++ {
+		var out struct {
+			User             string
+			Page, TotalPages int
+			Orders, Time     []JupiterSnapshot
+		}
+		if n > 1 {
+			q.Set("page", strconv.Itoa(n))
+		}
+		if err := j.request(ctx, product, op, nil, q, &out); err != nil {
+			return nil, err
+		}
+		if out.User != "" && out.User != maker || out.TotalPages < 0 || out.TotalPages > maxPages ||
+			(out.Page != 0 || n > 1 || out.TotalPages > 1) && out.Page != n || n > 1 && out.TotalPages != total {
+			return nil, trade.ErrExecutionUncertain
+		}
+		total = out.TotalPages
+		batch := out.Orders
+		if recurring && out.Time != nil {
+			batch = out.Time
+		}
+		if batch == nil {
+			return nil, errors.New("missing Jupiter orders")
+		}
+		for _, o := range batch {
+			if o.UserPubkey != "" && o.UserPubkey != maker {
+				return nil, trade.ErrExecutionUncertain
+			}
+		}
+		rows = append(rows, batch...)
+		if n >= total {
+			return rows, nil
+		}
 	}
-	if err := j.request(ctx, product, op, nil, q, &out); err != nil {
-		return nil, err
-	}
-	if recurring && out.Time != nil {
-		return out.Time, nil
-	}
-	if out.Orders == nil {
-		return nil, errors.New("missing Jupiter orders")
-	}
-	return out.Orders, nil
 }
 
 func (j JupiterOrders) prepare(ctx context.Context, review JupiterReview, w custody.WalletPublic, product, order string, body any, req custody.PrepareReviewRequest) (JupiterPlan, error) {
@@ -532,6 +558,12 @@ func (s SolanaExecution) Reconcile(ctx context.Context, ts *trade.Service) (int,
 		}
 		active, history := pages[0], pages[1]
 		if o, found := history.orders[id]; found {
+			if _, activeToo := active.orders[id]; activeToo {
+				return "", "", "", trade.ErrExecutionUncertain
+			}
+			if k.recurring && o.UserClosed && o.Status == "" && strings.TrimSpace(o.CloseTx) != "" {
+				return trade.TriggerStatusCancelled, strings.TrimSpace(o.CloseTx), "cancelled on-chain", nil
+			}
 			sig := nonEmpty(o.CloseTx, strings.TrimSpace(o.TxSignature))
 			switch strings.ToLower(strings.TrimSpace(o.Status)) {
 			case "completed", "executed", "filled":
@@ -549,9 +581,7 @@ func (s SolanaExecution) Reconcile(ctx context.Context, ts *trade.Service) (int,
 		if active.err != nil || history.err != nil {
 			return "", "", "", errors.New("jupiter on-chain order status unavailable")
 		}
-		if tr.PendingAction == "" && tr.ExpiresAt > 0 && s.Now().Unix() >= tr.ExpiresAt {
-			return trade.TriggerStatusExpired, "", "expired on-chain", nil
-		}
+		// A passed deadline is not a venue receipt. Keep tracking until confirmed.
 		return "", "", "", nil
 	})
 }

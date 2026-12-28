@@ -6,7 +6,7 @@ Fased App is **Source-Available and Auditable** under the [Fased Source-Availabl
 
 ## 1. Self-Hosted Access
 
-- **Self-Hosted App (Free):** Personal and internal self-hosted use on your own computer or Linux VPS is free across **Mine**, **Wallets**, **Chat & AI Providers**, **Tasks**, and upcoming **Trade** & **News**.
+- **Self-Hosted App (Free):** Personal and internal self-hosted use on your own computer or Linux VPS is free across **Mine**, **Wallets**, **Chat & AI Providers**, **Tasks**, **Trade** and **News**. This covers the software license. [Trading fees](README.md#before-trading), infrastructure and third-party provider costs may apply.
 - **WEN Mining:** Follows separate on-chain protocol economics (`docs.wen.network`).
 
 ## 2. Commercial Source-Code License

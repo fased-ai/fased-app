@@ -1262,9 +1262,13 @@ export function SolanaTriggersComposer({
       )}
 
       {isOnChainEngine && (
-        <div className="wt-wmeta-note wt-swap-custody-note">
+        <div role="status" className="wt-wmeta-note wt-swap-custody-note">
           <Shield size={12} aria-hidden="true" />
-          <span>{t("On-chain Solana PDA escrow")}</span>
+          <span>
+            {t(
+              "Jupiter V1 · Legacy escrow. Check availability before signing.",
+            )}
+          </span>
         </div>
       )}
 

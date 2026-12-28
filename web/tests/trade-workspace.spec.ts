@@ -71,6 +71,9 @@ test("Trade workspace renders 1x1..2x2 Lightweight Charts, DOM & Tape dock, Unif
   // Verify Lightweight Charts v5 canvas mounted inside tile-1.
   const tile1 = page.getByTestId("chart-tile-tile-1");
   await expect(tile1.locator("canvas").first()).toBeVisible();
+  await expect(
+    tile1.locator('a[href^="https://www.tradingview.com/"]').first(),
+  ).toBeVisible();
   await expect(tile1.locator("button.trade-symbol-pill")).toHaveCount(0);
 
   // Multi-workspace bar toggle: toggle workspace bar from top bar, duplicate right on the bar, hide/show cleanly, switch symbol independently, switch back.
@@ -1251,6 +1254,7 @@ test("Solana DEX parity, Confirmed Cost Basis, Fan-out & Unified Data & APIs Hub
 }) => {
   test.setTimeout(90000);
   page.setDefaultTimeout(12000);
+  if (isMobile) await page.setViewportSize({ width: 360, height: 800 });
   await stop();
   await start(true, "127.0.0.1:0", "local", false);
 
@@ -1593,7 +1597,25 @@ test("Solana DEX parity, Confirmed Cost Basis, Fan-out & Unified Data & APIs Hub
 
   // On-Chain Jupiter DCA engine + Min/Max price bounds directly inside Solana ticket.
   await ticket.getByRole("tab", { name: "DCA", exact: true }).click();
-  await page.getByTestId("sol-dca-engine-onchain").click();
+  const escrow = page.getByTestId("sol-dca-engine-onchain");
+  await escrow.focus();
+  await page.keyboard.press("Enter");
+  await expect(escrow).toHaveAttribute("aria-pressed", "true");
+  const note = page
+    .getByTestId("solana-triggers-composer")
+    .getByRole("status")
+    .filter({ hasText: "Jupiter V1" });
+  await expect(note).toBeVisible();
+  if (isMobile) {
+    expect((await escrow.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+    expect(
+      await note.evaluate(
+        (el) =>
+          el.scrollWidth <= el.clientWidth &&
+          el.getBoundingClientRect().right <= window.innerWidth,
+      ),
+    ).toBe(true);
+  }
   await expect(page.getByTestId("sol-dca-min-price")).toBeVisible();
   await expect(page.getByTestId("sol-dca-max-price")).toBeVisible();
   await expect(page.getByTestId("sol-trigger-custom-slippage")).toHaveCount(0);

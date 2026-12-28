@@ -55,6 +55,7 @@ type VenueAccountPublic struct {
 	CustodyV2Managed              bool                        `json:"custodyV2Managed,omitempty"`
 	WithdrawalsEnabled            bool                        `json:"withdrawalsEnabled"`
 	BuilderFeeApproved            bool                        `json:"builderFeeApproved,omitempty"`
+	BuilderFeeTenthsBps           uint32                      `json:"builderFeeTenthsBps,omitempty"`
 	BuilderFeeRatePct             string                      `json:"builderFeeRatePct,omitempty"`
 	BuilderAddress                string                      `json:"builderAddress,omitempty"`
 	ApprovedBuilderFeeTenthsBps   uint64                      `json:"approvedBuilderFeeTenthsBps,omitempty"`

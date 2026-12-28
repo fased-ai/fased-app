@@ -189,6 +189,10 @@ func (b *Book) Lookup(id string) (Record, error) {
 }
 
 func (b *Book) List() ([]VenueAccountPublic, error) {
+	return b.ListForTier(onchain.FeeTierStandard)
+}
+
+func (b *Book) ListForTier(tier string) ([]VenueAccountPublic, error) {
 	fileMu.Lock()
 	defer fileMu.Unlock()
 	if err := b.refresh(); err != nil {
@@ -208,7 +212,7 @@ func (b *Book) List() ([]VenueAccountPublic, error) {
 				pub.Policy.LiveTradingEnabled = new(false)
 			}
 		}
-		EnrichFees(&pub)
+		pub.applyDisplayFees(tier)
 		out = append(out, pub)
 	}
 	return out, nil
@@ -320,6 +324,18 @@ func (b *Book) Policy(target Record, pol VenueAccountPolicy, builderApproved *bo
 		return VenueAccountPublic{}, errors.New("missing signer policy sync")
 	}
 	return b.change(target, intent{Policy: &normalized, Name: name, Builder: builderApproved}, func() error { return syncPolicy(normalized) })
+}
+
+func (pub *VenueAccountPublic) applyDisplayFees(tier string) {
+	if pub.AccountType == "lighter_api" {
+		pub.ApplyIntegratorFees(onchain.EffectiveLighterIntegratorFee(pub.Network, tier))
+	} else if pub.AccountType == "hyperliquid_api" {
+		fee := onchain.EffectiveHyperliquidBuilderFee(pub.Network, tier)
+		pub.BuilderFeeTenthsBps = 0
+		if fee.Enabled && strings.EqualFold(fee.BuilderAddress, pub.BuilderAddress) {
+			pub.BuilderFeeTenthsBps = fee.FeeTenthsBps
+		}
+	}
 }
 
 func EnrichFees(pub *VenueAccountPublic) {
@@ -489,7 +505,11 @@ func (b *Book) RecheckIdentity(target Record) error {
 }
 
 func (pub *VenueAccountPublic) ApplyIntegratorFees(sched onchain.LighterIntegratorFeeSchedule) {
-	if sched.Enabled {
+	if !sched.Enabled {
+		pub.IntegratorAccountIndex, pub.IntegratorTakerFee, pub.IntegratorMakerFee = 0, 0, 0
+		pub.IntegratorFeeRatePct, pub.IntegratorMakerFeeRatePct = "", ""
+		// Approval is a separate venue receipt, including on Testnet.
+	} else {
 		pub.IntegratorAccountIndex = sched.AccountIndex
 		pub.IntegratorTakerFee = sched.TakerFee
 		pub.IntegratorMakerFee = sched.MakerFee

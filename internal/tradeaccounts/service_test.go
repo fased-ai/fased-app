@@ -173,3 +173,28 @@ func TestAccountBoundaryInterruptedRead(t *testing.T) {
 		})
 	}
 }
+
+func TestDisabledIntegratorClearsPreviousRates(t *testing.T) {
+	acct := VenueAccountPublic{AccountType: "lighter_api", Network: "testnet", IntegratorAccountIndex: 99, IntegratorTakerFee: 300, IntegratorMakerFee: 100, IntegratorFeeRatePct: "0.03%", IntegratorMakerFeeRatePct: "0.01%", IntegratorFeeApproved: true}
+	EnrichFees(&acct)
+	if acct.IntegratorAccountIndex != 0 || acct.IntegratorTakerFee != 0 || acct.IntegratorMakerFee != 0 || acct.IntegratorFeeRatePct != "" || acct.IntegratorMakerFeeRatePct != "" || !acct.IntegratorFeeApproved {
+		t.Error("disabled schedule retained mainnet integrator terms")
+	}
+}
+
+func TestDisplayUsesEffectiveBuilderRateNotApproval(t *testing.T) {
+	const builder = "0x1111111111111111111111111111111111111111"
+	t.Setenv("FASED_HL_BUILDER_ADDRESS", builder)
+	a := VenueAccountPublic{Network: "mainnet", AccountType: "hyperliquid_api", BuilderAddress: builder, BuilderFeeApproved: true, ApprovedBuilderFeeTenthsBps: 100}
+	for tier, expected := range map[string]uint32{"standard": 30, "wensat_staker": 15, "fcode_pro": 0} {
+		a.applyDisplayFees(tier)
+		if a.BuilderFeeTenthsBps != expected || a.ApprovedBuilderFeeTenthsBps != 100 {
+			t.Fatalf("%s: incorrect rate or changed approval", tier)
+		}
+	}
+	a.Network = "testnet"
+	a.applyDisplayFees("standard")
+	if a.BuilderFeeTenthsBps != 0 {
+		t.Fatal("Testnet charged builder rate")
+	}
+}

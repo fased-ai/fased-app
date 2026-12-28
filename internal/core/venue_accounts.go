@@ -122,7 +122,7 @@ func (h *HTTPHandler) handleVenueAccountsAPI(w http.ResponseWriter, r *http.Requ
 	case rel == "venues":
 		switch r.Method {
 		case http.MethodGet:
-			list, err := h.store.accounts.List()
+			list, err := h.store.accounts.ListForTier(h.store.ActiveFeeTier(ctx))
 			if err != nil {
 				writeError(w, 500, "venue accounts unavailable")
 				return
