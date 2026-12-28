@@ -490,3 +490,22 @@ test("native smoke binds host, release, full package set and bytes before execut
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("host smoke requires a distinct upgrade before touching installed services", async () => {
+  const { runHostSmoke } = await import("./smoke-dual-track-installers.mjs");
+  await assert.rejects(
+    runHostSmoke({ cliDir: "missing-base" }),
+    /--upgrade-cli-dir/,
+  );
+  for (const name of ["dual-track-package", "multi-os-soak"]) {
+    const workflow = readFileSync(
+      new URL(`../.github/workflows/${name}.yml`, import.meta.url),
+      "utf8",
+    );
+    assert.match(workflow, /build-dual-track-cli\.mjs --smoke-upgrade/);
+    assert.match(
+      workflow,
+      /smoke-dual-track-installers\.mjs .*--upgrade-cli-dir \.evidence\/smoke-upgrade/,
+    );
+  }
+});
