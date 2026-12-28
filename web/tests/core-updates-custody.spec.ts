@@ -379,7 +379,7 @@ test("Deferred Mining preserves existing links and disabled authority across cor
   expect(after.capabilities.financialExecution).toBe(false);
 });
 
-test("System encrypted portable backup, 24-word recovery key, verify, and onboarding restore dialog", async ({
+test("System encrypted portable backup, 24-word recovery key, verify, and onboarding restore dialog @protected-backup", async ({
   page,
 }) => {
   await page.goto(url);
@@ -439,7 +439,9 @@ test("System encrypted portable backup, 24-word recovery key, verify, and onboar
   await page.getByTestId("system-confirm-backup-btn").click();
 
   // Complete owner step-up dialog cleanly.
-  const stepUpDialog = page.getByRole("dialog", { name: "Owner Confirmation" });
+  const stepUpDialog = page.getByRole("dialog", {
+    name: "Owner Confirmation",
+  });
   await expect(stepUpDialog).toBeVisible({ timeout: 5000 });
   await stepUpDialog.getByLabel("Owner password").fill(fixturePassword);
   await stepUpDialog
@@ -466,6 +468,7 @@ test("System encrypted portable backup, 24-word recovery key, verify, and onboar
   const verifySummary = page.getByTestId("system-restore-verify-summary");
   await expect(verifySummary).toBeVisible({ timeout: 15000 });
   await expect(verifySummary).toContainText("fased-backup/2");
+  await expect(verifySummary).toContainText("EVM wallets");
 });
 
 for (const scenario of [
