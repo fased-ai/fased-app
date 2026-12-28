@@ -191,6 +191,18 @@ func TestUniversalTaskEngineCoreRoutesWSKillAndAgentDraft(t *testing.T) {
 		<-serveDone
 	})
 
+	// Activation reads both stop controls and fails closed while either store
+	// is unavailable. Finish opening them before testing the approval path.
+	if _, err := srv.Store.tradeService(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := srv.Store.automationService(); err != nil {
+		t.Fatal(err)
+	}
+	if srv.Store.isGlobalKillActive(t.Context()) {
+		t.Fatal("fixture stop controls not ready for activation")
+	}
+
 	token := claimFixture(t, srv.Store)
 	h := srv.HTTP.Handler.(*HTTPHandler)
 	csrf := csrfToken(token)
@@ -404,7 +416,9 @@ func TestUniversalTaskEngineCoreRoutesWSKillAndAgentDraft(t *testing.T) {
 	if actCreated.Code != http.StatusOK {
 		t.Fatalf("activate created task failed (%d): %s", actCreated.Code, actCreated.Body.String())
 	}
-	srv.Store.syncGlobalKill(t.Context(), true, "emergency test", "tester")
+	if _, err := srv.Store.syncGlobalKill(t.Context(), true, "emergency test", "tester"); err != nil {
+		t.Fatal(err)
+	}
 	eng, tErr := srv.Store.tasksEngine()
 	if tErr != nil {
 		t.Fatalf("tasksEngine: %v", tErr)
@@ -413,7 +427,9 @@ func TestUniversalTaskEngineCoreRoutesWSKillAndAgentDraft(t *testing.T) {
 	if gotAfterKill.Status != tasks.StatusKilled {
 		t.Fatalf("expected task killed on global kill switch, got %s", gotAfterKill.Status)
 	}
-	srv.Store.syncGlobalKill(t.Context(), false, "clear", "tester")
+	if _, err := srv.Store.syncGlobalKill(t.Context(), false, "clear", "tester"); err != nil {
+		t.Fatal(err)
+	}
 
 	// 8. Agent V2 draft_task_v2 preserves taint and always saves in draft status.
 	taintedCtx := agents.WithTaintState(t.Context(), true)
