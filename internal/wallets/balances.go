@@ -148,7 +148,30 @@ func (s *Service) Balance(ctx context.Context, svc custody.Backend, id string, f
 }
 
 func (s *Service) Summary(ctx context.Context, svc custody.Backend, force bool) (map[string]custody.BalanceResult, int, error) {
-	epoch := s.balances.version()
+	// A wallet event can invalidate an in-flight dashboard read. Re-list
+	// once, without retrying signer errors or publishing the stale snapshot.
+	total := 0
+	for attempt := 0; attempt < 2; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return nil, total, err
+		}
+		epoch := s.balances.version()
+		out, calls, err := s.readSummary(ctx, svc, force, epoch)
+		total += calls
+		if err != nil {
+			return nil, total, err
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, total, err
+		}
+		if epoch == s.balances.version() {
+			return out, total, nil
+		}
+	}
+	return nil, total, custody.ErrPolicyConflict
+}
+
+func (s *Service) readSummary(ctx context.Context, svc custody.Backend, force bool, epoch uint64) (map[string]custody.BalanceResult, int, error) {
 	wallets, err := listWallets(ctx, svc)
 	if err != nil {
 		return nil, 0, err
@@ -247,9 +270,6 @@ func (s *Service) Summary(ctx context.Context, svc custody.Backend, force bool) 
 				out[wal.ID] = summaryEnt
 			}
 		}
-	}
-	if epoch != s.balances.version() {
-		return nil, batchedCalls, custody.ErrPolicyConflict
 	}
 	return out, batchedCalls, nil
 }
