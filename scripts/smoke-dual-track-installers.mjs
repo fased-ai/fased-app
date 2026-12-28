@@ -1149,16 +1149,28 @@ export async function runHostSmoke({
   const { os: targetOS, arch: targetArch } = hostOsArch();
   const archiveExt = targetOS === "linux" ? "tar.gz" : "zip";
   const archiveName = `fased-app-${targetOS}-${targetArch}.${archiveExt}`;
+  assert.ok(
+    upgradeCliDir,
+    "Provide --upgrade-cli-dir with a distinct upgrade build",
+  );
   const manifestSummary = verifyChecksumsAndManifest(cliDir, archiveName);
   const archivePath = path.join(cliDir, archiveName);
   const archiveBytes = readFileSync(archivePath);
   const releaseVersion = manifestSummary.version;
-  const next =
-    upgradeCliDir && verifyChecksumsAndManifest(upgradeCliDir, archiveName);
-  const upgradeBytes = next
-    ? readFileSync(path.join(upgradeCliDir, archiveName))
-    : archiveBytes;
-  const upgradeVersion = next ? next.version : "9.9.8";
+  const { version: upgradeVersion } = verifyChecksumsAndManifest(
+    upgradeCliDir,
+    archiveName,
+  );
+  const upgradeBytes = readFileSync(path.join(upgradeCliDir, archiveName));
+  assert.notEqual(
+    upgradeVersion,
+    releaseVersion,
+    "Upgrade needs a new version",
+  );
+  assert.ok(
+    !archiveBytes.equals(upgradeBytes),
+    "Upgrade must not reuse the base archive",
+  );
 
   const workDir = mkdtempSync(path.join(os.tmpdir(), "fased-dual-smoke-"));
   const installedPaths = resolveInstalledPaths();
@@ -1478,7 +1490,6 @@ export async function runHostSmoke({
     );
     await pollHealthOk(listenPort);
 
-    // A single archive tests the swap. A second inventory also proves a version transition.
     const goodKey = createEphemeralEd25519Keypair();
     const wrongKey = createEphemeralEd25519Keypair();
     // Identical retries must retain the exact signed bytes, including the dates.
@@ -1560,8 +1571,6 @@ export async function runHostSmoke({
       assert.equal(current.updateAvailable, false);
       assert.equal(current.applied, false);
     };
-    // A synthetic upgrade raises the floor above the embedded version.
-    if (!next) await verifyCurrent(releaseVersion);
 
     // 5b. Authentic signed upgrade MUST apply atomically, verify Ed25519, and keep service healthy.
     const goodUpgradeRun = await runUpdate(upgradeVersion, upgradeBytes);
@@ -1576,15 +1585,11 @@ export async function runHostSmoke({
     assert.equal(goodUpgradeRes.latestVersion, upgradeVersion);
     assert.ok(!goodUpgradeRes.rolledBack);
     const currentSha = sha256Hex(readFileSync(installedPaths.binary));
-    const currentVersion = next ? next.version : releaseVersion;
-    if (next) {
-      assert.notEqual(currentSha, originalBinarySha);
-      assert.notEqual(currentVersion, initial.version);
-    } else {
-      assert.equal(currentSha, originalBinarySha);
-    }
+    const currentVersion = upgradeVersion;
+    assert.notEqual(currentSha, originalBinarySha);
+    assert.notEqual(currentVersion, initial.version);
     await verifyRecovery(currentVersion, currentSha);
-    if (next) await verifyCurrent(currentVersion);
+    await verifyCurrent(currentVersion);
     await verifyRecovery(currentVersion, currentSha);
 
     const binName =
@@ -1702,7 +1707,7 @@ export async function runHostSmoke({
       shimVerified: true,
       serviceLifecycleVerified: true,
       wrongKeyRejected: true,
-      signedUpgradeVerified: Boolean(next),
+      signedUpgradeVerified: true,
       signedSwapVerified: true,
       installedVersion: currentVersion,
       repeatVerified: true,

@@ -181,16 +181,14 @@ export function writeCLIInstallers(
   }
 }
 
-export function main() {
+export function main({ smokeUpgrade = false } = {}) {
   const repoRoot = process.cwd();
   const ubuntuCfg = JSON.parse(
     readFileSync(path.join(repoRoot, "release/ubuntu.json"), "utf8"),
   );
-  const version = (
-    process.env.FASED_RELEASE_VERSION ||
-    ubuntuCfg.version ||
-    ""
-  ).trim();
+  const version = smokeUpgrade
+    ? "9.9.8"
+    : (process.env.FASED_RELEASE_VERSION || ubuntuCfg.version || "").trim();
   if (!/^[0-9]+\.[0-9]+\.[0-9]+$/.test(version)) {
     throw new Error(`Invalid base version: ${version}`);
   }
@@ -198,7 +196,10 @@ export function main() {
     encoding: "utf8",
   }).trim();
   const releaseTag = `v${version}`;
-  const outDir = path.join(repoRoot, ".evidence/dual-track-cli");
+  const outDir = path.join(
+    repoRoot,
+    smokeUpgrade ? ".evidence/smoke-upgrade" : ".evidence/dual-track-cli",
+  );
   rmSync(outDir, { recursive: true, force: true });
   mkdirSync(outDir, { recursive: true, mode: 0o755 });
 
@@ -386,5 +387,5 @@ if (
   process.argv[1] &&
   import.meta.url === pathToFileURL(process.argv[1]).href
 ) {
-  main();
+  main({ smokeUpgrade: process.argv.includes("--smoke-upgrade") });
 }
