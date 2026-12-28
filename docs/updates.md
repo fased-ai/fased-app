@@ -8,12 +8,12 @@ Use a current independently trusted Fased checkout, Node 24 and GitHub CLI with 
 
 Download `desktop-release-manifest.json`, its `.sig`, `SHA256SUMS.txt` and the selected files below.
 
-| Target | Files |
-| --- | --- |
-| `cli` | `install.sh` and `fased-app-linux-amd64.tar.gz` |
-| `deb` | `fased-app-linux-amd64.deb` |
-| `rpm` | `fased-app-linux-amd64.rpm` and `fased-rpm-signing-key.asc` |
-| `AppImage` | `fased-app-linux-amd64.AppImage` |
+| Target     | Files                                                       |
+| ---------- | ----------------------------------------------------------- |
+| `cli`      | `install.sh` and `fased-app-linux-amd64.tar.gz`             |
+| `deb`      | `fased-app-linux-amd64.deb`                                 |
+| `rpm`      | `fased-app-linux-amd64.rpm` and `fased-rpm-signing-key.asc` |
+| `AppImage` | `fased-app-linux-amd64.AppImage`                            |
 
 From the trusted checkout, set `RUN` to the approved value in the form `12345/attempts/1`. For the terminal installer run
 
