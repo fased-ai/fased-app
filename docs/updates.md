@@ -52,7 +52,12 @@ node scripts/linux-trust.mjs recover-076 "${PUBLISHER_SHA256:?}" "${DOWNLOADS:?}
   --from-archive "${DOWNLOADS:?}/fased-app-linux-amd64.tar.gz" --archive-sha256 "${SHA256:?}" --json
 ```
 
-5. For desktop installations close Fased and replace only the verified application using the existing package manager or portable install method. For RPM also verify the certificate fingerprint independently and require native signature verification. Preserve the old application for failure recovery.
+5. Close Fased before replacing a desktop installation. Preserve the old application and matching state. Confirm the OS can restore them before proceeding. If you have no recovery path, stop.
+
+   **RPM users:** The published 0.7.6 RPM is unsigned. Fedora 45 can reject it even when its checksum matches. Keep a recoverable system snapshot from before the upgrade. Leave signature enforcement enabled and independently verify the new certificate fingerprint and native package signature.
+
+   Use the existing package manager or portable installation method to replace only the verified application. Never manually downgrade a protected Linux Local profile to 0.7.6. See [signer recovery](install.md#linux-local-signer-recovery).
+
 6. Verify the installed bytes, original instance, accounts, Core and signer. Check a subsequent signed update through the new reader before restoring automatic updates. Keep execution paused until reconciliation. If rollback restores 0.7.6, keep its updater disabled and repeat independent verification before retrying. Never import a retired pin into the new version.
 
 ## Automatic & UI updates
