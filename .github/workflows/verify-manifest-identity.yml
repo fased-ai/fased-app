@@ -21,3 +21,20 @@ jobs:
           FASED_MANIFEST_ED25519_PRIVATE_KEY: ${{ secrets.FASED_MANIFEST_ED25519_PRIVATE_KEY }}
           FASED_NEXT_MANIFEST_ED25519_PRIVATE_KEY: ${{ secrets.FASED_NEXT_MANIFEST_ED25519_PRIVATE_KEY }}
         run: node scripts/linux-trust.mjs prove
+      - name: Verify RPM identity with a disposable challenge
+        env:
+          FASED_RPM_FINGERPRINT: ${{ secrets.FASED_RPM_FINGERPRINT }}
+          FASED_RPM_PRIVATE_KEY: ${{ secrets.FASED_RPM_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          umask 077
+          pin=$(jq -er '.rpm' release/trust.json)
+          [[ "$pin" =~ ^[A-F0-9]{40}$ && "$pin" == "$FASED_RPM_FINGERPRINT" ]]
+          GNUPGHOME=$(mktemp -d)
+          export GNUPGHOME
+          trap 'gpgconf --kill gpg-agent || true; rm -rf -- "$GNUPGHOME"' EXIT
+          printf '%s' "$FASED_RPM_PRIVATE_KEY" | gpg --batch --quiet --import
+          unset FASED_RPM_PRIVATE_KEY
+          head -c 32 /dev/urandom > "$GNUPGHOME/challenge"
+          gpg --batch --local-user "$pin!" --detach-sign "$GNUPGHOME/challenge"
+          gpg --batch --verify "$GNUPGHOME/challenge.sig" "$GNUPGHOME/challenge"

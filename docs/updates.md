@@ -32,6 +32,29 @@ Replace `cli` with the selected target. The command verifies provenance and inve
 
 **Hardened Linux servers running 0.7.6** must [stage the corrected updater first](#hardened-linux-upgrade-from-076). The installed updater can leave the rejected signer running even when it reports a rollback. Avoid the ordinary automatic, UI and CLI update paths until both services have moved together.
 
+## Independent recovery from 0.7.6
+
+The 0.7.6 reader cannot authenticate the new publisher. There is no signed bridge. Wait for an approved signed Linux x64 0.7.7 recovery set. Do not override the embedded key, accept an unsigned build, delete update history or rely on an automatic retry.
+
+1. Pause automatic updates and execution. Reconcile pending actions, record the instance ID, and verify a protected backup with the separate signer recovery factor. Preserve the profile and login keyring. Stop if any operation is unsettled.
+2. Use the [trusted checkout and selected files](#verify-a-signed-linux-x64-download-before-running-it) above. Independently confirm the SHA-256 of the **raw 32-byte successor public key**, the exact source revision and packaging run including attempt. Set `PUBLISHER_SHA256` to that lowercase digest. The publisher must provide these through a channel independent of the download. Choose `cli`, `portable`, `deb`, `rpm` or `AppImage` for the existing installation type.
+3. Run the verifier from that checkout. It checks the old key is retired, the new publisher, source, run, expiry, inventory and selected bytes. It prints verified SHA-256 digests and executes nothing from the download.
+
+```sh
+node scripts/linux-trust.mjs recover-076 "${PUBLISHER_SHA256:?}" "${DOWNLOADS:?}" "${SOURCE:?}" 0.7.7 "${RUN:?}" "${TARGET:?}"
+```
+
+4. Stop on any error. Recheck the printed hashes immediately before use. For a [hardened server](#hardened-linux-upgrade-from-076), use the archive digest below. For a managed Local CLI install, extract the verified archive to a new private staging directory. Run its corrected executable as the installation owner with the existing data and executable directories. Never run the updater from the old installation for this swap.
+
+```sh
+"${STAGE:?}/fased-app-linux-amd64/fased-app" update self \
+  --data-dir "${DATA_DIR:?}" --target-dir "${BIN_DIR:?}" \
+  --from-archive "${DOWNLOADS:?}/fased-app-linux-amd64.tar.gz" --archive-sha256 "${SHA256:?}" --json
+```
+
+5. For desktop installations close Fased and replace only the verified application using the existing package manager or portable install method. For RPM also verify the certificate fingerprint independently and require native signature verification. Preserve the old application for failure recovery.
+6. Verify the installed bytes, original instance, accounts, Core and signer. Check a subsequent signed update through the new reader before restoring automatic updates. Keep execution paused until reconciliation. If rollback restores 0.7.6, keep its updater disabled and repeat independent verification before retrying. Never import a retired pin into the new version.
+
 ## Automatic & UI updates
 
 The default preference is **Automatic**. Check **Settings → Updates** for **Automatic updates active**. Saving a preference alone cannot install a service or authorize a restart. Use the owning package manager for managed packages.

@@ -1,7 +1,9 @@
 {
-  "signer": "8cdea0eca3575cedc652dc4976c328abc84a261f9354db0a3470e81926a9d2ec",
-  "reader": "8cdea0eca3575cedc652dc4976c328abc84a261f9354db0a3470e81926a9d2ec",
-  "revoked": [],
-  "rpm": null,
+  "signer": "fac0a058ecffc86385bd3aab89d2db73d802b4e0c5e0c20dccadbcb51fb9c8d8",
+  "reader": "fac0a058ecffc86385bd3aab89d2db73d802b4e0c5e0c20dccadbcb51fb9c8d8",
+  "revoked": [
+    "8cdea0eca3575cedc652dc4976c328abc84a261f9354db0a3470e81926a9d2ec"
+  ],
+  "rpm": "00DCD5CE73E0A0F2A7414BF08647E822E9936C96",
   "revokedRpm": []
 }

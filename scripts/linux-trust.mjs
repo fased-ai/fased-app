@@ -155,6 +155,24 @@ export function bootstrapFiles(target) {
   );
   return targets[target];
 }
+// No signed bridge exists from the published 0.7.6 reader.
+export function recovery076(policy, fingerprint, version) {
+  const old =
+    "8cdea0eca3575cedc652dc4976c328abc84a261f9354db0a3470e81926a9d2ec";
+  const reader = admit(policy, policy.signer);
+  requireThat(
+    version === "0.7.7" &&
+      policy.revoked.includes(old) &&
+      policy.rpm &&
+      reader === policy.signer,
+    "Expected the approved 0.7.7 recovery policy",
+  );
+  requireThat(
+    createHash("sha256").update(Buffer.from(reader, "hex")).digest("hex") ===
+      fingerprint,
+    "Independent publisher fingerprint mismatch",
+  );
+}
 function bootstrap(
   policy,
   [dir, source, version, run, target = "cli", ...extra],
@@ -224,7 +242,9 @@ function bootstrap(
     files,
     Math.floor(Date.now() / 1000),
   );
-  console.log("Linux x64 bootstrap verified. No downloaded code executed.");
+  for (const [name, bytes] of files)
+    console.log(createHash("sha256").update(bytes).digest("hex") + "  " + name);
+  console.error("Linux x64 bootstrap verified. No downloaded code executed.");
 }
 if (
   process.argv[1] &&
@@ -237,7 +257,11 @@ if (
   const env = process.env,
     pin = env.FASED_MANIFEST_PUBKEY_HEX?.trim().toLowerCase();
   if (mode === "bootstrap") bootstrap(policy, args);
-  else if (mode === "compare") {
+  else if (mode === "recover-076") {
+    const [fingerprint, ...download] = args;
+    recovery076(policy, fingerprint, download[2]);
+    bootstrap(policy, download);
+  } else if (mode === "compare") {
     comparePolicy(JSON.parse(readFileSync(0, "utf8")), policy);
   } else if (mode === "reader") console.log(admit(policy, pin));
   else if (mode === "prove") {
@@ -258,5 +282,6 @@ if (
       throw Error("Production signing identity check failed");
     }
     console.log("Configured signing identities match reviewed policy");
-  } else throw Error("Expected bootstrap, reader or prove");
+  } else
+    throw Error("Expected bootstrap, recover-076, compare, reader or prove");
 }
