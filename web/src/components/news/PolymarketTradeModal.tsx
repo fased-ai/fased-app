@@ -18,6 +18,7 @@ import {
   polymarketQuote,
   maxPolymarketOrderUSD,
   cancelPolymarketOrder,
+  canCancelPolymarketOrder,
   derivePolymarketL2Creds,
   fetchPolymarketBook,
   fetchPolymarketL2Status,
@@ -399,29 +400,26 @@ export function PolymarketTradeModal({
   }
 
   async function handleCancelOrder(ord: PolymarketOrderRecord) {
+    if (execMode !== "live" || !canCancelPolymarketOrder(ord, walletId)) return;
     setCancellingId(ord.id);
     setError("");
     setNotice("");
     try {
-      const applyCancel = (updated: PolymarketOrderRecord) => {
-        setOrders((prev) =>
-          prev.map((item) => (item.id === updated.id ? updated : item)),
-        );
-        setNotice(t("Order cancelled"));
-      };
-      if (ord.executionMode === "live") {
-        await stepUp.runWithStepUp(
-          "polymarket-order",
-          ord.walletId || walletId || "*",
-          async (token) => {
-            const res = await cancelPolymarketOrder(core, ord.id, token);
-            applyCancel(res.order);
-          },
-        );
-      } else {
-        const res = await cancelPolymarketOrder(core, ord.id);
-        applyCancel(res.order);
-      }
+      await stepUp.runWithStepUp(
+        "polymarket-order",
+        walletId,
+        async (token) => {
+          const { order } = await cancelPolymarketOrder(core, ord.id, token);
+          setOrders((prev) =>
+            prev.map((item) => (item.id === order.id ? order : item)),
+          );
+          setNotice(
+            order.status === "cancel_pending"
+              ? t("Pending")
+              : t("Order cancelled"),
+          );
+        },
+      );
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -1000,7 +998,8 @@ export function PolymarketTradeModal({
               )}
             </div>
 
-            {orders.length > 0 && (
+            {(orders.length > 0 ||
+              (execMode === "live" && walletId && l2Status?.derived)) && (
               <div className="nws-poly-orders">
                 <div className="nws-poly-orders-head">
                   <span className="nws-poly-orders-title">
@@ -1021,9 +1020,18 @@ export function PolymarketTradeModal({
                 </div>
                 {orders.slice(0, 5).map((ord) => {
                   const cancellable =
-                    ord.status !== "cancelled" &&
-                    ord.status !== "closed_live" &&
-                    ord.status !== "filled_live";
+                    execMode === "live" &&
+                    canCancelPolymarketOrder(ord, walletId);
+                  const status =
+                    {
+                      filled_live: t("Filled"),
+                      filled_paper: t("Filled"),
+                      submitted_live: t("Submitted"),
+                      cancel_pending: t("Pending"),
+                      cancelled: t("Cancelled"),
+                      partially_filled_cancelled: t("Cancelled"),
+                      rejected: t("Rejected"),
+                    }[ord.status] ?? ord.status;
                   return (
                     <div key={ord.id} className="nws-poly-order-row f-mono">
                       <span
@@ -1034,9 +1042,16 @@ export function PolymarketTradeModal({
                       <span>
                         {ord.side.toUpperCase()} {ord.outcome} $
                         {ord.notionalUsd.toFixed(2)} @{" "}
-                        {ord.fillPrice ?? ord.limitPrice}
+                        {ord.fillPrice || ord.limitPrice}
                       </span>
-                      <span>{ord.shares.toFixed(1)} sh</span>
+                      <span>
+                        {ord.matchedShares &&
+                        ord.matchedShares !== "0" &&
+                        ord.status !== "filled_live"
+                          ? `${t("Filled")} ${ord.matchedShares}/`
+                          : ""}
+                        {ord.shares} sh
+                      </span>
                       {cancellable ? (
                         <button
                           type="button"
@@ -1048,7 +1063,7 @@ export function PolymarketTradeModal({
                         </button>
                       ) : (
                         <span className="f-pill nws-poly-order-status">
-                          {ord.status}
+                          {status}
                         </span>
                       )}
                     </div>

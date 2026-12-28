@@ -524,3 +524,24 @@ func TestGridReceiptBoundToArmedLevel(t *testing.T) {
 		}
 	}
 }
+
+func TestCompletion2StopPeers(t *testing.T) {
+	var calls string
+	bad := func() error { return fmt.Errorf("unavailable") }
+	peers := []StopControl{
+		{Name: "tasks", Apply: func() error { calls += "T"; return bad() }},
+		{Name: "signer", Apply: func() error { calls += "S"; return nil }},
+		{Name: "automation", CheckResume: bad, Apply: func() error { calls += "A"; return bad() }},
+	}
+	if failed, err := applyStopControls(false, peers); err == nil || calls != "" || fmt.Sprint(failed) != "[automation]" {
+		t.Fatalf("invalid resume preflight: %s %v %v", calls, failed, err)
+	}
+	peers[2].CheckResume = nil
+	if failed, err := applyStopControls(false, peers); err == nil || calls != "T" || fmt.Sprint(failed) != "[tasks]" {
+		t.Fatalf("resume continued after failed peer: %s %v %v", calls, failed, err)
+	}
+	calls = ""
+	if failed, err := applyStopControls(true, peers); err == nil || calls != "TSA" || fmt.Sprint(failed) != "[tasks automation]" {
+		t.Fatalf("incomplete stop: %s %v %v", calls, failed, err)
+	}
+}

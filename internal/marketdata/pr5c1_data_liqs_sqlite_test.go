@@ -672,5 +672,5 @@ func TestPR5C1HonestCompositeCVDAndHistoricalOIFunding(t *testing.T) {
 }
 
 func newVenueAdapter(venue string, nowFn func() time.Time) wsVenueAdapter {
-	return (&FeedHub{now: nowFn}).newSessionAdapter(context.Background(), venue, "", false)
+	return (&FeedHub{hubOptions: hubOptions{now: nowFn}}).newSessionAdapter(context.Background(), venue, "", false)
 }

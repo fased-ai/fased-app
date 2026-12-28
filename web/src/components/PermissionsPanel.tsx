@@ -14,6 +14,8 @@ import {
   pauseUniversalTask,
   taskPermissions,
   affectedTasks,
+  taskAccessStatus,
+  taskAccessSummary,
   type TaskPermission,
   taskConfirmation,
   requestTaskStepUpToken,
@@ -65,14 +67,6 @@ export type Sharing = {
 const sharing = "agents/v2/ai-privacy/sharing";
 const expired = (v?: number) => !!v && v <= Date.now() / 1000;
 
-const reasons: Record<string, string> = {
-  "sharing expiry": "Sharing ends before run",
-  "task expiry": "Task ends before run",
-  sharing: "Sharing required",
-  model: "Model unavailable",
-  task: "Limit reached",
-  grant: "Review required",
-};
 function taskDetails(job: TaskPermission) {
   const details: string[] = [];
   const date = (label: string, time?: number) => {
@@ -158,7 +152,10 @@ export async function permissionRows(
             expiry: Date.parse(g.until) / 1000,
             details: [
               ...(jobs
-                ? affectedTasks(jobs, g).map((j) => "Task · " + j.name)
+                ? affectedTasks(jobs, g).flatMap((j) => [
+                    "Task · " + j.name,
+                    taskAccessSummary(j),
+                  ])
                 : g.purpose === "governor"
                   ? ["Affected Tasks unavailable"]
                   : []),
@@ -312,11 +309,7 @@ export async function permissionRows(
           "Task · " +
           x.approvalPolicy +
           (x.limit === "sharing" ? " · Sharing limit" : ""),
-        status: x.blockedBy
-          ? (reasons[x.blockedBy] ?? "Review required")
-          : x.startUntil
-            ? "One start approved"
-            : x.status,
+        status: taskAccessStatus(x),
         expiry: x.effectiveUntil ?? x.startUntil ?? x.expiresAt,
         details: taskDetails(x),
         actions: x.startUntil

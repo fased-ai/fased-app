@@ -104,3 +104,19 @@ func TestConfirmationOwnerStart(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestCompletion2ActivationReview(t *testing.T) {
+	task := Task{PolicyHash: "saved"}
+	for _, tc := range []struct {
+		policy                        string
+		pinned, quick, preapprove, ok bool
+	}{
+		{"saved", true, true, false, true}, {"saved", true, false, true, true},
+		{"saved", true, true, true, false}, {"saved", false, true, false, false},
+		{"stale", true, false, true, false}, {"stale", true, true, false, false},
+	} {
+		if err := task.CheckActivationReview(Control{Policy: tc.policy}, tc.pinned, tc.quick, tc.preapprove); (err == nil) != tc.ok {
+			t.Errorf("%+v: %v", tc, err)
+		}
+	}
+}

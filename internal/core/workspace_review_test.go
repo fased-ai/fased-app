@@ -339,7 +339,7 @@ func TestStep6PrivateRoute(t *testing.T) {
 	if v, err := providers.Resolve(ctx, s.AI, remote.Ref, "", "", "", ""); err != nil || v.Ref != remote.Ref {
 		t.Fatal("explicit choice", err)
 	}
-	if _, err := s.UpsertServiceQuota(ctx, ServiceQuotaRule{ServiceID: "anthropic", Category: "ai_provider", Label: "Anthropic", Paused: true, FailClosed: true, FailoverService: "openai"}); err != nil {
+	if _, err := s.Quotas.UpsertServiceQuota(ctx, ServiceQuotaRule{ServiceID: "anthropic", Category: "ai_provider", Label: "Anthropic", Paused: true, FailClosed: true, FailoverService: "openai"}); err != nil {
 		t.Fatal(err)
 	}
 	_, err := providers.Stream(ctx, s.AI, providers.Route{Provider: "anthropic", Model: "private"}, agents.Prompt{}, agents.Callbacks{})
@@ -548,5 +548,40 @@ func TestApprovalThreadConcurrentRecovery(t *testing.T) {
 	other, err := s.History.SourceThread(t.Context(), "", "task", "task-2", "Review")
 	if err != nil || other.ID == first || other.SourceRef != "task-2" {
 		t.Fatal("incorrect approval scope", err)
+	}
+}
+
+func TestEightAgentReadContracts(t *testing.T) {
+	opened := false
+	if _, _, err := openToolService[struct{}](func() (*Store, error) { opened = true; return nil, nil }, json.RawMessage(`{"unknown":true}`)); err == nil || opened {
+		t.Fatal("service opened before argument validation")
+	}
+	s := fixtureStore(t)
+	status, err := toolWorkspaceStatus(t.Context(), s, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range status.(map[string]any)["profiles"].([]map[string]string) {
+		if len(p) != 2 || p["id"] == "" || p["name"] == "" {
+			t.Fatal("profile exposed more than its display identity")
+		}
+	}
+	for _, a := range status.(map[string]any)["providers"].([]map[string]any) {
+		if len(a) != 7 || a["ref"] == nil || a["model"] == nil {
+			t.Fatal("unexpected provider summary")
+		}
+	}
+	list, err := toolListStrategies(t.Context(), s, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	items := list.(map[string]any)["strategies"].([]map[string]any)
+	if len(items) == 0 {
+		t.Fatal("missing built-in strategies")
+	}
+	for _, item := range items {
+		if len(item) != 4 || item["id"] == nil || item["name"] == nil || item["category"] == nil || item["updatedAt"] == nil {
+			t.Fatal("strategy index should only contain display metadata")
+		}
 	}
 }

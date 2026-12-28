@@ -7,6 +7,8 @@ import (
 
 // Public IPC contracts retain their wire types across the module boundary.
 type (
+	ServiceQuotaRule        = providers.ServiceQuotaRule
+	ServiceQuotaDecision    = providers.ServiceQuotaDecision
 	AgentV2SecretSubmission = agents.AgentV2SecretSubmission
 	AgentStreamEvent        = agents.AgentStreamEvent
 	AgentV2SideInput        = agents.AgentV2SideInput

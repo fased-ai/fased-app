@@ -25,6 +25,7 @@ import {
 import { pathToFileURL } from "node:url";
 import {
   CLI_TARGETS,
+  writeCLIInstallers,
   buildDesktopReleaseManifest,
 } from "./build-dual-track-cli.mjs";
 import { verifyChecksumsAndManifest } from "./smoke-dual-track-installers.mjs";
@@ -450,6 +451,8 @@ export function assembleDualTrackRelease({
       Object.assign(assets[name], { sha256, bytes });
     }
   }
+  if (rawSigningKey)
+    writeCLIInstallers(outDir, assets, { version, issuedAt, expiresAt });
   const signed = nativeReady && Boolean(rpmSigner);
   // 3. Emit unified desktop-release-manifest.json and SHA256SUMS.txt.
   const sortedAssets = {};

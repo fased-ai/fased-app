@@ -234,7 +234,20 @@ export function AIConnectionSettings({
             {!view?.ref && !signIn && credentialForm.renderCredentialForm()}
           </div>
           {view?.ref && providerSetup.review && (
-            <AccessReview key={`review-${view.ref}`} setup={providerSetup} />
+            <AccessReview
+              key={`review:${view.ref}`}
+              view={view}
+              review={providerSetup.review}
+              busy={providerSetup.busy}
+              onClose={() => providerSetup.setReview(null)}
+              onConfirm={() => {
+                const { review } = providerSetup;
+                providerSetup.setReview(null);
+                if (review === "disable")
+                  void providerSetup.toggleAccountEnabled(view.ref, true);
+                else if (review) void providerSetup.change(review);
+              }}
+            />
           )}
           {view?.ref &&
             !providerSetup.review &&
@@ -269,7 +282,7 @@ export function AIConnectionSettings({
           <ProviderAuthDialogs providerSetup={providerSetup} />{" "}
           {view?.ref && (
             <ProviderModelsPanel
-              key={view.ref}
+              key={`models:${view.ref}`}
               view={view}
               provider={providerSetup.provider}
               busy={providerSetup.busy}

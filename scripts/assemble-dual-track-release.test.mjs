@@ -383,6 +383,21 @@ test("assembleDualTrackRelease emits verifiable Ed25519 .sig included in SHA256S
       signedDoc.issuedAt >= now && signedDoc.issuedAt < signedDoc.expiresAt,
     );
     assert.equal("rpmSigner" in signedDoc.signingByPlatform.linux, false);
+    for (const name of ["install.sh", "install.ps1"]) {
+      const text = readFileSync(path.join(outDir, name), "utf8");
+      assert.equal(sha256(text), signedDoc.assets[name].sha256);
+      assert.ok(text.includes(String(signedDoc.issuedAt)));
+      assert.ok(text.includes(String(signedDoc.expiresAt)));
+      for (const [archive, asset] of Object.entries(signedDoc.assets)) {
+        if (
+          asset.kind !== "cli" ||
+          (asset.os === "windows") !== name.endsWith("ps1") ||
+          (asset.os === "darwin" && !archive.endsWith(".zip"))
+        )
+          continue;
+        assert.ok(text.includes(asset.sha256), archive);
+      }
+    }
     const sums = readFileSync(path.join(outDir, "SHA256SUMS.txt"), "utf8");
     assert.ok(sums.includes("  desktop-release-manifest.json.sig\n"));
   } finally {
@@ -490,6 +505,20 @@ test("production packaging pins the desktop build and verifies the tag and prove
     workflow.includes("gh attestation verify") &&
       workflow.includes("--source-digest"),
   );
+  // Signed assembly renders new installer bytes after the CLI build.
+  const finalAttestation = workflow
+    .split(/^      - /m)
+    .find(
+      (step) =>
+        step.includes("uses: actions/attest@") &&
+        step.includes(".evidence/dual-track-release/SHA256SUMS.txt"),
+    );
+  for (const entry of ["install.sh", "install.ps1"]) {
+    assert.ok(
+      finalAttestation?.includes(`.evidence/dual-track-release/${entry}\n`),
+      `Missing final installer attestation for ${entry}`,
+    );
+  }
   assert.ok(
     workflow.includes(
       "inputs.publish_prerelease == true && inputs.require_signed == true",

@@ -243,30 +243,30 @@ func TestWave7ServiceQuotasRolloverAndEnforcement(t *testing.T) {
 	}
 
 	// 3. Spend $8.50 -> allowed, 80% warning active.
-	rule, err := s.RecordServiceUsage(t.Context(), "openai", 8.50, 0)
+	rule, err := s.Quotas.RecordServiceUsage(t.Context(), "openai", 8.50, 0)
 	if err != nil || !rule.Warning80Pct {
 		t.Fatalf("expected 80%% warning at $8.50/$10, got %+v err=%v", rule, err)
 	}
-	dec, err := s.CheckServiceQuota(t.Context(), "openai")
+	dec, err := s.Quotas.CheckServiceQuota(t.Context(), "openai")
 	if err != nil || !dec.Allowed || !dec.Warning80Pct {
 		t.Fatalf("expected allowed with warning80Pct, got %+v err=%v", dec, err)
 	}
 
 	// 4. Spend $2.00 more ($10.50 total) -> blocked with failover recommendation!
-	_, _ = s.RecordServiceUsage(t.Context(), "openai", 2.00, 0)
-	dec2, err := s.CheckServiceQuota(t.Context(), "openai")
+	_, _ = s.Quotas.RecordServiceUsage(t.Context(), "openai", 2.00, 0)
+	dec2, err := s.Quotas.CheckServiceQuota(t.Context(), "openai")
 	if err != nil || dec2.Allowed || dec2.FailoverService != "anthropic" {
 		t.Fatalf("expected denial with anthropic failover at $10.50/$10, got %+v err=%v", dec2, err)
 	}
 
 	// 5. Paused toggle blocks Helius immediately.
-	_, err = s.UpsertServiceQuota(t.Context(), ServiceQuotaRule{
+	_, err = s.Quotas.UpsertServiceQuota(t.Context(), ServiceQuotaRule{
 		ServiceID: "helius", Category: "data_api", Label: "Helius", DailyCreditBudget: 100000, Paused: true,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	decHelius, _ := s.CheckServiceQuota(t.Context(), "helius")
+	decHelius, _ := s.Quotas.CheckServiceQuota(t.Context(), "helius")
 	if decHelius.Allowed {
 		t.Fatalf("expected paused Helius quota to block calls, got %+v", decHelius)
 	}

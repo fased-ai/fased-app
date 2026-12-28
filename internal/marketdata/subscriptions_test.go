@@ -877,3 +877,64 @@ func TestD3IncompleteSnapshotKeepsLeases(t *testing.T) {
 		t.Fatal("empty snapshot did not release leases")
 	}
 }
+
+func repeatedChartFilters() []Filter {
+	f := Filter{Venue: VenueHyperliquid, Symbol: "BTC", Type: "candle", Style: StyleStandard, Interval: "1h"}
+	alt := f
+	alt.Style = "heikin_ashi"
+	return []Filter{f, alt, alt, f, alt, f, f, alt}
+}
+
+func TestMarketSharedRollupWithinChart(t *testing.T) {
+	s, err := NewService(Config{DataDir: t.TempDir(), FixtureMode: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	f := repeatedChartFilters()
+	first, err := s.OpenChart(t.Context(), f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer first.Close()
+	second, err := s.OpenChart(t.Context(), f[:1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer second.Close()
+	sb := s.cache.shard(f[0].Venue, f[0].Symbol, false)
+	check := func(want int) {
+		t.Helper()
+		sb.mu.Lock()
+		defer sb.mu.Unlock()
+		if got := sb.intervalRefs["1h"]; got != want {
+			t.Errorf("one lease per chart: got %d, want %d", got, want)
+		}
+	}
+	check(2)
+	if len(first.filters) != 2 {
+		t.Errorf("want two distinct displays, got %d", len(first.filters))
+	}
+	first.Close()
+	first.Close()
+	check(1)
+	second.Close()
+	check(0)
+}
+
+func BenchmarkChartSubscriptions(b *testing.B) {
+	s, err := NewService(Config{DataDir: b.TempDir(), FixtureMode: true})
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer s.Close()
+	f := repeatedChartFilters()
+	b.ReportAllocs()
+	for b.Loop() {
+		view, err := s.OpenChart(b.Context(), f)
+		if err != nil {
+			b.Fatal(err)
+		}
+		view.Close()
+	}
+}

@@ -382,6 +382,18 @@ func TestProviderAccessReview(t *testing.T) {
 	if w := review(a.Ref); w.Code != 200 || !strings.Contains(w.Body.String(), "Bound conversation") || !strings.Contains(w.Body.String(), "Research plan") || strings.Contains(w.Body.String(), "Unrelated") || strings.Contains(w.Body.String(), testAPIKey) {
 		t.Fatal("missing or unscoped dependency review", w.Code)
 	}
+	if _, err = e.Store().CreateTask(ctx, tasks.Task{Name: "Other model", GoalDomain: tasks.GoalNews, Attachments: tasks.TaskAttachments{AIProvider: a.Ref, AIModel: "another-model"}}); err != nil {
+		t.Fatal(err)
+	}
+	mreview := func(model string) *httptest.ResponseRecorder {
+		return stage4Req(srv.Config.Handler, "POST", srv.URL, "/api/v1/ai/connection", `{"action":"review-access","ref":"`+a.Ref+`","modelId":"`+model+`"}`, token, srv.URL, csrf)
+	}
+	if w := mreview("another-model"); w.Code != 200 || strings.Contains(w.Body.String(), "Bound conversation") || strings.Contains(w.Body.String(), "Research plan") || !strings.Contains(w.Body.String(), "Other model") || strings.Contains(w.Body.String(), testAPIKey) {
+		t.Error("model impact should exclude other pins on the same account")
+	}
+	if w := mreview("invalid model"); w.Code == 200 {
+		t.Error("invalid model widened review")
+	}
 	if w := review("unknown"); w.Code == 200 {
 		t.Fatal("reviewed missing account")
 	}

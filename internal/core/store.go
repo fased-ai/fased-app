@@ -46,9 +46,9 @@ import (
 
 const StateSchema = 36
 
-const pauseMigration = `CREATE TABLE update_pause(id INTEGER PRIMARY KEY CHECK(id=1),phase TEXT NOT NULL CHECK(phase IN ('idle','paused','released')),document TEXT NOT NULL);
-INSERT INTO update_pause VALUES(1,'idle','');
-CREATE TRIGGER update_pause_instance BEFORE UPDATE OF setup,revision,password_salt,password_hash ON instance
+const pauseMigration = `CREATE TABLE IF NOT EXISTS update_pause(id INTEGER PRIMARY KEY CHECK(id=1),phase TEXT NOT NULL CHECK(phase IN ('idle','paused','released')),document TEXT NOT NULL);
+INSERT OR IGNORE INTO update_pause VALUES(1,'idle','');
+CREATE TRIGGER IF NOT EXISTS update_pause_instance BEFORE UPDATE OF setup,revision,password_salt,password_hash ON instance
 WHEN (SELECT phase FROM update_pause WHERE id=1)='paused' BEGIN SELECT RAISE(ABORT,'core metadata paused for update'); END;`
 
 type Store struct {
@@ -109,8 +109,7 @@ type Store struct {
 	telegramTransport           http.RoundTripper // Tests only; never configuration, CLI or IPC.
 	quantLabSvc                 serviceSlot[quantlab.Service]
 	deskSvc                     serviceSlot[desk.Service]
-	tradeMu                     sync.Mutex
-	tradeSvc                    *trade.Service
+	tradeSlot                   serviceSlot[trade.Service]
 	solTokensSvc                serviceSlot[soltokens.Engine]
 	feeds                       dataplugins.Catalog
 	enforceDataPlugins          bool
@@ -150,26 +149,17 @@ type Store struct {
 	sessions           auth.Sessions
 	inFlightMiningExec atomic.Int32
 
-	venueWork              sync.WaitGroup
-	venueCtxMu             sync.Mutex
-	venueCtx               context.Context
-	cancelVenue            context.CancelFunc
-	venueClients           tradeexec.Clients
-	reviews                tradeexec.Preparations
-	execution              *tradeexec.VenueServices
-	hl                     tradeexec.HyperliquidAdapter
-	lt                     tradeexec.LighterAdapter
-	accounts               *tradeaccounts.Book
-	quotasMu               sync.Mutex
-	miningRPCReserved      int64
-	miningRequestsReserved int64
-	quotasLoaded           bool
-	quotasCache            []ServiceQuotaRule
-	quotasDirty            bool
-	quotasClosed           bool
-	quotasTimer            *time.Timer
-	quotasFlushDelay       time.Duration
-	quotasRPMWindow        map[string][]int64
+	venueWork    sync.WaitGroup
+	venueCtxMu   sync.Mutex
+	venueCtx     context.Context
+	cancelVenue  context.CancelFunc
+	venueClients tradeexec.Clients
+	reviews      tradeexec.Preparations
+	execution    *tradeexec.VenueServices
+	hl           tradeexec.HyperliquidAdapter
+	lt           tradeexec.LighterAdapter
+	accounts     *tradeaccounts.Book
+	Quotas       *providers.QuotaBook
 }
 
 func (s *Store) trackMiningExecution() func() {
@@ -234,6 +224,99 @@ func (s *Store) reader() *sql.DB {
 	return s.db
 }
 
+// Only initial setup may create the file. Restore must open the verified replacement.
+func openCoreDB(ctx context.Context, dbPath string, initialize bool) (_ *sql.DB, _ string, resultErr error) {
+	db, err := sql.Open("sqlite", sqliteDSN(dbPath)+"&mode=rw")
+	if err != nil {
+		return nil, "", err
+	}
+	defer func() {
+		if resultErr != nil {
+			resultErr = errors.Join(resultErr, db.Close())
+		}
+	}()
+	db.SetMaxOpenConns(1)
+
+	if _, err = db.ExecContext(ctx, `PRAGMA journal_mode=WAL;`); err != nil {
+		return nil, "", err
+	}
+	var schema int
+	if err = db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&schema); err != nil {
+		return nil, "", err
+	}
+	if schema > RemoteOwnerStateSchema {
+		return nil, "", errors.New("core state schema is newer than this binary; refusing downgrade")
+	}
+	if schema > 0 {
+		if err = sqliteQuickCheck(ctx, db, "core.sqlite"); err != nil {
+			return nil, "", err
+		}
+	}
+	if schema == 0 && !initialize {
+		return nil, "", errors.New("uninitialized restored Core database")
+	}
+	if schema == 0 {
+		tx, err := db.BeginTx(ctx, nil)
+		if err != nil {
+			return nil, "", err
+		}
+		defer tx.Rollback()
+		_, err = tx.ExecContext(ctx, fmt.Sprintf(`CREATE TABLE instance(id INTEGER PRIMARY KEY CHECK(id=1), instance_id TEXT NOT NULL, setup TEXT NOT NULL, revision INTEGER NOT NULL DEFAULT 0, password_salt BLOB, password_hash BLOB, password_kdf_time INTEGER NOT NULL DEFAULT 0, password_kdf_memory INTEGER NOT NULL DEFAULT 0, password_kdf_threads INTEGER NOT NULL DEFAULT 0, claim_hash BLOB, claim_expires INTEGER);
+CREATE TABLE sessions(token_hash TEXT PRIMARY KEY, expires INTEGER NOT NULL);
+%s
+PRAGMA user_version=%d;`, pauseMigration, StateSchema))
+		if err != nil {
+			return nil, "", err
+		}
+		id, err := auth.RandomToken()
+		if err != nil {
+			return nil, "", err
+		}
+		setup, _ := json.Marshal(DefaultSetup())
+		if _, err = tx.ExecContext(ctx, `INSERT INTO instance(id,instance_id,setup) VALUES(1,?,?)`, id, string(setup)); err != nil {
+			return nil, "", err
+		}
+		if err = tx.Commit(); err != nil {
+			return nil, "", err
+		}
+		if _, err = db.ExecContext(ctx, "PRAGMA synchronous=FULL; PRAGMA wal_checkpoint(TRUNCATE);"); err != nil {
+			return nil, "", err
+		}
+	} else if schema < StateSchema {
+		tx, e := db.BeginTx(ctx, nil)
+		if e != nil {
+			return nil, "", e
+		}
+		defer tx.Rollback()
+		if _, e = tx.ExecContext(ctx, fmt.Sprintf(`%s
+PRAGMA user_version=%d;`, pauseMigration, StateSchema)); e != nil {
+			return nil, "", e
+		}
+		if e = tx.Commit(); e != nil {
+			return nil, "", e
+		}
+	}
+	if err = ensureInstanceKDFColumns(ctx, db); err != nil {
+		return nil, "", err
+	}
+	var id string
+	if err = db.QueryRowContext(ctx, "SELECT instance_id FROM instance WHERE id=1").Scan(&id); err != nil {
+		return nil, "", err
+	}
+	return db, id, nil
+}
+
+func registerCoreReader(dbPath string, db *sql.DB) *sql.DB {
+	sqliteutil.RegisterDB(dbPath, db)
+	rdb, _ := sqliteutil.Open(dbPath, sqliteutil.OpenOptions{
+		ReadOnly:     true,
+		CacheSizeKB:  -4000,
+		MaxOpenConns: 4,
+		MaxIdleConns: 2,
+	})
+	return rdb // reader falls back to the writer if the optional pool is unavailable.
+}
+
 func OpenStore(dir string) (_ *Store, resultErr error) {
 	return openStoreWithTaskSecrets(dir, providersecrets.Native{})
 }
@@ -253,81 +336,18 @@ func openStoreWithTaskSecrets(dir string, secrets providersecrets.Source) (_ *St
 	if err = privateFile(dbPath); err != nil {
 		return nil, err
 	}
-	db, err := sql.Open("sqlite", sqliteDSN(dbPath))
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	db, id, err := openCoreDB(ctx, dbPath, true)
 	if err != nil {
 		return nil, err
 	}
 	defer func() {
 		if resultErr != nil {
-			_ = db.Close()
+			resultErr = errors.Join(resultErr, db.Close())
 		}
 	}()
-	db.SetMaxOpenConns(1)
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	if _, err = db.ExecContext(ctx, `PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA synchronous=FULL;`); err != nil {
-		return nil, err
-	}
-	var schema int
-	if err = db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&schema); err != nil {
-		return nil, err
-	}
-	if schema > RemoteOwnerStateSchema {
-		return nil, errors.New("core state schema is newer than this binary; refusing downgrade")
-	}
-	if schema > 0 {
-		if err = sqliteQuickCheck(ctx, db, "core.sqlite"); err != nil {
-			return nil, err
-		}
-	}
-	if schema == 0 {
-		tx, err := db.BeginTx(ctx, nil)
-		if err != nil {
-			return nil, err
-		}
-		defer tx.Rollback()
-		_, err = tx.ExecContext(ctx, fmt.Sprintf(`CREATE TABLE instance(id INTEGER PRIMARY KEY CHECK(id=1), instance_id TEXT NOT NULL, setup TEXT NOT NULL, revision INTEGER NOT NULL DEFAULT 0, password_salt BLOB, password_hash BLOB, password_kdf_time INTEGER NOT NULL DEFAULT 0, password_kdf_memory INTEGER NOT NULL DEFAULT 0, password_kdf_threads INTEGER NOT NULL DEFAULT 0, claim_hash BLOB, claim_expires INTEGER);
-CREATE TABLE sessions(token_hash TEXT PRIMARY KEY, expires INTEGER NOT NULL);
-%s
-PRAGMA user_version=%d;`, pauseMigration, StateSchema))
-		if err != nil {
-			return nil, err
-		}
-		id, err := auth.RandomToken()
-		if err != nil {
-			return nil, err
-		}
-		setup, _ := json.Marshal(DefaultSetup())
-		if _, err = tx.ExecContext(ctx, `INSERT INTO instance(id,instance_id,setup) VALUES(1,?,?)`, id, string(setup)); err != nil {
-			return nil, err
-		}
-		if err = tx.Commit(); err != nil {
-			return nil, err
-		}
-		if _, err = db.ExecContext(ctx, "PRAGMA synchronous=FULL; PRAGMA wal_checkpoint(TRUNCATE);"); err != nil {
-			return nil, err
-		}
-	} else if schema < StateSchema {
-		tx, e := db.BeginTx(ctx, nil)
-		if e != nil {
-			return nil, e
-		}
-		defer tx.Rollback()
-		if _, e = tx.ExecContext(ctx, fmt.Sprintf(`CREATE TABLE IF NOT EXISTS update_pause(id INTEGER PRIMARY KEY CHECK(id=1),phase TEXT NOT NULL CHECK(phase IN ('idle','paused','released')),document TEXT NOT NULL);
-INSERT OR IGNORE INTO update_pause VALUES(1,'idle','');
-CREATE TRIGGER IF NOT EXISTS update_pause_instance BEFORE UPDATE OF setup,revision,password_salt,password_hash ON instance
-WHEN (SELECT phase FROM update_pause WHERE id=1)='paused' BEGIN SELECT RAISE(ABORT,'core metadata paused for update'); END;
-PRAGMA user_version=%d;`, StateSchema)); e != nil {
-			return nil, e
-		}
-		if e = tx.Commit(); e != nil {
-			return nil, e
-		}
-	}
-	if err = ensureInstanceKDFColumns(ctx, db); err != nil {
-		return nil, err
-	}
-	store := &Store{accounts: tradeaccounts.OpenBook(dir), db: db, dir: dir, now: time.Now, bootID: update.NewProbe(), rpcAdmission: rpcActivationEnabled, taskSecrets: secrets, busNotifyCh: make(chan struct{})}
+	store := &Store{Quotas: providers.NewQuotaBook(dir, 0), instanceID: id, accounts: tradeaccounts.OpenBook(dir), db: db, dir: dir, now: time.Now, bootID: update.NewProbe(), rpcAdmission: rpcActivationEnabled, taskSecrets: secrets, busNotifyCh: make(chan struct{})}
 	store.feeds = dataplugins.Catalog{LowCredits: store.notifyLowCredits,
 		OpenReader: func() (dataplugins.Unsealer, func(), error) { return openPluginReader(store) },
 		Dir:        dir, Now: func() time.Time { return store.now() }, ReadPrivate: ReadPrivateFile, WritePrivate: WritePrivateJSON, Seal: store.sealPluginValue, Unseal: store.unsealPluginValue,
@@ -410,7 +430,7 @@ PRAGMA user_version=%d;`, StateSchema)); e != nil {
 		EVMQuota: store.checkEVMRPCQuota, EVMUsage: store.recordEVMRPCUsage, SolanaUsage: store.recordSolanaRPCUsage,
 		ActiveFeeTier: store.ActiveFeeTier,
 		Quota: func(ctx context.Context, service, source string) string {
-			d, err := store.CheckServiceQuotaForSource(ctx, service, source)
+			d, err := store.Quotas.CheckServiceQuotaForSource(ctx, service, source)
 			if err != nil {
 				return err.Error()
 			}
@@ -444,24 +464,13 @@ PRAGMA user_version=%d;`, StateSchema)); e != nil {
 		},
 	}
 
-	if err = db.QueryRowContext(ctx, "SELECT instance_id FROM instance WHERE id=1").Scan(&store.instanceID); err != nil {
-		return nil, err
-	}
 	store.bindAI()
 	if err = store.initCSRFSecret(ctx); err != nil {
 		return nil, err
 	}
 	store.hardenSQLiteFilePermissions()
 	_ = sqliteutil.EnsureIncrementalVacuum(ctx, db, dbPath, sqliteutil.SafeAutoVacuumMaxBytes)
-	sqliteutil.RegisterDB(dbPath, db)
-	if rdb, rErr := sqliteutil.Open(dbPath, sqliteutil.OpenOptions{
-		ReadOnly:     true,
-		CacheSizeKB:  -4000,
-		MaxOpenConns: 4,
-		MaxIdleConns: 2,
-	}); rErr == nil {
-		store.readDB = rdb
-	}
+	store.readDB = registerCoreReader(dbPath, db)
 	store.AI.ProbeTaskSecrets(ctx)
 	store.AI.RestoreOSProtectedConnections(ctx)
 	return store, nil
@@ -498,15 +507,7 @@ func (s *Store) closeWorkspaceServices() error {
 	v2Err := s.agentV2.detach().Close()
 	tgErr := closeService(&s.telegramSvc)
 	autoErr := closeService(&s.automationSvc)
-	s.tradeMu.Lock()
-	tr := s.tradeSvc
-	s.tradeSvc = nil
-	s.tradeMu.Unlock()
-	var trErr error
-	if tr != nil {
-		trErr = tr.Close()
-	}
-	err := errors.Join(taskErr, v2Err, tgErr, autoErr, trErr,
+	err := errors.Join(taskErr, v2Err, tgErr, autoErr, closeService(&s.tradeSlot),
 		closeService(&s.quantLabSvc), closeService(&s.predictionsSvc),
 		closeService(&s.worldIntelSvc), closeService(&s.marketData),
 		closeService(&s.mcpClientSvc), closeService(&s.deskSvc), closeService(&s.solTokensSvc))
@@ -546,14 +547,21 @@ func (s *Store) closeResources() error {
 	if cSvc != nil {
 		cErr = cSvc.Close()
 	}
-	s.closeServiceQuotas()
-	sqliteutil.UnregisterDB(s.db)
-	var rdbErr error
+	return errors.Join(hubErr, workspaceErr, cErr, s.Quotas.Close(), s.closeCoreDB())
+}
+
+func (s *Store) closeCoreDB() error {
+	var readerErr, writerErr error
 	if s.readDB != nil {
-		rdbErr = s.readDB.Close()
+		readerErr = s.readDB.Close()
 		s.readDB = nil
 	}
-	return errors.Join(hubErr, workspaceErr, cErr, rdbErr, s.db.Close())
+	if s.db != nil {
+		sqliteutil.UnregisterDB(s.db)
+		writerErr = s.db.Close()
+		s.db = nil
+	}
+	return errors.Join(readerErr, writerErr)
 }
 
 var (
@@ -787,10 +795,14 @@ func PrepareRestoredState(ctx context.Context, plan *backup.Restore, stage, dir 
 	}
 	for _, name := range names {
 		if prepare := owners[name]; prepare != nil {
+			delete(owners, name)
 			if err := sqliteutil.PrepareSnapshot(ctx, filepath.Join(stage, filepath.FromSlash(name)), prepare); err != nil {
 				return fmt.Errorf("prepare restored %s: %w", name, err)
 			}
 		}
+	}
+	for name := range owners {
+		plan.RequireAbsent(filepath.Join(dir, filepath.FromSlash(name)))
 	}
 	for _, name := range []string{"claim-code.json", pairingStateFile, "cli-session.json"} {
 		plan.Remove(filepath.Join(dir, name))

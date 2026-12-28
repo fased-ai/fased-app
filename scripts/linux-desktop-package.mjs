@@ -327,7 +327,14 @@ export async function buildLinuxDesktopPackages({
       await writeFile(runtimePath, bytes, { mode: 0o600 });
       execFileSync(
         "appimagetool",
-        ["--runtime-file", runtimePath, appDir, appImagePath],
+        [
+          "--runtime-file",
+          runtimePath,
+          // Host SELinux labels cannot be restored by an unprivileged user.
+          "--mksquashfs-opt=-no-xattrs",
+          appDir,
+          appImagePath,
+        ],
         {
           stdio: "inherit",
           env: {

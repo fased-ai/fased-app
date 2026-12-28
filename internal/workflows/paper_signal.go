@@ -46,16 +46,21 @@ func paperSignal(t tasks.Task, run tasks.TaskRun, now int64) (trade.PaperSignal,
 	sig.Policy = t.PolicyHash
 	sig.Expires = min(run.FinishedAt+300, t.Constraints.ExpiresAt)
 	sig.ResultHash = fmt.Sprintf("%x", sha256.Sum256([]byte(run.ResultJSON)))
-	hasBars := false
+	scripts := make(map[string]bool)
 	for _, n := range t.WorkflowGraph.Nodes {
-		if n.Subtype == "fasedscript" {
-			venue := nonEmpty(configString(n.Config, "venue"), nonEmpty(t.ExecutionBinding.Venue, "hyperliquid"))
-			symbol := nonEmpty(configString(n.Config, "symbol"), nonEmpty(t.ExecutionBinding.Symbol, "BTC"))
-			if sig.Symbol != "" && (sig.Symbol != symbol || sig.Venue != venue) {
-				return sig, invalid
-			}
-			sig.Venue, sig.Symbol = venue, symbol
+		if n.Subtype != "fasedscript" {
+			continue
 		}
+		venue := nonEmpty(configString(n.Config, "venue"), nonEmpty(t.ExecutionBinding.Venue, "hyperliquid"))
+		symbol := nonEmpty(configString(n.Config, "symbol"), nonEmpty(t.ExecutionBinding.Symbol, "BTC"))
+		if sig.Symbol != "" && (sig.Symbol != symbol || sig.Venue != venue) {
+			return sig, invalid
+		}
+		sig.Venue, sig.Symbol = venue, symbol
+		id := nonEmpty(configString(n.Config, "scriptId"), t.Attachments.ScriptID)
+		scripts[id] = t.Attachments.ScriptDigests[id] != ""
+	}
+	for _, n := range t.WorkflowGraph.Nodes {
 		if !n.ResearchNode() {
 			continue
 		}
@@ -75,7 +80,10 @@ func paperSignal(t tasks.Task, run tasks.TaskRun, now int64) (trade.PaperSignal,
 			return sig, invalid
 		}
 		for _, o := range rec.Evidence {
-			hasBars = hasBars || o.Unit == "closed_bars"
+			bars := o.Unit == "closed_bars"
+			if bars != (o.Source == "FasedScript") || bars && !scripts[o.ID] {
+				return sig, invalid
+			}
 			if !o.valid(now) || o.Observed > run.FinishedAt || o.Source == "sample" {
 				return sig, invalid
 			}
@@ -93,7 +101,7 @@ func paperSignal(t tasks.Task, run tasks.TaskRun, now int64) (trade.PaperSignal,
 			sig.Citations = append(sig.Citations, trade.PaperCitation{Source: o.Source, ID: o.ID, Observed: o.Observed})
 		}
 	}
-	if hasBars && sig.Symbol == "" || len(result.Research) != 0 || sig.Node == "" || sig.Expires <= now {
+	if len(result.Research) != 0 || sig.Node == "" || sig.Expires <= now {
 		return sig, invalid
 	}
 	sort.Slice(sig.Citations, func(i, j int) bool {

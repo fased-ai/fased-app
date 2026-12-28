@@ -13,6 +13,21 @@ import (
 // Standard changes the owner interaction, never the scheduler's execution grant.
 var ErrReviewRequired = errors.New("review this Task before activation")
 
+// CheckActivationReview binds the requested start mode to the reviewed draft.
+// The transport verifies the supplied version, Tasks decides when it is required.
+func (t Task) CheckActivationReview(review Control, pinned, quick, preapprove bool) error {
+	if (t.ResearchGraph() || t.FinancialDeployment() || quick || preapprove) && !pinned {
+		return errors.New("Review the current Task permissions before activation")
+	}
+	if t.ResearchGraph() && review.Policy != t.PolicyHash {
+		return errors.New("Script changed. Save the draft and review it again.")
+	}
+	if (quick || preapprove) && (quick && preapprove || review.Policy != t.PolicyHash) {
+		return errors.New("Review current Task permissions")
+	}
+	return t.CheckResearchGraph()
+}
+
 type startPermit struct {
 	session, policy string
 	until           int64

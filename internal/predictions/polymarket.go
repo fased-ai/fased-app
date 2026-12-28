@@ -143,7 +143,8 @@ type OrderRecord struct {
 	Side              string          `json:"side"`
 	ExecutionMode     string          `json:"executionMode"`
 	Network           string          `json:"network"`
-	Status            string          `json:"status"` // filled_paper | submitted_live | signed_live | rejected
+	Status            string          `json:"status"`
+	MatchedShares     string          `json:"matchedShares,omitempty"` // cumulative live venue quantity, never a settlement receipt
 	LimitPrice        float64         `json:"limitPrice"`
 	FillPrice         float64         `json:"fillPrice,omitempty"`
 	Shares            float64         `json:"shares"`
@@ -946,15 +947,13 @@ func BuildOrderIntent(req OrderRequest, book MarketBook, makerAddr string, now t
 	}
 
 	// Polymarket USDC collateral and conditional outcome tokens both use 6 decimals.
-	shares := req.NotionalUSD / limitPx
 	usdcAtoms := uint64(math.Round(req.NotionalUSD * 1e6))
-	shareAtoms := uint64(math.Round(shares * 1e6))
+	shareAtoms := uint64(math.Round(req.NotionalUSD / limitPx * 1e6))
 	if chainID == 137 {
 		usdcAtoms, shareAtoms, err = polygonAmounts(req.NotionalUSD, limitPx, book)
 		if err != nil {
 			return venuecrypto.PolymarketOrderIntent{}, venuecrypto.EIP712Domain{}, [32]byte{}, 0, err
 		}
-		shares = float64(shareAtoms) / 1e6
 	}
 	if usdcAtoms == 0 || shareAtoms == 0 {
 		return venuecrypto.PolymarketOrderIntent{}, venuecrypto.EIP712Domain{}, [32]byte{}, 0, errors.New("order size too small for 6-decimal precision")
@@ -1007,7 +1006,7 @@ func BuildOrderIntent(req OrderRequest, book MarketBook, makerAddr string, now t
 	if err != nil {
 		return venuecrypto.PolymarketOrderIntent{}, venuecrypto.EIP712Domain{}, [32]byte{}, 0, err
 	}
-	return intent, domain, structHash, round4(shares), nil
+	return intent, domain, structHash, float64(shareAtoms) / 1e6, nil
 }
 
 // SubmitSignedOrder submits a locally EIP-712 signed order to Polymarket CLOB V2.

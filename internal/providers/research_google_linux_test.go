@@ -129,6 +129,15 @@ func TestResearchCatalogSeparateFromChat(t *testing.T) {
 	if v.Capabilities.Chat || v.Capabilities.TaskCandidate || !v.Capabilities.ResearchCandidate || len(v.Catalog.Models) != 0 || !v.researchModel("one") || v.researchModel("two") {
 		t.Fatal("wrong task catalog")
 	}
+	if len(v.ResearchModels) != 2 || !v.ResearchModels[1].Disabled || v.ResearchModels[1].Selectable {
+		t.Fatal("disabled research-only model unavailable for re-enabling")
+	}
+	v.ResearchModels = nil
+	v.applyResearchModels([]string{"two"}, []string{"two"})
+	if v.Capabilities.ResearchCandidate {
+		t.Fatal("all research models disabled")
+	}
+
 }
 
 func TestGoogleLoginAccountLookup(t *testing.T) {

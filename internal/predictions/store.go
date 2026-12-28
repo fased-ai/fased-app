@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"time"
@@ -160,17 +161,9 @@ func (s *Store) GetOrder(ctx context.Context, id string) (OrderRecord, bool, err
 	return rec, true, nil
 }
 
-// UpdateOrderStatus updates the status column and JSON payload of an existing OrderRecord atomically.
-func (s *Store) UpdateOrderStatus(ctx context.Context, id, status string) (OrderRecord, error) {
-	return s.updateOrderStatus(ctx, id, status, nil)
-}
-
-// TransitionOrder protects a newer fill or replacement from a stale cancel or sync response.
-func (s *Store) TransitionOrder(ctx context.Context, expected OrderRecord, status string) (OrderRecord, error) {
-	return s.updateOrderStatus(ctx, expected.ID, status, &expected)
-}
-
-func (s *Store) updateOrderStatus(ctx context.Context, id, status string, expected *OrderRecord) (OrderRecord, error) {
+// TransitionOrder commits one venue observation against the exact prior receipt.
+func (s *Store) TransitionOrder(ctx context.Context, expected OrderRecord, status, matched string) (OrderRecord, error) {
+	id := expected.ID
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed || s.db == nil {
@@ -193,9 +186,10 @@ func (s *Store) updateOrderStatus(ctx context.Context, id, status string, expect
 	if err := json.Unmarshal([]byte(raw), &rec); err != nil {
 		return OrderRecord{}, err
 	}
-	if expected != nil && (rec.Status != expected.Status || rec.VenueOrderID != expected.VenueOrderID || rec.WalletID != expected.WalletID || rec.Network != expected.Network || rec.SignerAddress != expected.SignerAddress || rec.ExecutionMode != expected.ExecutionMode || rec.OrderHash != expected.OrderHash) {
+	if !reflect.DeepEqual(rec, expected) {
 		return OrderRecord{}, errors.New("prediction order changed during venue request")
 	}
+	rec.MatchedShares = matched
 	rec.Status = status
 	updated, err := json.Marshal(rec)
 	if err != nil {
@@ -214,7 +208,7 @@ func (s *Store) PendingOrders(ctx context.Context, wallet string) ([]OrderRecord
 	if s.closed || s.db == nil {
 		return nil, errors.New("predictions store closed")
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT payload_json FROM polymarket_orders WHERE status='submitted_live' AND execution_mode='live' AND json_extract(payload_json,'$.walletId')=?`, wallet)
+	rows, err := s.db.QueryContext(ctx, `SELECT payload_json FROM polymarket_orders WHERE status IN ('submitted_live','cancel_pending') AND execution_mode='live' AND json_extract(payload_json,'$.walletId')=?`, wallet)
 	if err != nil {
 		return nil, err
 	}

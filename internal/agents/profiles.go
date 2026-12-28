@@ -186,6 +186,17 @@ func (s *Profiles) ListAgentProfiles(ctx context.Context) ([]AgentProfile, error
 	return out, rows.Err()
 }
 
+// ProfileNames keeps personas and connection choices out of tool responses.
+func (s *Profiles) ProfileNames(ctx context.Context) []map[string]string {
+	out := []map[string]string{}
+	if profiles, err := s.ListAgentProfiles(ctx); err == nil {
+		for _, p := range profiles {
+			out = append(out, map[string]string{"id": p.ID, "name": p.Name})
+		}
+	}
+	return out
+}
+
 func (s *Profiles) GetAgentProfile(ctx context.Context, id string) (AgentProfile, error) {
 	id = strings.TrimSpace(id)
 	if !ValidID(id) {

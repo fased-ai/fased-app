@@ -412,6 +412,30 @@ func PrepareSnapshot(ctx context.Context, path string, prepare func(context.Cont
 	return Checkpoint(ctx, db, path, true)
 }
 
+// InitSingleton seeds a control only when its table is new. A lost row in
+// an existing database must never reset a stop to the initial clear state.
+func InitSingleton(ctx context.Context, db *sql.DB, table, schema string, args ...any) error {
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	present, err := HasTable(ctx, tx, table)
+	if err != nil {
+		return err
+	}
+	if !present {
+		if _, err = tx.ExecContext(ctx, schema, args...); err != nil {
+			return err
+		}
+	}
+	var id int
+	if err = tx.QueryRowContext(ctx, `SELECT id FROM "`+strings.ReplaceAll(table, `"`, `""`)+`" WHERE id=1`).Scan(&id); err != nil {
+		return fmt.Errorf("%s control unavailable: %w", table, err)
+	}
+	return tx.Commit()
+}
+
 // Older snapshots may predate an optional table. A failed query or update on
 // a table that exists must abort the restore.
 func HasTable(ctx context.Context, tx *sql.Tx, name string) (bool, error) {

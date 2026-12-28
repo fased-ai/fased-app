@@ -63,6 +63,19 @@ func (s *Service) ListScripts(ctx context.Context) ([]ScriptRecord, error) {
 	return s.store.listScripts(ctx)
 }
 
+// StrategyIndex is the source-free view of the script catalog for agents.
+func (s *Service) StrategyIndex(ctx context.Context) ([]map[string]any, error) {
+	scripts, err := s.ListScripts(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]map[string]any, 0, len(scripts))
+	for _, sc := range scripts {
+		out = append(out, map[string]any{"id": sc.ID, "name": sc.Name, "category": sc.Category, "updatedAt": sc.UpdatedAt})
+	}
+	return out, nil
+}
+
 // GetScript returns one stored script by ID.
 func (s *Service) GetScript(ctx context.Context, id string) (ScriptRecord, bool, error) {
 	return s.store.getScript(ctx, id)

@@ -9,6 +9,7 @@ import {
 } from "../provider-signin-ui";
 import { useUI } from "../ui-preferences";
 import { useAIConnection, type Connection } from "../ai-connection";
+import { AccessReview } from "./ai-connection/AccessReview";
 import { RefreshCw } from "../icons";
 
 export function ProviderModelsPanel({
@@ -27,6 +28,7 @@ export function ProviderModelsPanel({
   const { t: uiText } = useUI();
   const core = useCore();
   const { refresh } = useAIConnection();
+  const [review, setReview] = useState<string>();
   const [saving, setSaving] = useState(false);
   const [failed, setFailed] = useState(false);
   async function setEnabled(modelId: string, enabled: boolean) {
@@ -55,12 +57,19 @@ export function ProviderModelsPanel({
   }, [codex]);
   const count = codexModelCount(view, Math.max(now, Date.now() / 1000));
   const expired = catalogExpired(view);
-  const models = (view.catalog?.models ?? []).filter(
-    (m) =>
-      m.connectionRef === view.ref &&
-      m.provider === provider &&
-      m.availability !== "hidden",
-  );
+  const available = (m: NonNullable<Connection["catalog"]>["models"][number]) =>
+    m.connectionRef === view.ref &&
+    m.provider === provider &&
+    m.method === view.authMethod &&
+    m.availability !== "hidden";
+  const catalog = (view.catalog?.models ?? []).filter(available);
+  const research = (view.researchModels ?? []).filter(available);
+  const researchIds = new Set(research.map((m) => m.id));
+  const models = [
+    ...catalog,
+    ...research.filter((m) => !catalog.some((c) => c.id === m.id)),
+  ];
+  const selected = models.find((m) => m.id === review);
   const enabledCount = models.filter((m) => m.selectable && !m.disabled).length;
   if (view.disabled || view.planPaused) return null;
   if (view.locked)
@@ -94,12 +103,21 @@ export function ProviderModelsPanel({
           <RefreshCw size={15} className={busy ? "spin" : ""} />
         </button>
       </header>
-      {view.researchModels?.length ? (
-        <span>
-          {uiText("Tasks")} · {view.researchModels.length}
-        </span>
-      ) : null}
-      {!models.length && !view.researchModels?.length && (
+      {selected && (
+        <AccessReview
+          key={selected.id}
+          view={view}
+          model={selected}
+          review="disable"
+          busy={busy || saving || !!selected.disabled}
+          onClose={() => setReview(undefined)}
+          onConfirm={() => {
+            setReview(undefined);
+            void setEnabled(selected.id, false);
+          }}
+        />
+      )}
+      {!models.length && (
         <p className="field-note">
           {uiText(
             view.catalog?.state === "loading"
@@ -137,21 +155,24 @@ export function ProviderModelsPanel({
           )}
           <ul>
             {models.map((m) => {
+              const researchReady = researchIds.has(m.id);
               const selectable =
-                m.selectable &&
-                (!codex ||
-                  (count > 0 &&
-                    m.method === "cli" &&
-                    m.availability === "available"));
+                researchReady ||
+                (m.selectable &&
+                  (!codex ||
+                    (count > 0 &&
+                      m.method === "cli" &&
+                      m.availability === "available")));
               const state =
                 expired || m.availability === "stale" ? "stale" : "unavailable";
               return (
                 <li key={m.id}>
                   <span>
                     {m.name}
+                    {researchReady && <small> · {uiText("Research")}</small>}
                     {m.replacement && " → " + m.replacement}
                   </span>
-                  {!expired &&
+                  {(!expired || researchReady) &&
                   (selectable ||
                     (m.disabled && m.availability === "available")) ? (
                     <ToggleSwitch
@@ -159,7 +180,9 @@ export function ProviderModelsPanel({
                       label={uiText("Enable") + " " + m.name}
                       checked={!m.disabled}
                       disabled={busy || saving}
-                      onChange={(on) => void setEnabled(m.id, on)}
+                      onChange={(on) =>
+                        on ? void setEnabled(m.id, true) : setReview(m.id)
+                      }
                     />
                   ) : (
                     <span className="provider-model-pill" data-state={state}>

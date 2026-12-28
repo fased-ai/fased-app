@@ -1,14 +1,11 @@
 import { readFileSync, readdirSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { catalog, trCatalog } from "./ui-language-catalog";
-
-const sourceFiles = [
-  "ui-language-pages.ts",
-  "ui-language-onchain.ts",
-  "ui-language-priority.ts",
-  "ui-language-catalog.ts",
-  "ui-language-mine.ts",
-] as const;
+import {
+  taskAccessStatus,
+  taskAccessSummary,
+  type TaskPermission,
+} from "./tasks";
+import { compileCatalog, dictionaries } from "./ui-language-catalog";
 
 function extractPlaceholders(text: string): string {
   return [...text.matchAll(/\{(\w+)\}/g)]
@@ -17,88 +14,64 @@ function extractPlaceholders(text: string): string {
     .join(",");
 }
 
-function parseTopLevelKeys(file: string): { key: string; line: number }[] {
-  const lines = readFileSync(new URL(file, import.meta.url), "utf8").split(
-    "\n",
-  );
-  const found: { key: string; line: number }[] = [];
-  for (let i = 0; i < lines.length; i++) {
-    const m =
-      /^  (?:"((?:[^"\\]|\\.)+)"|([A-Za-z_][A-Za-z0-9_]*)):(?:\s|$)/.exec(
-        lines[i],
-      );
-    if (!m) continue;
-    const key = m[1] !== undefined ? (JSON.parse(`"${m[1]}"`) as string) : m[2];
-    found.push({ key, line: i + 1 });
-  }
-  return found;
-}
-
 describe("UI translation catalog hygiene", () => {
-  it("contains zero duplicate keys across translation modules", () => {
-    const seen = new Map<string, string>();
-    const duplicates: string[] = [];
-    for (const file of sourceFiles) {
-      for (const { key, line } of parseTopLevelKeys(file)) {
-        const prev = seen.get(key);
-        if (prev) {
-          duplicates.push(`${JSON.stringify(key)}: ${prev} & ${file}:${line}`);
-        } else {
-          seen.set(key, `${file}:${line}`);
-        }
-      }
+  it("ships all five dictionaries with the same keys and placeholders", () => {
+    const keys = Object.keys(dictionaries.ru).sort();
+    expect(keys.length).toBeGreaterThanOrEqual(4469);
+    expect(Object.keys(dictionaries).sort()).toEqual([
+      "es",
+      "ko",
+      "ru",
+      "tr",
+      "zh",
+    ]);
+    for (const dictionary of Object.values(dictionaries)) {
+      expect(Object.keys(dictionary).sort()).toEqual(keys);
+      const invalid = keys.filter(
+        (k) =>
+          !dictionary[k]?.trim() ||
+          extractPlaceholders(k) !== extractPlaceholders(dictionary[k]),
+      );
+      expect(invalid).toEqual([]);
     }
-    expect(duplicates).toEqual([]);
   });
 
-  it("provides four non-empty translations with matching placeholders for every key", () => {
-    const badTuples: string[] = [];
-    const placeholderMismatches: string[] = [];
-    for (const [key, row] of Object.entries(catalog)) {
-      if (!Array.isArray(row) || row.length !== 4) {
-        badTuples.push(`${key}: expected length 4`);
-        continue;
-      }
-      const expected = extractPlaceholders(key);
-      for (let i = 0; i < 4; i++) {
-        if (typeof row[i] !== "string" || row[i].trim().length === 0) {
-          badTuples.push(`${key}[${i}]: empty translation`);
-        }
-        const actual = extractPlaceholders(row[i]);
-        if (actual !== expected) {
-          placeholderMismatches.push(
-            `${key}[${i}]: expected {${expected}} got {${actual}}`,
-          );
-        }
-      }
-    }
-    expect(badTuples).toEqual([]);
-    expect(placeholderMismatches).toEqual([]);
-  });
-
-  it("provides complete Turkish (tr) translations with matching placeholders for every key", () => {
-    const missingTr: string[] = [];
-    const emptyTr: string[] = [];
-    const trPlaceholders: string[] = [];
-    for (const key of Object.keys(catalog)) {
-      if (!Object.hasOwn(trCatalog, key)) {
-        missingTr.push(key);
-        continue;
-      }
-      const trVal = trCatalog[key];
-      if (typeof trVal !== "string" || trVal.trim().length === 0) {
-        emptyTr.push(key);
-        continue;
-      }
-      const expected = extractPlaceholders(key);
-      const actual = extractPlaceholders(trVal);
-      if (actual !== expected) {
-        trPlaceholders.push(`${key}: expected {${expected}} got {${actual}}`);
-      }
-    }
-    expect(missingTr).toEqual([]);
-    expect(emptyTr).toEqual([]);
-    expect(trPlaceholders).toEqual([]);
+  it("translates Task access reasons and deadlines shown in connection reviews", () => {
+    const job: TaskPermission = {
+      id: "t",
+      name: "News",
+      status: "active",
+      approvalPolicy: "manual",
+      effectiveUntil: 1,
+    };
+    const check = (key: string) => {
+      expect.soft(dictionaries.ru[key], key).toBeTruthy();
+      return key;
+    };
+    for (const blockedBy of [
+      "sharing expiry",
+      "task expiry",
+      "sharing",
+      "model",
+      "task",
+      "grant",
+    ])
+      taskAccessSummary({ ...job, blockedBy }, check);
+    check(taskAccessStatus(job));
+    taskAccessSummary({ ...job, limit: "sharing" }, check);
+    taskAccessSummary(
+      { ...job, status: "draft", startUntil: 1, limit: "start" },
+      check,
+    );
+    for (const status of [
+      "draft",
+      "paused",
+      "completed",
+      "stopped",
+      "killed",
+      "error",
+    ] as const)
+      taskAccessSummary({ ...job, status }, check);
   });
 
   it("has zero missing translation keys across active Core UI components", () => {
@@ -228,23 +201,20 @@ describe("UI translation catalog hygiene", () => {
       "pages/mine/MineTechnicalsView.tsx",
     ];
     const missing: string[] = [];
-    const missingTr: string[] = [];
+
     for (const rel of activeCoreFiles) {
       const txt = readFileSync(new URL(rel, import.meta.url), "utf8");
       const re = /\b(?:t|uiText)\(\s*"((?:[^"\\]|\\.)+)"/g;
       let m: RegExpExecArray | null;
       while ((m = re.exec(txt)) !== null) {
         const key = JSON.parse(`"${m[1]}"`) as string;
-        if (!Object.hasOwn(catalog, key)) {
-          missing.push(`${rel}: ${JSON.stringify(key)}`);
-        }
-        if (!Object.hasOwn(trCatalog, key)) {
-          missingTr.push(`${rel}: ${JSON.stringify(key)}`);
+        for (const [lang, values] of Object.entries(dictionaries)) {
+          if (!Object.hasOwn(values, key))
+            missing.push(`${rel} (${lang}): ${JSON.stringify(key)}`);
         }
       }
     }
     expect(missing).toEqual([]);
-    expect(missingTr).toEqual([]);
   });
 });
 
@@ -284,4 +254,13 @@ it("keeps one owner for allocation labels, reader controls and script downloads"
     );
     expect.soft(hits.length, key).toBe(1);
   }
+});
+
+it("rejects duplicate, incomplete or inconsistent translations at build time", () => {
+  const record = "K\ta\tb\tc\td\te";
+  expect(() => compileCatalog(record + "\n" + record)).toThrow(/duplicate/i);
+  expect(() => compileCatalog("K\ta\tb\tc\td")).toThrow();
+  expect(() => compileCatalog(record + "\tmore")).toThrow();
+  expect(() => compileCatalog("K\ta\tb\t \td\te")).toThrow();
+  expect(() => compileCatalog("K {n}\ta\tb\tc\td\te")).toThrow();
 });

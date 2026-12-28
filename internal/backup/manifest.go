@@ -5,6 +5,7 @@ import (
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -16,6 +17,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"time"
 )
 
 const (
@@ -93,6 +95,51 @@ func IsAllowedStateJSONPath(relPath string) bool {
 type FileRecord struct {
 	SHA256 string `json:"sha256"`
 	Size   int64  `json:"size"`
+}
+
+// Delivery records the last completed encrypted download. Keep the on-disk
+// names compatible with profiles created before backup freshness moved here.
+type Delivery struct {
+	LastBackupAt      int64  `json:"lastBackupAt"`
+	Mode              string `json:"mode"`
+	CustodyIncluded   bool   `json:"custodyIncluded"`
+	VaultKeysExcluded bool   `json:"vaultKeysExcluded,omitempty"`
+	WalletCount       int    `json:"walletCount"`
+	Version           string `json:"version"`
+}
+
+const deliveryKey = "backup_status_json"
+
+func LastDelivery(ctx context.Context, db *sql.DB) Delivery {
+	var rec Delivery
+	var raw []byte
+	if db == nil || db.QueryRowContext(ctx, "SELECT v FROM instance_security_meta WHERE k=?", deliveryKey).Scan(&raw) != nil ||
+		json.Unmarshal(raw, &rec) != nil || rec.LastBackupAt <= 0 {
+		return Delivery{}
+	}
+	return rec
+}
+
+func (rec Delivery) Save(ctx context.Context, db *sql.DB) error {
+	raw, err := json.Marshal(rec)
+	if err == nil {
+		_, err = db.ExecContext(ctx, "INSERT OR REPLACE INTO instance_security_meta(k,v) VALUES(?,?)", deliveryKey, raw)
+	}
+	return err
+}
+
+func (rec Delivery) Freshness(wallets int, now time.Time) (int, string) {
+	switch {
+	case rec.LastBackupAt == 0:
+		return 0, "never_backed_up"
+	case wallets > rec.WalletCount:
+		return wallets - rec.WalletCount, "new_wallets"
+	case now.Sub(time.UnixMilli(rec.LastBackupAt)) > 30*24*time.Hour:
+		return 0, "older_than_30d"
+	case wallets > 0 && !rec.CustodyIncluded:
+		return 0, "custody_not_backed_up"
+	}
+	return 0, ""
 }
 
 type ManifestV1 struct {

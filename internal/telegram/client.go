@@ -12,7 +12,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/fased-ai/fased-app/internal/netguard"
+	"github.com/fased-ai/fased-app/internal/automation"
 )
 
 const (
@@ -65,23 +65,8 @@ func newBotClient(override http.RoundTripper, nowFn func() time.Time) *botClient
 	if nowFn == nil {
 		nowFn = time.Now
 	}
-	var httpClient *http.Client
-	if override != nil {
-		httpClient = &http.Client{
-			Transport:     override,
-			Timeout:       35 * time.Second,
-			CheckRedirect: netguard.RefuseRedirects,
-		}
-	} else {
-		httpClient = netguard.NewSafeClient(35*time.Second, netguard.Options{
-			DialTimeout:           5 * time.Second,
-			TLSHandshakeTimeout:   5 * time.Second,
-			ResponseHeaderTimeout: 35 * time.Second,
-			MaxIdleConns:          4,
-		})
-	}
 	return &botClient{
-		httpClient: httpClient,
+		httpClient: automation.NotificationClient(override, 35*time.Second, 35*time.Second),
 		now:        nowFn,
 	}
 }

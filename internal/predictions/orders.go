@@ -203,14 +203,12 @@ func (s *Store) CancelOrder(ctx context.Context, id string, c *PolymarketClient,
 			return OrderRecord{}, errors.New("missing cancellation authorization")
 		}
 	}
-	if rec.Status == "cancelled" {
+	if rec.Status == "cancelled" || rec.Status == "cancel_pending" || rec.Status == "partially_filled_cancelled" {
 		return rec, nil
 	}
 	switch rec.ExecutionMode {
 	case "paper":
-		if rec.Status != "filled_paper" || rec.VenueOrderID != "" {
-			return OrderRecord{}, errors.New("invalid paper cancellation")
-		}
+		return OrderRecord{}, errors.New("a filled Paper order cannot be cancelled")
 	case "live":
 		if rec.Status != "submitted_live" || strings.TrimSpace(rec.Network) == "" || strings.TrimSpace(rec.VenueOrderID) == "" || strings.TrimSpace(rec.SignerAddress) == "" {
 			return OrderRecord{}, errors.New("live cancellation requires a submitted order with a bound wallet, network, signer and venue ID")
@@ -238,7 +236,10 @@ func (s *Store) CancelOrder(ctx context.Context, id string, c *PolymarketClient,
 	default:
 		return OrderRecord{}, errors.New("unknown prediction execution mode")
 	}
-	return s.TransitionOrder(ctx, rec, "cancelled")
+	// Acknowledgement cancels the remainder. Sync confirms how much filled.
+	commit, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	return s.TransitionOrder(commit, rec, "cancel_pending", rec.MatchedShares)
 }
 
 func NetworkChainID(network string) (string, uint64, error) {

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/fased-ai/fased-app/internal/lighter"
+	"github.com/fased-ai/fased-app/internal/providers"
 	"github.com/fased-ai/fased-app/internal/tradeexec"
 )
 
@@ -96,37 +97,35 @@ func TestPR5E7ServiceQuotasDebounceAndCloseFlush(t *testing.T) {
 	if err != nil {
 		t.Fatalf("OpenStore: %v", err)
 	}
-	s.quotasFlushDelay = 80 * time.Millisecond
+	s.Quotas = providers.NewQuotaBook(dir, 80*time.Millisecond)
 
 	ctx := context.Background()
 	for i := 0; i < 5; i++ {
-		if _, err := s.RecordServiceUsageWithSourceAndHost(ctx, "helius", "trade", "https://devnet.helius-rpc.com/?api-key=secret", 0, 10); err != nil {
+		if _, err := s.Quotas.RecordServiceUsageWithSourceAndHost(ctx, "helius", "trade", "https://devnet.helius-rpc.com/?api-key=secret", 0, 10); err != nil {
 			t.Fatalf("RecordServiceUsage %d: %v", i, err)
 		}
 	}
 
 	// File should not have been synchronously rewritten on every call.
-	if _, statErr := os.Stat(s.serviceQuotasPath()); !os.IsNotExist(statErr) {
+	if _, statErr := os.Stat(filepath.Join(s.dir, "service-quotas.json")); !os.IsNotExist(statErr) {
 		t.Fatalf("expected debounced flush (no immediate disk write), statErr=%v", statErr)
 	}
 
 	// Wait for debounce timer to flush cleanly.
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
-		if _, statErr := os.Stat(s.serviceQuotasPath()); statErr == nil {
+		if _, statErr := os.Stat(filepath.Join(s.dir, "service-quotas.json")); statErr == nil {
 			break
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	if _, statErr := os.Stat(s.serviceQuotasPath()); statErr != nil {
+	if _, statErr := os.Stat(filepath.Join(s.dir, "service-quotas.json")); statErr != nil {
 		t.Fatalf("expected debounced service-quotas.json on disk, got %v", statErr)
 	}
 
 	// UpsertServiceQuota must flush immediately regardless of debounce window.
-	s.quotasMu.Lock()
-	s.quotasFlushDelay = 30 * time.Second
-	s.quotasMu.Unlock()
-	if _, err := s.UpsertServiceQuota(ctx, ServiceQuotaRule{
+	s.Quotas = providers.NewQuotaBook(dir, 30*time.Second)
+	if _, err := s.Quotas.UpsertServiceQuota(ctx, ServiceQuotaRule{
 		ServiceID:         "helius",
 		Category:          "data_api",
 		Label:             "Solana RPC",
@@ -137,7 +136,7 @@ func TestPR5E7ServiceQuotasDebounceAndCloseFlush(t *testing.T) {
 
 	// Record 3 more usages under a 30s debounce, then close store: Close() must flush deterministically.
 	for i := 0; i < 3; i++ {
-		if _, err := s.RecordServiceUsageWithSourceAndHost(ctx, "helius", "mine", "devnet.helius-rpc.com", 0, 20); err != nil {
+		if _, err := s.Quotas.RecordServiceUsageWithSourceAndHost(ctx, "helius", "mine", "devnet.helius-rpc.com", 0, 20); err != nil {
 			t.Fatalf("RecordServiceUsage post-upsert %d: %v", i, err)
 		}
 	}
@@ -151,7 +150,7 @@ func TestPR5E7ServiceQuotasDebounceAndCloseFlush(t *testing.T) {
 		t.Fatalf("OpenStore(2): %v", err)
 	}
 	defer s2.Close()
-	list, err := s2.ListServiceQuotas(ctx)
+	list, err := s2.Quotas.ListServiceQuotas(ctx)
 	if err != nil {
 		t.Fatalf("ListServiceQuotas: %v", err)
 	}

@@ -93,7 +93,7 @@ func TestFillJournalStableIdentity(t *testing.T) {
 	other.MarketID = 2
 	other.TimestampMs--
 	match := func(network string, tr ...lighter.AccountTrade) string {
-		out := desk.MatchLighterRoundTrips("w", network, 5, tr, nil, 0)
+		out := desk.MatchLighterRoundTrips("w", network, 5, tradeexec.LighterJournal(tr, 5, nil, 0))
 		if len(out) != 1 {
 			t.Errorf("round trips %d", len(out))
 			return ""
@@ -119,9 +119,7 @@ func TestFillStreamReconciliation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s.tradeMu.Lock()
-	s.tradeSvc = svc
-	s.tradeMu.Unlock()
+	s.tradeSlot.current.Store(svc)
 	p, err := svc.SubmitOrder(ctx, trade.OrderRequest{AccountID: "venue:w", Venue: "hyperliquid", Side: trade.SideBuy, Symbol: "BTC", ExecutionMode: "live", Strategy: trade.StrategyLimit, Quantity: 1, EntryPrice: 100})
 	if err != nil {
 		t.Fatal(err)
@@ -160,8 +158,8 @@ func TestWalletAccountingSeparatePositions(t *testing.T) {
 	a := makeEffect("a", "devnet", "1", "1", "-10", 1700000000)
 	b := makeEffect("b", "devnet", "2", "-1", "50", 1700000001)
 	c := makeEffect("a", "mainnet-beta", "3", "-1", "50", 1700000002)
-	out := portfolio.ConfirmedWalletMarkers("AbC", "all", []trade.Effect{a, b}, 0)
-	if mixed := portfolio.ConfirmedWalletMarkers("AbC", "all", []trade.Effect{a, b, c}, 0); mixed.NetPosition != 0 || mixed.RealizedPnLUSD != 0 {
+	out := portfolio.PositionMarkers("AbC", "all", accounting.WalletBasis("AbC", "all", []trade.Effect{a, b}), 0)
+	if mixed := portfolio.PositionMarkers("AbC", "all", accounting.WalletBasis("AbC", "all", []trade.Effect{a, b, c}), 0); mixed.NetPosition != 0 || mixed.RealizedPnLUSD != 0 {
 		t.Fatal("mixed network portfolio", mixed)
 	}
 	if out.RealizedPnLUSD != 0 || out.NetPosition != 1 || out.CostBasisUSD != 10 {
@@ -178,5 +176,5 @@ func computeConfirmedSolanaMarkers(
 	cachedTxs []custody.OnchainTxRecord,
 	limit int,
 ) portfolio.SolanaSwapMarkersResponse {
-	return portfolio.ConfirmedWalletMarkers(canonMint, walletID, accounting.WalletEffects(walletID, "", ledger, cachedTxs), limit)
+	return portfolio.PositionMarkers(canonMint, walletID, accounting.WalletBasis(canonMint, walletID, accounting.WalletEffects(walletID, "", ledger, cachedTxs)), limit)
 }

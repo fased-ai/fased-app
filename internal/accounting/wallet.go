@@ -205,6 +205,19 @@ type WalletPosition struct {
 	TotalBought, TotalSold, NetPosition, CostBasisUSD, RealizedPnLUSD float64
 }
 
+// CombineWallets reuses a single verified history. Cross-wallet reads
+// must reconcile fill identities and order before computing cost basis.
+func CombineWallets(windows []WalletWindow) (WalletWindow, error) {
+	if len(windows) == 1 {
+		return windows[0], nil
+	}
+	var rows []trade.Effect
+	for _, w := range windows {
+		rows = append(rows, w.rows...)
+	}
+	return orderedWindow(rows)
+}
+
 // WalletBasis calculates average cost within one wallet and network first.
 // An unpriced acquisition leaves the open position unpriced until exhausted.
 func WalletBasis(canonMint, wallet string, effects []trade.Effect) WalletPosition {

@@ -31,18 +31,20 @@ type persistedWebhookConfig struct {
 	LastSentAt int64  `json:"lastSentAt,omitempty"`
 }
 
-func newWebhookHTTPClient(override http.RoundTripper) *http.Client {
+// NotificationClient applies the same egress and redirect policy to webhooks
+// and long-polling notification channels, including injected transports.
+func NotificationClient(override http.RoundTripper, timeout, headers time.Duration) *http.Client {
 	if override != nil {
 		return &http.Client{
 			Transport:     override,
-			Timeout:       10 * time.Second,
+			Timeout:       timeout,
 			CheckRedirect: netguard.RefuseRedirects,
 		}
 	}
-	return netguard.NewSafeClient(10*time.Second, netguard.Options{
+	return netguard.NewSafeClient(timeout, netguard.Options{
 		DialTimeout:           5 * time.Second,
 		TLSHandshakeTimeout:   5 * time.Second,
-		ResponseHeaderTimeout: 8 * time.Second,
+		ResponseHeaderTimeout: headers,
 		MaxIdleConns:          4,
 	})
 }

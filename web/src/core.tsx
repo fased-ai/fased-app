@@ -150,7 +150,7 @@ function useCoreState() {
       /* in-memory credentials have already been cleared */
     }
   }, []);
-  const request = useCallback(
+  const sendRequest = useCallback(
     async <T,>(
       route: string,
       method = "GET",
@@ -207,6 +207,14 @@ function useCoreState() {
       return result as T;
     },
     [lock],
+  );
+  // Readers may share in-flight work only within the current login.
+  const request = useMemo(
+    () =>
+      Object.assign(sendRequest, {
+        sessionEpoch: () => authGeneration.current,
+      }),
+    [sendRequest],
   );
   const rawFetch = useCallback(
     async (route: string, init: RequestInit = {}): Promise<Response> => {

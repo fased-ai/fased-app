@@ -14,26 +14,9 @@ import (
 )
 
 func TestPortfolioScope(t *testing.T) {
-	hl, lt := new(HyperliquidAdapter), new(LighterAdapter)
-	const now = int64(1800000000000)
-	const addr = "0x1111111111111111111111111111111111111111"
-	const watch = "0x2222222222222222222222222222222222222222"
-	accounts := []tradeaccounts.VenueAccountPublic{}
-	hl.hlUserStreams = map[string]*hlUserStreamRunner{}
-	add := func(id, net, target string) {
-		accounts = append(accounts, tradeaccounts.VenueAccountPublic{ID: id, AccountType: "hyperliquid_api", Venue: "hyperliquid", Network: net, MainAddress: addr, HasCredentials: true})
-		key := id + "|" + net + "|" + target
-		hl.hlUserStreams[key] = &hlUserStreamRunner{key: key, network: net, address: target, lastWebData2: &hyperliquid.UserStreamEvent{Network: net, User: target, Timestamp: now, Data: []byte(`{"clearinghouseState":{"marginSummary":{"accountValue":"100"},"assetPositions":[{"position":{"unrealizedPnl":"4"}}]}}`)}}
-	}
-	add("a", "mainnet", addr)
-	add("alias", "mainnet", addr)
-	add("other", "testnet", addr)
-	add("override", "mainnet", watch)
-	accounts = append(accounts, tradeaccounts.VenueAccountPublic{ID: "b", AccountType: "lighter_api", Venue: "lighter", Network: "mainnet", LighterAccountIndex: 7, HasCredentials: true})
-	key := "b|mainnet|7"
-	ev := &lighter.UserWSEvent{Channel: "account_all/7", Kind: "account", AccountIndex: 7, Network: "mainnet", Timestamp: now, Collateral: 3, Positions: []lighter.AccountPosition{{UnrealizedPnL: -8}}, Raw: []byte(`{"collateral":"3","positions":{"1":{"position":"1","unrealized_pnl":"-8"}}}`)}
-	lt.lighterUserStreams = map[string]*lighterUserStreamRunner{key: {accountID: "b", accountIndex: 7, network: "mainnet", lastAccountAll: ev}}
-
+	accounts, hl, lt, ev := marginProfile()
+	const now = marginTestTime
+	const addr = marginTestAddress
 	eq, up, rows, err := margin.Live(accounts, now, hl, lt)
 	if err != nil {
 		t.Fatal(err)
@@ -48,6 +31,14 @@ func TestPortfolioScope(t *testing.T) {
 		t.Error("conflicting account aliases accepted")
 	}
 	alias.Data = original
+
+	// A replacement payload can arrive at the very same millisecond.
+	ev.Raw[len(ev.Raw)-5] = '9'
+	if _, pnl, _, err := margin.Live(accounts, now, hl, lt); err != nil || pnl != -5 {
+		t.Fatal("stale margin", pnl, err)
+	}
+	ev.Raw[len(ev.Raw)-5] = '8'
+
 	bad := append([]tradeaccounts.VenueAccountPublic(nil), accounts...)
 	bad[len(bad)-1].Venue = "hyperliquid"
 	if _, _, _, err := margin.Live(bad, now, hl, lt); err == nil {
@@ -82,5 +73,43 @@ func TestExternalLossPositionDoesNotPostponeReconciliation(t *testing.T) {
 	}
 	if before == nil || pending() != before {
 		t.Error("position postponed an existing trade history reconciliation")
+	}
+}
+
+const marginTestTime = int64(1800000000000)
+const marginTestAddress = "0x1111111111111111111111111111111111111111"
+
+func marginProfile() ([]tradeaccounts.VenueAccountPublic, *HyperliquidAdapter, *LighterAdapter, *lighter.UserWSEvent) {
+	hl, lt := new(HyperliquidAdapter), new(LighterAdapter)
+	const now = marginTestTime
+	const addr = marginTestAddress
+	const watch = "0x2222222222222222222222222222222222222222"
+	accounts := []tradeaccounts.VenueAccountPublic{}
+	hl.hlUserStreams = map[string]*hlUserStreamRunner{}
+	add := func(id, net, target string) {
+		accounts = append(accounts, tradeaccounts.VenueAccountPublic{ID: id, AccountType: "hyperliquid_api", Venue: "hyperliquid", Network: net, MainAddress: addr, HasCredentials: true})
+		key := id + "|" + net + "|" + target
+		hl.hlUserStreams[key] = &hlUserStreamRunner{key: key, network: net, address: target, lastWebData2: &hyperliquid.UserStreamEvent{Network: net, User: target, Timestamp: now, Data: []byte(`{"clearinghouseState":{"marginSummary":{"accountValue":"100"},"assetPositions":[{"position":{"unrealizedPnl":"4"}}]}}`)}}
+	}
+	add("a", "mainnet", addr)
+	add("alias", "mainnet", addr)
+	add("other", "testnet", addr)
+	add("override", "mainnet", watch)
+	accounts = append(accounts, tradeaccounts.VenueAccountPublic{ID: "b", AccountType: "lighter_api", Venue: "lighter", Network: "mainnet", LighterAccountIndex: 7, HasCredentials: true})
+	key := "b|mainnet|7"
+	ev := &lighter.UserWSEvent{Channel: "account_all/7", Kind: "account", AccountIndex: 7, Network: "mainnet", Timestamp: now, Collateral: 3, Positions: []lighter.AccountPosition{{UnrealizedPnL: -8}}, Raw: []byte(`{"collateral":"3","positions":{"1":{"position":"1","unrealized_pnl":"-8"}}}`)}
+	lt.lighterUserStreams = map[string]*lighterUserStreamRunner{key: {accountID: "b", accountIndex: 7, network: "mainnet", lastAccountAll: ev}}
+
+	return accounts, hl, lt, ev
+}
+
+func BenchmarkPortfolioRead(b *testing.B) {
+	a, hl, lt, _ := marginProfile()
+	b.ReportAllocs()
+	for b.Loop() {
+		eq, pnl, rows, err := margin.Live(a, marginTestTime, hl, lt)
+		if err != nil || eq != 95 || pnl != -4 || len(rows) != 2 {
+			b.Fatal("portfolio changed", err)
+		}
 	}
 }

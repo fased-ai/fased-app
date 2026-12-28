@@ -645,3 +645,38 @@ it("keeps explorer destinations tied to the recorded chain", () => {
     "https://app.lighter.xyz/explorer/",
   );
 });
+
+it("scopes venue reads to the encoded account and optional vault only", async () => {
+  const api = await import("../../wallets");
+  const calls: unknown[][] = [];
+  const core = {
+    request: async <T>(...args: unknown[]) => {
+      calls.push(args);
+      return {} as T;
+    },
+  };
+  for (const [read, path] of [
+    [api.fetchVenueAccountBalance, "balance"],
+    [api.fetchVenueAccountPositions, "positions"],
+    [api.fetchVenueAccountOpenOrders, "orders"],
+    [api.fetchVenueAccountOrderHistory, "order-history"],
+    [api.fetchVenueAccountFills, "fills"],
+    [api.fetchVenueAccountFunding, "funding"],
+    [api.fetchVenueAccountPortfolio, "portfolio"],
+    [api.fetchVenueAccountSpotBalances, "spot-balances"],
+    [api.fetchVenueAccountTwapSliceFills, "twap/fills"],
+    [api.fetchVenueAccountTwapStates, "twap/states"],
+  ] as const) {
+    for (const vault of [undefined, "  ", " a/b&x=2 "]) {
+      await read(core, "acct/a?", vault);
+      expect(calls.pop()).toEqual([
+        "wallets/venues/acct%2Fa%3F/" +
+          path +
+          (vault?.trim() ? "?vaultAddress=a%2Fb%26x%3D2" : ""),
+        "GET",
+      ]);
+    }
+  }
+  await api.fetchVenueAccountSubAccounts(core, "acct/a?");
+  expect(calls).toEqual([["wallets/venues/acct%2Fa%3F/subaccounts", "GET"]]);
+});

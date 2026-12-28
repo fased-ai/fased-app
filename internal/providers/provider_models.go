@@ -18,8 +18,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/fased-ai/fased-app/internal/news"
-
 	"github.com/fased-ai/fased-app/internal/sqliteutil"
 )
 
@@ -289,7 +287,7 @@ func FetchProviderModelList(ctx context.Context, client *http.Client, provider s
 				rows = append(rows, m)
 			}
 		}
-		hashes = append(hashes, news.Hash(raw))
+		hashes = append(hashes, modelDigest(raw))
 		if provider == "openrouter" && len(records) == 500 {
 			cursor = strconv.Itoa(len(seen))
 		}
@@ -297,7 +295,7 @@ func FetchProviderModelList(ctx context.Context, client *http.Client, provider s
 			hash := hashes[0]
 			if len(hashes) > 1 {
 				encoded, _ := json.Marshal(hashes)
-				hash = news.Hash(encoded)
+				hash = modelDigest(encoded)
 			}
 			source := ProviderOrigin(provider) + ProviderModelsPath(provider)
 			if provider == "qwen" {
@@ -839,12 +837,8 @@ func (s *Connections) RefreshStaleProviderModels(ctx context.Context) time.Durat
 	if err != nil {
 		return ProviderModelCacheTTL
 	}
-	conns := v.Connections
-	if len(conns) == 0 && v.Ref != "" {
-		conns = []AIConnectionView{v}
-	}
 	next := s.Now().Add(ProviderModelCacheTTL).Unix()
-	for _, acc := range conns {
+	for _, acc := range v.accounts() {
 		if ctx.Err() != nil {
 			return ProviderModelCacheTTL
 		}
@@ -893,13 +887,15 @@ type researchCatalog struct {
 }
 
 func (v *AIConnectionView) applyResearchModels(ids, disabled []string) {
+	v.Capabilities.ResearchCandidate = false
 	for _, id := range ids {
-		if !ValidProviderModelID(id) || slices.Contains(disabled, id) {
+		if !ValidProviderModelID(id) {
 			continue
 		}
-		v.ResearchModels = append(v.ResearchModels, ProviderModel{ID: id, Name: id, ConnectionRef: v.Ref, Method: v.AuthMethod, Provider: v.Provider, Availability: "available", Selectable: true})
+		off := slices.Contains(disabled, id)
+		v.ResearchModels = append(v.ResearchModels, ProviderModel{ID: id, Name: id, ConnectionRef: v.Ref, Method: v.AuthMethod, Provider: v.Provider, Availability: "available", Selectable: !off, Disabled: off})
+		v.Capabilities.ResearchCandidate = v.Capabilities.ResearchCandidate || !off
 	}
-	v.Capabilities.ResearchCandidate = len(v.ResearchModels) > 0
 }
 func (v AIConnectionView) researchModel(id string) bool {
 	for _, m := range v.ResearchModels {

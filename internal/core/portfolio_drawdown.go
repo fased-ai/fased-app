@@ -39,7 +39,7 @@ func (s *Store) portfolioDrawdown(ctx context.Context, mode trade.DrawdownMode, 
 		return status, err
 	}
 	if mode == trade.DrawdownRead {
-		return trade.ReadDrawdown(ctx, s.loadedTradeService(), s.dir, now, total, pnl, venues)
+		return trade.ReadDrawdown(ctx, s.tradeSlot.published(), s.dir, now, total, pnl, venues)
 	}
 	if svc == nil {
 		if svc, err = s.tradeService(); err != nil {
@@ -75,7 +75,7 @@ func (s *Store) runPortfolioDrawdownMonitor(ctx context.Context) {
 			return
 		case <-ticker.C:
 		}
-		if svc := s.loadedTradeService(); svc != nil {
+		if svc := s.tradeSlot.published(); svc != nil {
 			tick, cancel := context.WithTimeout(ctx, 5*time.Second)
 			enabled, err := svc.DrawdownEnabled(tick)
 			var status trade.PortfolioDrawdownStatus
@@ -88,13 +88,4 @@ func (s *Store) runPortfolioDrawdownMonitor(ctx context.Context) {
 			}
 		}
 	}
-}
-
-func (s *Store) loadedTradeService() *trade.Service {
-	if s == nil {
-		return nil
-	}
-	s.tradeMu.Lock()
-	defer s.tradeMu.Unlock()
-	return s.tradeSvc
 }

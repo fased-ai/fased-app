@@ -140,7 +140,7 @@ func PredictionEvidence(rec predictions.OrderRecord) (trade.PredictionRisk, stri
 	_, chain, netErr := predictions.NetworkChainID(rec.Network)
 	if err != nil || len(hash) != 32 || rec.ID != "poly_"+hex.EncodeToString(hash) || netErr != nil ||
 		rec.ExecutionMode != "live" || rec.WalletID == "" || strings.TrimSpace(rec.Network) == "" || strings.TrimSpace(rec.VenueOrderID) == "" ||
-		(rec.Status != "submitted_live" && rec.Status != "filled_live" && rec.Status != "cancelled") {
+		(rec.Status != "submitted_live" && rec.Status != "filled_live" && rec.Status != "cancelled" && rec.Status != "partially_filled_cancelled" && rec.Status != "cancel_pending") {
 		return trade.PredictionRisk{}, "", false, nil
 	}
 	return predictionRisk(rec, chain), rec.VenueOrderID, true, nil
@@ -454,15 +454,19 @@ func (s PredictionExecution) Sync(ctx context.Context, walletID, network string)
 				}
 			}
 		}
-		observation, found := openByID[strings.TrimSpace(rec.VenueOrderID)]
+		observation, found := openByID[rec.VenueOrderID]
 		if !found {
-			continue
+			// Open orders omit completed orders. Only a receipt for this exact ID can settle its status.
+			observation, err = client.FetchOrder(ctx, credsVal, rec.VenueOrderID)
+			if err != nil {
+				return PolymarketOrderSyncResult{}, err
+			}
 		}
-		status := predictionTerminal(rec, observation)
+		status, matched := predictionProgress(rec, observation)
 		if status == "" {
 			continue
 		}
-		if _, err = orders.TransitionOrder(ctx, rec, status); err != nil {
+		if _, err = orders.TransitionOrder(ctx, rec, status, matched); err != nil {
 			return PolymarketOrderSyncResult{}, err
 		}
 		updatedCount++
@@ -485,31 +489,43 @@ func (s PredictionExecution) Sync(ctx context.Context, walletID, network string)
 	}, nil
 }
 
-// An open-order page is not terminal evidence for rows it omits.
-func predictionTerminal(rec predictions.OrderRecord, o predictions.LiveOpenOrder) string {
-	if o.AssetID == "" || o.AssetID != rec.TokenID || o.Side == "" || !strings.EqualFold(o.Side, rec.Side) {
-		return ""
+// Keep cumulative venue quantities separate from the signed order and settled trades.
+func predictionProgress(rec predictions.OrderRecord, o predictions.LiveOpenOrder) (string, string) {
+	if o.ID == "" || o.ID != rec.VenueOrderID || o.AssetID == "" || o.AssetID != rec.TokenID || o.Side == "" || !strings.EqualFold(o.Side, rec.Side) {
+		return "", ""
+	}
+	orig, ok := trade.Decimal(o.OrigSize)
+	size, valid := trade.Decimal(strconv.FormatFloat(rec.Shares, 'f', -1, 64))
+	matched, known := trade.Decimal(o.SizeMatched)
+	if !ok || !valid || !known || orig.Sign() <= 0 || orig.Cmp(size) != 0 || matched.Sign() < 0 || matched.Cmp(orig) > 0 {
+		return "", ""
+	}
+	previous := rec.MatchedShares
+	if previous == "" {
+		previous = "0"
+	}
+	prior, ok := trade.Decimal(previous)
+	if !ok || matched.Cmp(prior) < 0 {
+		return "", ""
 	}
 	switch strings.ToUpper(strings.TrimSpace(o.Status)) {
+	case "LIVE", "OPEN":
+		if matched.Cmp(orig) < 0 && matched.Cmp(prior) > 0 {
+			return rec.Status, o.SizeMatched
+		}
 	case "MATCHED", "FILLED":
-		if o.OrigSize != "" || o.SizeMatched != "" {
-			orig, ok := trade.Decimal(o.OrigSize)
-			matched, valid := trade.Decimal(o.SizeMatched)
-			if !ok || !valid || orig.Sign() <= 0 || orig.Cmp(matched) != 0 {
-				return ""
-			}
+		if matched.Cmp(orig) == 0 {
+			return "filled_live", o.SizeMatched
 		}
-		return "filled_live"
 	case "CANCELED", "CANCELLED":
-		// Cancellation can cover just the remainder of a partially filled order.
-		if o.SizeMatched != "" {
-			if matched, ok := trade.Decimal(o.SizeMatched); !ok || matched.Sign() != 0 {
-				return ""
-			}
+		if matched.Sign() == 0 {
+			return "cancelled", "0"
 		}
-		return "cancelled"
+		if matched.Cmp(orig) < 0 {
+			return "partially_filled_cancelled", o.SizeMatched
+		}
 	}
-	return ""
+	return "", ""
 }
 
 func (rt *PredictionRuntime) ReviewBook(ctx context.Context, id, slug string, now func() time.Time) (map[string]any, error) {

@@ -40,14 +40,14 @@ func (s *Store) openMarketDataService(in serviceInputs) (*marketdata.Service, er
 		EnabledProviders: providers,
 		ProviderKeyFunc:  s.feeds.EnabledPluginKey,
 		QuotaCheckFunc: func(serviceID, source string) error {
-			dec, qErr := s.CheckServiceQuotaForSource(context.Background(), serviceID, source)
+			dec, qErr := s.Quotas.CheckServiceQuotaForSource(context.Background(), serviceID, source)
 			if qErr == nil && !dec.Allowed && (dec.FailClosed || strings.Contains(strings.ToLower(dec.Reason), "paused")) {
 				return fmt.Errorf("%s API quota exceeded: %s", serviceID, dec.Reason)
 			}
 			return nil
 		},
 		QuotaRecordFunc: func(serviceID, source, host string, count int) {
-			s.RecordServiceUsageWithSourceAndHost(context.Background(), serviceID, source, host, 0, int64(count))
+			s.Quotas.RecordServiceUsageWithSourceAndHost(context.Background(), serviceID, source, host, 0, int64(count))
 		},
 		SolanaMintResolverFunc: func(ctx context.Context, rawSymbol string) (string, bool) {
 			eng, tErr := s.solTokens()

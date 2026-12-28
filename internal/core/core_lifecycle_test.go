@@ -381,9 +381,7 @@ func TestCoreLifecycleMissedFill(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s.tradeMu.Lock()
-	s.tradeSvc = svc
-	s.tradeMu.Unlock()
+	s.tradeSlot.current.Store(svc)
 	p, err := svc.SubmitOrder(ctx, trade.OrderRequest{AccountID: "venue:w", Venue: "hyperliquid", Side: trade.SideBuy, Symbol: "BTC", ExecutionMode: "live", Strategy: trade.StrategyLimit, Quantity: 1, EntryPrice: 100})
 	if err != nil {
 		t.Fatal(err)
@@ -440,7 +438,7 @@ func TestCoreLifecycleMissedFill(t *testing.T) {
 func TestCoreLifecycleCloseDuringTaskAttachment(t *testing.T) {
 	s := fixtureStore(t)
 	// Hold Trade publication while Tasks installs its durable fill receiver.
-	s.tradeMu.Lock()
+	s.tradeSlot.mu.Lock()
 	opened := make(chan bool, 1)
 	go func() { eng, err := s.tasksEngine(); opened <- eng != nil || err == nil }()
 	deadline := time.Now().Add(5 * time.Second)
@@ -448,7 +446,7 @@ func TestCoreLifecycleCloseDuringTaskAttachment(t *testing.T) {
 		time.Sleep(time.Millisecond)
 	}
 	if s.taskSlot.current.Load() == nil {
-		s.tradeMu.Unlock()
+		s.tradeSlot.mu.Unlock()
 		t.Fatal("task attachment stalled")
 	}
 	done := make(chan error, 1)
@@ -456,7 +454,7 @@ func TestCoreLifecycleCloseDuringTaskAttachment(t *testing.T) {
 	for !s.closing.Load() && time.Now().Before(deadline) {
 		time.Sleep(time.Millisecond)
 	}
-	s.tradeMu.Unlock()
+	s.tradeSlot.mu.Unlock()
 	if <-opened {
 		t.Error("returned an engine during shutdown")
 	}
@@ -871,5 +869,113 @@ func TestD3ServiceNotification(t *testing.T) {
 	cancel()
 	if s.waitForService(ctx, func() bool { return true }) {
 		t.Fatal("activated after cancellation")
+	}
+}
+
+// Missing optional stores are normal. A persisted stop that cannot be
+// inspected must never be reported as permission to execute.
+func TestCompletion2ColdControls(t *testing.T) {
+	for _, owner := range []string{"trade", "automation"} {
+		t.Run(owner, func(t *testing.T) {
+			ctx := t.Context()
+			s := fixtureStore(t)
+			eng, err := s.tasksEngine()
+			if err != nil {
+				t.Fatal(err)
+			}
+			task, err := eng.CreateTask(ctx, tasks.Task{Name: "cold stop", GoalDomain: tasks.GoalNews})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if s.isGlobalKillActive(ctx) {
+				t.Fatal("fresh workspace appears stopped")
+			}
+			dir := filepath.Join(s.dir, owner)
+			if err = os.MkdirAll(dir, 0700); err != nil {
+				t.Fatal(err)
+			}
+			db := filepath.Join(dir, owner+".sqlite")
+			if err = os.WriteFile(db, []byte("unreadable test database"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if !s.isGlobalKillActive(ctx) {
+				t.Error("unreadable control reported clear")
+			}
+			if _, err = eng.RunTaskNow(ctx, task.ID, tasks.RunInput{TriggerSource: "manual"}); err == nil || !strings.Contains(err.Error(), "kill switch") {
+				t.Error("Task did not stop at admission", err)
+			}
+			if result, err := toolGetKillSwitchStatus(ctx, s, "", json.RawMessage("{}")); err == nil && result.(map[string]any)["globalKillActive"] != true {
+				t.Error("tool reported execution allowed")
+			}
+			if err = os.Rename(db, db+".bad"); err != nil {
+				t.Fatal(err)
+			}
+			if s.isGlobalKillActive(ctx) {
+				t.Error("failed open poisoned retries")
+			}
+			if _, err = os.Stat(db); !errors.Is(err, os.ErrNotExist) {
+				t.Error("inspection provisioned a missing database")
+			}
+		})
+	}
+}
+
+func TestCompletion2MissingStopRows(t *testing.T) {
+	ctx := t.Context()
+	for _, tc := range []struct{ dir, table string }{{"trade", "trade_kill"}, {"automation", "control_state"}} {
+		s := fixtureStore(t)
+		svc, err := s.tradeService()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = s.automationService(); err != nil {
+			t.Fatal(err)
+		}
+		db, err := sql.Open("sqlite", sqliteDSN(filepath.Join(s.dir, tc.dir, tc.dir+".sqlite")))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = db.ExecContext(ctx, "DELETE FROM "+tc.table+" WHERE id=1"); err != nil {
+			t.Fatal(err)
+		}
+		if err = db.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if !s.isGlobalKillActive(ctx) {
+			t.Errorf("%s missing row reported clear", tc.dir)
+		}
+		if snap, err := s.tradeSnapshot(ctx, svc); err == nil && !snap.KillSwitchActive {
+			t.Errorf("%s missing row exposed a clear trade snapshot", tc.dir)
+		}
+		if err := s.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if !reopenFixtureStore(t, s.dir).isGlobalKillActive(ctx) {
+			t.Errorf("%s restart reset missing control to clear", tc.dir)
+		}
+	}
+}
+
+func TestEightHookReplacement(t *testing.T) {
+	type source struct {
+		hook   func()
+		writes int
+	}
+	var a, b source
+	called := 0
+	attach := serviceHook(func(s *source, f func()) { s.hook = f; s.writes++ }, func() { called++ })
+	attach(nil)
+	attach(&a)
+	attach(&a)
+	a.hook()
+	attach(&b)
+	if a.hook != nil || a.writes != 2 || b.hook == nil {
+		t.Fatal("old service retained its hook or was rebound")
+	}
+	b.hook()
+	attach(nil)
+	attach(nil)
+	if b.hook != nil || b.writes != 2 || called != 2 {
+		t.Fatal("shutdown did not detach current service exactly once")
 	}
 }

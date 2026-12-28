@@ -187,6 +187,17 @@ test("buildLinuxDesktopPackages honors tool availability and fails cleanly when 
       requireTools: false,
     });
     assert.equal(res.arch, "amd64");
+    if (res.appImage && commandExists("unsquashfs") && process.arch === "x64") {
+      const image = join(out, res.appImage);
+      const offset = execFileSync(image, ["--appimage-offset"], {
+        encoding: "utf8",
+      }).trim();
+      const info = execFileSync("unsquashfs", ["-s", "-o", offset, image], {
+        encoding: "utf8",
+        env: { ...process.env, LC_ALL: "C" },
+      });
+      assert.doesNotMatch(info, /Number of xattr ids\s+[1-9]/);
+    }
     if (commandExists("dpkg-deb")) {
       assert.equal(res.deb, "fased-app-linux-amd64.deb");
       const info = await stat(join(out, res.deb));

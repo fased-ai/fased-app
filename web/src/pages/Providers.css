@@ -357,7 +357,13 @@
   max-height: 40vh;
   overflow: auto;
   overflow-wrap: anywhere;
-  padding-inline-start: 20px;
+  display: grid;
+  gap: 8px;
+}
+.wt .provider-impact small {
+  display: block;
+  color: var(--wt-muted);
+  font-variant-numeric: tabular-nums;
 }
 .wt .providers-list .provider-account {
   border-radius: 6px;

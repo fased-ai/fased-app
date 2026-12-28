@@ -16,7 +16,6 @@ import (
 	"github.com/fased-ai/fased-app/internal/automation"
 	"github.com/fased-ai/fased-app/internal/httpapi"
 	"github.com/fased-ai/fased-app/internal/marketdata"
-	"github.com/fased-ai/fased-app/internal/providers"
 	"github.com/fased-ai/fased-app/internal/providersecrets"
 	"github.com/fased-ai/fased-app/internal/sqliteutil"
 	"github.com/fased-ai/fased-app/internal/tailnet"
@@ -233,15 +232,14 @@ func evaluateSweep[T any](ctx context.Context, label string, timeout time.Durati
 	work, stop := context.WithTimeout(ctx, timeout)
 	defer stop()
 	if _, err := run(work); err != nil && !errors.Is(err, context.Canceled) {
-		coreLogger.Warn(label+" sweep held", "err", providers.SanitizeDiagValue(err.Error(), 200))
+		warnBackground(label+" sweep held", err)
 	}
 }
 
-func repeatWork(ctx context.Context, interval time.Duration, run func(context.Context)) {
-	if ctx.Err() != nil {
-		return
+func repeatWork(ctx context.Context, interval time.Duration, immediate bool, run func(context.Context)) {
+	if immediate && ctx.Err() == nil {
+		run(ctx)
 	}
-	run(ctx)
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	for ctx.Err() == nil {
@@ -280,21 +278,14 @@ func (s *Server) startAgentTasks() {
 				intel            automation.IntelFeed
 				schedule         automation.SweepSchedule
 				alertReconcileCh = make(chan struct{}, 1)
-				alertOwner       *automation.Service
-				paperOwner       *trade.Service
 			)
-			defer func() {
-				if alertOwner != nil {
-					alertOwner.SetTriggersChangedHook(nil)
-				}
-				if paperOwner != nil {
-					paperOwner.SetPaperStateChangedHook(nil)
-				}
-				schedule.Stop()
-				feeds.Close()
-				intel.Close()
-			}()
-			activeService := s.Store.loadedOrExistingAutomationService
+			defer intel.Close()
+			defer feeds.Close()
+			defer schedule.Stop()
+			activeService := func() *automation.Service {
+				svc, _ := s.Store.automationSvc.existing(s.Store, "automation", s.Store.automationService)
+				return svc
+			}
 			isActive := func() bool {
 				return activeService() != nil || s.Store.loadedOrExistingTradeService() != nil
 			}
@@ -328,6 +319,10 @@ func (s *Server) startAgentTasks() {
 				default:
 				}
 			}
+			alertsChanged := serviceHook((*automation.Service).SetTriggersChangedHook, changed)
+			paperChanged := serviceHook((*trade.Service).SetPaperStateChangedHook, changed)
+			defer paperChanged(nil)
+			defer alertsChanged(nil)
 			reconcileAlertFeeds := func() {
 				svc := activeService()
 				ts := s.Store.loadedOrExistingTradeService()
@@ -341,24 +336,8 @@ func (s *Server) startAgentTasks() {
 				} else {
 					intel.Attach(nil)
 				}
-				if alertOwner != svc {
-					if alertOwner != nil {
-						alertOwner.SetTriggersChangedHook(nil)
-					}
-					alertOwner = svc
-					if svc != nil {
-						svc.SetTriggersChangedHook(changed)
-					}
-				}
-				if paperOwner != ts {
-					if paperOwner != nil {
-						paperOwner.SetPaperStateChangedHook(nil)
-					}
-					paperOwner = ts
-					if ts != nil {
-						ts.SetPaperStateChangedHook(changed)
-					}
-				}
+				alertsChanged(svc)
+				paperChanged(ts)
 				if s.Store.providerFixture {
 					return
 				}
@@ -444,7 +423,7 @@ func (s *Server) startAgentTasks() {
 					if ctx.Err() != nil {
 						return
 					}
-					coreLogger.Warn("telegram poller initialization held", "err", providers.SanitizeDiagValue(err.Error(), 200))
+					warnBackground("telegram poller initialization held", err)
 					if !waitDelay(ctx, 10*time.Second) {
 						return
 					}
@@ -464,20 +443,20 @@ func (s *Server) startAgentTasks() {
 			} else if !s.waitForService(ctx, hasIntel) {
 				return
 			}
-			repeatWork(ctx, 10*time.Minute, func(ctx context.Context) {
+			repeatWork(ctx, 10*time.Minute, true, func(ctx context.Context) {
 				if s.Store.feeds.EnabledWorldIntelPluginCount() == 0 {
 					return
 				}
 				svc, err := s.Store.worldIntelService()
 				if err != nil {
-					coreLogger.Warn("worldintel background service held", "err", providers.SanitizeDiagValue(err.Error(), 200))
+					warnBackground("worldintel background service held", err)
 					return
 				}
 				syncCtx, stop := context.WithTimeout(ctx, 25*time.Second)
 				res, syncErr := svc.SyncDue(syncCtx)
 				stop()
 				if syncErr != nil && !errors.Is(syncErr, context.Canceled) {
-					coreLogger.Warn("worldintel background sync held", "err", providers.SanitizeDiagValue(syncErr.Error(), 200))
+					warnBackground("worldintel background sync held", syncErr)
 				} else if len(res.Errors) > 0 {
 					coreLogger.Warn("worldintel background sync partial source errors", "count", len(res.Errors))
 				}
@@ -493,47 +472,35 @@ func (s *Server) startAgentTasks() {
 
 	launch("notifications-bridge", s.Store.runNotificationsBridge)
 	launch("sqlite-wal-checkpoint", func(ctx context.Context) {
-		ticker := time.NewTicker(15 * time.Minute)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-ticker.C:
-				c, stop := context.WithTimeout(ctx, 15*time.Second)
-				if err := s.Store.CheckpointWAL(c); err != nil && !errors.Is(err, context.Canceled) {
-					coreLogger.Warn("sqlite WAL checkpoint failed", "err", providers.SanitizeDiagValue(err.Error(), 200))
-				}
-				stop()
-				if mdSvc := s.Store.marketData.current.Load(); mdSvc != nil {
-					mc, mStop := context.WithTimeout(ctx, 10*time.Second)
-					if err := mdSvc.MaintainHistory(mc); err != nil && !errors.Is(err, context.Canceled) {
-						coreLogger.Warn("marketdata retention held", "err", providers.SanitizeDiagValue(err.Error(), 200))
-					}
-					mStop()
-				}
-				ac, aStop := context.WithTimeout(ctx, 10*time.Second)
-				if _, pErr := s.Store.History.PruneAgentHistoryByProfile(ac); pErr != nil && !errors.Is(pErr, context.Canceled) {
-					coreLogger.Warn("agent history retention prune held", "err", providers.SanitizeDiagValue(pErr.Error(), 200))
-				}
-				if tEng := s.Store.loadedTasksEngine(); tEng != nil {
-					if pErr := tEng.MaintainHistory(ac); pErr != nil && !errors.Is(pErr, context.Canceled) {
-						coreLogger.Warn("tasks retention prune held", "err", providers.SanitizeDiagValue(pErr.Error(), 200))
-					}
-				}
-				if solSvc := s.Store.solTokensSvc.current.Load(); solSvc != nil {
-					if _, _, pErr := solSvc.PruneCache(ac, 10000, 2000); pErr != nil && !errors.Is(pErr, context.Canceled) {
-						coreLogger.Warn("soltokens cache prune held", "err", providers.SanitizeDiagValue(pErr.Error(), 200))
-					}
-				}
-				if wiSvc := s.Store.worldIntelSvc.current.Load(); wiSvc != nil {
-					if pErr := wiSvc.PruneRetention(ac); pErr != nil && !errors.Is(pErr, context.Canceled) {
-						coreLogger.Warn("worldintel retention prune held", "err", providers.SanitizeDiagValue(pErr.Error(), 200))
-					}
-				}
-				aStop()
+		report := func(message string, err error) {
+			if err != nil && !errors.Is(err, context.Canceled) {
+				warnBackground(message, err)
 			}
 		}
+		repeatWork(ctx, 15*time.Minute, false, func(ctx context.Context) {
+			c, stop := context.WithTimeout(ctx, 15*time.Second)
+			report("sqlite WAL checkpoint failed", s.Store.CheckpointWAL(c))
+			stop()
+			if mdSvc := s.Store.marketData.current.Load(); mdSvc != nil {
+				mc, mStop := context.WithTimeout(ctx, 10*time.Second)
+				report("marketdata retention held", mdSvc.MaintainHistory(mc))
+				mStop()
+			}
+			ac, aStop := context.WithTimeout(ctx, 10*time.Second)
+			defer aStop()
+			_, err := s.Store.History.PruneAgentHistoryByProfile(ac)
+			report("agent history retention prune held", err)
+			if tEng := s.Store.loadedTasksEngine(); tEng != nil {
+				report("tasks retention prune held", tEng.MaintainHistory(ac))
+			}
+			if solSvc := s.Store.solTokensSvc.current.Load(); solSvc != nil {
+				_, _, err := solSvc.PruneCache(ac, 10000, 2000)
+				report("soltokens cache prune held", err)
+			}
+			if wiSvc := s.Store.worldIntelSvc.current.Load(); wiSvc != nil {
+				report("worldintel retention prune held", wiSvc.PruneRetention(ac))
+			}
+		})
 	})
 	go func() {
 		wg.Wait()
@@ -637,7 +604,7 @@ func (s *Server) closeResources(ctx context.Context) error {
 	_ = os.Remove(filepath.Join(s.dir, localBootstrapNonceFile))
 	cpCtx, cpCancel := context.WithTimeout(context.Background(), 3*time.Second)
 	if cpErr := s.Store.CheckpointWALOnShutdown(cpCtx); cpErr != nil {
-		coreLogger.Warn("sqlite WAL shutdown checkpoint incomplete", "err", providers.SanitizeDiagValue(cpErr.Error(), 200))
+		warnBackground("sqlite WAL shutdown checkpoint incomplete", cpErr)
 	}
 	cpCancel()
 	return errors.Join(err, s.Store.Close(), s.Lock.Close())

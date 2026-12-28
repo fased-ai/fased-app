@@ -157,7 +157,7 @@ func (s *Service) IsKillSwitchActive(ctx context.Context) bool {
 		return false
 	}
 	ks, err := s.store.getKill(ctx)
-	return err == nil && ks.Active
+	return err != nil || ks.Active
 }
 
 func (s *Service) isKillHalted(ctx context.Context) (bool, KillState, error) {
@@ -2274,12 +2274,44 @@ func (s *Service) cancelStopped(ctx context.Context, work stopWork) error {
 
 // SetKillSwitch is the trade-only entry point.
 func (s *Service) SetKillSwitch(ctx context.Context, active bool, reason, actor string) (KillState, error) {
-	return s.ChangeStop(ctx, active, reason, actor, nil)
+	return s.ChangeStop(ctx, active, reason, actor)
+}
+
+// StopControl binds a peer to the same stop transition. A stop attempts all
+// peers. A resume short-circuits while the durable Trade latch is still set.
+type StopControl struct {
+	CheckResume func() error
+	Name        string
+	Apply       func() error
+}
+
+func applyStopControls(active bool, controls []StopControl) ([]string, error) {
+	var failed []string
+	var result error
+	if !active {
+		for _, c := range controls {
+			if c.CheckResume != nil {
+				if err := c.CheckResume(); err != nil {
+					return []string{c.Name}, err
+				}
+			}
+		}
+	}
+	for _, c := range controls {
+		if err := c.Apply(); err != nil {
+			failed = append(failed, c.Name)
+			result = errors.Join(result, err)
+			if !active {
+				break
+			}
+		}
+	}
+	return failed, result
 }
 
 // ChangeStop coordinates the other local controls after latching and before
 // dispatch. On resume verify reconciliation before releasing any controls.
-func (s *Service) ChangeStop(ctx context.Context, active bool, reason, actor string, controls func() error) (KillState, error) {
+func (s *Service) ChangeStop(ctx context.Context, active bool, reason, actor string, controls ...StopControl) (KillState, error) {
 	k := KillState{Active: active, Reason: strings.TrimSpace(reason), UpdatedBy: strings.TrimSpace(actor), UpdatedAt: s.now().UTC().Unix()}
 	if k.UpdatedBy == "" {
 		k.UpdatedBy = "owner"
@@ -2296,10 +2328,8 @@ func (s *Service) ChangeStop(ctx context.Context, active bool, reason, actor str
 		if err != nil {
 			return cur, err
 		}
-		if controls != nil {
-			if err = controls(); err != nil {
-				return cur, err
-			}
+		if cur.FailedControls, err = applyStopControls(false, controls); err != nil {
+			return cur, err
 		}
 		s.opMu.Lock()
 		defer s.opMu.Unlock()
@@ -2313,10 +2343,7 @@ func (s *Service) ChangeStop(ctx context.Context, active bool, reason, actor str
 	}
 	work, localErr := s.stopLocal(ctx, k)
 	s.opMu.Unlock()
-	var controlErr error
-	if controls != nil {
-		controlErr = controls()
-	}
+	failed, controlErr := applyStopControls(true, controls)
 	s.stopMu.Unlock()
 	var errs []error
 	for _, item := range work {
@@ -2336,6 +2363,7 @@ func (s *Service) ChangeStop(ctx context.Context, active bool, reason, actor str
 		s.notifyPaperStateChanged()
 		s.emitTradeAlert(ctx, TradeNotification{Severity: "critical", Tone: "error", Category: "kill_switch", EventKey: "kill_switch", Sound: "error", Title: "Trading kill switch activated", Body: fmt.Sprintf("Halted by %s: %s", k.UpdatedBy, k.Reason), DedupeKey: fmt.Sprintf("trade-kill:%d", k.UpdatedAt/60)})
 	}
+	state.FailedControls = failed
 	return state, errors.Join(localErr, controlErr, errors.Join(errs...), err)
 }
 

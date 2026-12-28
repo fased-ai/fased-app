@@ -2,6 +2,7 @@ package core
 
 import (
 	"bytes"
+	"errors"
 	"strings"
 	"testing"
 )
@@ -49,5 +50,16 @@ func TestRecoverBackgroundPanicCatchesPanic(t *testing.T) {
 	}
 	if strings.Contains(out, "secretToken999999") {
 		t.Fatalf("panic log leaked bearer token: %s", out)
+	}
+}
+
+func TestBackgroundWarning(t *testing.T) {
+	var buf bytes.Buffer
+	prev := coreLogger
+	coreLogger = newRedactingLogger(&buf)
+	t.Cleanup(func() { coreLogger = prev })
+	warnBackground("reconciliation held", errors.New("retry\nneeded bearer short"))
+	if log := buf.String(); !strings.Contains(log, "retry needed") || strings.Contains(log, "short") {
+		t.Fatal(log)
 	}
 }

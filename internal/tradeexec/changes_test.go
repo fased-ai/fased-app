@@ -811,3 +811,29 @@ func TestBuilderTermsRejectStaleTestnetMetadata(t *testing.T) {
 		t.Error("testnet offered builder approval")
 	}
 }
+
+func TestJupiterOrderReadContract(t *testing.T) {
+	for _, recurring := range []bool{false, true} {
+		for _, key := range []string{"", "fixture"} {
+			j := JupiterOrders{APIKey: key, Client: &http.Client{Transport: accountReply(func(r *http.Request) (*http.Response, error) {
+				q := r.URL.Query()
+				if r.Method != "GET" || r.Header.Get("x-api-key") != key || q.Get("user") != "maker" || q.Get("orderStatus") != "active" {
+					t.Fatal("scope changed")
+				}
+				body := `{"orders":[]}`
+				if recurring {
+					if r.URL.Path != "/recurring/v1/getRecurringOrders" || q.Get("recurringType") != "time" || q.Get("includeFailedTx") != "false" {
+						t.Errorf("missing recurring filters: %v", q)
+					}
+					body = `{"time":[]}`
+				} else if r.URL.Path != "/trigger/v1/getTriggerOrders" || q.Has("recurringType") || q.Has("includeFailedTx") {
+					t.Error("trigger filters changed")
+				}
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
+			})}}
+			if got, err := j.Orders(t.Context(), "maker", "active", recurring); err != nil || got == nil || len(got) != 0 {
+				t.Fatal(got, err)
+			}
+		}
+	}
+}

@@ -835,7 +835,7 @@ func TestWalletBalancesSummarySingleCreditAndNonClobberingCache(t *testing.T) {
 		t.Fatalf("cached balances/summary status=%d batchCalls=%d (want 1)", r2.StatusCode, batchCalls)
 	}
 	// Verify Helius credits recorded = 1 (not 2!).
-	qList, err := s.ListServiceQuotas(t.Context())
+	qList, err := s.Quotas.ListServiceQuotas(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}

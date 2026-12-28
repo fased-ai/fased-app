@@ -78,15 +78,21 @@ func TestPR6B2PolymarketL2AuthSealedFailClosedCancelAndSync(t *testing.T) {
 			if r.Header.Get("POLY_API_KEY") == apiKeyPlain && r.Header.Get("POLY_SIGNATURE") != "" {
 				sawL2Open.Store(true)
 			}
-			if openPhase.Load() == 0 {
+			if openPhase.Load() == 0 && !sawL2Cancel.Load() {
 				_ = json.NewEncoder(w).Encode([]predictions.LiveOpenOrder{{ID: "clob_live_ord_42", Status: "LIVE"}})
 			} else if openPhase.Load() == 2 {
-				_ = json.NewEncoder(w).Encode([]predictions.LiveOpenOrder{{ID: "clob_live_ord_43", Status: "MATCHED", AssetID: "999001", Side: "BUY", OrigSize: "20", SizeMatched: "5"}})
+				_ = json.NewEncoder(w).Encode([]predictions.LiveOpenOrder{{ID: "clob_live_ord_43", Status: "LIVE", AssetID: "999001", Side: "BUY", OrigSize: "37.735849", SizeMatched: "5"}})
 			} else if openPhase.Load() == 3 {
-				_ = json.NewEncoder(w).Encode([]predictions.LiveOpenOrder{{ID: "clob_live_ord_43", Status: "FILLED", AssetID: "999001", Side: "BUY"}})
+				_ = json.NewEncoder(w).Encode([]predictions.LiveOpenOrder{{ID: "clob_live_ord_43", Status: "MATCHED", AssetID: "999001", Side: "BUY", OrigSize: "37.735849", SizeMatched: "37.735849"}})
 			} else {
 				_ = json.NewEncoder(w).Encode([]predictions.LiveOpenOrder{})
 			}
+		case r.Method == http.MethodGet && r.URL.Path == "/data/order/clob_live_ord_42":
+			if r.Header.Get("POLY_API_KEY") != apiKeyPlain || r.Header.Get("POLY_SIGNATURE") == "" {
+				w.WriteHeader(401)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(predictions.LiveOpenOrder{ID: "clob_live_ord_42", Status: "CANCELED", AssetID: "999001", Side: "BUY", OrigSize: "75.471698", SizeMatched: "1.5"})
 		case r.Method == http.MethodDelete && r.URL.Path == "/order":
 			raw, _ := io.ReadAll(r.Body)
 			if r.Header.Get("POLY_API_KEY") == apiKeyPlain && strings.Contains(string(raw), "clob_live_ord_42") {
@@ -205,17 +211,21 @@ func TestPR6B2PolymarketL2AuthSealedFailClosedCancelAndSync(t *testing.T) {
 		t.Fatalf("unexpected sync1: %+v err=%v", sync1, err)
 	}
 
-	// 6. Cancel live order via DELETE /order -> updates SQLite status to cancelled.
+	// 6. A cancellation acknowledgement alone does not say how much filled.
 	cancelled, err := s.predictionExecution().CancelPolymarketOrder(ctx, rec.ID, func(wallet string) (context.Context, error) {
 		if wallet != ew.ID {
 			t.Fatal("wrong cancellation wallet")
 		}
 		return ctx, nil
 	})
-	if err != nil || cancelled.Status != "cancelled" || !sawL2Cancel.Load() {
+	if err != nil || cancelled.Status != "cancel_pending" || !sawL2Cancel.Load() {
 		t.Fatalf("CancelPolymarketOrder failed: rec=%+v sawCancel=%v err=%v", cancelled, sawL2Cancel.Load(), err)
 	}
 
+	got, e := s.predictionExecution().Sync(ctx, ew.ID, "amoy")
+	if e != nil || got.UpdatedCount != 1 || len(got.Orders) != 1 || got.Orders[0].Status != "partially_filled_cancelled" || got.Orders[0].MatchedShares != "1.5" {
+		t.Fatalf("cancelled remainder lost its fill, updates %d: %v", got.UpdatedCount, e)
+	}
 	// 7. Submit a second live order and require terminal evidence even when a page omits the order.
 	rec2, err := s.predictionExecution().Execute(ctx, predictions.OrderRequest{
 		MarketID:      "m_live_6b2",
@@ -235,11 +245,14 @@ func TestPR6B2PolymarketL2AuthSealedFailClosedCancelAndSync(t *testing.T) {
 		updated int
 		status  string
 	}{
-		{1, 0, "submitted_live"}, {2, 0, "submitted_live"}, {3, 1, "filled_live"}, {3, 0, "filled_live"}, {1, 0, "filled_live"},
+		{1, 0, "submitted_live"}, {2, 1, "submitted_live"}, {2, 0, "submitted_live"}, {3, 1, "filled_live"}, {3, 0, "filled_live"}, {1, 0, "filled_live"},
 	} {
 		openPhase.Store(tc.phase)
 		got, e := s.predictionExecution().Sync(ctx, ew.ID, "amoy")
 		reconciled, found, readErr := rt.Store.GetOrder(ctx, rec2.ID)
+		if tc.phase == 2 && reconciled.MatchedShares != "5" {
+			t.Errorf("partial fill not retained: %q", reconciled.MatchedShares)
+		}
 		if e != nil || readErr != nil || !found || got.UpdatedCount != tc.updated || reconciled.Status != tc.status {
 			t.Errorf("phase %d updated %d state %s: %v %v", tc.phase, got.UpdatedCount, reconciled.Status, e, readErr)
 		}
@@ -300,7 +313,7 @@ func TestPR6B2PolymarketL2HTTPRoutesAndStepUp(t *testing.T) {
 		t.Fatalf("expected 200 derived=true, got %d %s", code, body)
 	}
 
-	// 4. Create Paper order & cancel WITHOUT step-up -> 200 cancelled
+	// 4. An executed Paper fill is final. There is no resting order to cancel.
 	code, ordBody := doPR5G1Req(t, http.MethodPost, ts.URL+"/api/v1/predictions/polymarket/order", ts.URL, token, csrf, "", map[string]any{
 		"marketId":      "poly_fed_cut",
 		"slug":          "fed-cut-25bps-q3",
@@ -319,7 +332,7 @@ func TestPR6B2PolymarketL2HTTPRoutesAndStepUp(t *testing.T) {
 	code, cancelBody := doPR5G1Req(t, http.MethodPost, ts.URL+"/api/v1/predictions/polymarket/orders/cancel", ts.URL, token, csrf, "", map[string]any{
 		"orderId": ordOut.Order.ID,
 	})
-	if code != 200 || !strings.Contains(string(cancelBody), `"status":"cancelled"`) {
+	if code != 400 || !strings.Contains(string(cancelBody), "filled") {
 		t.Fatalf("cancel paper order: %d %s", code, cancelBody)
 	}
 

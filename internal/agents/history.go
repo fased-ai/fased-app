@@ -809,23 +809,33 @@ func (s *History) ContextWindowForModel(ctx context.Context, detail AgentThreadD
 // buildToolResultJSON encodes a tool response within the bounded output limit.
 
 // ProviderChats returns titles only, including archived and inherited profile routes.
-func (s *History) ProviderChats(ctx context.Context, ref string, profiles map[string]bool) ([]string, error) {
+func (s *History) ProviderChats(ctx context.Context, ref, model, defaultModel string, profiles map[string]string) ([]string, error) {
 	db, err := s.Open(ctx)
 	if err != nil {
 		return nil, err
 	}
-	rows, err := db.Reader().QueryContext(ctx, "SELECT title,connection_ref,profile_id FROM threads WHERE connection_ref=? OR connection_ref='' ORDER BY updated_at DESC", ref)
+	rows, err := db.Reader().QueryContext(ctx, "SELECT title,connection_ref,profile_id,model FROM threads WHERE connection_ref=? OR connection_ref='' ORDER BY updated_at DESC", ref)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	var titles []string
 	for rows.Next() {
-		var title, account, profile string
-		if err := rows.Scan(&title, &account, &profile); err != nil {
+		var title, account, profile, selected string
+		if err := rows.Scan(&title, &account, &profile, &selected); err != nil {
 			return nil, err
 		}
-		if account == ref || profiles[profile] {
+		inherited, bound := profiles[profile]
+		if account != ref && !bound {
+			continue
+		}
+		if selected == "" {
+			selected = inherited
+		}
+		if selected == "" {
+			selected = defaultModel
+		}
+		if model == "" || selected == model {
 			titles = append(titles, title)
 		}
 	}

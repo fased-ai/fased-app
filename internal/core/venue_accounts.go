@@ -9,7 +9,6 @@ import (
 	"strings"
 
 	"github.com/fased-ai/fased-app/internal/custody"
-	"github.com/fased-ai/fased-app/internal/hyperliquid"
 	"github.com/fased-ai/fased-app/internal/tradeaccounts"
 	"github.com/fased-ai/fased-app/internal/tradeexec"
 	walletsvc "github.com/fased-ai/fased-app/internal/wallets"
@@ -102,10 +101,6 @@ func (s *Store) TestVenueAccountConnection(ctx context.Context, id string) (Venu
 	return s.accounts.Probe(ctx, id, func(ctx context.Context, rec venueAccountRecord) (VenueAccountPublic, error) {
 		return tradeexec.ProbeBalance(ctx, &s.hl, &s.lt, rec)
 	}, s.lt.ProbeToken)
-}
-
-func (s *Store) FetchVenueAccountFills(ctx context.Context, id string) ([]hyperliquid.UserFill, error) {
-	return tradeexec.ReadFills(ctx, &s.hl, &s.lt, id, "")
 }
 
 func (h *HTTPHandler) handleVenueAccountsAPI(w http.ResponseWriter, r *http.Request, token, rel string) {

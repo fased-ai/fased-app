@@ -9,9 +9,7 @@ import (
 	"time"
 
 	"github.com/fased-ai/fased-app/internal/custody"
-	"github.com/fased-ai/fased-app/internal/hyperliquid"
 	"github.com/fased-ai/fased-app/internal/marketdata"
-	"github.com/fased-ai/fased-app/internal/predictions"
 	"github.com/fased-ai/fased-app/internal/soltokens"
 	"github.com/fased-ai/fased-app/internal/trade"
 	"github.com/fased-ai/fased-app/internal/tradeaccounts"
@@ -19,19 +17,18 @@ import (
 )
 
 type Sources struct {
-	Now                    func() time.Time
-	TradeService           func() (*trade.Service, error)
-	Accounts               *tradeaccounts.Book
-	DeskService            func() (*Service, error)
-	Hl                     *tradeexec.HyperliquidAdapter
-	Lt                     *tradeexec.LighterAdapter
-	MarketDataService      func() (*marketdata.Service, error)
-	CustodyBackend         func() (custody.Backend, error)
-	SolTokens              func() (*soltokens.Engine, error)
-	PredictionTargets      func(context.Context, custody.Backend, string) ([]tradeaccounts.PredictionTarget, error)
-	FetchVenueAccountFills func(context.Context, string) ([]hyperliquid.UserFill, error)
-	Fixture                func(string) bool
-	Predictions            func() (*predictions.PolymarketClient, error)
+	Now               func() time.Time
+	TradeService      func() (*trade.Service, error)
+	Accounts          *tradeaccounts.Book
+	DeskService       func() (*Service, error)
+	Hl                *tradeexec.HyperliquidAdapter
+	Lt                *tradeexec.LighterAdapter
+	MarketDataService func() (*marketdata.Service, error)
+	CustodyBackend    func() (custody.Backend, error)
+	SolTokens         func() (*soltokens.Engine, error)
+	PredictionTargets func(context.Context, custody.Backend, string) ([]tradeaccounts.PredictionTarget, error)
+	Fixture           func(string) bool
+	Predictions       func() (tradeexec.PredictionHistory, error)
 }
 
 func nonEmpty(s, fallback string) string {
@@ -323,6 +320,17 @@ func (s *Sources) enrichJournalEntriesWithCandleExcursion(ctx context.Context, e
 			e.MAEUSD = math.Round(math.Max(0, (e.EntryPrice-minLow)*e.Quantity)*100) / 100
 		}
 	}
+}
+
+func closedVenueEntry(e JournalEntry, f tradeexec.JournalFill, mode string, entry, qty, fees float64, opened int64, net float64) JournalEntry {
+	e.Source = string(e.Seat)
+	e.Mode, e.Symbol = mode, f.Symbol
+	e.Score, e.Outcome = 8, classifyClosedOutcome(net)
+	e.EntryPrice, e.ExitPrice, e.Quantity = entry, f.Price, qty
+	e.FeeUSD = math.Round(fees*10000) / 10000
+	e.PnLUSD = math.Round(net*10000) / 10000
+	e.CreatedAt, e.ClosedAt, e.UpdatedAt = opened, f.AtMS, f.AtMS
+	return e
 }
 
 func journalMode(network string) string {

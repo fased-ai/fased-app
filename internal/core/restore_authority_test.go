@@ -273,3 +273,75 @@ func TestRestoreDisarmsOptionalModules(t *testing.T) {
 		})
 	}
 }
+
+func TestCompletion2RestoreRequiresExistingDatabase(t *testing.T) {
+	dir := fixtureDir(t)
+	s := &Store{dir: dir}
+	if err := s.reopenRestoreDB(t.Context()); err == nil {
+		t.Fatal("accepted a missing replacement")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "core.sqlite")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("restore created a blank replacement: %v", err)
+	}
+}
+
+func TestCompletion2RestoredSchemaMatchesStartup(t *testing.T) {
+	ctx := t.Context()
+	s := fixtureStore(t)
+	id := s.instanceID
+	if _, err := s.db.ExecContext(ctx, "DROP TRIGGER update_pause_instance; DROP TABLE update_pause; PRAGMA user_version=35;"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	db, restored, err := openCoreDB(ctx, filepath.Join(s.dir, "core.sqlite"), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var phase string
+	if err := db.QueryRowContext(ctx, "SELECT phase FROM update_pause WHERE id=1").Scan(&phase); err != nil || phase != "idle" || restored != id {
+		t.Fatalf("restored identity or migration failed: %v", err)
+	}
+	if _, err := db.ExecContext(ctx, "UPDATE update_pause SET phase='paused'"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, "UPDATE instance SET revision=revision+1"); err == nil {
+		t.Fatal("restore did not install the metadata pause guard")
+	}
+}
+
+func TestRestoreCannotInheritDestinationSchedule(t *testing.T) {
+	ctx := t.Context()
+	src, dst := fixtureStore(t), fixtureStore(t)
+	old := dst.instanceID
+	const pass = "synthetic-archive-passphrase"
+	var archive bytes.Buffer
+	if _, _, err := src.CreateFullEncryptedBackupStream(ctx, &archive, FullBackupOptions{Passphrase: pass}, "owner"); err != nil {
+		t.Fatal(err)
+	}
+	s, err := tasks.NewStore(dst.dir, time.Now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	job, err := s.CreateTask(ctx, tasks.Task{Name: "Destination only", GoalDomain: tasks.GoalMonitoring, ScheduleKind: tasks.ScheduleInterval, ScheduleSpec: tasks.ScheduleSpec{IntervalSec: 3600}, ExecMode: tasks.ExecStandalone, ApprovalPolicy: tasks.ApprovalManual, Status: tasks.StatusActive})
+	if err != nil || job.Attachments.GrantID == "" {
+		t.Fatal("missing destination grant", err)
+	}
+	if err = s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	_, err = dst.ApplyEncryptedBackupRestore(ctx, &archive, pass, "owner")
+	if !errors.Is(err, backup.ErrRestoreConflict) || dst.instanceID != old {
+		t.Fatal("replaced owner while keeping destination schedule", err)
+	}
+	s, err = tasks.NewStore(dst.dir, time.Now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if kept, err := s.GetTask(ctx, job.ID); err != nil || kept.Attachments.GrantID != job.Attachments.GrantID || kept.Status != tasks.StatusActive {
+		t.Fatal("failed restore changed destination", err)
+	}
+}

@@ -59,9 +59,7 @@ func TestAsyncLighterOrderBinding(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s.tradeMu.Lock()
-	s.tradeSvc = svc
-	s.tradeMu.Unlock()
+	s.tradeSlot.current.Store(svc)
 	_, err = svc.SubmitOrder(ctx, trade.OrderRequest{Venue: "lighter", Symbol: "BTC", AccountID: "venue:A", Side: trade.SideBuy, Strategy: trade.StrategyLimit, EntryPrice: 100, Quantity: 1, ExecutionMode: trade.ExecutionModeLive})
 	if err != nil {
 		t.Fatal(err)

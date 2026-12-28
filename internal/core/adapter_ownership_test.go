@@ -22,15 +22,17 @@ func TestAdapterOwnership(t *testing.T) {
 	if err != nil || len(files) == 0 {
 		t.Fatal("missing Core sources", err)
 	}
-	storeMethods, internalImports := 0, 0
+	storeMethods, internalImports, coreLines := 0, 0, 0
 	for _, name := range files {
 		if strings.HasSuffix(name, "_test.go") {
 			continue
 		}
-		f, err := parser.ParseFile(token.NewFileSet(), name, nil, 0)
+		set := token.NewFileSet()
+		f, err := parser.ParseFile(set, name, nil, 0)
 		if err != nil {
 			t.Fatal(err)
 		}
+		coreLines += set.File(f.Pos()).LineCount()
 		// SubmitSignedOrder also exists on the independent Polymarket client.
 		importsVenue := false
 		for _, imp := range f.Imports {
@@ -224,11 +226,14 @@ func TestAdapterOwnership(t *testing.T) {
 			return true
 		})
 	}
-	if internalImports > 235 {
-		t.Errorf("Core has %d internal file imports, Stage D ceiling is 235", internalImports)
+	if coreLines > 24622 {
+		t.Errorf("Core has %d production lines, Stage N ceiling is 24622", coreLines)
 	}
-	if storeMethods > 230 {
-		t.Errorf("Core has %d pointer Store methods, Stage D ceiling is 230", storeMethods)
+	if internalImports > 230 {
+		t.Errorf("Core has %d internal file imports, Stage N ceiling is 230", internalImports)
+	}
+	if storeMethods > 226 {
+		t.Errorf("Core has %d pointer Store methods, Stage N ceiling is 226", storeMethods)
 	}
 }
 
@@ -328,7 +333,9 @@ func TestStep312Ownership(t *testing.T) {
 			if owner == "fillevent" || owner == "decision" || owner == "auth" {
 				t.Errorf("independent contract %s imports %s", path, to)
 			}
-			deps[pkg] = append(deps[pkg], to)
+			if !slices.Contains(deps[pkg], to) {
+				deps[pkg] = append(deps[pkg], to)
+			}
 		}
 		return nil
 	})
@@ -356,8 +363,15 @@ func TestStep312Ownership(t *testing.T) {
 	for pkg := range deps {
 		check(pkg)
 	}
-	direct := map[string][]string{"hub": {"agents", "trade"}, "dataplugins": {"tradeaccounts"}}
+	direct := map[string][]string{
+		"hub": {"agents", "trade"}, "dataplugins": {"tradeaccounts"},
+		"desk":      {"hyperliquid", "lighter", "predictions"},
+		"providers": {"news"}, "worldintel": {"localprovider"},
+		"telegram": {"netguard"}, "tradeexec": {"netguard"},
+	}
+	edges := 0
 	for pkg, imports := range deps {
+		edges += len(imports)
 		owner, _, _ := strings.Cut(pkg, "/")
 		for _, dep := range imports {
 			target, _, _ := strings.Cut(dep, "/")
@@ -365,6 +379,9 @@ func TestStep312Ownership(t *testing.T) {
 				t.Errorf("%s still imports %s directly", pkg, dep)
 			}
 		}
+	}
+	if edges > 228 || len(deps["core"]) > 37 {
+		t.Errorf("Stage N internal edges %d/228, direct Core dependencies %d/37", edges, len(deps["core"]))
 	}
 	// Include nested producers even if no file in the top-level package imports them.
 	blocked := map[string][]string{

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 type mockLighterRT struct {
@@ -218,5 +219,16 @@ func TestPR5H3LighterClientCatalogScalingNonceAndPrivateWS(t *testing.T) {
 	lim2, err := cli.FetchAccountLimits(ctx, 141, "tok-123")
 	if err != nil || lim2.UserTier != "advanced" || !IsLighterIntegratorTierEligible(lim2.UserTier) {
 		t.Fatalf("FetchAccountLimits(premium_2 -> advanced): %+v err=%v", lim2, err)
+	}
+}
+
+func TestLighterStreamClientPolicy(t *testing.T) {
+	c := StreamClient()
+	tr, ok := c.Transport.(*http.Transport)
+	if !ok || tr.Proxy != nil || tr.DialContext == nil || tr.TLSHandshakeTimeout != 8*time.Second || c.Timeout != 0 {
+		t.Fatal("unexpected stream transport")
+	}
+	if c.CheckRedirect == nil || c.CheckRedirect(&http.Request{}, nil) == nil {
+		t.Fatal("stream may follow redirect")
 	}
 }

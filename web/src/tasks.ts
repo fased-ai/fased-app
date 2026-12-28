@@ -724,6 +724,39 @@ export type TaskPermission = Pick<
   }[];
 };
 
+const reasons: Record<string, string> = {
+  "sharing expiry": "Sharing ends before run",
+  "task expiry": "Task ends before run",
+  sharing: "Sharing required",
+  model: "Model unavailable",
+  task: "Limit reached",
+  grant: "Review required",
+};
+export function taskAccessStatus(job: TaskPermission) {
+  if (job.blockedBy) return reasons[job.blockedBy] ?? "Review required";
+  return job.startUntil ? "One start approved" : job.status;
+}
+
+export function taskAccessSummary(
+  job: TaskPermission,
+  t: (text: string) => string = (text) => text,
+) {
+  const until = job.effectiveUntil ?? job.startUntil ?? job.expiresAt;
+  const source =
+    job.limit === "sharing"
+      ? "Sharing ends"
+      : job.limit === "start"
+        ? "Start by"
+        : "Task ends";
+  const state =
+    job.status === "active" && !job.blockedBy
+      ? "Active"
+      : taskAccessStatus(job);
+  return until
+    ? [t(state), t(source), new Date(until * 1000).toLocaleString()].join(" · ")
+    : t(state);
+}
+
 export function taskPermissions(core: AgentV2CoreClient) {
   return core.request<TaskPermission[]>("tasks?view=permissions", "GET");
 }
@@ -735,7 +768,7 @@ export function affectedTasks(
   if (pin.purpose !== "governor") return [];
   return jobs.filter(
     (j) =>
-      (j.status === "active" || !!j.startUntil) &&
+      (j.status === "active" || (j.startUntil ?? 0) > Date.now() / 1000) &&
       j.routes?.some(
         (r) => r.connectionRef === pin.connectionRef && r.model === pin.model,
       ),

@@ -9,6 +9,19 @@ const psString = (value) => "'" + String(value).replaceAll("'", "''") + "'";
 const validVersion = (version) =>
   /^[0-9]+\.[0-9]+\.[0-9]+(?:[-+][A-Za-z0-9.-]+)?$/.test(version ?? "");
 
+function releaseWindow({ issuedAt, expiresAt }) {
+  if (issuedAt === undefined && expiresAt === undefined)
+    return { ISSUED_AT: "0", EXPIRES_AT: "0" };
+  if (
+    !Number.isSafeInteger(issuedAt) ||
+    issuedAt <= 0 ||
+    !Number.isSafeInteger(expiresAt) ||
+    expiresAt <= issuedAt
+  )
+    throw Error("Invalid installer validity interval");
+  return { ISSUED_AT: String(issuedAt), EXPIRES_AT: String(expiresAt) };
+}
+
 function windowsTargetValues(config) {
   const { version, fixture = false } = config;
   if (!validVersion(version)) {
@@ -52,6 +65,7 @@ function windowsTargetValues(config) {
 export function renderWindowsEntry(template, config) {
   const targets = windowsTargetValues(config);
   const values = {
+    ...releaseWindow(config),
     ENTRY_VERSION: config.version,
     DEVELOPMENT_ONLY: config.fixture ? "1" : "0",
     WINDOWS_TARGET_BINDINGS:
@@ -131,6 +145,7 @@ export function renderDualTrackCliEntry(template, config) {
       Buffer.alloc(0))
     : Buffer.alloc(0);
   const values = {
+    ...releaseWindow(config),
     ENTRY_VERSION: config.version,
     DEVELOPMENT_ONLY: config.fixture ? "1" : "0",
     FIXTURE_CA_BASE64: config.fixture

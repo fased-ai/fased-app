@@ -305,3 +305,36 @@ func swapLimit(w custody.WalletPublic, q trade.OrderRequest) float64 {
 	}
 	return 0
 }
+
+// MarginReading is a single private account observation. ValueUSD is
+// account value on Hyperliquid and collateral on Lighter.
+type MarginReading struct {
+	At                      int64
+	ValueUSD, UnrealizedUSD float64
+}
+
+// MarginTarget chooses the actual collateral account. An invalid vault
+// cannot silently substitute the parent wallet.
+func (v VenueAccountPublic) MarginTarget() (string, error) {
+	if v.Network != "mainnet" || !v.Supported() || strings.TrimSpace(v.ID) == "" {
+		return "", errors.New("unknown portfolio account or network")
+	}
+	switch v.AccountType {
+	case "hyperliquid_api":
+		addr := v.VaultAddress
+		if strings.TrimSpace(addr) == "" {
+			addr = v.MainAddress
+		}
+		valid, err := venuecrypto.ValidateEthereumAddress(addr)
+		if err != nil {
+			return "", errors.New("missing Hyperliquid portfolio identity")
+		}
+		return strings.ToLower(valid), nil
+	case "lighter_api":
+		if v.LighterAccountIndex > 0 {
+			return strconv.FormatInt(v.LighterAccountIndex, 10), nil
+		}
+		return "", errors.New("missing Lighter portfolio identity")
+	}
+	return "", errors.New("unknown portfolio account or network")
+}

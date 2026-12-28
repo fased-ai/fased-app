@@ -28,7 +28,9 @@ export function SchedulePrompt({ value }: { value: string }) {
   const remote = view?.connections?.find(
     (a) =>
       a.ref === pin.connectionRef &&
-      a.researchModels?.some((m) => m.id === pin.model),
+      a.researchModels?.some(
+        (m) => m.id === pin.model && !m.disabled && m.selectable,
+      ),
   );
   async function runExample() {
     if (busy || result || !saved || !remote || !saved.policyHash) return;

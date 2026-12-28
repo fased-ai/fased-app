@@ -93,7 +93,17 @@ test("Event triggers, Telegram controller, Alerts widget, zero secret leakage, a
     await expect(inbox).toHaveCount(0);
   }
 
+  // The breaking ticker can arrive during the tap and cover the mobile tab.
+  const ticker = page.getByLabel("Breaking alerts", { exact: true });
+  if (isMobile) {
+    await page.addLocatorHandler(ticker, async () => {
+      await ticker
+        .getByRole("button", { name: "Dismiss notification" })
+        .click();
+    });
+  }
   await page.getByRole("tab", { name: /Alerts/ }).click();
+  if (isMobile) await page.removeLocatorHandler(ticker);
   const alertsPanel = page.getByTestId("event-triggers-panel");
   await expect(alertsPanel.getByTestId("notifications-list")).toContainText(
     "Energy Shock Monitor",

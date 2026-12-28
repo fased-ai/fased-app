@@ -18,6 +18,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/fased-ai/fased-app/internal/backup"
 	"github.com/fased-ai/fased-app/internal/onchain"
 	"github.com/fased-ai/fased-app/internal/vault"
 )
@@ -355,7 +356,7 @@ func RecoverOwnersOffline(ctx context.Context, dirs []string, newPassword string
 	}
 	vaultDir := filepath.Join(cleanDir, vaultDirName)
 	dbPath := filepath.Join(vaultDir, custodyDBName)
-	if _, err := os.Stat(dbPath); err != nil {
+	if _, err := os.Stat(vaultDir); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return next()
 		}
@@ -366,6 +367,16 @@ func RecoverOwnersOffline(ctx context.Context, dirs []string, newPassword string
 		return false, fmt.Errorf("stop fased-signer before recovering signer password: %w", err)
 	}
 	defer releaseVaultLock(lockFile)
+	if err := backup.CheckRestoreComplete(dbPath); err != nil {
+		return false, err
+	}
+	info, err := os.Lstat(dbPath)
+	if errors.Is(err, os.ErrNotExist) {
+		return next()
+	}
+	if err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
+		return false, errors.New("signer database unavailable for recovery")
+	}
 
 	dsn := sqliteURI(dbPath) + signerDBOptions + "&mode=rw"
 	db, err := sql.Open("sqlite", dsn)
@@ -374,6 +385,9 @@ func RecoverOwnersOffline(ctx context.Context, dirs []string, newPassword string
 	}
 	defer func() { _ = db.Close() }()
 	db.SetMaxOpenConns(1)
+	if _, err := signerSchema(ctx, db); err != nil {
+		return false, err
+	}
 
 	var existingSalt, existingHash []byte
 	err = db.QueryRowContext(ctx, `SELECT owner_pw_salt, owner_pw_hash FROM signer_meta WHERE id = 1`).Scan(&existingSalt, &existingHash)

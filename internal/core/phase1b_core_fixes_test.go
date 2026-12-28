@@ -25,8 +25,8 @@ func TestPhase1BQuotaCreditsRecordedInCreditsTodayAndBySource(t *testing.T) {
 	_ = mdSvc
 
 	// Invoke the wired callbacks through Store helpers directly by triggering a quota record via marketdata/soltokens style calls.
-	st.RecordServiceUsageWithSourceAndHost(t.Context(), "geckoterminal", "ohlcv", "api.geckoterminal.com", 0, 3)
-	st.RecordServiceUsageWithSourceAndHost(t.Context(), "jupiter", "tokens", "api.jup.ag", 0, 2)
+	st.Quotas.RecordServiceUsageWithSourceAndHost(t.Context(), "geckoterminal", "ohlcv", "api.geckoterminal.com", 0, 3)
+	st.Quotas.RecordServiceUsageWithSourceAndHost(t.Context(), "jupiter", "tokens", "api.jup.ag", 0, 2)
 
 	// Verify actual marketDataService and solTokens config callbacks pass credits as credits (not USD).
 	if err := closeService(&st.marketData); err != nil {
@@ -42,7 +42,7 @@ func TestPhase1BQuotaCreditsRecordedInCreditsTodayAndBySource(t *testing.T) {
 	}
 
 	// Reset usage by inspecting delta before/after invoking service usage callbacks indirectly via GetCandles / FetchPrices.
-	beforeRules, err := st.ListServiceQuotas(t.Context())
+	beforeRules, err := st.Quotas.ListServiceQuotas(t.Context())
 	if err != nil {
 		t.Fatalf("ListServiceQuotas before: %v", err)
 	}
@@ -115,7 +115,7 @@ func TestPhase1BMarketDataAndSolTokensCallbacksRecordCredits(t *testing.T) {
 		t.Fatalf("GetCandlesWithOptions: %v", err)
 	}
 
-	rules, err := st.ListServiceQuotas(t.Context())
+	rules, err := st.Quotas.ListServiceQuotas(t.Context())
 	if err != nil {
 		t.Fatalf("ListServiceQuotas: %v", err)
 	}

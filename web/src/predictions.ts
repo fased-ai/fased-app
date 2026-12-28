@@ -103,6 +103,7 @@ export type PolymarketOrderRecord = {
   executionMode: "paper" | "live" | string;
   network: string;
   status: string;
+  matchedShares?: string;
   limitPrice: number;
   fillPrice?: number;
   shares: number;
@@ -333,6 +334,23 @@ export async function derivePolymarketL2Creds(
     { walletId, network },
     undefined,
     stepUpToken ? { "X-Fased-Step-Up": stepUpToken } : undefined,
+  );
+}
+
+export function canCancelPolymarketOrder(
+  order: Pick<
+    PolymarketOrderRecord,
+    "executionMode" | "status" | "walletId" | "venueOrderId" | "network"
+  >,
+  wallet: string,
+) {
+  return (
+    order.executionMode === "live" &&
+    order.status === "submitted_live" &&
+    !!wallet &&
+    order.walletId === wallet &&
+    !!order.venueOrderId?.trim() &&
+    (order.network === "polygon" || order.network === "mainnet")
   );
 }
 

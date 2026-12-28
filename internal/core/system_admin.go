@@ -19,8 +19,6 @@ import (
 	"github.com/fased-ai/fased-app/internal/providers"
 )
 
-const systemDoctorLowDiskBytes = 512 * 1024 * 1024
-
 // SystemSignerDoctor summarizes custody signer health without exposing secrets or key material.
 type SystemSignerDoctor struct {
 	Connected         bool   `json:"connected"`
@@ -87,29 +85,11 @@ func (h *HTTPHandler) buildSystemDoctor(ctx context.Context) SystemDoctorView {
 	}
 	dataDir := strings.TrimSpace(h.store.dir)
 	if dataDir != "" {
-		if info, err := os.Lstat(dataDir); err == nil && info.IsDir() {
-			if runtime.GOOS == "windows" || info.Mode().Perm()&0o077 == 0 {
-				rep.DataDirPrivate = true
-			} else {
-				rep.Warnings = append(rep.Warnings, "Data directory permissions are wider than 0700.")
-				rep.Healthy = false
-			}
-		}
-		if freeBytes, ok := coreDiskFreeBytes(dataDir); ok {
-			rep.DiskFreeBytes = freeBytes
-			if freeBytes < systemDoctorLowDiskBytes {
-				rep.Warnings = append(rep.Warnings, fmt.Sprintf("Low free disk space (%d MiB available; recommend >= 512 MiB).", freeBytes/(1024*1024)))
-				rep.Healthy = false
-			}
-		}
-
 		rep.Databases = InspectStateSQLiteHealth(ctx, dataDir)
-		for _, db := range rep.Databases {
-			if db.Exists && !db.Healthy {
-				rep.Warnings = append(rep.Warnings, fmt.Sprintf("%s integrity check failed (%s).", db.Name, db.QuickCheck))
-				rep.Healthy = false
-			}
-		}
+		storage := InspectStorage(dataDir, rep.Databases)
+		rep.DataDirPrivate, rep.DiskFreeBytes = storage.Private, storage.FreeBytes
+		rep.Warnings = append(rep.Warnings, storage.Warnings...)
+		rep.Healthy = storage.Exists && len(storage.Warnings) == 0
 	}
 
 	cs, err := h.store.custodyBackend()
@@ -331,7 +311,7 @@ func (h *HTTPHandler) handleSystemBackupPost(w http.ResponseWriter, r *http.Requ
 	filename := "fased-state-" + ts + ".tar.gz"
 	contentType, format := "application/gzip", "fased-backup/1-zero-secrets"
 	event, detail := "system.backup.downloaded", fmt.Sprintf("mode=zero_secrets bytes=%d", written)
-	var record BackupMetaRecord
+	var record backup.Delivery
 	if mode == "full" {
 		record = fullBackupRecord(ctx, h.store, manifest)
 		filename = "fased-backup-" + ts + ".fasedbackup"
@@ -360,7 +340,7 @@ func (h *HTTPHandler) handleSystemBackupPost(w http.ResponseWriter, r *http.Requ
 		// Only a completed transfer reaches this bounded local commit.
 		commit, done := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
 		defer done()
-		if h.store.saveBackupMetaRecord(commit, record) != nil {
+		if record.Save(commit, h.store.db) != nil {
 			h.store.RecordSecurityAudit(commit, event, h.ratePeerKey(r), r.URL.Path, "failed", "backup delivered, status unavailable")
 			return
 		}
@@ -408,8 +388,7 @@ func (h *HTTPHandler) authorizeBackupRestoreRequest(w http.ResponseWriter, r *ht
 	}
 	claimCode := strings.TrimSpace(r.Header.Get("X-Fased-Claim-Code"))
 	if claimCode != "" && h.store.VerifyUnclaimedClaimCode(r.Context(), claimCode) {
-		if h.instanceLocation == "local" && r.Context().Value(remoteIdentityKey{}) == nil && !h.checkLoopbackPeerUID(r, false) {
-			writeError(w, http.StatusForbidden, "Local OS owner access required")
+		if !h.requireOwnerPeer(w, r) {
 			return nil, false
 		}
 		return r.Context(), true
@@ -469,6 +448,8 @@ func (h *HTTPHandler) handleSystemRestore(w http.ResponseWriter, r *http.Request
 
 func writeRestoreError(w http.ResponseWriter, err error) {
 	switch {
+	case errors.Is(err, backup.ErrRestoreConflict):
+		writeAuthCodeError(w, http.StatusConflict, err.Error(), "restore_conflict")
 	case errors.Is(err, backup.ErrInvalidPassphrase):
 		writeAuthCodeError(w, http.StatusBadRequest, "incorrect backup passphrase or recovery key", "invalid_passphrase")
 	case errors.Is(err, backup.ErrInvalidFormat), errors.Is(err, backup.ErrArchiveCorrupt):

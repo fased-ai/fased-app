@@ -511,18 +511,16 @@ func SelfUpdateCLI(ctx context.Context, opts CLISelfUpdateOptions) (CLISelfUpdat
 		cliBinaryName("fased-app", goos):    true,
 		cliBinaryName("fased-signer", goos): true,
 	}
-	stageDir := targetDir
-	if localArchive != "" {
-		// Check-only must not create or displace files in the installation.
-		if opts.CheckOnly {
-			stageDir = ""
-		}
-		stageDir, err = os.MkdirTemp(stageDir, ".fased-offline-*")
-		if err != nil {
-			return res, err
-		}
-		defer os.RemoveAll(stageDir)
+	// Isolate concurrent downloads until the release-history lock admits a swap.
+	stageRoot := targetDir
+	if opts.CheckOnly {
+		stageRoot = "" // An offline check must not write to the installation.
 	}
+	stageDir, err := os.MkdirTemp(stageRoot, ".fased-update-*")
+	if err != nil {
+		return res, err
+	}
+	defer os.RemoveAll(stageDir)
 	var stagedNew map[string]string
 	var binaryDigests map[string]string
 	switch {
@@ -536,14 +534,8 @@ func SelfUpdateCLI(ctx context.Context, opts CLISelfUpdateOptions) (CLISelfUpdat
 	if err != nil {
 		return res, err
 	}
-	cleanupStaged := func() {
-		for _, p := range stagedNew {
-			_ = os.Remove(p)
-		}
-	}
 	mainBin := cliBinaryName("fased-app", goos)
 	if stagedNew[mainBin] == "" {
-		cleanupStaged()
 		return res, fmt.Errorf("archive %s missing %s binary", assetName, mainBin)
 	}
 	binOrder := make([]string, 0, len(stagedNew))
@@ -573,20 +565,17 @@ func SelfUpdateCLI(ctx context.Context, opts CLISelfUpdateOptions) (CLISelfUpdat
 
 	if err := checkMiningUpdate(ctx, opts, res.SignatureOK || localArchive != "", targetDir, goos, stagedNew); err != nil {
 		res.PreflightError = err.Error()
-		cleanupStaged()
 		return res, err
 	}
 	// Verification may have preceded a long archive download.
 	if res.SignatureOK {
 		if err := manifest.checkFresh(time.Now()); err != nil {
-			cleanupStaged()
 			return res, err
 		}
 	}
 	if manifestDigest != "" {
 		unlock, err := opts.ReleaseHistory(targetDir, manifest, manifestDigest, true)
 		if err != nil {
-			cleanupStaged()
 			return res, err
 		}
 		defer unlock()
@@ -594,7 +583,6 @@ func SelfUpdateCLI(ctx context.Context, opts CLISelfUpdateOptions) (CLISelfUpdat
 	// CLI and in-app swaps share the same retained rollback generation.
 	if data := strings.TrimSpace(opts.DataDir); data != "" {
 		if _, err := os.Lstat(filepath.Join(data, "update-pending.json")); !errors.Is(err, os.ErrNotExist) {
-			cleanupStaged()
 			return res, errors.New("resolve the pending update before replacing binaries")
 		}
 	}
@@ -603,7 +591,6 @@ func SelfUpdateCLI(ctx context.Context, opts CLISelfUpdateOptions) (CLISelfUpdat
 		var bErr error
 		wasRunning, bErr = opts.BeforeSwap(ctx)
 		if bErr != nil {
-			cleanupStaged()
 			return res, fmt.Errorf("before-swap lifecycle hook: %w", bErr)
 		}
 	}
@@ -618,7 +605,6 @@ func SelfUpdateCLI(ctx context.Context, opts CLISelfUpdateOptions) (CLISelfUpdat
 	isWindows := goos == "windows"
 
 	rollback := func(origErr error) (CLISelfUpdateResult, error) {
-		cleanupStaged()
 		var rbErrs []error
 		for i := len(swapped) - 1; i >= 0; i-- {
 			entry := swapped[i]
@@ -645,6 +631,23 @@ func SelfUpdateCLI(ctx context.Context, opts CLISelfUpdateOptions) (CLISelfUpdat
 			return res, fmt.Errorf("self-update failed (%w) and rollback encountered errors: %v", origErr, errors.Join(rbErrs...))
 		}
 		return res, fmt.Errorf("self-update rolled back: %w", origErr)
+	}
+
+	// The lock and shutdown can take time. Check the complete generation
+	// before displacing either the live files or their retained backups.
+	for _, name := range binOrder {
+		got, err := boundedFileHash(stagedNew[name])
+		if err != nil {
+			return rollback(fmt.Errorf("verify staged %s: %w", name, err))
+		}
+		if got != binaryDigests[name] {
+			return rollback(fmt.Errorf("staged %s changed before replacement", name))
+		}
+	}
+	if res.SignatureOK {
+		if err := manifest.checkFresh(time.Now()); err != nil {
+			return rollback(err)
+		}
 	}
 
 	for _, binName := range binOrder {
@@ -754,6 +757,89 @@ func RollbackCLIBinaries(targetDir, goos string) ([]string, error) {
 	return restored, nil
 }
 
+// HistoryFiles keeps private-file checks and cross-platform locking with the
+// installation host. The updater owns version comparison and the stable record.
+type HistoryFiles struct {
+	EnsureDir func(string) error
+	Lock      func(string) (io.Closer, error)
+	Read      func(string) ([]byte, error)
+	Write     func(string, any) error
+}
+
+// GuardReleaseHistory keeps the stable release floor with the installation,
+// outside restorable user data. Never lower it on failed activation. An exact
+// retry is allowed. The caller holds the writer lock through rollback.
+func (files HistoryFiles) GuardReleaseHistory(dir string, offer DesktopManifest, sha string, apply bool) (func(), error) {
+	if dir == "" {
+		return nil, errors.New("release history requires installation directory")
+	}
+	if !hashOK(sha) {
+		return nil, errors.New("invalid release history digest")
+	}
+	root := filepath.Join(dir, ".fased-release")
+	path := filepath.Join(root, "stable.json")
+	if !apply {
+		if _, err := os.Lstat(root); errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		} else if err != nil {
+			return nil, err
+		}
+	}
+	if err := files.EnsureDir(root); err != nil {
+		return nil, err
+	}
+	var lock io.Closer
+	if apply {
+		var err error
+		lock, err = files.Lock(filepath.Join(root, "apply.lock"))
+		if err != nil {
+			return nil, fmt.Errorf("release history lock: %w", err)
+		}
+		defer func() {
+			if lock != nil {
+				lock.Close()
+			}
+		}()
+	}
+	type floor struct {
+		Version string `json:"version"`
+		Digest  string `json:"sha256"`
+	}
+	next := floor{offer.Version, sha}
+	var prev floor
+	if info, err := os.Lstat(path); err == nil {
+		if info.Size() > 1024 {
+			return nil, errors.New("invalid release history size")
+		}
+		data, err := files.Read(path)
+		if err != nil || StrictJSON(data, &prev) != nil || !hashOK(prev.Digest) {
+			return nil, errors.New("invalid release history")
+		}
+		newer, err := DesktopUpdateAvailable(prev.Version, offer)
+		if err != nil || (!newer && prev != next) {
+			return nil, errors.New("signed update conflicts with release history")
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	if !apply {
+		return nil, nil
+	}
+	if prev != next {
+		if err := files.Write(path, next); err != nil {
+			return nil, err
+		}
+	}
+	// A previous attempt may have published the record but failed the directory
+	// sync. Require a successful sync before allowing even an exact retry.
+	if err := syncDir(root); err != nil {
+		return nil, err
+	}
+	held := lock
+	lock = nil
+	return func() { held.Close() }, nil
+}
+
 func syncDir(dir string) error {
 	if runtime.GOOS == "windows" {
 		return nil
@@ -762,8 +848,7 @@ func syncDir(dir string) error {
 	if err != nil {
 		return err
 	}
-	defer d.Close()
-	return d.Sync()
+	return errors.Join(d.Sync(), d.Close())
 }
 
 func streamToExecutableAtomic(src io.Reader, dstPath, tempPattern string, maxBytes int64) (written int64, sha256Hex string, err error) {

@@ -94,6 +94,7 @@ import {
   polymarketQuote,
   approvePolymarketContracts,
   cancelPolymarketOrder,
+  canCancelPolymarketOrder,
   derivePolymarketL2Creds,
   fetchPolymarketL2Status,
   fetchPolymarketPositions,
@@ -1230,4 +1231,33 @@ it("bounds Polymarket ticket amounts at the order limit, independently of approv
   } as const;
   expect(polymarketQuote(book, "250000", 0.5)?.shares).toBe(500000);
   expect(polymarketQuote(book, "250000.000001", 0.5)).toBeNull();
+});
+
+it("offers cancellation only for an outstanding live order with a bound wallet", () => {
+  const row = {
+    status: "submitted_live",
+    executionMode: "live",
+    walletId: "w",
+    venueOrderId: "o",
+    network: "polygon",
+  };
+  expect(canCancelPolymarketOrder(row, "w")).toBe(true);
+  expect(canCancelPolymarketOrder(row, "other")).toBe(false);
+  expect(canCancelPolymarketOrder({ ...row, network: "amoy" }, "w")).toBe(
+    false,
+  );
+  for (const status of [
+    "filled_paper",
+    "cancel_pending",
+    "cancelled",
+    "filled_live",
+    "partially_filled_cancelled",
+    "rejected",
+  ]) {
+    expect(canCancelPolymarketOrder({ ...row, status }, "w")).toBe(false);
+  }
+  expect(
+    canCancelPolymarketOrder({ ...row, executionMode: "paper" }, "w"),
+  ).toBe(false);
+  expect(canCancelPolymarketOrder({ ...row, walletId: "" }, "w")).toBe(false);
 });

@@ -213,7 +213,7 @@ func TestWave5ClusterRenameEngineQuotasAndJupiterConfig(t *testing.T) {
 	}
 
 	// 2. Per-engine quota caps and paused engines
-	if _, err := st.UpsertServiceQuota(ctx, ServiceQuotaRule{
+	if _, err := st.Quotas.UpsertServiceQuota(ctx, ServiceQuotaRule{
 		ServiceID:     "helius",
 		Category:      "data_api",
 		Label:         "Helius",
@@ -396,7 +396,7 @@ func TestP4HeliusAdminProjectsConcurrentAndPausedQuotaBlocks(t *testing.T) {
 	}
 
 	// 2. Paused=true with FailClosed=false MUST block checkSolanaRPCQuota.
-	if _, err := st.UpsertServiceQuota(ctx, ServiceQuotaRule{
+	if _, err := st.Quotas.UpsertServiceQuota(ctx, ServiceQuotaRule{
 		ServiceID:  "helius",
 		Paused:     true,
 		FailClosed: false,

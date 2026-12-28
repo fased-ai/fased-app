@@ -196,7 +196,7 @@ func TestF5DownloadFailure(t *testing.T) {
 			if w.Header().Get("Cache-Control") != "no-store" {
 				t.Error("cacheable backup")
 			}
-			if _, fresh := s.loadBackupMetaRecord(t.Context()); fresh {
+			if s.BuildBackupStatus(t.Context()).LastBackupAt != 0 {
 				t.Error("failed export marked fresh")
 			}
 			_, entries, chainErr, err := s.readSecurityAudit(t.Context(), 10)

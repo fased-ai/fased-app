@@ -254,7 +254,7 @@ func TestPredictionPendingBeyondDisplayPage(t *testing.T) {
 	if err != nil || len(rows) != 1 || rows[0].ID != pending.ID {
 		t.Fatalf("pending order lost or mixed wallets: %d %v", len(rows), err)
 	}
-	if _, err = s.TransitionOrder(ctx, rows[0], "filled_live"); err != nil {
+	if _, err = s.TransitionOrder(ctx, rows[0], "filled_live", ""); err != nil {
 		t.Fatal(err)
 	}
 	if rows, err = s.PendingOrders(ctx, "target"); err != nil || len(rows) != 0 {
@@ -349,5 +349,14 @@ func TestPolymarketProtocolQuote(t *testing.T) {
 	o.Side = "sell"
 	if r.CheckOrder(b, o) == nil {
 		t.Fatal("collateral granted sell")
+	}
+}
+
+func TestPredictionRecordedQuantityMatchesSubmittedAtoms(t *testing.T) {
+	now := time.Now().UTC()
+	book := fixtureMarketBook("poly_fed_cut", "fed-cut-25bps-q3", now)
+	intent, _, _, shares, err := BuildOrderIntent(OrderRequest{MarketID: book.MarketID, Outcome: "YES", Side: "buy", NotionalUSD: 40, LimitPrice: 0.53, Network: "amoy"}, book, fixtureIntent().Signer, now)
+	if err != nil || shares != 75.471698 || intent.TakerAmount != "75471698" {
+		t.Fatalf("recorded shares %v, signed units %s: %v", shares, intent.TakerAmount, err)
 	}
 }

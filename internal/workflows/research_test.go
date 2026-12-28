@@ -200,6 +200,28 @@ func TestPaperSignalRejectsIncompleteEvidence(t *testing.T) {
 	if _, err := paperSignal(task, run, 1200); err == nil {
 		t.Fatal("expired schedule")
 	}
+	// A bar observation must belong to the script that produced it. Graph
+	// storage order need not be the execution order.
+	task.WorkflowGraph.Nodes = append(task.WorkflowGraph.Nodes, tasks.WorkflowNode{
+		ID: "bars", Kind: tasks.NodeKindCondition, Subtype: "fasedscript",
+		Config: map[string]any{"scriptId": "vwap", "symbol": "BTC"},
+	})
+	task.Attachments.ScriptDigests = map[string]string{"vwap": "pinned", "other": "unrelated"}
+	run.ResultJSON = strings.Replace(original, `"source":"wire","id":"1","observedAt":995,"unit":"urgency_fraction","value":0.8`, `"source":"FasedScript","id":"vwap","observedAt":995,"unit":"closed_bars","value":119`, 1)
+	if s, err := paperSignal(task, run, 1050); err != nil || s.Symbol != "BTC" || s.Citations[0].ID != "vwap" {
+		t.Fatal("script evidence", err)
+	}
+	for _, change := range [][2]string{{"vwap", "other"}, {"FasedScript", "wire"}} {
+		bad := run
+		bad.ResultJSON = strings.Replace(run.ResultJSON, change[0], change[1], 1)
+		if _, err := paperSignal(task, bad, 1050); err == nil {
+			t.Error("accepted bar evidence from", change[1])
+		}
+	}
+	delete(task.Attachments.ScriptDigests, "vwap")
+	if _, err := paperSignal(task, run, 1050); err == nil {
+		t.Error("unapproved script")
+	}
 }
 
 func TestResearchClassificationDoesNotSupplyAnAnswer(t *testing.T) {

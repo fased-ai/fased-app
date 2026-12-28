@@ -352,6 +352,7 @@ type TaskRoute struct {
 }
 
 type TaskPermission struct {
+	Grant          bool           `json:"grant,omitempty"`
 	Routes         []TaskRoute    `json:"routes,omitempty"`
 	NextRunAt      int64          `json:"nextRunAt,omitempty"`
 	EffectiveUntil int64          `json:"effectiveUntil,omitempty"`
@@ -365,10 +366,11 @@ type TaskPermission struct {
 	ExpiresAt      int64          `json:"expiresAt,omitempty"`
 }
 
-// ReadPermissions keeps older schedules reachable independently of the workspace page.
-func (e *Engine) ReadPermissions(ctx context.Context) ([]TaskPermission, error) {
+// ReadPermissions includes schedules beyond the workspace page. A provider filter
+// also considers saved draft pins. Only live and preapproved jobs need authority checks.
+func (e *Engine) ReadPermissions(ctx context.Context, ref, model string) ([]TaskPermission, error) {
 	return taskWork(e, ctx, func(ctx context.Context) ([]TaskPermission, error) {
-		out, jobs, err := e.store.permissionSnapshot(ctx)
+		out, jobs, err := e.store.permissionSnapshot(ctx, ref, model)
 		if err != nil {
 			return nil, err
 		}
@@ -383,11 +385,14 @@ func (e *Engine) ReadPermissions(ctx context.Context) ([]TaskPermission, error) 
 	})
 }
 
-func (s *Store) permissionSnapshot(ctx context.Context) ([]TaskPermission, map[int]Task, error) {
+func (s *Store) permissionSnapshot(ctx context.Context, ref, model string) ([]TaskPermission, map[int]Task, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	rows, err := s.db.QueryContext(ctx, `SELECT id,name,status,approval_policy,COALESCE(json_extract(constraints_json,'$.expiresAt'),0)
-  FROM tasks WHERE goal_domain <> ? ORDER BY (status=?) DESC,updated_at DESC,id`, GoalMining, StatusActive)
+	cols := "id,name,status,approval_policy,COALESCE(json_extract(constraints_json,'$.expiresAt'),0)"
+	if ref != "" {
+		cols += ",attachments_json,workflow_graph_json,tainted,exec_mode"
+	}
+	rows, err := s.db.QueryContext(ctx, "SELECT "+cols+" FROM tasks WHERE goal_domain <> ? ORDER BY (status=?) DESC,updated_at DESC,id", GoalMining, StatusActive)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -395,11 +400,32 @@ func (s *Store) permissionSnapshot(ctx context.Context) ([]TaskPermission, map[i
 	out := []TaskPermission{}
 	for rows.Next() {
 		var row TaskPermission
-		if err := rows.Scan(&row.ID, &row.Name, &row.Status, &row.ApprovalPolicy, &row.ExpiresAt); err != nil {
+		dest := []any{&row.ID, &row.Name, &row.Status, &row.ApprovalPolicy, &row.ExpiresAt}
+		var a, g string
+		var t Task
+		if ref != "" {
+			dest = append(dest, &a, &g, &t.Tainted, &t.ExecMode)
+		}
+		if err := rows.Scan(dest...); err != nil {
 			return nil, nil, err
 		}
 		if permit, ok := s.permits[row.ID]; ok && row.Status == StatusDraft && permit.until > s.now().Unix() {
 			row.StartUntil = permit.until
+		}
+		if ref != "" {
+			if err := json.Unmarshal([]byte(a), &t.Attachments); err != nil {
+				return nil, nil, err
+			}
+			if g != "" {
+				if err := json.Unmarshal([]byte(g), &t.WorkflowGraph); err != nil {
+					return nil, nil, err
+				}
+			}
+			live := row.Status == StatusActive || row.StartUntil != 0
+			if !t.linksModel(ref, model, live) {
+				continue
+			}
+			row.Grant = live && t.Attachments.GrantID != ""
 		}
 		row.deadline("task", row.ExpiresAt)
 		row.deadline("start", row.StartUntil)
@@ -420,6 +446,24 @@ func (s *Store) permissionSnapshot(ctx context.Context) ([]TaskPermission, map[i
 		jobs[i] = job
 	}
 	return out, jobs, nil
+}
+
+// An unused Task default does not make a running node on another account dependent on it.
+func (t Task) linksModel(ref, model string, live bool) bool {
+	matches := func(account, id string) bool { return ref == account && (model == "" || id == model) }
+	if !live && matches(t.Attachments.AIProvider, t.Attachments.AIModel) {
+		return true
+	}
+	for _, n := range t.GraphOrDefault().Nodes {
+		if !t.usesModel(n) {
+			continue
+		}
+		account, id, err := t.AISelection(n)
+		if err == nil && matches(account, id) {
+			return true
+		}
+	}
+	return false
 }
 
 func (p *TaskPermission) deadline(source string, until int64) {
@@ -520,49 +564,4 @@ func (e *Engine) ListRevisions(ctx context.Context, id string, limit int) ([]Tas
 }
 func (e *Engine) DailyLossMicroUSD(ctx context.Context, id string, since int64) (int64, error) {
 	return taskWork(e, ctx, func(ctx context.Context) (int64, error) { return e.store.DailyLossMicroUSD(ctx, id, since) })
-}
-
-type ProviderTask struct {
-	Name  string `json:"name"`
-	Grant bool   `json:"grant"`
-}
-
-// ProviderTasks includes node overrides and drafts, even beyond the first list page.
-func (e *Engine) ProviderTasks(ctx context.Context, ref string) ([]ProviderTask, error) {
-	return taskWork(e, ctx, func(ctx context.Context) ([]ProviderTask, error) {
-		rows, err := e.store.db.QueryContext(ctx, "SELECT name,attachments_json,workflow_graph_json,tainted FROM tasks ORDER BY name")
-		if err != nil {
-			return nil, err
-		}
-		defer rows.Close()
-		var out []ProviderTask
-		for rows.Next() {
-			var t Task
-			var a, g string
-			if err := rows.Scan(&t.Name, &a, &g, &t.Tainted); err != nil {
-				return nil, err
-			}
-			if err := json.Unmarshal([]byte(a), &t.Attachments); err != nil {
-				return nil, err
-			}
-			used := t.Attachments.AIProvider == ref
-			if !used && g != "" && !t.Tainted {
-				if err := json.Unmarshal([]byte(g), &t.WorkflowGraph); err != nil {
-					return nil, err
-				}
-				if t.WorkflowGraph != nil {
-					for _, n := range t.WorkflowGraph.Nodes {
-						if n.Config["provider"] == ref {
-							used = true
-							break
-						}
-					}
-				}
-			}
-			if used {
-				out = append(out, ProviderTask{Name: t.Name, Grant: t.Attachments.GrantID != ""})
-			}
-		}
-		return out, rows.Err()
-	})
 }

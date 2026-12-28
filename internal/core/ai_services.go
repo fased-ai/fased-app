@@ -46,7 +46,7 @@ func (s *Store) bindAI() {
 			return providers.Route{Ref: p.ConnectionRef, Provider: p.Provider, Model: p.Model}, e
 		},
 		CheckQuota: func(ctx context.Context, id string) error {
-			d, err := s.CheckServiceQuota(ctx, id)
+			d, err := s.Quotas.CheckServiceQuota(ctx, id)
 			if err != nil {
 				return err
 			}
@@ -56,7 +56,7 @@ func (s *Store) bindAI() {
 			return ctx.Err()
 		},
 		RecordServiceUsage: func(ctx context.Context, id string, cost float64, n int64) {
-			_, _ = s.RecordServiceUsage(ctx, id, cost, n)
+			_, _ = s.Quotas.RecordServiceUsage(ctx, id, cost, n)
 		},
 	}
 	s.Profiles = agents.Profiles{Memory: &s.Memory, ValidateRoute: s.AI.ValidateProfileRoute}
@@ -108,18 +108,3 @@ func (s *Store) bindAI() {
 }
 
 // Preserve the saved presentation order of priced services, data APIs and token meters.
-func serviceQuotaDefaults(data []ServiceQuotaRule) []ServiceQuotaRule {
-	defaults := providers.QuotaDefaults()
-	rules := make([]ServiceQuotaRule, 0, len(defaults)+len(data))
-	for _, q := range defaults {
-		if q.Unit == "credits" && len(data) != 0 {
-			rules = append(rules, data...)
-			data = nil
-		}
-		rules = append(rules, ServiceQuotaRule{
-			ServiceID: q.ID, Category: "ai_provider", Label: q.Label, Unit: q.Unit,
-			MaxDailyUSD: q.DailyUSD, MaxMonthlyUSD: q.MonthlyUSD, MaxRequestsPerMin: q.RPM, FailClosed: true,
-		})
-	}
-	return append(rules, data...)
-}

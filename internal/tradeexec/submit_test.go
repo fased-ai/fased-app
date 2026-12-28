@@ -444,7 +444,7 @@ func TestPredictionSyncScopeRestart(t *testing.T) {
 		t.Fatal("unknown order changed")
 	}
 	for _, o := range []predictions.LiveOpenOrder{{ID: "v", Status: "FILLED"}, {ID: "v", Status: "MATCHED", AssetID: "91", Side: "buy", OrigSize: "5", SizeMatched: "1"}, {ID: "v", Status: "FILLED", AssetID: "92", Side: "buy"}} {
-		if predictionTerminal(rec, o) != "" {
+		if status, _ := predictionProgress(rec, o); status != "" {
 			t.Error("incomplete or mismatched fill accepted", o)
 		}
 	}
@@ -531,13 +531,27 @@ func TestFinancialBoundarySignerReview(t *testing.T) {
 }
 
 func TestE3PredictionPartialCancel(t *testing.T) {
-	rec := predictions.OrderRecord{TokenID: "91", Side: "buy"}
-	o := predictions.LiveOpenOrder{AssetID: rec.TokenID, Side: rec.Side, Status: "CANCELLED", OrigSize: "5", SizeMatched: "1"}
-	if got := predictionTerminal(rec, o); got != "" {
-		t.Errorf("partial fill classified as %q", got)
+	rec := predictions.OrderRecord{VenueOrderID: "venue", TokenID: "91", Side: "buy", Shares: 5, Status: "submitted_live"}
+	o := predictions.LiveOpenOrder{ID: rec.VenueOrderID, AssetID: rec.TokenID, Side: rec.Side, OrigSize: "5.00"}
+	for _, tc := range []struct{ prior, status, qty, want string }{
+		{"", "LIVE", "0", ""}, {"", "LIVE", "1", "submitted_live"}, {"1", "LIVE", "1.00", ""}, {"1", "LIVE", "0.5", ""},
+		{"", "CANCELED", "0", "cancelled"}, {"1", "CANCELED", "0", ""}, {"1", "CANCELLED", "1", "partially_filled_cancelled"},
+		{"1", "CANCELLED", "", ""}, {"", "FILLED", "", ""}, {"1", "MATCHED", "4", ""}, {"1", "MATCHED", "5", "filled_live"},
+		{"", "LIVE", "-1", ""}, {"", "FILLED", "6", ""}, {"", "FILLED", "5.00000001", ""},
+	} {
+		rec.MatchedShares = tc.prior
+		o.Status, o.SizeMatched = tc.status, tc.qty
+		status, amount := predictionProgress(rec, o)
+		if status != tc.want || status != "" && amount != tc.qty {
+			t.Errorf("%+v got %q %q", tc, status, amount)
+		}
 	}
-	o.SizeMatched = "0"
-	if got := predictionTerminal(rec, o); got != "cancelled" {
-		t.Errorf("confirmed no-fill cancel classified as %q", got)
+	o.Status, o.SizeMatched = "MATCHED", "5"
+	for _, mutate := range []func(*predictions.LiveOpenOrder){func(r *predictions.LiveOpenOrder) { r.ID = "other" }, func(r *predictions.LiveOpenOrder) { r.AssetID = "other" }, func(r *predictions.LiveOpenOrder) { r.Side = "sell" }, func(r *predictions.LiveOpenOrder) { r.OrigSize = "4"; r.SizeMatched = "4" }} {
+		row := o
+		mutate(&row)
+		if got, _ := predictionProgress(rec, row); got != "" {
+			t.Errorf("unrelated observation %+v", row)
+		}
 	}
 }

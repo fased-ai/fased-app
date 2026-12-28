@@ -9,7 +9,7 @@ import {
   resolveLanguage,
   translate,
 } from "./ui-language";
-import { catalog, copyKeys, trCatalog } from "./ui-language-catalog";
+import { copyKeys, dictionaries } from "./ui-language-catalog";
 describe("UI preferences", () => {
   it("translates reachable setup and agent controls while preserving owner content", () => {
     expect(translate("ru", "Refresh records")).toBe("Обновить записи");
@@ -119,7 +119,7 @@ describe("UI preferences", () => {
       expect(translate("tr", "Round")).toBe("Tur");
     } finally {
       clearLoadedLanguagesForTest();
-      registerCatalog(catalog, trCatalog);
+      registerCatalog(dictionaries);
     }
   });
 });

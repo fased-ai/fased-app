@@ -167,6 +167,30 @@ func NewDraft(title, summary string, args any) (Draft, error) {
 	return Draft{Title: title, Summary: summary, PayloadJSON: string(payload)}, nil
 }
 
+// DraftForm keeps stateless preview and approved execution on the same input contract.
+type DraftForm[T any] struct {
+	Validate func(*T) error
+	Describe func(T) (string, string)
+}
+
+func (f DraftForm[T]) Parse(raw json.RawMessage) (T, error) {
+	var in T
+	if err := DecodeToolArgs(raw, &in); err != nil {
+		return in, err
+	}
+	err := f.Validate(&in)
+	return in, err
+}
+
+func (f DraftForm[T]) Preview(raw json.RawMessage) (Draft, error) {
+	in, err := f.Parse(raw)
+	if err != nil {
+		return Draft{}, err
+	}
+	title, summary := f.Describe(in)
+	return NewDraft(title, summary, in)
+}
+
 func DecodeToolArgs(raw json.RawMessage, dst any) error {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {

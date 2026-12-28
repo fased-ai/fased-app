@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/fased-ai/fased-app/internal/agents"
+	"github.com/fased-ai/fased-app/internal/providers"
 )
 
 var (
@@ -68,6 +69,10 @@ func newRedactingLogger(w io.Writer) *slog.Logger {
 }
 
 var coreLogger = newRedactingLogger(os.Stderr)
+
+func warnBackground(message string, err error) {
+	coreLogger.Warn(message, "err", providers.SanitizeDiagValue(err.Error(), 200))
+}
 
 // recoverBackgroundPanic prevents a panic inside a background daemon goroutine
 // from terminating the entire process and records a redacted diagnostic entry.

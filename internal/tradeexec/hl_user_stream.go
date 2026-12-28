@@ -32,6 +32,7 @@ type hlUserStreamRunner struct {
 	nextID         uint64
 	client         *hyperliquid.UserStreamClient
 	cancel         context.CancelFunc
+	margin         marginCache
 	lastWebData2   *hyperliquid.UserStreamEvent
 	lastTwapStates *hyperliquid.UserStreamEvent
 	activeTwaps    []hyperliquid.TwapState

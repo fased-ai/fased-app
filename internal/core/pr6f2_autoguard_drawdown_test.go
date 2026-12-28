@@ -773,7 +773,7 @@ func TestK3DrawdownMonitor(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		s.tradeSvc = svc
+		s.tradeSlot.current.Store(svc)
 		pol := trade.DefaultRiskPolicy()
 		pol.DrawdownBreakerEnabled, pol.MaxDailyDrawdownUSD = enabled, 10
 		if _, err := svc.UpdatePolicy(ctx, pol); err != nil {
@@ -822,7 +822,7 @@ func TestK3DrawdownMonitor(t *testing.T) {
 	}
 	cancel()
 	wg.Wait()
-	if _, err := enabled.loadedTradeService().DrawdownEnabled(ctx); !errors.Is(err, context.Canceled) {
+	if _, err := enabled.tradeSlot.published().DrawdownEnabled(ctx); !errors.Is(err, context.Canceled) {
 		t.Errorf("policy read ignored cancellation: %v", err)
 	}
 	if alerts.Load() != 1 || pauses.Load() != 2 {
@@ -834,7 +834,7 @@ func TestK3DrawdownMonitor(t *testing.T) {
 	if policy() != before {
 		t.Error("disabled monitor rewrote the policy after UTC rollover")
 	}
-	if cold.loadedTradeService() != nil {
+	if cold.tradeSlot.published() != nil {
 		t.Error("monitor initialized cold Trade")
 	}
 }

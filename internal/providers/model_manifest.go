@@ -243,6 +243,11 @@ func indexManifest(m ModelManifest, modUnixNano, size int64, digest string) cach
 	}
 }
 
+func modelDigest(raw []byte) string {
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
+}
+
 func loadDirManifestCached(dir string) (cachedManifestRecord, bool) {
 	if strings.TrimSpace(dir) == "" {
 		return cachedManifestRecord{}, false
@@ -273,8 +278,7 @@ func loadDirManifestCached(dir string) (cachedManifestRecord, bool) {
 	if err != nil {
 		return cachedManifestRecord{}, false
 	}
-	sum := sha256.Sum256(raw)
-	rec := indexManifest(parsed, modNano, size, hex.EncodeToString(sum[:]))
+	rec := indexManifest(parsed, modNano, size, modelDigest(raw))
 
 	modelManifestMu.Lock()
 	modelManifestCache[dir] = rec
