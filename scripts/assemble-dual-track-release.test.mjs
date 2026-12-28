@@ -230,6 +230,18 @@ function createFixtureDirs(root, { signed = false, badSource = false } = {}) {
   return { cliDir, desktopRoot, outDir };
 }
 
+function keepLinuxCLI(cliDir) {
+  const file = path.join(cliDir, "desktop-release-manifest.json");
+  const manifest = JSON.parse(readFileSync(file));
+  for (const name of Object.keys(manifest.assets)) {
+    if (name === "install.sh" || name === "fased-app-linux-amd64.tar.gz")
+      continue;
+    delete manifest.assets[name];
+    rmSync(path.join(cliDir, name));
+  }
+  writeFileSync(file, JSON.stringify(manifest));
+}
+
 test("assembleDualTrackRelease merges CLI + 3-OS desktop packages without overwriting CLI pins", () => {
   const root = mkdtempSync(path.join(tmpdir(), "fased-assemble-"));
   try {
@@ -713,6 +725,7 @@ test(
     writeFileSync(metadata, saved);
     const result = assembleDualTrackRelease(options);
     assert.ok(result.manifestSigned && result.signed);
+    keepLinuxCLI(inputs.cliDir);
     const linux = assembleDualTrackRelease({
       ...options,
       linuxOnly: true,
@@ -764,7 +777,12 @@ test("Linux x64 scope excludes other platforms and still requires signing and pr
     linuxOnly: true,
     expectedSource: "a".repeat(40),
   };
+  keepLinuxCLI(options.cliDir);
   assert.throws(() => assembleDualTrackRelease(options), /requires signed/);
+  assert.throws(
+    () => assembleDualTrackRelease({ ...options, linuxOnly: false }),
+    /Missing CLI target/,
+  );
   assert.throws(
     () => assembleDualTrackRelease({ ...options, requireSigned: true }),
     /provenance/,

@@ -67,6 +67,7 @@ jobs:
           node --test scripts/linux-trust.test.mjs scripts/install-entry.test.mjs scripts/linux-desktop-package.test.mjs scripts/build-dual-track-cli.test.mjs scripts/signing-helpers.test.mjs scripts/smoke-dual-track-installers.test.mjs scripts/assemble-dual-track-release.test.mjs scripts/check-release-tag.test.mjs scripts/check-signing-readiness.test.mjs scripts/build-core.test.mjs
       - name: Cross-build headless CLI archives and installers
         env:
+          FASED_LINUX_X64_ONLY: ${{ inputs.linux_x64_only }}
           FASED_RELEASE_VERSION: ${{ inputs.release_version }}
           FASED_MANIFEST_PUBKEY_HEX: ${{ secrets.FASED_MANIFEST_PUBKEY_HEX }}
           FASED_SOLANA_FEE_TREASURY: ${{ vars.FASED_SOLANA_FEE_TREASURY }}

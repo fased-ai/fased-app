@@ -26,6 +26,12 @@ export const CLI_TARGETS = [
   { os: "windows", arch: "arm64" },
 ];
 
+export function cliTargets(linuxOnly) {
+  return linuxOnly
+    ? CLI_TARGETS.filter(({ os, arch }) => os === "linux" && arch === "amd64")
+    : CLI_TARGETS;
+}
+
 export const LINUX_PLATFORM_FILES = {
   "bwrap-userns-restrict": "packaging/linux/apparmor/bwrap-userns-restrict",
   "APPARMOR-COPYING": "packaging/linux/apparmor/COPYING",
@@ -269,7 +275,8 @@ export function main() {
   ].join(" ");
   const assets = {};
 
-  for (const { os, arch } of CLI_TARGETS) {
+  const targets = cliTargets(process.env.FASED_LINUX_X64_ONLY === "true");
+  for (const { os, arch } of targets) {
     const folder = `fased-app-${os}-${arch}`;
     const stage = path.join(outDir, folder);
     mkdirSync(stage, { recursive: true, mode: 0o755 });
@@ -348,7 +355,7 @@ export function main() {
     rmSync(stage, { recursive: true, force: true });
   }
 
-  writeCLIInstallers(outDir, assets, { version });
+  writeCLIInstallers(outDir, assets, { version }, targets);
 
   // Dual-track release bundles expose install.sh across Linux/macOS targets.
   const desktopManifest = buildDesktopReleaseManifest({

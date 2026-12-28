@@ -24,7 +24,7 @@ import {
 } from "./linux-desktop-package.mjs";
 import { pathToFileURL } from "node:url";
 import {
-  CLI_TARGETS,
+  cliTargets,
   writeCLIInstallers,
   buildDesktopReleaseManifest,
 } from "./build-dual-track-cli.mjs";
@@ -232,11 +232,10 @@ export function assembleDualTrackRelease({
     throw new Error("Source commit mismatch against workflow revision");
   if (releaseTag !== `v${version}`)
     throw new Error("Canonical release tag required");
-  const inventory = new Map([
-    ["install.sh", ["all", "all", "installer"]],
-    ["install.ps1", ["windows", "all", "installer"]],
-  ]);
-  for (const { os, arch } of CLI_TARGETS) {
+  const inventory = new Map([["install.sh", ["all", "all", "installer"]]]);
+  if (!linuxOnly) inventory.set("install.ps1", ["windows", "all", "installer"]);
+  const targets = cliTargets(linuxOnly);
+  for (const { os, arch } of targets) {
     const extensions =
       os === "darwin"
         ? ["zip", "tar.gz"]
@@ -267,11 +266,6 @@ export function assembleDualTrackRelease({
     if (path.basename(name) !== name) {
       throw new Error(`Unsafe CLI asset name: ${name}`);
     }
-    if (
-      linuxOnly &&
-      !["install.sh", "fased-app-linux-amd64.tar.gz"].includes(name)
-    )
-      continue;
     const src = path.join(cliDir, name);
     if (!existsSync(src)) {
       throw new Error(`Missing CLI asset referenced by manifest: ${name}`);
@@ -466,7 +460,7 @@ export function assembleDualTrackRelease({
       outDir,
       assets,
       { version, issuedAt, expiresAt },
-      linuxOnly ? [{ os: "linux", arch: "amd64" }] : CLI_TARGETS,
+      targets,
     );
   const signed = (linuxOnly || nativeReady) && Boolean(rpmSigner);
   // 3. Emit unified desktop-release-manifest.json and SHA256SUMS.txt.
