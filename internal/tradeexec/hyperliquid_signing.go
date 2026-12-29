@@ -611,11 +611,7 @@ func (s *HyperliquidAdapter) ExecutePreparedHLOrder(ctx context.Context, prep *H
 
 func (s *HyperliquidAdapter) DispatchPreparedHLModify(ctx context.Context, prep *HyperliquidAction) (hyperliquid.ExchangeSubmissionResult, error) {
 	if prep.IsFixture {
-		return hyperliquid.ExchangeSubmissionResult{
-			State:   "ok",
-			OrderID: prep.ModifyIntent.OrderID,
-			Message: "Order modified",
-		}, nil
+		return s.fixtureHLReplacements([]venuecrypto.HyperliquidModifyIntent{prep.ModifyIntent}).Statuses[0], nil
 	}
 	cs, err := s.CustodyBackend()
 	if err != nil || cs == nil {

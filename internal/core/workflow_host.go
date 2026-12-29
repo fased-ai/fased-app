@@ -9,27 +9,19 @@ import (
 	"github.com/fased-ai/fased-app/internal/predictions"
 	"github.com/fased-ai/fased-app/internal/providers"
 	"github.com/fased-ai/fased-app/internal/tasks"
-	"github.com/fased-ai/fased-app/internal/trade"
-	"github.com/fased-ai/fased-app/internal/tradeexec"
 	"github.com/fased-ai/fased-app/internal/workflows"
 )
 
 func (s *Store) workflows() workflows.Runtime {
 	accounts := s.tradeAccounts()
 	return workflows.Runtime{
-		CheckTestnetEntry: func(ctx context.Context, q trade.OrderRequest) error {
-			binding, err := accounts.Bind(ctx, q)
-			if err != nil {
-				return err
-			}
-			return tradeexec.CheckTestnetEntry(ctx, &s.hl, &s.lt, binding.Account, q)
-		},
-		Wrap:        agents.WrapUntrustedContextBlock,
-		Tasks:       s.tasksEngine,
-		LoadedTasks: s.loadedTasksEngine,
-		Market:      s.marketDataService,
-		Lab:         s.quantLabService,
-		Intel:       s.worldIntelService, ScheduledIntel: s.scheduledIntel,
+		CheckTestnetEntry: s.checkTestnetEntry,
+		Wrap:              agents.WrapUntrustedContextBlock,
+		Tasks:             s.tasksEngine,
+		LoadedTasks:       s.loadedTasksEngine,
+		Market:            s.marketDataService,
+		Lab:               s.quantLabService,
+		Intel:             s.worldIntelService, ScheduledIntel: s.scheduledIntel,
 		Trade:         s.tradeService,
 		Notifications: s.automationService,
 		Mining:        s.wenMiningEngine,

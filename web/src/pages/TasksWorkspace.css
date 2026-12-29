@@ -1874,7 +1874,7 @@
 }
 :root.wt[data-theme="light"] .tsk-permissions .wt-field input {
   background: var(--shell-primary-text);
-  border: 1px solid #64748b;
+  border: 1px solid var(--wt-muted);
 }
 :root.wt[data-theme="light"] .tsk-permissions .wt-field input:focus {
   outline: 2px solid var(--shell-accent-text);

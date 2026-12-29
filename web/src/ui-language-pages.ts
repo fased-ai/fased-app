@@ -26,6 +26,7 @@ Trading key created	Торговый ключ создан	Clave de trading crea
 Trading key creation failed	Не удалось создать торговый ключ	Error al crear la clave de trading	交易密钥创建失败	거래 키 생성 실패	İşlem anahtarı oluşturulamadı
 Key approval failed	Не удалось одобрить ключ	Error al aprobar la clave	密钥批准失败	키 승인 실패	Anahtar onaylanamadı
 Trading keys sign orders. Tasks run strategies. AI agents provide signals.	Торговые ключи подписывают ордера. Задачи запускают стратегии. ИИ-агенты дают сигналы.	Las claves firman órdenes. Las tareas ejecutan estrategias. Los agentes de IA aportan señales.	交易密钥签署订单。任务运行策略。AI 智能体提供信号。	거래 키는 주문에 서명하고 작업은 전략을 실행하며 AI 에이전트는 신호를 제공합니다.	İşlem anahtarları emirleri imzalar. Görevler stratejileri çalıştırır. YZ ajanları sinyal verir.
+Cancel after 1 min	Отменить через 1 мин	Cancelar tras 1 min	1 分钟后取消	1분 후 취소	1 dk sonra iptal et
 Running strategies	Активные стратегии	Estrategias activas	运行中的策略	실행 중인 전략	Çalışan stratejiler
 AI & Tasks	ИИ и задачи	IA y tareas	AI 与任务	AI 및 작업	YZ ve Görevler
 Manage trading Tasks	Управление торговыми задачами	Gestionar tareas de trading	管理交易任务	거래 작업 관리	İşlem görevlerini yönet
