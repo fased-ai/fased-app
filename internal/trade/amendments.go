@@ -91,6 +91,11 @@ func (s *Service) reserveChanges(ctx context.Context, scope AccountScope, change
 			protective = protective || leg.VenueOrderID == ref.OrderID
 		}
 		if !h.External {
+			// The Task approved one order. A replacement can change its size
+			// or leave the one-minute timer bound to a retired venue ID.
+			if p.CancelAfterMinute {
+				return nil, fmt.Errorf("%w: cancel the timed Task order before placing a replacement", ErrRiskRejected)
+			}
 			if ref.Venue == "lighter" && p.ClientOrderID == ref.OrderID {
 				return nil, ErrExecutionUncertain
 			}

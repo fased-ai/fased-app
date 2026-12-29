@@ -502,3 +502,61 @@ func TestAmendmentCancelledBeforeDefaultAck(t *testing.T) {
 		t.Fatal(pol.Simulation.Hyperliquid.DailyNotionalUSD, e)
 	}
 }
+
+func TestTimedTaskAmendment(t *testing.T) {
+	ctx := t.Context()
+	for _, venue := range []string{"hyperliquid", "lighter"} {
+		t.Run(venue, func(t *testing.T) {
+			now := int64(1000)
+			cfg := Config{DataDir: t.TempDir()}
+			cfg.Now = func() time.Time { return time.Unix(now, 0) }
+			cfg.LiveExecutor = func(context.Context, OrderRequest, float64) (LiveExecReceipt, error) {
+				r := LiveExecReceipt{VenueOrderID: "123", ExecutionNetwork: "testnet"}
+				if venue == "lighter" {
+					r.VenueAccountIndex, r.TxSignature = 530, "submitted"
+				}
+				return r, nil
+			}
+			var cancelled []string
+			cfg.LiveCanceler = func(_ context.Context, p OrderPlan) error {
+				cancelled = append(cancelled, p.VenueOrderID)
+				return nil
+			}
+			s, err := NewService(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer s.Close()
+			q := OrderRequest{Venue: venue, Symbol: "BTC", Mode: ModeBot, Source: SourceBot, BotID: "task", ExecutionMode: ExecutionModeLive, AccountID: "venue:a", Strategy: StrategyLimit, Side: SideBuy, Quantity: 0.0003, EntryPrice: 45500, CancelAfterMinute: true}
+			p, err := s.SubmitOrder(ctx, q)
+			if err != nil || !p.timedLimit() {
+				t.Fatal("timed order", err)
+			}
+			oid := "123"
+			if venue == "lighter" {
+				oid = "234"
+				reduce := false
+				v := VenueReceipt{Ref: p.VenueOrderRef(oid), ClientID: "123", Price: p.EntryPrice, Quantity: p.Quantity, Side: p.Side, Status: StatusActive, At: 1001, CreatedAt: 1000, ReduceOnly: &reduce}
+				if s.ReconcileVenueReceipt(ctx, v) != 1 {
+					t.Fatal("missing Lighter order binding")
+				}
+			}
+			a := Amendment{Ref: p.VenueOrderRef(oid), Side: p.Side, Price: p.EntryPrice, Quantity: p.Quantity * 2}
+			sent := false
+			err = s.ExecuteAmendments(ctx, AccountScope{Network: "testnet"}, []Amendment{a}, func(context.Context) ([]LiveExecReceipt, error) {
+				sent = true
+				return []LiveExecReceipt{{VenueOrderID: "456", TxSignature: "modified"}}, nil
+			})
+			if !errors.Is(err, ErrRiskRejected) || sent {
+				t.Errorf("timed replacement sent=%t err=%v", sent, err)
+			}
+			if n, err := s.store.outstanding(ctx); err != nil || n != 0 {
+				t.Errorf("pending reservations: %d %v", n, err)
+			}
+			now += 60
+			if _, err = s.EvaluateActive(ctx); err != nil || len(cancelled) != 1 || cancelled[0] != oid {
+				t.Fatalf("original cancellation %v %v", cancelled, err)
+			}
+		})
+	}
+}
