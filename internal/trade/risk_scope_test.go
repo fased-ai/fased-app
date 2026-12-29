@@ -411,3 +411,44 @@ func TestExactTestnetLegacyFeeUpgrade(t *testing.T) {
 		t.Fatal("unexpected second revision")
 	}
 }
+
+func TestLateRebatePreservesOtherLosses(t *testing.T) {
+	ctx := t.Context()
+	cfg := reservationConfig(t)
+	s, err := NewService(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ev := ExternalLoss{Venue: "hyperliquid", Network: "testnet", LocalAccount: "venue:hl", Account: "owner", Market: "BTC", FillID: 1, OccurredMS: s.now().UnixMilli(), LossE8: 31, GrossLossE8: 25}
+	if err := s.RecordExternalDailyLoss(ctx, ev); err != nil {
+		t.Fatal(err)
+	}
+	other := ev
+	other.FillID, other.PendingEntry = 2, true
+	if err := s.RecordExternalDailyLoss(ctx, other); err != nil {
+		t.Fatal(err)
+	}
+	corrected := other
+	corrected.LossE8, corrected.PendingEntry = 0, false
+	final, conflict, incomplete := corrected, corrected, corrected
+	final.FillID = ev.FillID
+	conflict.GrossLossE8++
+	incomplete.PendingEntry = true
+	for _, bad := range []ExternalLoss{final, conflict, incomplete} {
+		if err := s.ReconcileDailyLoss(ctx, bad); err == nil {
+			t.Fatal("invalid correction accepted")
+		}
+	}
+	for _, update := range []ExternalLoss{corrected, other, corrected} {
+		if err := s.ReconcileDailyLoss(ctx, update); err != nil {
+			t.Fatal(err)
+		}
+		if _, loss, err := s.VenueUsage(ctx, ev.LocalAccount, ev.Network); err != nil || loss != .00000031 {
+			t.Fatalf("account loss %.8f: %v", loss, err)
+		}
+		if p, err := s.store.getPolicy(ctx); err != nil || p.Simulation.Hyperliquid.DailyLossUSD != .00000031 {
+			t.Fatalf("policy %+v: %v", p.Simulation, err)
+		}
+	}
+}

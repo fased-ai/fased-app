@@ -158,8 +158,10 @@ func recordFillLosses(ctx context.Context, ts *trade.Service, ref trade.VenueOrd
 			fee = new(big.Rat)
 		}
 		netLoss := new(big.Rat).Sub(fee, pnl)
-		if netLoss.Sign() <= 0 {
-			continue
+		// A late opening rebate can erase this fill's provisional loss.
+		// Never use a gain to offset losses from other fills.
+		if netLoss.Sign() < 0 {
+			netLoss.SetInt64(0)
 		}
 		loss, ok := lossUnits(netLoss)
 		gross, valid := lossUnits(new(big.Rat).Neg(pnl))
@@ -167,7 +169,7 @@ func recordFillLosses(ctx context.Context, ts *trade.Service, ref trade.VenueOrd
 			gap = trade.ErrLossReconciliation
 			continue
 		}
-		if loss == 0 {
+		if loss == 0 && !match.complete {
 			continue
 		}
 		event := trade.ExternalLoss{Venue: ref.Venue, Network: ref.Network, LocalAccount: ref.AccountID, Account: account, Market: r.market, FillID: r.id, OccurredMS: r.at, LossE8: loss, GrossLossE8: gross, PendingEntry: !match.complete}

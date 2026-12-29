@@ -251,6 +251,34 @@ func TestNetLossLateEntryFee(t *testing.T) {
 	}
 }
 
+func TestNetLossLateRebate(t *testing.T) {
+	now := time.UnixMilli(1798554600000)
+	cfg := trade.Config{DataDir: t.TempDir(), Now: func() time.Time { return now }}
+	s, err := trade.NewService(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { s.Close() }()
+	open := lighter.AccountTrade{TradeID: 11, MarketID: 4096, Symbol: "BTC", AskAccountID: 530, AskOrderID: 1, Price: 10, Size: 1, USDAmount: 10, IsMakerAsk: true, MakerFee: -100, TimestampMs: now.Add(-24 * time.Hour).UnixMilli()}
+	closeFill := lighter.AccountTrade{TradeID: 12, MarketID: 4096, Symbol: "BTC", BidAccountID: 530, BidOrderID: 2, Price: 10, Size: 1, USDAmount: 10, IsMakerAsk: true, TakerFee: 20, BidAccountPnL: "-0.0005", TimestampMs: now.UnixMilli()}
+	for i, rows := range [][]lighter.AccountTrade{{closeFill}, {open, closeFill}, {closeFill}} {
+		if i == 2 {
+			s.Close()
+			s, err = trade.NewService(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := ReconcileLighterFills(t.Context(), s, "lt", "testnet", 530, rows, nil); err != nil {
+			t.Fatal(err)
+		}
+		// The previously unseen opening rebate exceeds the provisional loss.
+		if _, loss, err := s.VenueUsage(t.Context(), "venue:lt", "testnet"); err != nil || loss != []float64{.0007, 0, 0}[i] {
+			t.Errorf("page %d loss %.8f %v", i, loss, err)
+		}
+	}
+}
+
 func TestHLRiskSyncRejectsPreviousConnection(t *testing.T) {
 	ch := make(chan hyperliquid.UserStreamEvent, 8)
 	r := &hlUserStreamRunner{network: "testnet", address: "owner", subs: map[uint64]chan hyperliquid.UserStreamEvent{1: ch}}

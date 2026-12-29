@@ -914,17 +914,21 @@ func (s *Service) ReconcileDailyLoss(ctx context.Context, event ExternalLoss) er
 	if event.OccurredMS > 0 && event.OccurredMS < s.now().UTC().Truncate(24*time.Hour).UnixMilli() {
 		return nil
 	}
-	return s.RecordExternalDailyLoss(ctx, event)
+	return s.recordExternalDailyLoss(ctx, event, !event.PendingEntry && strings.TrimSpace(event.LocalAccount) != "")
 }
 
 func (s *Service) RecordExternalDailyLoss(ctx context.Context, event ExternalLoss) error {
+	return s.recordExternalDailyLoss(ctx, event, false)
+}
+
+func (s *Service) recordExternalDailyLoss(ctx context.Context, event ExternalLoss, allowCorrection bool) error {
 	event.Venue = strings.ToLower(strings.TrimSpace(event.Venue))
 	event.Network = strings.ToLower(strings.TrimSpace(event.Network))
 	event.Account = strings.ToLower(strings.TrimSpace(event.Account))
 	event.Market = strings.ToUpper(strings.TrimSpace(event.Market))
 	if (event.Venue != marketdata.VenueHyperliquid && event.Venue != marketdata.VenueLighter) ||
 		(event.Network != "mainnet" && event.Network != "testnet") || event.Account == "" || event.Market == "" ||
-		event.FillID <= 0 || event.OccurredMS <= 0 || event.LossE8 <= 0 {
+		event.FillID <= 0 || event.OccurredMS <= 0 || event.LossE8 < 0 || (event.LossE8 == 0 && !allowCorrection) {
 		return ErrLossReconciliation
 	}
 	s.opMu.Lock()

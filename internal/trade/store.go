@@ -281,6 +281,7 @@ CREATE INDEX IF NOT EXISTS idx_paper_fills_created ON paper_fills (created_at DE
 	for _, col := range []struct{ table, name, definition string }{
 		{"trade_loss_receipts", "gross_loss_e8", "INTEGER"},
 		{"trade_loss_receipts", "pending_entry", "INTEGER NOT NULL DEFAULT 0"},
+		{"trade_loss_receipts", "cleared", "INTEGER NOT NULL DEFAULT 0"},
 		{"trade_reservations", "attempt", "TEXT NOT NULL DEFAULT ''"},
 		{"paper_positions", "posted_gross", "REAL NOT NULL DEFAULT 0"},
 		{"paper_positions", "posted_fees", "REAL NOT NULL DEFAULT 0"},
@@ -694,8 +695,8 @@ func (s *store) applyExternalLoss(ctx context.Context, event ExternalLoss, now t
 	defer tx.Rollback()
 	result, err := tx.ExecContext(ctx, `INSERT INTO trade_loss_receipts
  (venue,network,account,market,fill_id,occurred_ms,loss_e8,gross_loss_e8,pending_entry)
- VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(venue,network,account,market,fill_id) DO NOTHING`,
-		event.Venue, event.Network, event.Account, event.Market, event.FillID, event.OccurredMS, event.LossE8, event.GrossLossE8, event.PendingEntry)
+ SELECT ?,?,?,?,?,?,?,?,? WHERE ? > 0 ON CONFLICT(venue,network,account,market,fill_id) DO NOTHING`,
+		event.Venue, event.Network, event.Account, event.Market, event.FillID, event.OccurredMS, event.LossE8, event.GrossLossE8, event.PendingEntry, event.LossE8)
 	if err != nil {
 		return err
 	}
@@ -715,9 +716,12 @@ func (s *store) applyExternalLoss(ctx context.Context, event ExternalLoss, now t
 		var occurred, loss int64
 		var gross sql.NullInt64
 		var pending bool
-		err = tx.QueryRowContext(ctx, `SELECT occurred_ms,loss_e8,gross_loss_e8,pending_entry FROM trade_loss_receipts
+		err = tx.QueryRowContext(ctx, `SELECT occurred_ms,CASE WHEN cleared THEN 0 ELSE loss_e8 END,gross_loss_e8,pending_entry FROM trade_loss_receipts
  WHERE venue=? AND network=? AND account=? AND market=? AND fill_id=?`,
 			event.Venue, event.Network, event.Account, event.Market, event.FillID).Scan(&occurred, &loss, &gross, &pending)
+		if errors.Is(err, sql.ErrNoRows) && event.LossE8 == 0 {
+			return nil // No provisional charge. Roll back the speculative alias too.
+		}
 		if err != nil {
 			return err
 		}
@@ -735,8 +739,11 @@ func (s *store) applyExternalLoss(ctx context.Context, event ExternalLoss, now t
 		if !gross.Valid && loss != event.GrossLossE8 {
 			return ErrLossReconciliation
 		}
-		if _, err = tx.ExecContext(ctx, `UPDATE trade_loss_receipts SET loss_e8=?,gross_loss_e8=?,pending_entry=?
- WHERE venue=? AND network=? AND account=? AND market=? AND fill_id=?`, event.LossE8, event.GrossLossE8, event.PendingEntry, event.Venue, event.Network, event.Account, event.Market, event.FillID); err != nil {
+		// Existing databases require positive loss_e8. Retain the original
+		// amount for audit and mark the verified zero contribution explicitly.
+		if _, err = tx.ExecContext(ctx, `UPDATE trade_loss_receipts
+ SET loss_e8=COALESCE(NULLIF(?,0),loss_e8),cleared=?,gross_loss_e8=?,pending_entry=?
+ WHERE venue=? AND network=? AND account=? AND market=? AND fill_id=?`, event.LossE8, event.LossE8 == 0, event.GrossLossE8, event.PendingEntry, event.Venue, event.Network, event.Account, event.Market, event.FillID); err != nil {
 			return err
 		}
 		event.LossE8 -= loss

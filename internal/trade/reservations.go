@@ -526,7 +526,7 @@ func (s *Service) venueUsageLocked(ctx context.Context, account, network string)
 	var lossE8 int64
 	err = st.readerDB().QueryRowContext(ctx, `SELECT COALESCE(SUM(r.loss_e8),0)
  FROM trade_loss_accounts a JOIN trade_loss_receipts r USING(venue,network,account)
- WHERE a.local_account=? AND a.network=? AND r.occurred_ms>=? AND r.occurred_ms<?`,
+ WHERE r.cleared=0 AND a.local_account=? AND a.network=? AND r.occurred_ms>=? AND r.occurred_ms<?`,
 		account, network, since*1000, (since+86400)*1000).Scan(&lossE8)
 	return volume + pending, max(loss, float64(lossE8)/1e8), err
 }

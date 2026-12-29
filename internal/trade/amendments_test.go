@@ -448,6 +448,8 @@ func TestFinancialBoundaryReceiptAndTransportError(t *testing.T) {
 func TestAmendmentCancelledBeforeDefaultAck(t *testing.T) {
 	ctx := t.Context()
 	cfg := reservationConfig(t)
+	now := time.Date(2026, 12, 29, 10, 0, 0, 0, time.UTC)
+	cfg.Now = func() time.Time { return now }
 	cfg.LiveExecutor = func(context.Context, OrderRequest, float64) (LiveExecReceipt, error) {
 		return LiveExecReceipt{VenueOrderID: "15", ExecutionNetwork: "testnet"}, nil
 	}
@@ -460,6 +462,8 @@ func TestAmendmentCancelledBeforeDefaultAck(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The amendment can be reserved in a later second than its parent.
+	now = now.Add(2 * time.Second)
 	ref := p.VenueOrderRef("15")
 	a := Amendment{Ref: ref, Side: SideBuy, Quantity: 1, Price: 112}
 	err = s.ExecuteAmendments(ctx, AccountScope{Network: "testnet"}, []Amendment{a}, func(context.Context) ([]LiveExecReceipt, error) {
@@ -478,11 +482,14 @@ func TestAmendmentCancelledBeforeDefaultAck(t *testing.T) {
 	// Replaying terminal evidence must account for the amendment exactly once.
 	bad := a
 	bad.Price++
-	if s.ReconcileCancelledAmendment(ctx, bad, "16", p.CreatedAt) || s.ReconcileCancelledAmendment(ctx, a, "16", p.CreatedAt+60) {
+	if s.ReconcileCancelledAmendment(ctx, bad, "16", now.Unix()) ||
+		s.ReconcileCancelledAmendment(ctx, a, "16", p.CreatedAt) ||
+		s.ReconcileCancelledAmendment(ctx, a, "16", now.Unix()+60) {
 		t.Fatal("unrelated evidence")
 	}
-	for range 2 {
-		s.ReconcileCancelledAmendment(ctx, a, "16", p.CreatedAt)
+	if !s.ReconcileCancelledAmendment(ctx, a, "16", now.Unix()) ||
+		s.ReconcileCancelledAmendment(ctx, a, "16", now.Unix()) {
+		t.Fatal("expected one settlement for the replacement")
 	}
 	got, err := s.store.getPlan(ctx, p.ID)
 	if err != nil || got.Status != StatusCancelled || got.ReplacedOrderIDs["15"] != "16" || got.EntryPrice != 112 {
