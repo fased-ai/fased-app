@@ -15,6 +15,7 @@ function accountPaneProps(model: TradeModel) {
     trade: session.trade
       ? {
           ...session.trade,
+          hlRiskSync: model.hlRiskSync,
           plans: session.selectedVenueAccount
             ? session.trade.plans.filter((p) => !p.simulated)
             : session.selectedAccountId === "paper"

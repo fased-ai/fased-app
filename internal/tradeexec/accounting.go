@@ -146,6 +146,7 @@ func ReconcileHLFills(ctx context.Context, ts *trade.Service, ref trade.VenueOrd
 func ReconcileLighterFills(ctx context.Context, ts *trade.Service, id, network string, index int64, fills []lighter.AccountTrade, names map[int64]string) error {
 	var events []trade.Effect
 	var gap error
+	var results []fillResult
 	for _, f := range fills {
 		if (f.BidAccountID == index) == (f.AskAccountID == index) {
 			continue
@@ -156,13 +157,24 @@ func ReconcileLighterFills(ctx context.Context, ts *trade.Service, id, network s
 			gap = trade.ErrExecutionUncertain
 			continue
 		}
-		if e, ok := LighterFill(id, network, index, f); ok {
+		if e, ok := LighterFill(id, network, index, f); ok && f.MarketID >= 0 {
+			pnl := f.AskAccountPnL
+			if f.BidAccountID == index {
+				pnl = f.BidAccountPnL
+			}
+			results = append(results, fillResult{f.TradeID, f.TimestampMs, strconv.FormatInt(f.MarketID, 10), strings.ToUpper(f.Symbol), pnl, false})
 			events = append(events, e)
 		} else if f.TradeID > 0 {
 			gap = trade.ErrExecutionUncertain
 		}
 	}
-	return errors.Join(gap, ts.ReconcileFills(ctx, events))
+	if err := ts.ReconcileFills(ctx, events); err != nil {
+		return errors.Join(gap, err)
+	}
+	if len(events) == 0 {
+		return gap
+	}
+	return errors.Join(gap, recordFillLosses(ctx, ts, events[0].Ref, strconv.FormatInt(index, 10), results))
 }
 
 // ParseDecimalToAtomic parses a positive decimal string into an exact atomic integer string.
@@ -235,7 +247,7 @@ func lighterJournalSide(t lighter.AccountTrade, account int64) (string, float64)
 		notional = t.Price * t.Size
 	}
 	fee := 0.0
-	if rate := lighterFeeRate(t, sell); rate > 0 && notional > 0 {
+	if rate := lighterFeeRate(t, sell); rate != 0 && notional > 0 {
 		fee = notional * (rate / float64(venuecrypto.LighterFeeTick))
 	}
 	return side, fee

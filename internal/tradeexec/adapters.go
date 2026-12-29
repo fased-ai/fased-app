@@ -50,7 +50,7 @@ type HyperliquidAdapter struct {
 	IsCustodyGlobalFrozen func(context.Context) bool
 	LegacySecretKey       func(bool) ([]byte, error)
 
-	SyncHyperliquidAddressJournal func(context.Context, string, string) error
+	SyncHyperliquidAddressJournal func(context.Context, string, string, string) error
 	hlUserStreamsMu               sync.Mutex
 	hlUserStreams                 map[string]*hlUserStreamRunner
 	journalTimers

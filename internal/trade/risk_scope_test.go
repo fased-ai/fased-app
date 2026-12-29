@@ -347,3 +347,108 @@ func TestK4DrawdownActionFallback(t *testing.T) {
 		}
 	}
 }
+
+func TestExactTestnetLossLimit(t *testing.T) {
+	for _, capUSD := range []float64{.00870001, .0087, .00869999} {
+		cfg := reservationConfig(t)
+		called := false
+		cfg.LiveExecutor = func(context.Context, OrderRequest, float64) (LiveExecReceipt, error) {
+			called = true
+			return LiveExecReceipt{VenueOrderID: "42", ExecutionNetwork: "testnet", Immediate: true, FilledPrice: 100}, nil
+		}
+		s, err := NewService(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := DefaultRiskPolicy()
+		p.MaxDailyLossUSD = capUSD
+		if _, err = s.UpdatePolicy(t.Context(), p); err != nil {
+			t.Fatal(err)
+		}
+		if err = s.RecordExternalDailyLoss(t.Context(), ExternalLoss{Venue: "hyperliquid", Network: "testnet", Account: "one", Market: "BTC", FillID: 1, OccurredMS: s.now().UnixMilli(), LossE8: 870000}); err != nil {
+			t.Fatal(err)
+		}
+		_, err = s.SubmitOrder(t.Context(), reservationOrder())
+		if called != (capUSD > .0087) || called != (err == nil) {
+			t.Errorf("cap %.8f dispatched %v err %v", capUSD, called, err)
+		}
+		s.Close()
+	}
+}
+
+func TestExactTestnetLegacyFeeUpgrade(t *testing.T) {
+	s, err := NewService(reservationConfig(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctx := t.Context()
+	ev := ExternalLoss{Venue: "lighter", Network: "testnet", Account: "530", LocalAccount: "venue:lt", Market: "4096", FillID: 1, OccurredMS: s.now().UnixMilli(), LossE8: 870000}
+	if err = s.RecordExternalDailyLoss(ctx, ev); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.store.db.Exec(`UPDATE trade_loss_receipts SET gross_loss_e8=NULL;
+ UPDATE trade_policy SET payload_json=json_set(payload_json,'$.simulation.lighterTestnet.dailyLossUsd',0.01,'$.simulation.lighterTestnet.carryE8',-130000)`); err != nil {
+		t.Fatal(err)
+	}
+	p, err := s.store.getPolicy(ctx)
+	if err != nil || p.Simulation.Lighter.DailyLossUSD != .0087 {
+		t.Fatalf("legacy carry missing: %+v %v", p.Simulation, err)
+	}
+	ev.GrossLossE8 = 870000
+	ev.LossE8 += 12345
+	for range 2 {
+		if err = s.RecordExternalDailyLoss(ctx, ev); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p, err = s.store.getPolicy(ctx)
+	if err != nil || p.Simulation.Lighter.DailyLossUSD != .00882345 || p.Simulation.Lighter.CarryE8 != 0 {
+		t.Fatalf("fee upgrade: %+v %v", p.Simulation, err)
+	}
+	ev.LossE8++
+	if err = s.RecordExternalDailyLoss(ctx, ev); err == nil {
+		t.Fatal("unexpected second revision")
+	}
+}
+
+func TestLateRebatePreservesOtherLosses(t *testing.T) {
+	ctx := t.Context()
+	cfg := reservationConfig(t)
+	s, err := NewService(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ev := ExternalLoss{Venue: "hyperliquid", Network: "testnet", LocalAccount: "venue:hl", Account: "owner", Market: "BTC", FillID: 1, OccurredMS: s.now().UnixMilli(), LossE8: 31, GrossLossE8: 25}
+	if err := s.RecordExternalDailyLoss(ctx, ev); err != nil {
+		t.Fatal(err)
+	}
+	other := ev
+	other.FillID, other.PendingEntry = 2, true
+	if err := s.RecordExternalDailyLoss(ctx, other); err != nil {
+		t.Fatal(err)
+	}
+	corrected := other
+	corrected.LossE8, corrected.PendingEntry = 0, false
+	final, conflict, incomplete := corrected, corrected, corrected
+	final.FillID = ev.FillID
+	conflict.GrossLossE8++
+	incomplete.PendingEntry = true
+	for _, bad := range []ExternalLoss{final, conflict, incomplete} {
+		if err := s.ReconcileDailyLoss(ctx, bad); err == nil {
+			t.Fatal("invalid correction accepted")
+		}
+	}
+	for _, update := range []ExternalLoss{corrected, other, corrected} {
+		if err := s.ReconcileDailyLoss(ctx, update); err != nil {
+			t.Fatal(err)
+		}
+		if _, loss, err := s.VenueUsage(ctx, ev.LocalAccount, ev.Network); err != nil || loss != .00000031 {
+			t.Fatalf("account loss %.8f: %v", loss, err)
+		}
+		if p, err := s.store.getPolicy(ctx); err != nil || p.Simulation.Hyperliquid.DailyLossUSD != .00000031 {
+			t.Fatalf("policy %+v: %v", p.Simulation, err)
+		}
+	}
+}

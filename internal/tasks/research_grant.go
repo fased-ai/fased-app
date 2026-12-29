@@ -19,7 +19,8 @@ type ResearchTarget func(ref, model string) (string, error)
 // Chat and Tasks present the saved draft policy for approval. Pin the actual
 // source at save time too, without issuing a grant. Activation pins it again.
 func (s *Store) pinResearchDraft(ctx context.Context, t *Task) error {
-	if t.Status != StatusDraft || !t.ResearchGraph() || t.Imported() || t.Tainted || len(t.scripts()) == 0 {
+	renewed := t.Status == StatusCompleted && t.Constraints.MaxRuns > t.RunCount
+	if (!renewed && t.Status != StatusDraft && t.Status != StatusPaused) || t.Attachments.GrantID != "" || !t.ResearchGraph() || t.Imported() || t.Tainted || len(t.scripts()) == 0 {
 		return nil
 	}
 	if err := s.pinScripts(ctx, t); err != nil {
@@ -194,6 +195,18 @@ func (in RunInput) matchesExample(t Task) bool {
 // WithResearchReceipt pins the latest committed observation against pause,
 // cancellation and revision changes. The consumer must not call Tasks back.
 func (e *Engine) WithResearchReceipt(ctx context.Context, id, run string, consume func(context.Context, Task, TaskRun) error) error {
+	return e.withResearchReceipt(ctx, id, run, nil, consume)
+}
+
+// WithLocalReceipt also verifies every node still resolves to this instance.
+func (e *Engine) WithLocalReceipt(ctx context.Context, id, run string, consume func(context.Context, Task, TaskRun) error) error {
+	if e.store.researchTarget == nil {
+		return errors.New("local research unavailable")
+	}
+	return e.withResearchReceipt(ctx, id, run, e.store.localResearchTarget, consume)
+}
+
+func (e *Engine) withResearchReceipt(ctx context.Context, id, run string, target ResearchTarget, consume func(context.Context, Task, TaskRun) error) error {
 	ctx, done, err := e.workContext(ctx)
 	if err != nil {
 		return err
@@ -218,7 +231,7 @@ func (e *Engine) WithResearchReceipt(ctx context.Context, id, run string, consum
 	if err != nil || policy == "" || policy != t.PolicyHash || row.FinishedAt > now || now-row.FinishedAt >= 300 {
 		return errors.New("a current, completed scheduled result is required")
 	}
-	scope, err := s.researchRoutes(t, nil)
+	scope, err := s.researchRoutes(t, target)
 	if err != nil {
 		return err
 	}

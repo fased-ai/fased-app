@@ -87,7 +87,7 @@ func TestResearchScheduledGrant(t *testing.T) {
 	}
 }
 func TestResearchLateGrant(t *testing.T) {
-	for _, mode := range []string{"revoke", "expiry", "quota", "cancel"} {
+	for _, mode := range []string{"revoke", "expiry", "quota", "cancel", "deadline"} {
 		t.Run(mode, func(t *testing.T) {
 			ctx := t.Context()
 			now := time.Now()
@@ -95,7 +95,7 @@ func TestResearchLateGrant(t *testing.T) {
 			defer cancel()
 			var e *Engine
 			var err error
-			e, err = NewEngine(Config{ResearchTarget: testLocalTarget, DataDir: t.TempDir(), Now: func() time.Time { return now }, CheckAI: func(context.Context, string, string) error { return nil }, DomainRunner: func(_ context.Context, j Task, _ RunInput) (RunOutput, error) {
+			e, err = NewEngine(Config{ResearchTarget: testLocalTarget, DataDir: t.TempDir(), Now: func() time.Time { return now }, CheckAI: func(context.Context, string, string) error { return nil }, DomainRunner: func(call context.Context, j Task, _ RunInput) (RunOutput, error) {
 				switch mode {
 				case "revoke":
 					_, _ = e.Pause(ctx, j.ID, "revoke")
@@ -103,6 +103,8 @@ func TestResearchLateGrant(t *testing.T) {
 					now = now.Add(time.Hour)
 				case "quota":
 					return RunOutput{}, errors.New("quota unavailable")
+				case "deadline":
+					<-call.Done()
 				case "cancel":
 					cancel()
 				}
@@ -113,9 +115,15 @@ func TestResearchLateGrant(t *testing.T) {
 			}
 			defer e.Close()
 			j := grantReview(t, e, grantDraft(t, e))
+			if mode == "deadline" {
+				now = time.Unix(j.Constraints.ExpiresAt, 0).Add(-250 * time.Millisecond)
+			}
 			r, _ := e.RunTaskNow(runctx, j.ID, due(j))
 			v, _ := e.GetTask(ctx, j.ID)
 			rs, _ := e.Store().ListRuns(ctx, j.ID, 10)
+			if mode == "deadline" && (len(rs) != 1 || rs[0].Error != "research deadline expired") {
+				t.Fatal("wrong deadline diagnostic", r.Error)
+			}
 			if r.Status == "completed" || r.ResultJSON != "" || v.Status == StatusActive || len(rs) != 1 || strings.Contains(rs[0].ResultJSON, "late") {
 				t.Fatal(r, v.Status, rs)
 			}

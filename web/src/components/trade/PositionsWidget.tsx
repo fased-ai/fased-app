@@ -1,4 +1,9 @@
-import { solscanTxUrl, solscanAddressUrl } from "../wallets/wallet-helpers";
+import {
+  reportedFillTotal,
+  formatFillUsd,
+  solscanTxUrl,
+  solscanAddressUrl,
+} from "../wallets/wallet-helpers";
 import { hyperliquidFunds, formatUSDC } from "../../wallets";
 import {
   useMemoFillRows,
@@ -1001,11 +1006,10 @@ export function PositionsWidget({
   const fillsSummary = useMemo(() => {
     let volume = 0;
     let fees = 0;
-    let pnl = 0;
+    const pnl = reportedFillTotal(sortedFills.map((f) => f.pnlUsd));
     for (const f of sortedFills) {
       volume += Math.abs(f.price * f.size);
       fees += f.feeUsd;
-      pnl += f.pnlUsd;
     }
     return { count: sortedFills.length, volume, fees, pnl };
   }, [sortedFills]);
@@ -1355,8 +1359,8 @@ export function PositionsWidget({
           f.role ?? "",
           f.price,
           f.sizeLabel ?? f.size,
-          f.feeUsd.toFixed(4),
-          f.pnlUsd.toFixed(4),
+          Number.isFinite(f.feeUsd) ? f.feeUsd : "",
+          Number.isFinite(f.pnlUsd) ? f.pnlUsd : "",
         ]),
       );
       return;
@@ -3400,14 +3404,20 @@ export function PositionsWidget({
                 </span>
                 <span>
                   {t("Fees")}:{" "}
-                  <strong>{formatCurrencyUSD(fillsSummary.fees)}</strong>
+                  <strong>{formatFillUsd(fillsSummary.fees)}</strong>
                 </span>
                 <span>
                   {t("Realized PnL")}:{" "}
                   <strong
-                    className={fillsSummary.pnl >= 0 ? "wt-pos" : "wt-neg"}
+                    className={
+                      fillsSummary.pnl > 0
+                        ? "wt-pos"
+                        : fillsSummary.pnl < 0
+                          ? "wt-neg"
+                          : ""
+                    }
                   >
-                    {formatCurrencyUSD(fillsSummary.pnl)}
+                    {formatFillUsd(fillsSummary.pnl)}
                   </strong>
                 </span>
               </div>
@@ -3486,12 +3496,12 @@ export function PositionsWidget({
                     </td>
                     <td className="is-num mono">{f.sizeLabel ?? f.size}</td>
                     <td className="is-num mono subtle">
-                      {formatCurrencyUSD(f.feeUsd)}
+                      {formatFillUsd(f.feeUsd)}
                     </td>
                     <td
-                      className={`is-num mono ${f.pnlUsd >= 0 ? "wt-pos" : "wt-neg"}`}
+                      className={`is-num mono ${f.pnlUsd > 0 ? "wt-pos" : f.pnlUsd < 0 ? "wt-neg" : ""}`}
                     >
-                      {formatCurrencyUSD(f.pnlUsd)}
+                      {formatFillUsd(f.pnlUsd)}
                     </td>
                   </tr>
                 ))}

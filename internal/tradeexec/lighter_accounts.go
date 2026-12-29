@@ -245,9 +245,6 @@ func (s *LighterAdapter) FetchLighterAccountBalance(ctx context.Context, rec tra
 			if err != nil {
 				return acct, err
 			}
-			if state.Index != acct.LighterAccountIndex {
-				return acct, errors.New("Lighter account response identity mismatch")
-			}
 			acct.AccountValueUSD, acct.WithdrawableUSD = state.Collateral, state.AvailableBalance
 			acct.MarginUsedUSD = max(0, state.Collateral-state.AvailableBalance)
 			acct.OpenPositions = 0

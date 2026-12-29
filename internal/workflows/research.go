@@ -18,6 +18,7 @@ const researchEvidenceLifetimeSeconds = 3600
 // Only data read by the current run can supply evidence. Neither a prompt nor
 // a webhook may supply a timestamp, price, account, citation or previous answer.
 type observation struct {
+	Entry    string  `json:"entry,omitempty"`
 	Source   string  `json:"source"`
 	ID       string  `json:"id"`
 	Observed int64   `json:"observedAt"`

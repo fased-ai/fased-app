@@ -6,9 +6,11 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/fased-ai/fased-app/internal/custody"
 	"github.com/fased-ai/fased-app/internal/quantlab"
+	"github.com/fased-ai/fased-app/internal/tasks"
 )
 
 func TestTradeRouterAccountsBotsDeskUnificationAndKillSwitch(t *testing.T) {
@@ -112,9 +114,32 @@ func TestTradeRouterAccountsBotsDeskUnificationAndKillSwitch(t *testing.T) {
 	if err != nil {
 		t.Fatalf("tradeService: %v", err)
 	}
-	botSum, err := tradeSvc.EvaluateBots(t.Context())
-	if err != nil || botSum.Submitted != 1 {
-		t.Fatalf("EvaluateBots expected 1 submitted order, got sum=%+v err=%v", botSum, err)
+	eng, err := s.tasksEngine()
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved, err := eng.Store().GetTask(t.Context(), createdBot.ID)
+	if err != nil || saved.Status != tasks.StatusActive || saved.Attachments.GrantID == "" || saved.Attachments.ScriptDigests[scriptRec.ID] == "" {
+		t.Fatalf("missing active pinned strategy Task: %v %v", saved.Status, err)
+	}
+	eng.Tick(t.Context())
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		runs, err := eng.Store().ListRuns(t.Context(), createdBot.ID, 2)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(runs) == 1 && runs[0].Status == "completed" && runs[0].TriggerSource == "scheduler" && runs[0].ActionTaken == "trade_order_routed" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("expected one scheduled strategy order: %+v", runs)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	again, err := eng.RunTaskNow(t.Context(), createdBot.ID, tasks.RunInput{TriggerSource: "manual"})
+	if err != nil || again.ActionTaken != "strategy_hold" {
+		t.Fatalf("same-bar replay: %+v %v", again, err)
 	}
 
 	// 5. Submit leveraged Paper order directly into unified trade.sqlite ledger and verify in trade/state.
@@ -135,7 +160,7 @@ func TestTradeRouterAccountsBotsDeskUnificationAndKillSwitch(t *testing.T) {
 		t.Fatalf("expected unified Paper account & position in trade/state: %s", rawSt)
 	}
 
-	// 6. Global kill switch immediately pauses running bots and keeps EvaluateBots halted.
+	// 6. Global kill switch immediately pauses running bots and revokes Task authority.
 	killResp := doV2JSONRequest(t, http.MethodPost, ts.URL+"/api/v1/trade/kill", ts.URL, token, csrf, `{"active":true,"reason":"emergency stop"}`, "application/json")
 	killResp.Body.Close()
 	if killResp.StatusCode != http.StatusOK {
@@ -145,8 +170,11 @@ func TestTradeRouterAccountsBotsDeskUnificationAndKillSwitch(t *testing.T) {
 	if len(botsAfterKill) != 1 || botsAfterKill[0].Status != "paused" {
 		t.Fatalf("expected kill switch to immediately pause running bot, got %+v", botsAfterKill)
 	}
-	killSum, _ := tradeSvc.EvaluateBots(t.Context())
-	if !killSum.Halted {
-		t.Fatalf("expected EvaluateBots halted=true after kill, got %+v", killSum)
+	saved, err = eng.Store().GetTask(t.Context(), createdBot.ID)
+	if err != nil || saved.Status == tasks.StatusActive || saved.NextRunAt != 0 {
+		t.Fatal("kill did not revoke strategy Task", err)
+	}
+	if _, err := eng.ActiveGrant(t.Context(), saved.ID, saved.PolicyHash); err == nil {
+		t.Fatal("old strategy grant usable after kill")
 	}
 }

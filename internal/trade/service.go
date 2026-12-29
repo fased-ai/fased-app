@@ -48,8 +48,9 @@ type Config struct {
 
 	LiveExecutor          func(ctx context.Context, req OrderRequest, refPrice float64) (LiveExecReceipt, error)
 	LiveModifier          func(ctx context.Context, plan OrderPlan, newPrice, newQty float64) (LiveExecReceipt, error)
+	RefreshTimedOrder     func(context.Context, OrderPlan) error
 	LiveCanceler          func(ctx context.Context, plan OrderPlan) error
-	ScriptRevision        func(context.Context, string) (string, error)
+	StrategyTask          func(context.Context, TradeBot, string, string) (TradeBot, error)
 	ScriptEvaluator       func(ctx context.Context, bot TradeBot, candles []marketdata.Candle) (signal string, side string, note string, err error)
 	AgentEvaluator        func(ctx context.Context, bot TradeBot, candles []marketdata.Candle) (signal string, side string, note string, err error)
 	LookupPrediction      func(context.Context, string) (PredictionRisk, string, bool, error)
@@ -661,56 +662,57 @@ func (s *Service) prepareSubmitOrderLocked(ctx context.Context, pre submitOrderP
 	}
 	nowSec := s.now().UTC().Unix()
 	plan := OrderPlan{PaperModel: req.PaperModel,
-		ID:               id,
-		Venue:            req.Venue,
-		MarketVenue:      strings.TrimSpace(req.MarketVenue),
-		Symbol:           req.Symbol,
-		Interval:         req.Interval,
-		Mode:             req.Mode,
-		Strategy:         req.Strategy,
-		Side:             req.Side,
-		Status:           StatusActive,
-		Simulated:        req.ExecutionMode != ExecutionModeLive,
-		AccountID:        req.AccountID,
-		ExecutionNetwork: req.ExpectedNetwork,
-		WalletPolicy:     req.ExpectedPolicy,
-		TaskMaxUSD:       req.TaskMaxUSD,
-		TaskLossUSD:      req.TaskLossUSD,
-		ExecutionMode:    req.ExecutionMode,
-		Source:           req.Source,
-		BotID:            req.BotID,
-		AgentID:          req.AgentID,
-		Leverage:         req.Leverage,
-		MarginMode:       req.MarginMode,
-		TimeInForce:      req.TimeInForce,
-		ReduceOnly:       req.ReduceOnly,
-		TriggerPrice:     req.TriggerPrice,
-		TriggerIsMarket:  req.TriggerIsMarket,
-		TPSL:             req.TPSL,
-		Grouping:         req.Grouping,
-		VaultAddress:     req.VaultAddress,
-		Quantity:         req.Quantity,
-		EntryPrice:       req.EntryPrice,
-		StopPrice:        req.StopPrice,
-		TargetPrice:      req.TargetPrice,
-		TakeProfitLegs:   append([]TakeProfitLeg(nil), req.TakeProfitLegs...),
-		BreakevenOnTP1:   req.BreakevenOnTP1,
-		ChaseOffsetBps:   req.ChaseOffsetBps,
-		ChaseMaxPrice:    req.ChaseMaxPrice,
-		ClipSize:         req.ClipSize,
-		TrailPercent:     req.TrailPercent,
-		ATRMultiplier:    req.ATRMultiplier,
-		GridLower:        req.GridLower,
-		GridUpper:        req.GridUpper,
-		GridLevels:       req.GridLevels,
-		Slices:           req.Slices,
-		IntervalSeconds:  req.IntervalSeconds,
-		MarkPrice:        pre.markPrice,
-		StoryID:          req.StoryID,
-		ClusterKey:       req.ClusterKey,
-		AgentNote:        req.AgentNote,
-		CreatedAt:        nowSec,
-		UpdatedAt:        nowSec,
+		ID:                id,
+		Venue:             req.Venue,
+		MarketVenue:       strings.TrimSpace(req.MarketVenue),
+		Symbol:            req.Symbol,
+		Interval:          req.Interval,
+		Mode:              req.Mode,
+		Strategy:          req.Strategy,
+		Side:              req.Side,
+		Status:            StatusActive,
+		Simulated:         req.ExecutionMode != ExecutionModeLive,
+		AccountID:         req.AccountID,
+		ExecutionNetwork:  req.ExpectedNetwork,
+		CancelAfterMinute: req.CancelAfterMinute,
+		WalletPolicy:      req.ExpectedPolicy,
+		TaskMaxUSD:        req.TaskMaxUSD,
+		TaskLossUSD:       req.TaskLossUSD,
+		ExecutionMode:     req.ExecutionMode,
+		Source:            req.Source,
+		BotID:             req.BotID,
+		AgentID:           req.AgentID,
+		Leverage:          req.Leverage,
+		MarginMode:        req.MarginMode,
+		TimeInForce:       req.TimeInForce,
+		ReduceOnly:        req.ReduceOnly,
+		TriggerPrice:      req.TriggerPrice,
+		TriggerIsMarket:   req.TriggerIsMarket,
+		TPSL:              req.TPSL,
+		Grouping:          req.Grouping,
+		VaultAddress:      req.VaultAddress,
+		Quantity:          req.Quantity,
+		EntryPrice:        req.EntryPrice,
+		StopPrice:         req.StopPrice,
+		TargetPrice:       req.TargetPrice,
+		TakeProfitLegs:    append([]TakeProfitLeg(nil), req.TakeProfitLegs...),
+		BreakevenOnTP1:    req.BreakevenOnTP1,
+		ChaseOffsetBps:    req.ChaseOffsetBps,
+		ChaseMaxPrice:     req.ChaseMaxPrice,
+		ClipSize:          req.ClipSize,
+		TrailPercent:      req.TrailPercent,
+		ATRMultiplier:     req.ATRMultiplier,
+		GridLower:         req.GridLower,
+		GridUpper:         req.GridUpper,
+		GridLevels:        req.GridLevels,
+		Slices:            req.Slices,
+		IntervalSeconds:   req.IntervalSeconds,
+		MarkPrice:         pre.markPrice,
+		StoryID:           req.StoryID,
+		ClusterKey:        req.ClusterKey,
+		AgentNote:         req.AgentNote,
+		CreatedAt:         nowSec,
+		UpdatedAt:         nowSec,
 	}
 
 	if req.ExecutionMode == ExecutionModeLive {
@@ -898,19 +900,35 @@ func (s *Service) commitPreparedOrder(ctx context.Context, plan OrderPlan, pre s
 // positive realized loss in hundred-millionths of a dollar.
 type ExternalLoss struct {
 	Venue, Network, Account, Market string
+	LocalAccount                    string // local venue binding for per-account limits, never part of fill identity
 	FillID, OccurredMS, LossE8      int64
+	GrossLossE8                     int64 // before fees, for replaying legacy receipts
+	PendingEntry                    bool  // closing fee verified, opening history still missing
 }
 
 var ErrLossReconciliation = errors.New("external loss requires venue reconciliation")
 
+// ReconcileDailyLoss accepts overlapping authenticated history pages. Prior
+// UTC days have no bearing on today's limits. Future days still fail closed.
+func (s *Service) ReconcileDailyLoss(ctx context.Context, event ExternalLoss) error {
+	if event.OccurredMS > 0 && event.OccurredMS < s.now().UTC().Truncate(24*time.Hour).UnixMilli() {
+		return nil
+	}
+	return s.recordExternalDailyLoss(ctx, event, !event.PendingEntry && strings.TrimSpace(event.LocalAccount) != "")
+}
+
 func (s *Service) RecordExternalDailyLoss(ctx context.Context, event ExternalLoss) error {
+	return s.recordExternalDailyLoss(ctx, event, false)
+}
+
+func (s *Service) recordExternalDailyLoss(ctx context.Context, event ExternalLoss, allowCorrection bool) error {
 	event.Venue = strings.ToLower(strings.TrimSpace(event.Venue))
 	event.Network = strings.ToLower(strings.TrimSpace(event.Network))
 	event.Account = strings.ToLower(strings.TrimSpace(event.Account))
 	event.Market = strings.ToUpper(strings.TrimSpace(event.Market))
 	if (event.Venue != marketdata.VenueHyperliquid && event.Venue != marketdata.VenueLighter) ||
 		(event.Network != "mainnet" && event.Network != "testnet") || event.Account == "" || event.Market == "" ||
-		event.FillID <= 0 || event.OccurredMS <= 0 || event.LossE8 <= 0 {
+		event.FillID <= 0 || event.OccurredMS <= 0 || event.LossE8 < 0 || (event.LossE8 == 0 && !allowCorrection) {
 		return ErrLossReconciliation
 	}
 	s.opMu.Lock()
@@ -991,14 +1009,34 @@ func (s *Service) EvaluateActive(ctx context.Context) (EvaluateSummary, error) {
 		return sum, err
 	}
 
+	// Process due cancellations even if market history is unavailable.
+	var held error
+	for _, p := range active {
+		if !p.timedLimit() {
+			continue
+		}
+		// Lighter initially acknowledges a client index. Resolve it before
+		// claiming a cancellation, then reconcile the asynchronous acknowledgement.
+		if p.Venue == "lighter" && s.cfg.RefreshTimedOrder != nil && (p.CancelRequestedAt > 0 || p.VenueOrderID == p.ClientOrderID) {
+			if err := s.cfg.RefreshTimedOrder(ctx, p); err != nil {
+				held = errors.Join(held, err)
+				continue
+			}
+		}
+		if p.CancelRequestedAt == 0 && nowSec-p.SubmittedAt >= 60 {
+			_, err := s.cancelPlan(ctx, p.ID, true)
+			held = errors.Join(held, err)
+		}
+	}
 	candleCache := s.fetchCandlesMap(ctx, active)
 	var totalLossDelta float64
 	var pendingAlerts []TradeNotification
 	var pendingCloses []paperCloseEvent
 	var pendingFills []PaperFill
-	var held error
-
 	for _, orig := range active {
+		if orig.CancelAfterMinute {
+			continue
+		}
 		if orig.ExchangeManaged {
 			continue
 		}
@@ -1734,11 +1772,37 @@ func (s *Service) stepPlanUnlocked(ctx context.Context, p OrderPlan, candles []m
 
 // CancelPlan cancels an active trade plan without holding opMu across venue cancel I/O.
 func (s *Service) CancelPlan(ctx context.Context, id string) (OrderPlan, error) {
+	return s.cancelPlan(ctx, id, false)
+}
+
+func (p OrderPlan) timedLimit() bool {
+	// A client-to-order binding is not an amendment.
+	bound := p.Venue == "lighter" && p.ClientOrderID != "" && len(p.ReplacedOrderIDs) == 1 && p.ReplacedOrderIDs[p.ClientOrderID] == p.VenueOrderID
+	return p.CancelAfterMinute && p.SubmittedAt > 0 &&
+		p.Status == StatusActive && !p.Simulated && p.Mode == ModeBot && p.BotID != "" && p.ExecutionMode == ExecutionModeLive &&
+		p.ExecutionNetwork == "testnet" && (p.Venue == "hyperliquid" || p.Venue == "lighter") && p.Strategy == StrategyLimit &&
+		p.VenueOrderID != "" && (len(p.ReplacedOrderIDs) == 0 || bound) && len(uniquePlanVenueOrderIDs(p)) == 1
+}
+
+func (s *Service) cancelPlan(ctx context.Context, id string, timed bool) (OrderPlan, error) {
 	s.opMu.Lock()
 	p, err := s.store.getPlan(ctx, id)
 	if err != nil {
 		s.opMu.Unlock()
 		return OrderPlan{}, err
+	}
+	if timed {
+		now := s.now().Unix()
+		if !p.timedLimit() || p.CancelRequestedAt != 0 || now-p.SubmittedAt < 60 || p.Venue == "lighter" && p.ClientOrderID == p.VenueOrderID {
+			s.opMu.Unlock()
+			return p, nil
+		}
+		// Claim once across sweeps and restarts. An ambiguous reply must be reconciled.
+		p.CancelRequestedAt = now
+		if err := s.store.savePlan(ctx, p); err != nil {
+			s.opMu.Unlock()
+			return OrderPlan{}, err
+		}
 	}
 	if p.Status != StatusActive {
 		s.opMu.Unlock()
@@ -1758,7 +1822,7 @@ func (s *Service) CancelPlan(ctx context.Context, id string) (OrderPlan, error) 
 		s.opMu.Unlock()
 		return OrderPlan{}, err
 	}
-	if cur.Status != StatusActive {
+	if cur.Status != StatusActive || timed && cur.VenueOrderID != p.VenueOrderID {
 		s.opMu.Unlock()
 		return OrderPlan{}, fmt.Errorf("plan %s cannot be cancelled in status %q", cur.ID, cur.Status)
 	}

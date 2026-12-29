@@ -448,9 +448,7 @@
   background: var(--wt-surface);
   border: 0;
   border-radius: var(--radius);
-  box-shadow:
-    var(--wt-shadow),
-    0 0 0 1px var(--wt-border);
+  box-shadow: var(--wt-shadow);
 }
 .wt .wizard-steps {
   display: grid;

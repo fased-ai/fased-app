@@ -2,6 +2,34 @@
 // Spanish, Chinese, Korean and Turkish. Keep placeholders in every column.
 // User records, model output and receipts never belong in this table.
 export const messages = `
+Evidence	Основание	Evidencia	依据	근거	Kanıt
+Use Rules, Review first and Run once for Testnet evidence.	Для тестовой сети выберите правила, проверку и один запуск.	Usa reglas, revisión previa y una ejecución en la red de prueba.	测试网依据需选择规则、先审核和运行一次。	테스트넷 근거에는 규칙, 사전 검토 및 한 번 실행을 선택하세요.	Test ağı kanıtı için Kurallar, Önce incele ve Bir kez çalıştır seçeneklerini kullanın.
+Enter an order amount within the Task limit.	Введите сумму ордера в пределах лимита задачи.	Introduce un importe dentro del límite de la tarea.	请输入任务限额内的订单金额。	작업 한도 내에서 주문 금액을 입력하세요.	Görev sınırı içinde bir emir tutarı girin.
+Enter a limit price.	Введите лимитную цену.	Introduce un precio límite.	请输入限价。	지정가를 입력하세요.	Limit fiyatı girin.
+Allow Tasks	Разрешить задачи	Permitir tareas	允许任务	작업 허용	Görevlere izin ver
+Allow AI agents	Разрешить ИИ-агентов	Permitir agentes de IA	允许 AI 智能体	AI 에이전트 허용	YZ ajanlarına izin ver
+Allow Tasks & AI agents	Разрешить задачи и ИИ-агентов	Permitir tareas y agentes de IA	允许任务和 AI 智能体	작업 및 AI 에이전트 허용	Görevlere ve YZ ajanlarına izin ver
+Assigned AI agents	Назначенные ИИ-агенты	Agentes de IA asignados	已分配的 AI 智能体	지정된 AI 에이전트	Atanan YZ ajanları
+Automation limits	Лимиты автоматизации	Límites de automatización	自动化限额	자동화 한도	Otomasyon sınırları
+Swaps and orders only · No withdrawals	Только обмены и ордера · Без вывода	Solo intercambios y órdenes · Sin retiros	仅限兑换和下单 · 不可提现	스왑 및 주문만 가능 · 출금 불가	Yalnız takas ve emirler · Çekim yok
+Owner password required for every send · No automation	Пароль владельца для каждого перевода · Без автоматизации	Contraseña del propietario en cada envío · Sin automatización	每次转账需所有者密码 · 不可自动化	송금마다 소유자 비밀번호 필요 · 자동화 불가	Her gönderimde sahip parolası gerekir · Otomasyon yok
+Trading key	Торговый ключ	Clave de trading	交易密钥	거래 키	İşlem anahtarı
+Trading key address	Адрес торгового ключа	Dirección de la clave de trading	交易密钥地址	거래 키 주소	İşlem anahtarı adresi
+Private trading key (encrypted)	Закрытый торговый ключ (зашифрован)	Clave privada de trading (cifrada)	交易私钥（加密）	거래 개인 키(암호화됨)	Özel işlem anahtarı (şifreli)
+Key approved	Ключ одобрен	Clave aprobada	密钥已批准	키 승인됨	Anahtar onaylandı
+Key unapproved	Ключ не одобрен	Clave sin aprobar	密钥未批准	키 미승인	Anahtar onaylanmadı
+Rotate key	Заменить ключ	Rotar clave	轮换密钥	키 교체	Anahtarı yenile
+Generate key	Создать ключ	Generar clave	生成密钥	키 생성	Anahtar oluştur
+Approve key	Одобрить ключ	Aprobar clave	批准密钥	키 승인	Anahtarı onayla
+Approve the trading key	Одобрите торговый ключ	Aprueba la clave de trading	请批准交易密钥	거래 키를 승인하세요	İşlem anahtarını onaylayın
+Trading key created	Торговый ключ создан	Clave de trading creada	交易密钥已创建	거래 키 생성됨	İşlem anahtarı oluşturuldu
+Trading key creation failed	Не удалось создать торговый ключ	Error al crear la clave de trading	交易密钥创建失败	거래 키 생성 실패	İşlem anahtarı oluşturulamadı
+Key approval failed	Не удалось одобрить ключ	Error al aprobar la clave	密钥批准失败	키 승인 실패	Anahtar onaylanamadı
+Trading keys sign orders. Tasks run strategies. AI agents provide signals.	Торговые ключи подписывают ордера. Задачи запускают стратегии. ИИ-агенты дают сигналы.	Las claves firman órdenes. Las tareas ejecutan estrategias. Los agentes de IA aportan señales.	交易密钥签署订单。任务运行策略。AI 智能体提供信号。	거래 키는 주문에 서명하고 작업은 전략을 실행하며 AI 에이전트는 신호를 제공합니다.	İşlem anahtarları emirleri imzalar. Görevler stratejileri çalıştırır. YZ ajanları sinyal verir.
+Cancel after 1 min	Отменить через 1 мин	Cancelar tras 1 min	1 分钟后取消	1분 후 취소	1 dk sonra iptal et
+Running strategies	Активные стратегии	Estrategias activas	运行中的策略	실행 중인 전략	Çalışan stratejiler
+AI & Tasks	ИИ и задачи	IA y tareas	AI 与任务	AI 및 작업	YZ ve Görevler
+Manage trading Tasks	Управление торговыми задачами	Gestionar tareas de trading	管理交易任务	거래 작업 관리	İşlem görevlerini yönet
 Bar replay assumes full fills with no fees, queue or latency. Stops take priority. Intrabar entries require a confirming close for profit targets.	При воспроизведении свечей заявки исполняются полностью без комиссий, очереди и задержек. Стопы имеют приоритет. Для входа внутри свечи фиксация прибыли требует подтверждения на закрытии.	La reproducción de velas supone ejecución completa sin comisiones, cola ni latencia. Los stops tienen prioridad. Las entradas dentro de la vela requieren un cierre de confirmación para tomar ganancias.	K 线回放假设订单全部成交，不计手续费、排队或延迟。止损优先。若在 K 线内入场，止盈需要收盘确认。	봉 재생은 수수료, 대기열, 지연 없이 전량 체결된다고 가정합니다. 손절이 우선입니다. 봉 중간에 진입하면 익절을 위해 종가 확인이 필요합니다.	Mum tekrarı, komisyon, sıra veya gecikme olmadan tam gerçekleşme varsayar. Zarar durdurma önceliklidir. Mum içi girişlerde kâr almak için kapanış teyidi gerekir.
 Lock	Заблокировать	Bloquear	锁定	잠금	Kilitle
 Amount	Сумма	Importe	数量	수량	Tutar

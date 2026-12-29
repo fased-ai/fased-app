@@ -57,7 +57,7 @@ import {
 } from "../../trade-engine";
 import { Dialog } from "../shared";
 import { SolanaSwapComposer } from "../wallets/SolanaSwapComposer";
-import { shortAddress } from "../wallets/wallet-helpers";
+import { formatFillUsd, shortAddress } from "../wallets/wallet-helpers";
 import { SolanaTriggersComposer } from "./SolanaTriggersComposer";
 import { SegmentedSlider } from "./SegmentedSlider";
 import { PositionSizerModal } from "./PositionSizerModal";
@@ -475,6 +475,10 @@ export const OrderExecutionWidget = memo(function OrderExecutionWidget({
     (!isRefOnly || activeRouteHl) && selectedAccount?.executionMode === "live"
       ? "live"
       : "paper";
+  const riskSync =
+    execMode === "live" && effectiveVenue === "hyperliquid" && !unavailable
+      ? trade?.hlRiskSync
+      : undefined;
   const dailyLoss = unavailable
     ? undefined
     : dailyRiskUsage(
@@ -482,6 +486,7 @@ export const OrderExecutionWidget = memo(function OrderExecutionWidget({
         execMode,
         effectiveVenue,
         selectedAccount?.cluster,
+        riskSync,
       );
   const isSolanaWallet =
     (!isRefOnly || activeRouteHl) &&
@@ -694,6 +699,14 @@ export const OrderExecutionWidget = memo(function OrderExecutionWidget({
     usdcDraft !== null && Number.isFinite(Number(usdcDraft))
       ? Number(usdcDraft)
       : computedBaseQty * refMarkPrice;
+  // Only single-order estimates. Sliced strategies have per-leg risk checks.
+  const walletCap = selectedVenueAccount?.policy.maxOrderUsd ?? 0;
+  const exceedsWalletCap =
+    isLiveVenue &&
+    (strategy === "market" || strategy === "limit") &&
+    !(isPerpVenue && reduceOnly) &&
+    walletCap > 0 &&
+    Math.max(computedNotionalUsdc, computedBaseQty * refMarkPrice) > walletCap;
   const displayUsdcInput =
     usdcDraft !== null
       ? usdcDraft
@@ -933,6 +946,13 @@ export const OrderExecutionWidget = memo(function OrderExecutionWidget({
   }, [availableUsdc, execMode, paperAccount, selectedVenueAccount]);
 
   useEffect(() => {
+    if (isLighterVenue && selectedVenueAccount?.venue === "lighter") {
+      setMarginMode("isolated");
+      setLeverage("1");
+    }
+  }, [isLighterVenue, selectedVenueAccount?.id, selectedVenueAccount?.venue]);
+
+  useEffect(() => {
     if (onlyIsolated && marginMode !== "isolated") {
       setMarginMode("isolated");
     }
@@ -978,7 +998,7 @@ export const OrderExecutionWidget = memo(function OrderExecutionWidget({
   }, [symbol, initialSolanaMint]);
 
   function submitOrderForSide(targetSide: TradeSide) {
-    if (unavailable) return;
+    if (unavailable || exceedsWalletCap) return;
     setSide(targetSide);
     if (isSolanaWallet || (isRefOnly && !refExpanded)) {
       return;
@@ -3103,6 +3123,12 @@ export const OrderExecutionWidget = memo(function OrderExecutionWidget({
                   {`${crossHlMatch.symbol} (HL)`}
                 </div>
               )}
+              {exceedsWalletCap && (
+                <div className="trd-banner-error" role="alert">
+                  {t("Exceeds wallet max order limit")} ·{" "}
+                  {formatCurrencyUSD(walletCap)}
+                </div>
+              )}
               <div
                 className="trd-split-submit"
                 role="group"
@@ -3118,6 +3144,7 @@ export const OrderExecutionWidget = memo(function OrderExecutionWidget({
                     busy ||
                     submittingOrder ||
                     unavailable ||
+                    exceedsWalletCap ||
                     Boolean(selectedVenueAccount?.policy.frozen)
                   }
                   onMouseEnter={() => setSide("buy")}
@@ -3138,6 +3165,7 @@ export const OrderExecutionWidget = memo(function OrderExecutionWidget({
                     busy ||
                     submittingOrder ||
                     unavailable ||
+                    exceedsWalletCap ||
                     Boolean(selectedVenueAccount?.policy.frozen)
                   }
                   onMouseEnter={() => setSide("sell")}
@@ -3298,7 +3326,7 @@ export const OrderExecutionWidget = memo(function OrderExecutionWidget({
                 <div>
                   <span>{t("Daily loss")}</span>
                   <strong className="mono">
-                    {`${dailyLoss === undefined ? "—" : formatCurrencyUSD(dailyLoss)} / ${formatCurrencyUSD(trade?.policy.maxDailyLossUsd ?? 2000)}`}
+                    {`${riskSync === "pending" ? t("Syncing…") : riskSync === "failed" ? t("Unavailable") : dailyLoss === undefined ? "—" : formatFillUsd(dailyLoss)} / ${formatFillUsd(trade?.policy.maxDailyLossUsd ?? 2000)}`}
                   </strong>
                 </div>
                 {isHlPerpTicket && (

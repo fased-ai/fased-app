@@ -115,7 +115,7 @@ export const TRADE_PANE_CATALOG: readonly TradePaneCatalogEntry[] = [
   {
     id: "tasks",
     labelKey: "Tasks",
-    descriptionKey: "Running trading bots & scheduled task controls",
+    descriptionKey: "Manage trading Tasks",
     group: "workflow",
   },
   // News & macro panes
@@ -328,7 +328,7 @@ export const TRADE_TERMINAL_TEMPLATES: readonly TradeTerminalTemplateSpec[] = [
   },
   {
     id: "ai_bots",
-    labelKey: "AI & Bots",
+    labelKey: "AI & Tasks",
     descriptionKey: "Chart with AI Copilot, Alerts, Tasks & Journal",
     modular: true,
     columns: [

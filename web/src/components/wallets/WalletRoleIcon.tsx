@@ -12,7 +12,7 @@ export function walletRoleMeta(
     case "mining":
       return { Icon: Pickaxe, label: t("Mining") };
     case "agent":
-      return { Icon: Bot, label: t("Agent") };
+      return { Icon: Bot, label: t("Automation") };
     case "vault":
       return { Icon: Shield, label: t("Vault") };
     case "trading":

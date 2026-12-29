@@ -100,7 +100,7 @@ export function DashboardToolbar({
                 dashboardData.totalUnrealizedPnl != null) && (
                 <small className="dash-kpi-sub mono">
                   {dashboardData.runningBotsCount > 0
-                    ? `${dashboardData.runningBotsCount} ${session.t("Bots")}`
+                    ? `${session.t("Running strategies")} · ${dashboardData.runningBotsCount}`
                     : dashboardData.totalUnrealizedPnl == null
                       ? "—"
                       : formatCurrencyUSD(dashboardData.totalUnrealizedPnl)}

@@ -41,12 +41,24 @@ func (m *mockLighterRT) RoundTrip(req *http.Request) (*http.Response, error) {
 	case "/api/v1/account":
 		body = `{"code":200,"accounts":[{"index":141,"l1_address":"0x0000000000000000000000000000000000000001","collateral":"10000.5","available_balance":"8500.25","total_asset_value":"10150.75","cross_asset_value":"10150.75","cross_maintenance_margin_requirement":"120.0","total_order_count":1,"pending_order_count":0,"positions":[{"market_id":4096,"symbol":"BTC","sign":1,"position":"0.05","avg_entry_price":"47000.0","position_value":"2400.0","unrealized_pnl":"50.0","realized_pnl":"12.5","liquidation_price":"38000.0","initial_margin_fraction":"10.00","margin_mode":0,"allocated_margin":"240.0","total_funding_paid_out":"-1.25"}],"assets":[{"symbol":"USDC","asset_id":3,"balance":"0","locked_balance":"0","margin_mode":"enabled","margin_balance":"10000.5"}]}]}`
 	case "/api/v1/accountActiveOrders":
+		if req.Header.Get("Authorization") == "partial" {
+			msg := "market_id required"
+			if req.URL.Query().Has("market_id") {
+				msg = "unavailable"
+			}
+			return &http.Response{StatusCode: 400, Body: io.NopCloser(strings.NewReader(`{"code":20001,"message":"` + msg + `"}`))}, nil
+		}
 		if req.Header.Get("Authorization") == "" {
 			return &http.Response{StatusCode: 400, Body: io.NopCloser(strings.NewReader(`{"code":20001,"message":"auth required"}`))}, nil
 		}
 		body = `{"code":200,"orders":[{"order_index":9001,"client_order_index":123,"market_index":4096,"is_ask":false,"type":"limit","time_in_force":"good-till-time","reduce_only":false,"price":"46500.0","initial_base_amount":"0.02","remaining_base_amount":"0.02","status":"open","created_at":1770000000}]}`
+	case "/api/v1/accountInactiveOrders":
+		if req.URL.Query().Get("limit") != "100" {
+			return &http.Response{StatusCode: 400, Body: io.NopCloser(strings.NewReader("invalid limit"))}, nil
+		}
+		body = `{"code":200,"orders":[{"order_index":9001,"client_order_index":123,"market_index":4096,"initial_base_amount":"0.00030","remaining_base_amount":"0","filled_base_amount":"0","status":"canceled","updated_at":1798495111}]}`
 	case "/api/v1/trades":
-		body = `{"code":200,"trades":[{"trade_id":777,"tx_hash":"0xabc","market_id":4096,"size":"0.05","price":"47000.0","usd_amount":"2350.0","ask_account_id":999,"bid_account_id":141,"is_maker_ask":true,"taker_fee":"0.705","maker_fee":"0","timestamp":1770000100,"type":"trade"}]}`
+		body = `{"code":200,"trades":[{"trade_id":777,"bid_account_pnl":"-0.008700","ask_account_pnl":"1.23","tx_hash":"0xabc","market_id":4096,"size":"0.05","price":"47000.0","usd_amount":"2350.0","ask_account_id":999,"bid_account_id":141,"is_maker_ask":true,"taker_fee":"0.705","maker_fee":"0","timestamp":1770000100,"type":"trade"}]}`
 	case "/api/v1/positionFunding":
 		if req.Header.Get("Authorization") == "" {
 			return &http.Response{StatusCode: 400, Body: io.NopCloser(strings.NewReader(`{"code":20001,"message":"auth required"}`))}, nil
@@ -162,6 +174,12 @@ func TestPR5H3LighterClientCatalogScalingNonceAndPrivateWS(t *testing.T) {
 	}
 
 	// 4. Account state, active orders, trades, funding, sendTx, sendTxBatch.
+	if _, err := cli.FetchActiveOrders(ctx, 141, -1, "partial"); err == nil {
+		t.Error("failed market lookup reported empty orders")
+	}
+	if _, err := cli.FetchAccountState(ctx, 142); err == nil {
+		t.Fatal("accepted another account’s balances and positions")
+	}
 	acct, err := cli.FetchAccountState(ctx, 141)
 	if err != nil || len(acct.Positions) != 1 || acct.Positions[0].Leverage() != 10 || acct.Positions[0].Symbol != "BTC" {
 		t.Fatalf("FetchAccountState: %+v err=%v", acct, err)
@@ -171,7 +189,7 @@ func TestPR5H3LighterClientCatalogScalingNonceAndPrivateWS(t *testing.T) {
 		t.Fatalf("FetchActiveOrders: %+v err=%v", ords, err)
 	}
 	trades, err := cli.FetchAccountTrades(ctx, 141, "tok-123", 10)
-	if err != nil || len(trades) != 1 || trades[0].BidAccountID != 141 || trades[0].Symbol != "BTC" {
+	if err != nil || len(trades) != 1 || trades[0].BidAccountID != 141 || trades[0].BidAccountPnL != "-0.008700" || trades[0].AskAccountPnL != "1.23" || trades[0].Symbol != "BTC" {
 		t.Fatalf("FetchAccountTrades: %+v err=%v", trades, err)
 	}
 	funding, err := cli.FetchPositionFunding(ctx, 141, "tok-123", 10)
@@ -230,5 +248,34 @@ func TestLighterStreamClientPolicy(t *testing.T) {
 	}
 	if c.CheckRedirect == nil || c.CheckRedirect(&http.Request{}, nil) == nil {
 		t.Fatal("stream may follow redirect")
+	}
+}
+
+func TestLighterCancelledHistory(t *testing.T) {
+	cli, err := NewControlledClient("testnet", &mockLighterRT{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	history, err := cli.FetchInactiveOrders(context.Background(), 141, "test", 200)
+	if err != nil || len(history) != 1 || history[0].ClientOrderIndex != 123 || history[0].FilledBaseAmount != 0 || history[0].UpdatedAtMs != 1798495111000 {
+		t.Fatalf("cancelled history = %+v, %v", history, err)
+	}
+}
+
+func TestTestnetMarginEvidence(t *testing.T) {
+	const valid = `{"accounts":[{"index":530,"total_order_count":0,"pending_order_count":0,"positions":[{"symbol":"BTC","position":"0.00000","margin_mode":1,"initial_margin_fraction":"100.00"}]}]}`
+	for _, tc := range []struct{ old, new string }{
+		{"530", "531"}, {"100.00", "20.00"}, {"mode\":1", "mode\":0"}, {"0.00000", "0.01"}, {"0.00000", "bad"}, {"BTC", "ETH"}, {"count\":0", "count\":1"}, {"", ""},
+	} {
+		var snapshot testnetMarginSnapshot
+		if err := json.Unmarshal([]byte(strings.Replace(valid, tc.old, tc.new, 1)), &snapshot); err != nil {
+			if tc.new == "bad" {
+				continue
+			}
+			t.Fatal(err)
+		}
+		if snapshot.ready(530, "BTC") != (tc.old == "") {
+			t.Error(tc)
+		}
 	}
 }

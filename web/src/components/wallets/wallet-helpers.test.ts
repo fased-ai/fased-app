@@ -80,7 +80,7 @@ function sampleWallet(overrides: Partial<SolanaWallet> = {}): SolanaWallet {
 
 describe("wallet-helpers", () => {
   it("maps internal developer enums to plain human labels", () => {
-    expect(roleLabel("agent")).toBe("AI & Bots");
+    expect(roleLabel("agent")).toBe("Automation");
     expect(roleLabel("mining")).toBe("Mining");
     expect(approvalModeLabel("manual_review")).toBe("Manual");
     expect(approvalModeLabel("semi_auto", "mining")).toBe("Auto-claim");

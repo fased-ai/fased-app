@@ -194,6 +194,32 @@ export function formatSignedSolFromLamports(raw?: string): string {
   return `${sign}${formatted.replace(/\.?0+$/, "")} SOL`;
 }
 
+// Missing settlement must not be presented as a break-even fill.
+export function fillAmount(raw?: string): number {
+  return raw && /^[+-]?(?:\d+\.?\d*|\.\d+)$/.test(raw.trim())
+    ? Number(raw)
+    : Number.NaN;
+}
+
+// Lighter can omit the realized amount on the opening side of a trade.
+export function reportedFillTotal(values: readonly number[]): number {
+  const reported = values.filter(Number.isFinite);
+  return reported.length
+    ? reported.reduce((total, value) => total + value, 0)
+    : NaN;
+}
+
+export function formatFillUsd(value: number): string {
+  if (!Number.isFinite(value)) return "—";
+  const abs = Math.abs(value);
+  if (abs === 0) return "$0.00";
+  const amount = abs.toLocaleString("en-US", {
+    minimumFractionDigits: abs < 1 ? 6 : 2,
+    maximumFractionDigits: 8,
+  });
+  return (value < 0 ? "-$" : "$") + amount;
+}
+
 export function formatUsdValue(v?: number | null): string {
   if (typeof v !== "number" || !Number.isFinite(v) || v <= 0) return "";
   if (v >= 1000) {
@@ -339,7 +365,7 @@ export function roleLabel(role: WalletRole): string {
     case "trading":
       return "Trading";
     case "agent":
-      return "AI & Bots";
+      return "Automation";
     case "vault":
       return "Vault";
     case "watch":

@@ -256,35 +256,43 @@ func TestUnreadableHeliusProjectsSurviveMutation(t *testing.T) {
 }
 
 func TestStep6TradingGrants(t *testing.T) {
-	s := fixtureStore(t)
-	if err := s.writeVenueFixture([]venueAccountRecord{{VenueAccountPublic: VenueAccountPublic{ID: "fixture-hl", Venue: "hyperliquid", AccountType: "hyperliquid_api"}}}); err != nil {
-		t.Fatal(err)
-	}
-	enabled, disabled := true, false
-	for _, tc := range []struct {
-		patch dataplugins.DataPluginPatch
-		want  bool
-	}{
-		{dataplugins.DataPluginPatch{Enabled: &enabled, DataFeedEnabled: &enabled}, false},
-		{dataplugins.DataPluginPatch{TradingEnabled: &enabled}, true},
-		{dataplugins.DataPluginPatch{DataFeedEnabled: &disabled}, true},
-		{dataplugins.DataPluginPatch{TradingEnabled: &disabled}, false},
-	} {
-		if _, err := s.feeds.UpdateDataPlugin(t.Context(), "hyperliquid", tc.patch); err != nil {
-			t.Fatal(err)
-		}
-		grants := s.feeds.TradingGrants()
-		if grants["hyperliquid"] != tc.want || grants["lighter"] {
-			t.Fatalf("unexpected grants %v", grants)
-		}
-		facts, err := s.tradeAccounts().Venues()
-		if err != nil || len(facts) != 1 || facts[0].Trading != tc.want {
-			t.Fatalf("account trading grant want %v: %v %v", tc.want, facts, err)
-		}
-		grants["hyperliquid"] = !tc.want
-		if s.feeds.TradingGrants()["hyperliquid"] != tc.want {
-			t.Fatal("caller mutated catalog grants")
-		}
+	for _, venue := range []string{"hyperliquid", "lighter"} {
+		t.Run(venue, func(t *testing.T) {
+			other := "hyperliquid"
+			if venue == other {
+				other = "lighter"
+			}
+			s := fixtureStore(t)
+			if err := s.writeVenueFixture([]venueAccountRecord{{VenueAccountPublic: VenueAccountPublic{ID: "fixture-" + venue, Venue: venue, AccountType: venue + "_api", Network: "testnet"}}}); err != nil {
+				t.Fatal(err)
+			}
+			enabled, disabled := true, false
+			for _, tc := range []struct {
+				patch dataplugins.DataPluginPatch
+				want  bool
+			}{
+				{dataplugins.DataPluginPatch{Enabled: &enabled, DataFeedEnabled: &enabled}, false},
+				{dataplugins.DataPluginPatch{TradingEnabled: &enabled}, true},
+				{dataplugins.DataPluginPatch{DataFeedEnabled: &disabled}, true},
+				{dataplugins.DataPluginPatch{TradingEnabled: &disabled}, false},
+			} {
+				if _, err := s.feeds.UpdateDataPlugin(t.Context(), venue, tc.patch); err != nil {
+					t.Fatal(err)
+				}
+				grants := s.feeds.TradingGrants()
+				if grants[venue] != tc.want || grants[other] {
+					t.Fatalf("unexpected grants %v", grants)
+				}
+				facts, err := s.tradeAccounts().Venues()
+				if err != nil || len(facts) != 1 || facts[0].Trading != tc.want {
+					t.Fatalf("account trading grant want %v: %v %v", tc.want, facts, err)
+				}
+				grants[venue] = !tc.want
+				if s.feeds.TradingGrants()[venue] != tc.want {
+					t.Fatal("caller mutated catalog grants")
+				}
+			}
+		})
 	}
 }
 

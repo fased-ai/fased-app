@@ -91,6 +91,11 @@ func (s *Service) reserveChanges(ctx context.Context, scope AccountScope, change
 			protective = protective || leg.VenueOrderID == ref.OrderID
 		}
 		if !h.External {
+			// The Task approved one order. A replacement can change its size
+			// or leave the one-minute timer bound to a retired venue ID.
+			if p.CancelAfterMinute {
+				return nil, fmt.Errorf("%w: cancel the timed Task order before placing a replacement", ErrRiskRejected)
+			}
 			if ref.Venue == "lighter" && p.ClientOrderID == ref.OrderID {
 				return nil, ErrExecutionUncertain
 			}
@@ -221,6 +226,11 @@ func (s *Service) ExecuteAmendments(ctx context.Context, scope AccountScope, cha
 
 func (s *Service) commitChange(ctx context.Context, h amendmentHold, r LiveExecReceipt) error {
 	id := r.VenueOrderID
+	// A default Hyperliquid acknowledgement echoes the original ID. It is
+	// not evidence that the replacement kept that ID.
+	if h.Ref.Venue == "hyperliquid" && id == h.Ref.OrderID && !r.Immediate && r.PartialQty == 0 {
+		return ErrExecutionUncertain
+	}
 	p, err := s.store.activeVenuePlan(ctx, h.Ref)
 	if h.External {
 		if !errors.Is(err, ErrPlanNotFound) {
@@ -243,6 +253,11 @@ func (s *Service) commitChange(ctx context.Context, h amendmentHold, r LiveExecR
 			}
 		}
 	}
+	return s.saveChange(ctx, p, h, r, s.now().Unix())
+}
+
+func (s *Service) saveChange(ctx context.Context, p OrderPlan, h amendmentHold, r LiveExecReceipt, at int64) error {
+	id := r.VenueOrderID
 	parent := p.VenueOrderID == h.Ref.OrderID && p.StopOrderID != h.Ref.OrderID
 	for _, leg := range p.TakeProfitLegs {
 		if leg.VenueOrderID == h.Ref.OrderID {
@@ -250,7 +265,7 @@ func (s *Service) commitChange(ctx context.Context, h amendmentHold, r LiveExecR
 		}
 	}
 	if parent && h.Delta > 0 {
-		day := s.now().UTC().Truncate(24 * time.Hour).Unix()
+		day := time.Unix(at, 0).UTC().Truncate(24 * time.Hour).Unix()
 		p.AmendmentVolume = p.accountVolume(day) + h.Delta
 		p.AmendmentDay = day
 	}
@@ -279,7 +294,7 @@ func (s *Service) commitChange(ctx context.Context, h amendmentHold, r LiveExecR
 			}
 		}
 	}
-	p.UpdatedAt = s.now().Unix()
+	p.UpdatedAt = at
 	raw, err := json.Marshal(p)
 	if err != nil {
 		return err
@@ -411,4 +426,38 @@ func (s *Service) recoverChanges(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// ReconcileCancelledAmendment settles only an unfilled terminal pair from
+// the same venue transition. Neither an old cancellation nor an ACK alone
+// proves that the replacement stopped resting.
+func (s *Service) ReconcileCancelledAmendment(ctx context.Context, a Amendment, next string, at int64) bool {
+	ref := a.Ref.normalized()
+	if !ref.valid() || ref.Venue != "hyperliquid" || next == "" || next == "0" || next == ref.OrderID {
+		return false
+	}
+	s.opMu.Lock()
+	defer s.opMu.Unlock()
+	var data, raw string
+	var created int64
+	if s.store.db.QueryRowContext(ctx, `SELECT attempt,receipt,created_at FROM trade_reservations WHERE id=? AND kind='amend' AND receipt<>''`, amendmentKey(ref)).Scan(&data, &raw, &created) != nil || at < created || at-created > 30 {
+		return false
+	}
+	var h amendmentHold
+	var r LiveExecReceipt
+	if json.Unmarshal([]byte(data), &h) != nil || h.Attempt == "" || h.External || h.Ref != ref || h.Price != a.Price || h.Quantity != a.Quantity || h.Side != a.Side || h.ReduceOnly != a.ReduceOnly ||
+		json.Unmarshal([]byte(raw), &r) != nil || r.checkLeg(ref, h.Quantity, nil) != nil || r.Rejected || r.Immediate || r.PartialQty != 0 || r.VenueOrderID != ref.OrderID {
+		return false
+	}
+	p, err := s.store.getPlan(ctx, h.PlanID)
+	if err != nil || p.VenueOrderRef(p.VenueOrderID).normalized() != ref || p.Status != StatusCancelled || p.Strategy != StrategyLimit || p.FilledQty != 0 || p.Side != a.Side || p.ReduceOnly != a.ReduceOnly || at < p.CreatedAt {
+		return false
+	}
+	for _, id := range p.VenueOrderIDs {
+		if id == next {
+			return false
+		}
+	}
+	r.VenueOrderID = next
+	return s.saveChange(ctx, p, h, r, at) == nil
 }

@@ -126,3 +126,33 @@ describe("PR 5C.2 terminal helpers", () => {
     ]);
   });
 });
+
+it("keeps realized losses, rebates and missing settlement distinct", async () => {
+  const { formatFillUsd, fillAmount } =
+    await import("../wallets/wallet-helpers");
+  expect(formatFillUsd(fillAmount("-0.008700"))).toBe("-$0.008700");
+  expect(formatFillUsd(fillAmount("-0.000005"))).toBe("-$0.000005");
+  expect(formatFillUsd(0.00000001)).toBe("$0.00000001");
+  expect(formatFillUsd(0.00870001)).toBe("$0.00870001");
+  expect(formatFillUsd(fillAmount("0"))).toBe("$0.00");
+  for (const raw of ["", " ", "nan", "0x10", undefined])
+    expect(formatFillUsd(fillAmount(raw))).toBe("—");
+});
+
+it("sums only reported realized amounts across the eight Lighter fills", async () => {
+  const { fillAmount, formatFillUsd, reportedFillTotal } =
+    await import("../wallets/wallet-helpers");
+  const amounts = [
+    "",
+    "0.003120",
+    "",
+    "0.005730",
+    "",
+    "-0.013770",
+    "",
+    "-0.008700",
+  ].map(fillAmount);
+  expect(formatFillUsd(reportedFillTotal(amounts))).toBe("-$0.013620");
+  expect(formatFillUsd(reportedFillTotal([NaN]))).toBe("—");
+  expect(formatFillUsd(reportedFillTotal([NaN, 0]))).toBe("$0.00");
+});

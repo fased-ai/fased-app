@@ -79,6 +79,9 @@ import {
 
 import { DONUT_PALETTE, WalletDonutChart } from "./WalletDonutChart";
 import {
+  reportedFillTotal,
+  formatFillUsd,
+  fillAmount,
   lighterExplorerUrl,
   formatReadableAmount,
   formatUsdValue,
@@ -435,16 +438,14 @@ export function VenueAccountsPanel({
       setTransferModalAcct(target);
     } else if (hlAction === "approve-agent") {
       setNotice(
-        `${t("Ready to sign in browser wallet")} · ${t("Click Approve Agent below")}`,
+        `${t("Ready to sign in browser wallet")} · ${t("Approve the trading key")}`,
       );
     } else if (hlAction === "approve-builder") {
       setNotice(
         `${t("Ready to sign in browser wallet")} · ${t("Click Approve Builder Fee below")}`,
       );
     } else if (hlAction === "lighter-register") {
-      setNotice(
-        `${t("Ready to sign in browser wallet")} · ${t("Click Register API Key below")}`,
-      );
+      setNotice(`${t("Ready to sign in browser wallet")} · ${t("Register")}`);
     } else if (hlAction === "lighter-integrator") {
       setNotice(
         `${t("Ready to sign in browser wallet")} · ${t("Click Approve Integrator below")}`,
@@ -1106,10 +1107,11 @@ export function VenueAccountsPanel({
 
   function venueBalanceLabel(account: VenueAccountPublic) {
     const f = hyperliquidFunds(account);
-    if (f.shared) return formatUSDC(f.total);
-    return account.accountValueUsd == null
-      ? "—"
-      : formatUsdValue(account.accountValueUsd);
+    const value = f.shared ? f.total : account.accountValueUsd;
+    if (value == null || !Number.isFinite(value)) return "—";
+    return value === 0
+      ? "$0.00"
+      : (value < 0 ? "-" : "") + formatUsdValue(Math.abs(value));
   }
   const ownerFunding = selected ? hyperliquidOwnerFunding(selected) : null;
   const funds = selected ? hyperliquidFunds(selected) : null;
@@ -1133,18 +1135,15 @@ export function VenueAccountsPanel({
   }, [periods, portfolioWindow]);
 
   const pnlStats = useMemo(() => {
-    let realizedPnl = 0;
+    const amounts = fills.map((f) => fillAmount(f.closedPnl));
     let totalFees = 0;
     let wins = 0;
     let closedTrades = 0;
-    for (const f of fills) {
-      const pnl = Number(f.closedPnl || "0") || 0;
-      const fee = Number(f.fee || "0") || 0;
-      totalFees += Math.abs(fee);
-      if (pnl !== 0) {
+    for (const f of fills) totalFees += fillAmount(f.fee);
+    for (const pnl of amounts) {
+      if (Number.isFinite(pnl) && pnl !== 0) {
         closedTrades++;
         if (pnl > 0) wins++;
-        realizedPnl += pnl;
       }
     }
     const netFunding = funding.reduce(
@@ -1152,7 +1151,7 @@ export function VenueAccountsPanel({
       0,
     );
     return {
-      realizedPnl,
+      realizedPnl: reportedFillTotal(amounts),
       totalFees,
       netFunding,
       winRate: closedTrades > 0 ? Math.round((wins / closedTrades) * 100) : 0,
@@ -1298,7 +1297,7 @@ export function VenueAccountsPanel({
 
           <div className="wt-toggle-list">
             <label className="wt-toggle-row">
-              <span>{t("Allow automated tasks")}</span>
+              <span>{t("Allow Tasks")}</span>
               <input
                 type="checkbox"
                 checked={draftAllowTasks}
@@ -1306,7 +1305,7 @@ export function VenueAccountsPanel({
               />
             </label>
             <label className="wt-toggle-row">
-              <span>{t("Allow AI & Bots automation")}</span>
+              <span>{t("Allow AI agents")}</span>
               <input
                 type="checkbox"
                 checked={draftAllowAgents}
@@ -1658,7 +1657,7 @@ export function VenueAccountsPanel({
                     <strong>{t("Trade-only Exchange API Keys")}</strong>
                     <span>
                       {t(
-                        "Connect non-custodial agent or API wallets (Hyperliquid and supported venues) with trading permissions only — withdrawals remain disabled on-exchange.",
+                        "Trading keys sign orders. Tasks run strategies. AI agents provide signals.",
                       )}
                     </span>
                     <a
@@ -1752,7 +1751,7 @@ export function VenueAccountsPanel({
                         {venueBalanceLabel(acct)}
                       </span>
                     </div>
-                    <div className="wt-wrow-bot">
+                    <div className="wt-wrow-meta">
                       <span className="f-mono wt-wmeta-note">
                         {isLtr
                           ? `#${acct.lighterAccountIndex || "—"} · Key #${acct.lighterApiKeyIndex ?? 3}`
@@ -1989,31 +1988,33 @@ export function VenueAccountsPanel({
                         </div>
 
                         <div className="wt-whero-cta">
-                          <button
-                            type="button"
-                            className={
-                              keyRegistered ? "wt-btn-soft" : "wt-btn-rose-sm"
-                            }
-                            data-testid="lighter-register-key-btn"
-                            disabled={busy}
-                            onClick={() =>
-                              void handleRegisterLighterKey(selected)
-                            }
-                          >
-                            <ShieldCheck size={14} aria-hidden="true" />
-                            <span>{t("Register API Key")}</span>
-                          </button>
+                          {!keyRegistered && (
+                            <button
+                              type="button"
+                              className="wt-btn-rose-sm"
+                              data-testid="lighter-register-key-btn"
+                              disabled={busy}
+                              onClick={() =>
+                                void handleRegisterLighterKey(selected)
+                              }
+                            >
+                              <ShieldCheck size={14} aria-hidden="true" />
+                              <span>{t("Register")}</span>
+                            </button>
+                          )}
                           <button
                             type="button"
                             className="wt-btn-soft"
                             data-testid="lighter-rotate-key-btn"
+                            data-tooltip={t("Rotate L2 Key")}
+                            aria-label={t("Rotate L2 Key")}
                             disabled={busy}
                             onClick={() =>
                               void handleGenerateAgentKey(selected)
                             }
                           >
                             <LockKeyhole size={14} aria-hidden="true" />
-                            <span>{t("Rotate L2 Key")}</span>
+                            <span>{t("Rotate")}</span>
                           </button>
                           {(selected.integratorAccountIndex ?? 0) > 0 &&
                             selected.network === "mainnet" &&
@@ -2067,7 +2068,7 @@ export function VenueAccountsPanel({
                             onClick={() => void handleTestConnection(selected)}
                           >
                             <Activity size={14} aria-hidden="true" />
-                            <span>{t("Test & Sync")}</span>
+                            <span>{t("Sync")}</span>
                           </button>
                         </div>
                       </div>
@@ -2253,34 +2254,10 @@ export function VenueAccountsPanel({
                         aria-label={t("Lighter Account")}
                       >
                         <div className="wt-wcard-head">
-                          <h3>{t("Lighter L2 API Keys")}</h3>
+                          <h3>{t("Keys")}</h3>
                           <span className="f-pill f-mono">
                             {`${t("Nonce")} ${nextNonceVal}`}
                           </span>
-                        </div>
-                        <div className="wt-wkpibar">
-                          <div className="wt-wkpi">
-                            <span>{t("Collateral")}</span>
-                            <strong className="f-mono">
-                              {formatUsdValue(equity) || "$0.00"}
-                            </strong>
-                          </div>
-                          <div className="wt-wkpi">
-                            <span>{t("Available")}</span>
-                            <strong className="f-mono">
-                              {formatUsdValue(avail) || "$0.00"}
-                            </strong>
-                          </div>
-                          <div className="wt-wkpi">
-                            <span>{t("Account index")}</span>
-                            <strong className="f-mono">
-                              {selected.lighterAccountIndex || "—"}
-                            </strong>
-                          </div>
-                          <div className="wt-wkpi">
-                            <span>{t("Next nonce")}</span>
-                            <strong className="f-mono">{nextNonceVal}</strong>
-                          </div>
                         </div>
                         {apiKeyList.length === 0 ? (
                           <div className="wt-wempty-inline">
@@ -2363,8 +2340,8 @@ export function VenueAccountsPanel({
                       data-testid="hl-agent-approval-status"
                     >
                       {selected.agentApproved
-                        ? t("Agent Approved")
-                        : t("Agent Unapproved")}
+                        ? t("Key approved")
+                        : t("Key unapproved")}
                     </span>
                   ),
                 )}
@@ -2374,7 +2351,9 @@ export function VenueAccountsPanel({
                     <div className="wt-whero-bal-line">
                       <strong className="f-mono">
                         {funds?.shared ? t("Shared") : t("Perps equity")}{" "}
-                        {venueBalanceLabel(selected)}
+                        {funds?.shared
+                          ? formatUSDC(funds.total)
+                          : venueBalanceLabel(selected)}
                       </strong>
                       <span
                         className={`wt-whero-usd f-mono ${totalUpnl >= 0 ? "is-up" : "is-down"}`}
@@ -2415,12 +2394,12 @@ export function VenueAccountsPanel({
                         <button
                           type="button"
                           className="wt-waddr-btn f-mono"
-                          data-tooltip={`${t("API Agent")}: ${selected.agentAddress}`}
+                          data-tooltip={`${t("Trading key")}: ${selected.agentAddress}`}
                           onClick={() =>
                             void copyText(selected.agentAddress!, "agent")
                           }
                         >
-                          <span>{`Agent: ${shortAddress(selected.agentAddress, 6, 4)}`}</span>
+                          <span>{`${t("Trading key")}: ${shortAddress(selected.agentAddress, 6, 4)}`}</span>
                           {copiedKey === "agent" ? (
                             <Check size={11} aria-hidden="true" />
                           ) : (
@@ -2498,8 +2477,8 @@ export function VenueAccountsPanel({
                       <LockKeyhole size={14} aria-hidden="true" />
                       <span>
                         {selected.agentAddress
-                          ? t("Rotate Agent Key")
-                          : t("Generate Agent Key")}
+                          ? t("Rotate key")
+                          : t("Generate key")}
                       </span>
                     </button>
                     {selected.agentAddress && (
@@ -2515,7 +2494,7 @@ export function VenueAccountsPanel({
                         onClick={() => void handleApproveAgent(selected)}
                       >
                         <ShieldCheck size={14} aria-hidden="true" />
-                        <span>{t("Approve Agent")}</span>
+                        <span>{t("Approve key")}</span>
                       </button>
                     )}
                     <button
@@ -2809,9 +2788,9 @@ export function VenueAccountsPanel({
                     <div className="wt-wkpi">
                       <span>{t("Realized PnL")}</span>
                       <strong
-                        className={`f-mono ${pnlStats.realizedPnl >= 0 ? "is-up" : "is-down"}`}
+                        className={`f-mono ${pnlStats.realizedPnl > 0 ? "is-up" : pnlStats.realizedPnl < 0 ? "is-down" : ""}`}
                       >
-                        {`${pnlStats.realizedPnl >= 0 ? "+" : "-"}${formatUsdValue(Math.abs(pnlStats.realizedPnl)) || "$0.00"}`}
+                        {formatFillUsd(pnlStats.realizedPnl)}
                       </strong>
                     </div>
                     <div className="wt-wkpi">
@@ -2821,7 +2800,7 @@ export function VenueAccountsPanel({
                     <div className="wt-wkpi">
                       <span>{t("Total Fees")}</span>
                       <strong className="f-mono">
-                        {formatUsdValue(pnlStats.totalFees) || "$0.00"}
+                        {formatFillUsd(pnlStats.totalFees)}
                       </strong>
                     </div>
                     <div className="wt-wkpi">
@@ -2854,7 +2833,7 @@ export function VenueAccountsPanel({
                           </thead>
                           <tbody>
                             {fills.map((f, i) => {
-                              const pnl = Number(f.closedPnl || "0") || 0;
+                              const pnl = fillAmount(f.closedPnl);
                               return (
                                 <tr key={`${f.oid || f.time}-${i}`}>
                                   <td className="f-mono">
@@ -2870,9 +2849,7 @@ export function VenueAccountsPanel({
                                   <td
                                     className={`f-mono ${pnl > 0 ? "is-up" : pnl < 0 ? "is-down" : ""}`}
                                   >
-                                    {pnl === 0
-                                      ? "—"
-                                      : `${pnl > 0 ? "+" : ""}$${pnl.toFixed(2)}`}
+                                    {formatFillUsd(pnl)}
                                   </td>
                                   <td className="f-mono">
                                     <WalletExplorerLink
@@ -2885,7 +2862,9 @@ export function VenueAccountsPanel({
                                           : undefined
                                       }
                                       label={t("View on Explorer")}
-                                    >{`$${Number(f.fee || "0").toFixed(2)}`}</WalletExplorerLink>
+                                    >
+                                      {formatFillUsd(fillAmount(f.fee))}
+                                    </WalletExplorerLink>
                                   </td>
                                 </tr>
                               );
@@ -3144,17 +3123,13 @@ export function VenueAccountsPanel({
             </div>
             <div className="wt-field">
               <span>
-                {addVenue === "lighter"
-                  ? t("L2 Key Mode")
-                  : t("Agent Key Mode")}
+                {addVenue === "lighter" ? t("L2 Key Mode") : t("Trading key")}
               </span>
               <div
                 className="wt-seg"
                 role="group"
                 aria-label={
-                  addVenue === "lighter"
-                    ? t("L2 Key Mode")
-                    : t("Agent Key Mode")
+                  addVenue === "lighter" ? t("L2 Key Mode") : t("Trading key")
                 }
               >
                 <button
@@ -3286,7 +3261,7 @@ export function VenueAccountsPanel({
                   </label>
                   {!generateAgentKey && (
                     <label className="wt-field">
-                      <span>{t("API / Agent 0x address")}</span>
+                      <span>{t("Trading key address")}</span>
                       <input
                         value={agentAddress}
                         onChange={(e) => setAgentAddress(e.target.value)}
@@ -3297,9 +3272,7 @@ export function VenueAccountsPanel({
                 </div>
                 {!generateAgentKey && (
                   <label className="wt-field">
-                    <span>
-                      {t("API / Agent private key (trade-only, encrypted)")}
-                    </span>
+                    <span>{t("Private trading key (encrypted)")}</span>
                     <input
                       type="password"
                       value={agentPrivateKey}
@@ -3351,7 +3324,7 @@ export function VenueAccountsPanel({
               </label>
             </div>
             <label className="wt-toggle-row">
-              <span>{t("Allow automated tasks")}</span>
+              <span>{t("Allow Tasks")}</span>
               <input
                 type="checkbox"
                 checked={allowTasks}
@@ -3386,11 +3359,11 @@ export function VenueAccountsPanel({
                 <span>{t("Action")}</span>
                 <span>
                   {desktopSignModal.action === "approve-agent"
-                    ? t("Approve Agent")
+                    ? t("Approve key")
                     : desktopSignModal.action === "approve-builder"
                       ? t("Approve Builder Fee")
                       : desktopSignModal.action === "lighter-register"
-                        ? t("Register API Key")
+                        ? t("Register")
                         : t("Approve Integrator")}
                 </span>
               </div>
@@ -3405,7 +3378,7 @@ export function VenueAccountsPanel({
               {desktopSignModal.account.agentAddress &&
                 desktopSignModal.action === "approve-agent" && (
                   <div className="wt-kv-row">
-                    <span>{t("Agent")}</span>
+                    <span>{t("Trading key")}</span>
                     <span className="mono">
                       {shortAddress(desktopSignModal.account.agentAddress)}
                     </span>

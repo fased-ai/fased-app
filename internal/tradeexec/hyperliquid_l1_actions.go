@@ -487,13 +487,24 @@ func (s *HyperliquidAdapter) PrepareHLBatchModifyAction(ctx context.Context, ses
 	}, fp, nil
 }
 
+func (s *HyperliquidAdapter) fixtureHLReplacements(modifies []venuecrypto.HyperliquidModifyIntent) hyperliquid.BatchOrderSubmissionResult {
+	res := hyperliquid.BatchOrderSubmissionResult{State: "ok"}
+	// The success fixture must prove replacement. Echoing the old ID
+	// is an ambiguous acknowledgement and keeps risk reserved.
+	next := uint64(s.Now().UnixMicro())
+	for _, m := range modifies {
+		if next == m.OrderID {
+			next++
+		}
+		res.Statuses = append(res.Statuses, hyperliquid.ExchangeSubmissionResult{State: "resting", OrderID: next})
+		next++
+	}
+	return res
+}
+
 func (s *HyperliquidAdapter) DispatchPreparedHLBatchModify(ctx context.Context, prep *HyperliquidAction) (hyperliquid.BatchOrderSubmissionResult, error) {
 	if prep.IsFixture {
-		res := hyperliquid.BatchOrderSubmissionResult{State: "ok"}
-		for _, m := range prep.BatchModifyIntent.Modifies {
-			res.Statuses = append(res.Statuses, hyperliquid.ExchangeSubmissionResult{State: "ok", OrderID: m.OrderID})
-		}
-		return res, nil
+		return s.fixtureHLReplacements(prep.BatchModifyIntent.Modifies), nil
 	}
 	cs, err := s.CustodyBackend()
 	if err != nil || cs == nil {

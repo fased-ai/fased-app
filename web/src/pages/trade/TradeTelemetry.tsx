@@ -61,7 +61,8 @@ export function TradeTelemetry({ model }: { model: TradeModel }) {
             {session.t("Orders")} <b>{tradeSummary.openOrdersTotal}</b>
           </span>
           <span className="wt-tbar-item f-mono">
-            {session.t("Bots")} <b>{tradeSummary.activeBotsCount}</b>
+            {session.t("Running strategies")}{" "}
+            <b>{tradeSummary.activeBotsCount}</b>
           </span>
         </>
       }

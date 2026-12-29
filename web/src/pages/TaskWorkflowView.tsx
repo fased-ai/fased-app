@@ -116,6 +116,7 @@ export function TaskWorkflowView({
       {activeTask && (
         <VisualFlowCanvas
           task={activeTask}
+          sources={tasks}
           latestRun={latestRun}
           busy={busyId === activeTask.id || runningIds.includes(activeTask.id)}
           onSaveGraph={onSaveGraph}

@@ -372,7 +372,7 @@ button {
 .terminal-card {
   display: block;
   background: var(--panel);
-  border: 1px solid var(--line);
+  border: 0;
   border-radius: 10px;
   text-align: left;
   padding: 17px;
@@ -555,7 +555,7 @@ button {
 .dialog {
   color: var(--wt-text);
   background: var(--wt-surface);
-  border: 1px solid var(--wt-border);
+  border: 0;
   padding: 0;
   border-radius: 14px;
   width: min(540px, calc(100% - 32px));
@@ -703,9 +703,7 @@ button {
   color: var(--wt-text);
   padding: 10px 14px;
   border-radius: 9px;
-  box-shadow:
-    var(--wt-shadow),
-    0 0 0 1px var(--wt-border);
+  box-shadow: var(--wt-shadow);
   z-index: 100;
   font-size: 12px;
 }
@@ -898,9 +896,7 @@ button {
   width: min(510px, 100%);
   border: 0;
   background: var(--wt-surface);
-  box-shadow:
-    var(--wt-shadow),
-    0 0 0 1px var(--wt-border);
+  box-shadow: var(--wt-shadow);
 }
 .core-auth-brand {
   display: flex;

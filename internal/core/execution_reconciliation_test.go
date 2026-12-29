@@ -37,9 +37,16 @@ func TestAmendNativeExposure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	oid := uint64(11)
 	modify := func(px int) error {
-		p := &tradeexec.HyperliquidAction{Kind: tradeexec.HLPrepKindModify, AccountID: id, IsFixture: true, Policy: venuecrypto.HyperliquidPolicy{Network: "testnet"}, ModifyIntent: venuecrypto.HyperliquidModifyIntent{OrderID: 11, Order: venuecrypto.HyperliquidOrderIntent{Network: "testnet", Asset: "BTC", Size: "0.001", LimitPrice: strconv.Itoa(px), IsBuy: true, Leverage: 1}}}
-		_, e := s.hl.ExecutePreparedHLModify(ctx, p)
+		p := &tradeexec.HyperliquidAction{Kind: tradeexec.HLPrepKindModify, AccountID: id, IsFixture: true, Policy: venuecrypto.HyperliquidPolicy{Network: "testnet"}, ModifyIntent: venuecrypto.HyperliquidModifyIntent{OrderID: oid, Order: venuecrypto.HyperliquidOrderIntent{Network: "testnet", Asset: "BTC", Size: "0.001", LimitPrice: strconv.Itoa(px), IsBuy: true, Leverage: 1}}}
+		replacement, e := s.hl.ExecutePreparedHLModify(ctx, p)
+		if e == nil {
+			if replacement.OrderID == 0 || replacement.OrderID == oid {
+				t.Fatal("missing replacement order ID")
+			}
+			oid = replacement.OrderID
+		}
 		return e
 	}
 	// A lower displayed limit must not hide a higher risk reference.

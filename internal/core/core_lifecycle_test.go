@@ -469,7 +469,7 @@ func TestCoreLifecycleIncompleteFill(t *testing.T) {
 		t.Fatal(err)
 	}
 	ref := trade.VenueOrderRef{AccountID: "venue:w", Venue: "hyperliquid", Network: "testnet"}
-	evt := hyperliquid.UserStreamEvent{Channel: "userEvents", Network: "testnet", Data: []byte(`{"isSnapshot":true,"fills":[{"coin":"BTC","side":"A","oid":77,"tid":11,"time":1700000000000}]}`)}
+	evt := hyperliquid.UserStreamEvent{Channel: "userEvents", Network: "testnet", User: "0x1111111111111111111111111111111111111111", Data: []byte(`{"isSnapshot":true,"fills":[{"coin":"BTC","side":"A","oid":77,"tid":11,"time":1700000000000}]}`)}
 	if !errors.Is(s.hl.HandleBoundHLNotifications(evt, ref), trade.ErrExecutionUncertain) {
 		t.Error("accepted a fill without price or quantity")
 	}

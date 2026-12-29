@@ -1,6 +1,6 @@
 import type { TradeSession } from "./useTradeSession";
 import type { TradeAccountData } from "./useTradeAccountData";
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import {
   scheduleHyperliquidCancel,
   type HyperliquidSpotBalance,
@@ -15,7 +15,18 @@ import {
 export function usePrivateStreams(
   session: TradeSession,
   tradeAccountData: TradeAccountData,
+  refreshTrade: () => Promise<void>,
 ) {
+  const scope = JSON.stringify([
+    session.selectedVenueAccount?.id,
+    session.selectedVenueAccount?.network,
+    session.activeHlVault,
+  ]);
+  const [risk, setRisk] = useState<{
+    scope: string;
+    after?: number;
+    failed?: boolean;
+  }>();
   useEffect(() => {
     if (
       !session.streamClient ||
@@ -25,6 +36,7 @@ export function usePrivateStreams(
     ) {
       return;
     }
+    setRisk(undefined);
     const acctId = session.selectedVenueAccount.id;
     const topic = buildHyperliquidUserTopic(
       acctId,
@@ -71,6 +83,17 @@ export function usePrivateStreams(
         payload?: { channel?: string; data?: unknown };
       };
       const ch = envelope?.event || envelope?.payload?.channel || "";
+      if (ch === "riskSync") {
+        const status = envelope.payload?.data;
+        // Only a policy requested after reconciliation may lift the gate.
+        if (status === "ready") {
+          setRisk({ scope, after: session.tradeReqRef.current });
+          void refreshTrade();
+        } else {
+          setRisk({ scope, failed: status === "failed" });
+        }
+        return;
+      }
       const data = envelope?.payload?.data as
         Record<string, unknown> | undefined;
 
@@ -248,6 +271,8 @@ export function usePrivateStreams(
       unsub();
     };
   }, [
+    scope,
+    refreshTrade,
     session.streamClient,
     session.core.mode,
     session.selectedVenueAccount?.id,
@@ -424,4 +449,11 @@ export function usePrivateStreams(
     session.activeHlVault,
     session.hlDmsExpiresAtMs,
   ]);
+  if (session.core.mode !== "ready" || risk?.scope !== scope)
+    return "pending" as const;
+  if (risk.failed) return "failed" as const;
+  return risk.after !== undefined &&
+    (session.trade?.readEpoch ?? 0) > risk.after
+    ? ("ready" as const)
+    : ("pending" as const);
 }

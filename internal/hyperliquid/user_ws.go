@@ -198,6 +198,9 @@ func (u *UserStreamClient) runSession(ctx context.Context) error {
 		}
 	}
 
+	// Local lifecycle signals are excluded from ParseUserWSMessage's allowlist.
+	u.emit(UserStreamEvent{Channel: "connected", Network: u.network, User: u.user})
+	defer u.emit(UserStreamEvent{Channel: "disconnected", Network: u.network, User: u.user})
 	pingDone := make(chan struct{})
 	defer close(pingDone)
 	go func() {

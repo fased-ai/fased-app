@@ -98,6 +98,9 @@ func paperSignal(t tasks.Task, run tasks.TaskRun, now int64) (trade.PaperSignal,
 		sig.Node, sig.Account, sig.Model, sig.Direction, sig.Confidence = n.ID, ref, model, f.Signal, *f.Confidence
 		for _, i := range f.Sources {
 			o := rec.Evidence[i-1]
+			if (sig.Venue == "lighter_testnet" || sig.Venue == "hyperliquid_testnet") && !(o.Entry == "long" && f.Signal == "positive" || o.Entry == "short" && f.Signal == "negative") {
+				return sig, invalid
+			}
 			sig.Citations = append(sig.Citations, trade.PaperCitation{Source: o.Source, ID: o.ID, Observed: o.Observed})
 		}
 	}

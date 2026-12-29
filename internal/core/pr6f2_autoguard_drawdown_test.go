@@ -558,13 +558,13 @@ func TestExternalLossSmallFills(t *testing.T) {
 	for id := int64(1); id <= 3; id++ {
 		lossFill(t, s, "A", "testnet", id, id, lossTestTime, 0.004, false)
 	}
-	checkLoss(t, s, 0.01)
+	checkLoss(t, s, 0.012)
 	if err := s.Close(); err != nil {
 		t.Fatal(err)
 	}
 	s = lossFixture(t, s.dir, lossTestTime)
 	lossFill(t, s, "A", "testnet", 4, 4, lossTestTime, 0.004, false)
-	checkLoss(t, s, 0.02)
+	checkLoss(t, s, 0.016)
 }
 
 func TestExternalLossVenueAndConcurrentReplay(t *testing.T) {
@@ -836,5 +836,119 @@ func TestK3DrawdownMonitor(t *testing.T) {
 	}
 	if cold.tradeSlot.published() != nil {
 		t.Error("monitor initialized cold Trade")
+	}
+}
+
+func TestExternalLossLighterReceipts(t *testing.T) {
+	now := time.UnixMilli(1798554600000)
+	s := lossFixture(t, fixtureDir(t), now)
+	ts, err := s.tradeService()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := lossFill(t, s, "A", "testnet", 1, 488931008665658, now, -0.0054, false); err != nil {
+		t.Fatal(err)
+	}
+	open := lighter.AccountTrade{TradeID: 1000024500, MarketID: 4096, Symbol: "BTC", AskAccountID: 530, AskOrderID: 562949956091592, BidAccountPnL: "-9", Price: 48325.10, Size: 0.0003, TimestampMs: 1798554471755}
+	closeFill := lighter.AccountTrade{TradeID: 1000024508, MarketID: 4096, Symbol: "BTC", BidAccountID: 530, BidOrderID: 844424927457356, BidAccountPnL: "-0.008700", Price: 48354.10, Size: 0.0003, TimestampMs: 1798554511755}
+	old := closeFill
+	old.TradeID--
+	old.TimestampMs -= 86400000
+	history := func(rows ...lighter.AccountTrade) error {
+		return tradeexec.ReconcileLighterFills(t.Context(), ts, "LT", "testnet", 530, rows, map[int64]string{4096: "BTC"})
+	}
+	check := func(want float64) {
+		t.Helper()
+		snap, err := ts.GetSnapshot(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := snap.Policy
+		if p.Simulation.Lighter.DailyLossUSD != want || p.Simulation.Lighter.CarryE8 != 0 || p.Simulation.Hyperliquid.DailyLossUSD != 0 || p.DailyLossUSD != 0 {
+			t.Fatalf("wrong daily loss: %+v, want %.8f", p.Simulation, want)
+		}
+	}
+	if err := history(old, open, closeFill); err != nil {
+		t.Fatal(err)
+	}
+	check(.0087)
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s = lossFixture(t, s.dir, now)
+	ts, err = s.tradeService()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ev := lighter.UserWSEvent{Kind: "trades", Network: "testnet", AccountIndex: 530, IsSnapshot: true, Trades: []lighter.AccountTrade{closeFill}}
+	if err := s.lt.HandleLighterUserStreamNotifications("alias", ev); err != nil {
+		t.Fatal(err)
+	}
+	check(.0087)
+	for _, name := range []string{"venue:LT", "venue:alias"} {
+		if _, loss, err := ts.VenueUsage(t.Context(), name, "testnet"); err != nil || loss != 0.0087 {
+			t.Fatalf("receipt missing for %s: %v %v", name, loss, err)
+		}
+	}
+	closeFill.BidAccountPnL = "-0.009"
+	if err := history(closeFill); !errors.Is(err, trade.ErrLossReconciliation) {
+		t.Fatalf("changed receipt accepted: %v", err)
+	}
+	sell := open
+	sell.TradeID++
+	sell.AskAccountPnL = "-0.001301"
+	if err := history(sell); err != nil {
+		t.Fatal(err)
+	}
+	check(.010001)
+}
+
+func TestExternalLossAccountLimitUsesBoundReceipt(t *testing.T) {
+	s := lossFixture(t, fixtureDir(t), lossTestTime)
+	ts, err := s.tradeService()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"A", "alias"} {
+		if err := lossFill(t, s, name, "testnet", 5, 9, lossTestTime, .003, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for account, want := range map[string]float64{"venue:A": .003, "venue:alias": .003, "venue:B": 0} {
+		if _, loss, err := ts.VenueUsage(t.Context(), account, "testnet"); err != nil || loss != want {
+			t.Errorf("%s loss %v want %v: %v", account, loss, want, err)
+		}
+	}
+}
+
+func TestExternalLossHyperliquidNetOfBothFees(t *testing.T) {
+	now := time.UnixMilli(1798554600000)
+	s := lossFixture(t, fixtureDir(t), now)
+	const addr = "0x1111111111111111111111111111111111111111"
+	ref := trade.VenueOrderRef{Venue: "hyperliquid", Network: "testnet", AccountID: "venue:hl"}
+	send := func(f hyperliquid.UserFill) {
+		t.Helper()
+		data, _ := json.Marshal(map[string]any{"fills": []hyperliquid.UserFill{f}})
+		if err := s.hl.HandleBoundHLNotifications(hyperliquid.UserStreamEvent{Network: "testnet", User: addr, Channel: "userEvents", Data: data}, ref); err != nil {
+			t.Fatal(err)
+		}
+	}
+	open := hyperliquid.UserFill{Coin: "BTC", Time: 1798553910922, Tid: 407194906736973, Oid: 1, Side: "A", Dir: "Open Short", Sz: "0.0003", Px: "48235", FeeToken: "USDC", Fee: "0.006511", ClosedPnl: "0"}
+	closeFill := hyperliquid.UserFill{Coin: "BTC", Time: 1798553995599, Tid: 488931008665658, Oid: 2, Side: "B", Dir: "Close Short", Sz: "0.0003", Px: "48217", FeeToken: "USDC", Fee: "0.006509", ClosedPnl: "0.0054"}
+	send(open)
+	checkLoss(t, s, 0)
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s = lossFixture(t, s.dir, now)
+	send(closeFill)
+	send(closeFill)
+	checkLoss(t, s, .00762)
+	ts, err := s.tradeService()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, loss, err := ts.VenueUsage(t.Context(), ref.AccountID, ref.Network); err != nil || loss != .00762 {
+		t.Fatalf("net loss %v: %v", loss, err)
 	}
 }

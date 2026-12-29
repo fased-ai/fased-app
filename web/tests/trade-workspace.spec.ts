@@ -1047,6 +1047,23 @@ test("Trade workspace renders 1x1..2x2 Lightweight Charts, DOM & Tape dock, Unif
   expect(errors).toEqual([]);
 });
 
+async function checkWalletOrderLimit(page: import("@playwright/test").Page) {
+  const usd = page.getByTestId("trade-qty-usdc-input");
+  const buy = page.getByTestId("trade-submit-buy-btn");
+  const sell = page.getByTestId("trade-submit-sell-btn");
+  await usd.fill("10000");
+  await expect(
+    page
+      .getByRole("alert")
+      .filter({ hasText: "Exceeds wallet max order limit" }),
+  ).toBeVisible();
+  await expect(buy).toBeDisabled();
+  await expect(sell).toBeDisabled();
+  await usd.fill("20");
+  await expect(buy).toBeEnabled();
+  await expect(sell).toBeEnabled();
+}
+
 test("Hyperliquid Testnet, Subaccount/Spot & L1 Controls parity (PR 5B.2)", async ({
   page,
   isMobile,
@@ -1155,7 +1172,7 @@ test("Hyperliquid Testnet, Subaccount/Spot & L1 Controls parity (PR 5B.2)", asyn
     .getByLabel("Main 0x address")
     .fill("0x1111111111111111111111111111111111111111");
   await connectDlg
-    .getByLabel("API / Agent 0x address")
+    .getByLabel("Trading key address")
     .fill("0x3333333333333333333333333333333333333333");
   const created = page.waitForResponse(
     (res) =>
@@ -1214,6 +1231,7 @@ test("Hyperliquid Testnet, Subaccount/Spot & L1 Controls parity (PR 5B.2)", asyn
   await page.getByRole("button", { name: /HL Testnet E2E/ }).click();
 
   await expect(page.getByTestId("trade-hl-testnet-pill")).toBeVisible();
+  await checkWalletOrderLimit(page);
   await expect
     .poll(() => marketRequests.some((u) => u.includes("network=testnet")))
     .toBe(true);
@@ -2482,6 +2500,12 @@ test("PR 5H.3 Lighter live trade parity: primary venue, Testnet (300) badge, liv
     "Testnet (300)",
   );
   await expect(page.getByTestId("trade-lighter-register-bar")).toHaveCount(0);
+  await checkWalletOrderLimit(page);
+  await expect(
+    page
+      .getByTestId("trade-perp-controls")
+      .getByRole("button", { name: "Isolated" }),
+  ).toHaveAttribute("aria-pressed", "true");
 
   if (!isMobile) {
     const dock = page.getByTestId("trade-bottom-dock");
@@ -2506,6 +2530,22 @@ test("PR 5H.3 Lighter live trade parity: primary venue, Testnet (300) badge, liv
   await expect(sourceFilter).toBeVisible();
   await sourceFilter.selectOption("lighter");
   await expect(sourceFilter).toHaveValue("lighter");
+
+  await page.goto(`${url}/#tasks`);
+  await page.getByRole("button", { name: "New Task", exact: true }).click();
+  const draft = page.getByRole("dialog", { name: "New Task" });
+  await draft
+    .getByRole("combobox", { name: "Category" })
+    .selectOption({ label: "Trading" });
+  await draft
+    .getByRole("combobox", { name: "Mode" })
+    .selectOption("standalone");
+  const wallet = draft.getByRole("combobox", { name: "Wallet" });
+  await wallet.selectOption("@venue:ltr-e2e-testnet");
+  await expect(wallet.locator("option:checked")).toHaveText(
+    "Lighter Testnet Alpha · testnet",
+    { timeout: 3500 },
+  );
 
   expect(errors).toEqual([]);
 });
@@ -3922,4 +3962,17 @@ test("Trade macro tabs mount the shared wire and release it for predictions", as
   await dock.getByTestId("trade-dock-tab-predictions").click();
   await expect(dock.getByTestId("trade-bridge-pane-predictions")).toBeVisible();
   await expect(wire).toBeHidden();
+});
+
+test("Exchanges places Lighter directly after Hyperliquid", async ({
+  page,
+}) => {
+  await stop();
+  await start(true, "127.0.0.1:0", "local", false);
+  await page.goto(`${url}/#data/exchanges`);
+  const names = page.locator(".settings-provider-select strong");
+  await expect(names.filter({ hasText: /^Lighter$/ })).toBeAttached();
+  const rows = await names.allTextContents();
+  expect(rows).toContain("Hyperliquid");
+  expect(rows[rows.indexOf("Hyperliquid") + 1]).toBe("Lighter");
 });

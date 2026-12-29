@@ -53,7 +53,16 @@ export function ComposerWallet({
       ) : form.hasMultiBindings ? (
         <select
           value={form.walletHandle}
-          onChange={(e) => form.setWalletHandle(e.target.value)}
+          onChange={(e) => {
+            const handle = e.target.value;
+            if (form.goalDomain === "trading" && handle.startsWith("@venue:")) {
+              const account = form.venueAccounts.find(
+                (v) => "@venue:" + v.id === handle,
+              );
+              if (account) form.setVenue(account.venue);
+            }
+            form.setWalletHandle(handle);
+          }}
         >
           <option value="">{t("Default wallet")}</option>
           {form.walletList.length > 0 && (
@@ -245,7 +254,7 @@ export function ComposerExecution({ form }: { form: ComposerForm }) {
                 <input
                   type="number"
                   min={0}
-                  step={25}
+                  step={0.01}
                   aria-label={t("Daily loss cap ($)")}
                   value={form.dailyLossCapUsd}
                   onChange={(e) => form.setDailyLossCapUsd(e.target.value)}

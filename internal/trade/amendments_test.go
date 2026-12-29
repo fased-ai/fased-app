@@ -444,3 +444,119 @@ func TestFinancialBoundaryReceiptAndTransportError(t *testing.T) {
 		t.Fatalf("lost hold: %d %v", n, e)
 	}
 }
+
+func TestAmendmentCancelledBeforeDefaultAck(t *testing.T) {
+	ctx := t.Context()
+	cfg := reservationConfig(t)
+	now := time.Date(2026, 12, 29, 10, 0, 0, 0, time.UTC)
+	cfg.Now = func() time.Time { return now }
+	cfg.LiveExecutor = func(context.Context, OrderRequest, float64) (LiveExecReceipt, error) {
+		return LiveExecReceipt{VenueOrderID: "15", ExecutionNetwork: "testnet"}, nil
+	}
+	s, err := NewService(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	p, err := s.SubmitOrder(ctx, reservationOrder())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The amendment can be reserved in a later second than its parent.
+	now = now.Add(2 * time.Second)
+	ref := p.VenueOrderRef("15")
+	a := Amendment{Ref: ref, Side: SideBuy, Quantity: 1, Price: 112}
+	err = s.ExecuteAmendments(ctx, AccountScope{Network: "testnet"}, []Amendment{a}, func(context.Context) ([]LiveExecReceipt, error) {
+		if s.MarkVenueOrderTerminal(ctx, ref, StatusCancelled) != 1 {
+			t.Fatal("missing cancel")
+		}
+		return []LiveExecReceipt{{VenueOrderID: "15", FilledPrice: 112}}, nil
+	})
+	if !errors.Is(err, ErrExecutionUncertain) {
+		t.Fatal(err)
+	}
+	var n int
+	if err := s.store.db.QueryRow("SELECT count(*) FROM trade_reservations").Scan(&n); err != nil || n != 1 {
+		t.Fatal(n, err)
+	}
+	// Replaying terminal evidence must account for the amendment exactly once.
+	bad := a
+	bad.Price++
+	if s.ReconcileCancelledAmendment(ctx, bad, "16", now.Unix()) ||
+		s.ReconcileCancelledAmendment(ctx, a, "16", p.CreatedAt) ||
+		s.ReconcileCancelledAmendment(ctx, a, "16", now.Unix()+60) {
+		t.Fatal("unrelated evidence")
+	}
+	if !s.ReconcileCancelledAmendment(ctx, a, "16", now.Unix()) ||
+		s.ReconcileCancelledAmendment(ctx, a, "16", now.Unix()) {
+		t.Fatal("expected one settlement for the replacement")
+	}
+	got, err := s.store.getPlan(ctx, p.ID)
+	if err != nil || got.Status != StatusCancelled || got.ReplacedOrderIDs["15"] != "16" || got.EntryPrice != 112 {
+		t.Fatal(got.Status, got.ReplacedOrderIDs, got.EntryPrice, err)
+	}
+	if err := s.store.db.QueryRow("SELECT count(*) FROM trade_reservations").Scan(&n); err != nil || n != 0 {
+		t.Fatal(n, err)
+	}
+	if pol, e := s.store.getPolicy(ctx); e != nil || pol.Simulation.Hyperliquid.DailyNotionalUSD != 112 {
+		t.Fatal(pol.Simulation.Hyperliquid.DailyNotionalUSD, e)
+	}
+}
+
+func TestTimedTaskAmendment(t *testing.T) {
+	ctx := t.Context()
+	for _, venue := range []string{"hyperliquid", "lighter"} {
+		t.Run(venue, func(t *testing.T) {
+			now := int64(1000)
+			cfg := Config{DataDir: t.TempDir()}
+			cfg.Now = func() time.Time { return time.Unix(now, 0) }
+			cfg.LiveExecutor = func(context.Context, OrderRequest, float64) (LiveExecReceipt, error) {
+				r := LiveExecReceipt{VenueOrderID: "123", ExecutionNetwork: "testnet"}
+				if venue == "lighter" {
+					r.VenueAccountIndex, r.TxSignature = 530, "submitted"
+				}
+				return r, nil
+			}
+			var cancelled []string
+			cfg.LiveCanceler = func(_ context.Context, p OrderPlan) error {
+				cancelled = append(cancelled, p.VenueOrderID)
+				return nil
+			}
+			s, err := NewService(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer s.Close()
+			q := OrderRequest{Venue: venue, Symbol: "BTC", Mode: ModeBot, Source: SourceBot, BotID: "task", ExecutionMode: ExecutionModeLive, AccountID: "venue:a", Strategy: StrategyLimit, Side: SideBuy, Quantity: 0.0003, EntryPrice: 45500, CancelAfterMinute: true}
+			p, err := s.SubmitOrder(ctx, q)
+			if err != nil || !p.timedLimit() {
+				t.Fatal("timed order", err)
+			}
+			oid := "123"
+			if venue == "lighter" {
+				oid = "234"
+				reduce := false
+				v := VenueReceipt{Ref: p.VenueOrderRef(oid), ClientID: "123", Price: p.EntryPrice, Quantity: p.Quantity, Side: p.Side, Status: StatusActive, At: 1001, CreatedAt: 1000, ReduceOnly: &reduce}
+				if s.ReconcileVenueReceipt(ctx, v) != 1 {
+					t.Fatal("missing Lighter order binding")
+				}
+			}
+			a := Amendment{Ref: p.VenueOrderRef(oid), Side: p.Side, Price: p.EntryPrice, Quantity: p.Quantity * 2}
+			sent := false
+			err = s.ExecuteAmendments(ctx, AccountScope{Network: "testnet"}, []Amendment{a}, func(context.Context) ([]LiveExecReceipt, error) {
+				sent = true
+				return []LiveExecReceipt{{VenueOrderID: "456", TxSignature: "modified"}}, nil
+			})
+			if !errors.Is(err, ErrRiskRejected) || sent {
+				t.Errorf("timed replacement sent=%t err=%v", sent, err)
+			}
+			if n, err := s.store.outstanding(ctx); err != nil || n != 0 {
+				t.Errorf("pending reservations: %d %v", n, err)
+			}
+			now += 60
+			if _, err = s.EvaluateActive(ctx); err != nil || len(cancelled) != 1 || cancelled[0] != oid {
+				t.Fatalf("original cancellation %v %v", cancelled, err)
+			}
+		})
+	}
+}

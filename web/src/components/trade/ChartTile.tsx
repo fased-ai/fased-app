@@ -194,7 +194,7 @@ import {
   filterChartIntelEvents,
   filterEconomicCalendarEvents,
 } from "./trade-terminal-templates";
-import { shortAddress } from "../wallets/wallet-helpers";
+import { formatFillUsd, shortAddress } from "../wallets/wallet-helpers";
 import {
   FasedChartAdapter,
   type ChartAdapterHandle,
@@ -4987,7 +4987,7 @@ export const ChartTile = memo(function ChartTile({
                 <div
                   className={`trd-fill-tooltip-pnl mono ${hoveredTradeBadge.badge.pnlUsd >= 0 ? "wt-pos" : "wt-neg"}`}
                 >
-                  {`PnL ${hoveredTradeBadge.badge.pnlUsd >= 0 ? "+" : "-"}$${Math.abs(hoveredTradeBadge.badge.pnlUsd).toFixed(2)}`}
+                  {`PnL ${formatFillUsd(hoveredTradeBadge.badge.pnlUsd)}`}
                 </div>
               )}
             </div>

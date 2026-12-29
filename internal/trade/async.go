@@ -446,7 +446,10 @@ func (s *Service) ReconcileVenueReceipt(ctx context.Context, v VenueReceipt) int
 		s.opMu.Unlock()
 		return 0
 	}
-	if v.CreatedAt > 0 && v.CreatedAt < p.CreatedAt || v.ReduceOnly != nil && p.VenueOrderID == v.Ref.OrderID && p.StopOrderID != v.Ref.OrderID && len(p.TakeProfitLegs) == 0 && *v.ReduceOnly != (p.ReduceOnly || p.PendingExit) {
+	// A delayed venue block can predate local persistence. Require an
+	// exact client binding and independent terminal evidence in that case.
+	early := v.CreatedAt > 0 && v.CreatedAt < p.CreatedAt || v.At > 0 && v.At < p.CreatedAt
+	if early && !s.confirmEarlyLighterReceipt(ctx, p, v) || v.ReduceOnly != nil && p.VenueOrderID == v.Ref.OrderID && p.StopOrderID != v.Ref.OrderID && len(p.TakeProfitLegs) == 0 && *v.ReduceOnly != (p.ReduceOnly || p.PendingExit) {
 		s.opMu.Unlock()
 		return 0
 	}
@@ -491,7 +494,7 @@ func (s *Service) ReconcileVenueReceipt(ctx context.Context, v VenueReceipt) int
 }
 
 func (p *OrderPlan) applyObservation(v VenueReceipt, now int64) (bool, bool) {
-	if v.At > 0 && v.At < p.CreatedAt {
+	if v.At > 0 && v.At < p.CreatedAt && !v.newBinding {
 		return false, false
 	}
 	id := v.Ref.OrderID

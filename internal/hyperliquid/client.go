@@ -3085,3 +3085,28 @@ func (c *Client) SubmitWithdraw(ctx context.Context, network, destination, amoun
 	_, err = parseUpdateLeverageResponse(raw)
 	return err
 }
+
+// A flat account has no position row, so read the asset's actual leverage.
+func (c *Client) CheckTestnetMargin(ctx context.Context, address, symbol string) error {
+	if c.Network() != "testnet" {
+		return errors.New("expected Hyperliquid Testnet")
+	}
+	canon, err := venuecrypto.ValidateEthereumAddress(address)
+	if err != nil {
+		return err
+	}
+	raw, err := c.postJSON(ctx, "/info", map[string]string{"type": "activeAssetData", "user": canon, "coin": symbol})
+	if err != nil {
+		return err
+	}
+	var data struct {
+		Leverage struct {
+			Type  string
+			Value int
+		}
+	}
+	if json.Unmarshal(raw, &data) != nil || data.Leverage.Type != "isolated" || data.Leverage.Value != 1 {
+		return errors.New("verify 1× isolated on Hyperliquid Testnet")
+	}
+	return nil
+}

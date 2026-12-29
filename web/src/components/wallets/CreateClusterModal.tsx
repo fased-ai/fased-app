@@ -87,7 +87,7 @@ export function CreateClusterModal({
               onChange={(e) => setRole(e.target.value as WalletRole)}
             >
               <option value="trading">{t("Trading")}</option>
-              <option value="agent">{t("Tasks & Agents")}</option>
+              <option value="agent">{t("Automation")}</option>
               <option value="mining">{t("Mining")}</option>
             </select>
           </label>

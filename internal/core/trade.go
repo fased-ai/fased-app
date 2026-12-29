@@ -23,6 +23,14 @@ import (
 
 var errGlobalKillSwitchActive = tradeexec.ErrGlobalKillSwitchActive
 
+func (s *Store) checkTestnetEntry(ctx context.Context, q trade.OrderRequest) error {
+	binding, err := s.tradeAccounts().Bind(ctx, q)
+	if err != nil {
+		return err
+	}
+	return tradeexec.CheckTestnetEntry(ctx, &s.hl, &s.lt, binding.Account, q)
+}
+
 func (s *Store) tradeService() (*trade.Service, error) {
 	if s == nil {
 		return nil, errors.New("workspace store unavailable")
@@ -61,7 +69,8 @@ func (s *Store) tradeService() (*trade.Service, error) {
 			OnVerifiedFill:      func(ctx context.Context, e trade.Effect) bool { return e.Deliver(ctx, s.loadedTasksEngine()) },
 			LiveModifier:        changes.Modify,
 			LiveCanceler:        changes.Cancel,
-			ScriptRevision:      wf.BotRevision,
+			RefreshTimedOrder:   s.lt.RefreshTimedOrder,
+			StrategyTask:        wf.StrategyTask,
 			ScriptEvaluator:     wf.ScriptBot,
 			AgentEvaluator:      wf.AgentBot,
 			LookupPrediction:    s.predictionExecution().Lookup,

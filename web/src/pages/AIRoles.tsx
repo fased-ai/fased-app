@@ -1,12 +1,17 @@
 import { SlidersHorizontal } from "../icons";
 import { accountLabel } from "../provider-signin-ui";
 
-import { formatTaskSchedule, researchNode, manualExample } from "../tasks";
+import {
+  taskExpiryLabel,
+  formatTaskSchedule,
+  researchNode,
+  manualExample,
+} from "../tasks";
 import {
   DataAccessLink,
   type ConversationContext,
 } from "../components/DataPermissions";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useAIConnection } from "../ai-connection";
 import { roleNames, type Role, type Roles, type Pin } from "../ai-routes";
 import { Dialog } from "../components/shared";
@@ -165,6 +170,13 @@ export function ReviewRoutes({
         n.config.disclosure === "redacted-news-v1"),
   );
   const expires = task.constraints?.expiresAt ?? 0;
+  const [, refreshDeadline] = useState(0);
+  useEffect(() => {
+    const ms = expires * 1000 - Date.now();
+    if (ms <= 0 || ms > 2147483647) return;
+    const timer = window.setTimeout(() => refreshDeadline(Date.now()), ms);
+    return () => window.clearTimeout(timer);
+  }, [expires]);
   const limit = task.constraints?.maxRuns ?? 0;
   const example = manualExample(task.workflowGraph);
   const validResearch =
@@ -312,15 +324,7 @@ export function ReviewRoutes({
                   ? t("Until revoked")
                   : null,
           ],
-          [
-            "Expires",
-            expires > 0
-              ? new Date(expires * 1000).toLocaleString(undefined, {
-                  dateStyle: "medium",
-                  timeStyle: "short",
-                })
-              : null,
-          ],
+          ["Expires", expires > 0 ? taskExpiryLabel(expires) : null],
           ["Inputs", inputs.join(", ") || task.goalDomain],
           ["Actions", actions.join(", ") || task.attachments?.strategyId],
           [

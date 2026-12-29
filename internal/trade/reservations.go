@@ -422,7 +422,7 @@ func (s *Service) orderRiskLocked(ctx context.Context, pre submitOrderPreflight,
 			}
 		}
 		if usage.DailyLossUSD >= pol.MaxDailyLossUSD {
-			return RiskPolicy{}, OrderRequest{}, fmt.Errorf("%w: daily loss limit ($%.2f / $%.2f) reached", ErrRiskRejected, usage.DailyLossUSD, pol.MaxDailyLossUSD)
+			return RiskPolicy{}, OrderRequest{}, fmt.Errorf("%w: daily loss limit ($%.8f / $%.8f) reached", ErrRiskRejected, usage.DailyLossUSD, pol.MaxDailyLossUSD)
 		}
 		slots, pending, err := s.store.scopedCapacity(ctx, req.Venue, pre.scope.Network, paper)
 		if err != nil {
@@ -518,7 +518,17 @@ func (s *Service) venueUsageLocked(ctx context.Context, account, network string)
 	own := binding.key
 	var pending float64
 	err = st.readerDB().QueryRowContext(ctx, "SELECT COALESCE(SUM(amount),0) FROM trade_reservations WHERE account=? AND network=? AND kind IN ('plan','reduce','amend') AND id<>?", account, network, own).Scan(&pending)
-	return volume + pending, loss, err
+	if err != nil {
+		return 0, 0, err
+	}
+	// Legacy plan totals can overlap the same realized fills. Keep that
+	// floor, never add it to authenticated execution receipts.
+	var lossE8 int64
+	err = st.readerDB().QueryRowContext(ctx, `SELECT COALESCE(SUM(r.loss_e8),0)
+ FROM trade_loss_accounts a JOIN trade_loss_receipts r USING(venue,network,account)
+ WHERE r.cleared=0 AND a.local_account=? AND a.network=? AND r.occurred_ms>=? AND r.occurred_ms<?`,
+		account, network, since*1000, (since+86400)*1000).Scan(&lossE8)
+	return volume + pending, max(loss, float64(lossE8)/1e8), err
 }
 
 // An error accompanied by evidence of an effect is never a clean refusal.

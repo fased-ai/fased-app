@@ -15,12 +15,13 @@ import (
 func (s *Store) workflows() workflows.Runtime {
 	accounts := s.tradeAccounts()
 	return workflows.Runtime{
-		Wrap:        agents.WrapUntrustedContextBlock,
-		Tasks:       s.tasksEngine,
-		LoadedTasks: s.loadedTasksEngine,
-		Market:      s.marketDataService,
-		Lab:         s.quantLabService,
-		Intel:       s.worldIntelService, ScheduledIntel: s.scheduledIntel,
+		CheckTestnetEntry: s.checkTestnetEntry,
+		Wrap:              agents.WrapUntrustedContextBlock,
+		Tasks:             s.tasksEngine,
+		LoadedTasks:       s.loadedTasksEngine,
+		Market:            s.marketDataService,
+		Lab:               s.quantLabService,
+		Intel:             s.worldIntelService, ScheduledIntel: s.scheduledIntel,
 		Trade:         s.tradeService,
 		Notifications: s.automationService,
 		Mining:        s.wenMiningEngine,
@@ -31,6 +32,10 @@ func (s *Store) workflows() workflows.Runtime {
 		PlanSweep:     s.funds.PlanTaskSweep,
 		SubmitSweep:   s.funds.RunSweep,
 		Review:        accounts.Review, Queue: s.queueTaskReview,
+		RetireReview: func(ctx context.Context, id string) error {
+			_, err := s.History.DecideApproval(ctx, id, "rejected", "Superseded Testnet review")
+			return err
+		},
 		AlertApproval: func(ctx context.Context, ap workflows.Approval) {
 			s.notifyApprovalRequired(ctx, ap.ID, ap.Title, ap.Summary, agents.AllowTelegramButtonsForApproval(ap.ToolName, ap.PayloadJSON, ap.Tainted))
 		},

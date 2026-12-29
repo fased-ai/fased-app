@@ -58,6 +58,10 @@ func (rec VenueAccountPublic) automatic(req trade.OrderRequest) bool {
 	}).Effect == permissions.Allow
 }
 
+func validVenueUSD(amount float64) bool {
+	return amount >= 0 && !math.IsInf(amount, 0)
+}
+
 // ValidateOrder enforces per-account capital, pair, freeze, and withdrawal-safety
 // guardrails on every order targeting a connected venue:ven_* account.
 func (rec VenueAccountPublic) ValidateOrder(req trade.OrderRequest, estUSD float64) error {
@@ -70,6 +74,17 @@ func (rec VenueAccountPublic) ValidateOrder(req trade.OrderRequest, estUSD float
 	if err := rec.CheckLiveEnabled(); err != nil {
 		return err
 	}
+	// Native previews may omit identifiers until binding. Never accept
+	// conflicting identifiers or treat a mislabeled Task as a manual order.
+	if !req.ValidWalletActor() ||
+		(req.AccountID != "" && req.AccountID != "venue:"+rec.ID) ||
+		(req.Venue != "" && !strings.EqualFold(req.Venue, rec.Venue)) ||
+		(req.ExpectedNetwork != "" && req.ExpectedNetwork != rec.Network) {
+		return fmt.Errorf("%w: order actor or exchange account mismatch", custody.ErrPolicyDenied)
+	}
+	if !validVenueUSD(estUSD) || (!req.ReduceOnly && estUSD == 0) {
+		return fmt.Errorf("%w: invalid order notional", custody.ErrPolicyDenied)
+	}
 	isAuto := req.Mode == trade.ModeBot || req.Mode == trade.ModeAIAgent
 	if isAuto {
 		if rec.WithdrawalsEnabled {
@@ -77,9 +92,6 @@ func (rec VenueAccountPublic) ValidateOrder(req trade.OrderRequest, estUSD float
 		}
 		if !rec.automatic(req) {
 			return fmt.Errorf("%w: venue account does not authorize this automation mode", custody.ErrPolicyDenied)
-		}
-		if !req.ReduceOnly && (!(estUSD > 0) || math.IsInf(estUSD, 0)) {
-			return fmt.Errorf("%w: automation requires positive order and daily limits and a verified notional", custody.ErrPolicyDenied)
 		}
 	}
 	if !req.ReduceOnly && rec.Policy.MaxOrderUSD > 0 && estUSD > rec.Policy.MaxOrderUSD {
@@ -117,11 +129,14 @@ func (rec VenueAccountPublic) ValidateOrder(req trade.OrderRequest, estUSD float
 }
 
 func (rec VenueAccountPublic) CheckDailyLimits(estUSD, usedVol, usedLoss float64) error {
+	if !validVenueUSD(estUSD) || !validVenueUSD(usedVol) || !validVenueUSD(usedLoss) {
+		return fmt.Errorf("%w: invalid daily risk amounts", custody.ErrPolicyDenied)
+	}
 	if rec.Policy.MaxDailyVolumeUSD > 0 && usedVol+estUSD > rec.Policy.MaxDailyVolumeUSD {
 		return fmt.Errorf("daily volume ($%.2f + $%.2f) exceeds %q max daily limit ($%.2f)", usedVol, estUSD, rec.Name, rec.Policy.MaxDailyVolumeUSD)
 	}
 	if rec.Policy.MaxDailyLossUSD > 0 && usedLoss >= rec.Policy.MaxDailyLossUSD {
-		return fmt.Errorf("daily loss ($%.2f) reached %q max daily loss limit ($%.2f)", usedLoss, rec.Name, rec.Policy.MaxDailyLossUSD)
+		return fmt.Errorf("daily loss ($%.8f) reached %q max daily loss limit ($%.8f)", usedLoss, rec.Name, rec.Policy.MaxDailyLossUSD)
 	}
 	return nil
 }
@@ -136,7 +151,7 @@ func NormalizePolicy(p VenueAccountPolicy, withdrawalsEnabled bool) (VenueAccoun
 		out.ApprovalMode = custody.ApprovalManualReview
 	}
 	if withdrawalsEnabled && (out.ApprovalMode != "manual_review" || out.AllowTasks || out.AllowAgents) {
-		return VenueAccountPolicy{}, errors.New("API keys with withdrawals enabled cannot run autonomous tasks or bots — disable withdrawals on your exchange API key first")
+		return VenueAccountPolicy{}, errors.New("API keys with withdrawals enabled cannot run Tasks or AI agents — disable withdrawals on your exchange API key first")
 	}
 	const maxVenueUSD = 1_000_000_000.0
 	for _, f := range []struct {
@@ -147,7 +162,7 @@ func NormalizePolicy(p VenueAccountPolicy, withdrawalsEnabled bool) (VenueAccoun
 		{"maxDailyVolumeUsd", out.MaxDailyVolumeUSD},
 		{"maxDailyLossUsd", out.MaxDailyLossUSD},
 	} {
-		if math.IsNaN(f.val) || math.IsInf(f.val, 0) || f.val < 0 || f.val > maxVenueUSD {
+		if !validVenueUSD(f.val) || f.val > maxVenueUSD {
 			return VenueAccountPolicy{}, fmt.Errorf("invalid %s policy value", f.name)
 		}
 	}

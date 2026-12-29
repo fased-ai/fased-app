@@ -75,6 +75,7 @@ func ReconcileLighter(ctx context.Context, ts *trade.Service, id, network string
 	v := trade.VenueReceipt{Ref: trade.VenueOrderRef{Venue: "lighter", AccountID: "venue:" + id, Network: network, AccountIndex: index, Symbol: o.Symbol, OrderID: strconv.FormatInt(o.OrderIndex, 10)}, Side: trade.SideBuy, Quantity: o.InitialBaseAmount, Filled: o.FilledBaseAmount}
 	v.Price = o.Price
 	v.CreatedAt = o.CreatedAtMs / 1000
+	v.At = o.UpdatedAtMs / 1000
 	v.ReduceOnly = &o.ReduceOnly
 	if o.ClientOrderIndex > 0 {
 		v.ClientID = strconv.FormatInt(o.ClientOrderIndex, 10)
@@ -85,7 +86,10 @@ func ReconcileLighter(ctx context.Context, ts *trade.Service, id, network string
 	switch strings.ToLower(strings.TrimSpace(o.Status)) {
 	case "filled":
 		v.Status = trade.StatusFilled
-	case "canceled", "cancelled", "rejected":
+	case "canceled", "cancelled", "rejected", "canceled-post-only", "canceled-reduce-only",
+		"canceled-position-not-allowed", "canceled-margin-not-allowed", "canceled-too-much-slippage",
+		"canceled-not-enough-liquidity", "canceled-self-trade", "canceled-expired", "canceled-oco",
+		"canceled-child", "canceled-liquidation", "canceled-invalid-balance":
 		v.Status = trade.StatusCancelled
 	case "open", "active", "partially-filled", "partially_filled":
 		v.Status = trade.StatusActive
@@ -149,4 +153,43 @@ func ReconcileTWAP(ctx context.Context, ts *trade.Service, ref trade.VenueOrderR
 		v.Status = trade.StatusFilled
 	}
 	return ts.ReconcileVenueReceipt(ctx, v)
+}
+
+// Only pair a unique cancellation and replacement at the exact venue
+// millisecond. Never associate an active order by price or size.
+func cancelledReplacements(orders []hyperliquid.HistoricalOrder, visit func(hyperliquid.HistoricalOrder, hyperliquid.HistoricalOrder)) {
+	starts, ends := map[int64]int{}, map[int64]int{}
+	for i, o := range orders {
+		if _, ok := starts[o.Timestamp]; ok {
+			starts[o.Timestamp] = -1
+		} else {
+			starts[o.Timestamp] = i
+		}
+		ends[o.StatusTimestamp]++
+	}
+	for _, o := range orders {
+		j, ok := starts[o.StatusTimestamp]
+		if !ok || j < 0 || ends[o.StatusTimestamp] != 1 || o.StatusTimestamp <= o.Timestamp {
+			continue
+		}
+		n := orders[j]
+		if o.OrderID == 0 || n.OrderID == 0 || o.OrderID == n.OrderID || o.Coin != n.Coin || o.Side != n.Side || o.ReduceOnly != n.ReduceOnly || o.IsTrigger || n.IsTrigger || o.Status != "canceled" || n.Status != "canceled" || n.StatusTimestamp <= n.Timestamp || o.Sz == "" || o.Sz != o.OrigSz || n.Sz == "" || n.Sz != n.OrigSz {
+			continue
+		}
+		visit(o, n)
+	}
+}
+
+func reconcileCancelledReplacements(ctx context.Context, ts *trade.Service, ref trade.VenueOrderRef, orders []hyperliquid.HistoricalOrder) {
+	cancelledReplacements(orders, func(o, n hyperliquid.HistoricalOrder) {
+		ref.OrderID = strconv.FormatUint(o.OrderID, 10)
+		ref.Symbol = o.Coin
+		price, e := strconv.ParseFloat(n.LimitPx, 64)
+		qty, qerr := strconv.ParseFloat(n.OrigSz, 64)
+		side := map[string]string{"B": trade.SideBuy, "A": trade.SideSell}[n.Side]
+		if e != nil || qerr != nil || side == "" {
+			return
+		}
+		ts.ReconcileCancelledAmendment(ctx, trade.Amendment{Ref: ref, Price: price, Quantity: qty, Side: side, ReduceOnly: n.ReduceOnly}, strconv.FormatUint(n.OrderID, 10), n.Timestamp/1000)
+	})
 }

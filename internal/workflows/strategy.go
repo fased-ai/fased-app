@@ -145,14 +145,6 @@ func (s Runtime) ScriptSource(ctx context.Context, id string) (string, error) {
 	return rec.Source, err
 }
 
-func (s Runtime) BotRevision(ctx context.Context, id string) (string, error) {
-	src, err := s.ScriptSource(ctx, id)
-	if err != nil {
-		return "", err
-	}
-	return fasedscript.SourceDigest(src), nil
-}
-
 func (s Runtime) ScriptBot(ctx context.Context, bot trade.TradeBot, candles []marketdata.Candle) (string, string, string, error) {
 	rec, err := s.script(ctx, bot.ScriptID)
 	if err != nil {

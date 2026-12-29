@@ -13,7 +13,14 @@ import (
 	"github.com/fased-ai/fased-app/internal/worldintel"
 )
 
+func strategyTaskIdentity(t tasks.Task) bool {
+	return t.CreatedVia == "trade" && strings.HasPrefix(t.ID, "bot-")
+}
+
 func (s Runtime) Run(ctx context.Context, task tasks.Task, input tasks.RunInput) (tasks.RunOutput, error) {
+	if strategyTaskIdentity(task) {
+		return s.runStrategy(ctx, task, input)
+	}
 	if task.WorkflowGraph != nil && len(task.WorkflowGraph.Nodes) > 0 {
 		return s.RunGraph(ctx, task, input)
 	}

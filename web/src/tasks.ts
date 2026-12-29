@@ -1720,3 +1720,60 @@ export function promptDraft(
     },
   } satisfies Partial<UniversalTask>;
 }
+
+// The server revalidates evidence, the account and the grant at dispatch.
+export function workflowOrderDeadline(
+  task: Pick<
+    UniversalTask,
+    "id" | "status" | "policyHash" | "executionBinding"
+  >,
+  run: Pick<TaskRun, "id" | "taskId" | "status" | "resultJson">,
+  approval: Pick<
+    import("./agents-v2").AgentApproval,
+    "id" | "toolName" | "status" | "createdAt" | "payloadJson"
+  >,
+): number {
+  const b = task.executionBinding;
+  if (
+    task.status !== "active" ||
+    run.status !== "pending_approval" ||
+    task.id !== run.taskId ||
+    b.cluster !== "testnet" ||
+    !b.accountId ||
+    !task.policyHash ||
+    !approval.id ||
+    approval.toolName !== "workflow_trade_order" ||
+    approval.status !== "pending"
+  )
+    return 0;
+  try {
+    const pending = JSON.parse(run.resultJson || "{}")?.context?.pendingOrder;
+    const order = JSON.parse(approval.payloadJson);
+    const expiry = order.evidence?.signal?.expiresAt;
+    if (
+      pending?.approvalId !== approval.id ||
+      order.taskId !== task.id ||
+      order.runId !== run.id ||
+      order.taskPolicy !== task.policyHash ||
+      order.accountId !== b.accountId ||
+      order.venue !== b.venue ||
+      order.symbol !== b.symbol ||
+      !Number.isSafeInteger(expiry) ||
+      expiry <= 0 ||
+      !Number.isSafeInteger(approval.createdAt)
+    )
+      return 0;
+    return Math.min(approval.createdAt + 300, expiry);
+  } catch {
+    return 0;
+  }
+}
+
+export function taskExpiryLabel(seconds: number) {
+  const date = new Date(seconds * 1000);
+  const utc = date.toISOString().slice(0, 19).replace("T", " ") + " UTC";
+  if (!date.getTimezoneOffset()) return utc;
+  return (
+    date.toLocaleString(undefined, { timeZoneName: "short" }) + " · " + utc
+  );
+}

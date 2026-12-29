@@ -214,6 +214,48 @@ func (s *Service) ReconcileFills(ctx context.Context, events []Effect) error {
 
 // A private execution may arrive before the submit response (or before
 // promotion of a client ID). Recheck once the real order ID is durable.
+const lighterClockSkew = 15 // seconds, for a corroborating execution only
+
+func (s *Service) confirmEarlyLighterReceipt(ctx context.Context, p OrderPlan, v VenueReceipt) bool {
+	// An authenticated open snapshot may already have bound the client index.
+	boundCancel := v.Status == StatusCancelled && p.CancelRequestedAt > 0 && p.timedLimit() &&
+		p.ClientOrderID != p.VenueOrderID && p.VenueOrderID == v.Ref.OrderID &&
+		p.ReplacedOrderIDs[p.ClientOrderID] == p.VenueOrderID
+	if (!v.newBinding && !boundCancel) || v.Ref.Venue != "lighter" || v.ClientID == "" || v.ClientID != p.ClientOrderID ||
+		v.CreatedAt < p.CreatedAt-90 || v.Price <= 0 || v.Price != p.EntryPrice || v.Quantity != p.Quantity ||
+		v.Side != p.Side || v.ReduceOnly == nil || *v.ReduceOnly != p.ReduceOnly || p.PendingExit ||
+		p.FilledQty != 0 || p.PendingFilled != 0 {
+		return false
+	}
+	if v.Status == StatusCancelled {
+		return v.At >= p.CreatedAt && v.Filled == 0
+	}
+	if v.Status != StatusFilled || v.Filled != p.Quantity || v.At < p.CreatedAt-lighterClockSkew || v.At < v.CreatedAt {
+		return false
+	}
+	st := s.store
+	st.mu.RLock()
+	defer st.mu.RUnlock()
+	if st.closed {
+		return false
+	}
+	// Resting triggers can be created before local persistence but execute later.
+	from := max(p.CreatedAt, v.At) - lighterClockSkew
+	var raw string
+	if err := st.readerDB().QueryRowContext(ctx, `SELECT payload_json FROM trade_effects WHERE order_key=? AND delivered=0 AND occurred_ms>=? AND occurred_ms<?`, orderKey(v.Ref), from*1000, (v.At+lighterClockSkew+1)*1000).Scan(&raw); err != nil {
+		return false
+	}
+	var e Effect
+	if json.Unmarshal([]byte(raw), &e) != nil || !e.valid() || e.Ref.normalized() != v.Ref || e.Side != v.Side {
+		return false
+	}
+	q, _ := Decimal(e.Quantity)
+	size, _ := q.Float64()
+	price, _ := Decimal(e.Price)
+	fill, _ := price.Float64()
+	return size == p.Quantity && (v.Side == SideBuy && fill <= v.Price || v.Side == SideSell && fill >= v.Price)
+}
+
 func (s *Service) replayBoundFills(ctx context.Context, ref VenueOrderRef) (bool, error) {
 	ref = ref.normalized()
 	if !ref.valid() {
@@ -290,7 +332,11 @@ func (s *Service) replayOrderFills(ctx context.Context, ref VenueOrderRef, recov
 	var send []Effect
 	var changed bool
 	err = s.store.riskWrite(ctx, func(tx *sql.Tx) error {
-		rows, err := tx.QueryContext(ctx, `SELECT payload_json,delivered FROM trade_effects WHERE order_key=? AND occurred_ms>=? ORDER BY occurred_ms,effect_id`, orderKey(ref), p.CreatedAt*1000)
+		since := p.CreatedAt
+		if ref.Venue == "lighter" && p.ClientOrderID != "" && p.ReplacedOrderIDs[p.ClientOrderID] == ref.OrderID && p.Status == StatusFilled {
+			since -= lighterClockSkew
+		}
+		rows, err := tx.QueryContext(ctx, `SELECT payload_json,delivered FROM trade_effects WHERE order_key=? AND occurred_ms>=? ORDER BY occurred_ms,effect_id`, orderKey(ref), since*1000)
 		if err != nil {
 			return err
 		}
@@ -652,13 +698,28 @@ func (e Effect) Deliver(ctx context.Context, eng fillevent.Receiver) bool {
 // VisitFills streams recorded executions in statement order. This path never
 // refreshes a plan, rolls risk policy or delivers pending events.
 func (s *Service) VisitFills(ctx context.Context, network string, visit func(Effect)) error {
+	return s.visitFills(ctx, network, visit, `SELECT payload_json FROM trade_effects WHERE json_extract(order_key,'$.Network')=? AND json_extract(order_key,'$.Venue') IN ('hyperliquid','lighter') ORDER BY occurred_ms,effect_id`, network)
+}
+
+// VisitAccountExecutions includes opening fees carried across UTC midnight.
+func (s *Service) VisitAccountExecutions(ctx context.Context, ref VenueOrderRef, visit func(Effect)) error {
+	ref = ref.normalized()
+	return s.visitFills(ctx, ref.Network, visit, `SELECT payload_json FROM trade_effects
+ WHERE json_extract(order_key,'$.AccountID')=? AND json_extract(order_key,'$.Network')=?
+ AND json_extract(order_key,'$.Venue')=? AND json_extract(order_key,'$.VaultAddress')=?
+ AND json_extract(order_key,'$.AccountIndex')=?
+ ORDER BY occurred_ms, CAST(json_extract(payload_json,'$.ID') AS INTEGER), effect_id`,
+		ref.AccountID, ref.Network, ref.Venue, ref.VaultAddress, ref.AccountIndex)
+}
+
+func (s *Service) visitFills(ctx context.Context, network string, visit func(Effect), query string, args ...any) error {
 	st := s.store
 	st.mu.RLock()
 	defer st.mu.RUnlock()
 	if st.closed || st.readerDB() == nil {
 		return errors.New("trade store closed")
 	}
-	rows, err := st.readerDB().QueryContext(ctx, `SELECT payload_json FROM trade_effects WHERE json_extract(order_key,'$.Network')=? AND json_extract(order_key,'$.Venue') IN ('hyperliquid','lighter') ORDER BY occurred_ms,effect_id`, network)
+	rows, err := st.readerDB().QueryContext(ctx, query, args...)
 	if err != nil {
 		return err
 	}

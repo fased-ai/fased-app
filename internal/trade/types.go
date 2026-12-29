@@ -120,52 +120,53 @@ type AccountScope struct {
 type OrderRequest struct {
 	PaperModel string `json:"paperModel,omitempty"`
 	// Server-side evidence only. Never accept scope or limits from HTTP.
-	TaskMaxUSD      float64         `json:"-"`
-	TaskLossUSD     float64         `json:"-"`
-	ExpectedPolicy  string          `json:"-"`
-	ExpectedNetwork string          `json:"-"`
-	Venue           string          `json:"venue"`
-	MarketVenue     string          `json:"marketVenue,omitempty"`
-	Symbol          string          `json:"symbol"`
-	Interval        string          `json:"interval,omitempty"`
-	Mode            string          `json:"mode,omitempty"`
-	Strategy        string          `json:"strategy,omitempty"`
-	Side            string          `json:"side"`
-	Quantity        float64         `json:"quantity"`
-	AccountID       string          `json:"accountId,omitempty"`
-	ExecutionMode   string          `json:"executionMode,omitempty"`
-	Source          string          `json:"source,omitempty"`
-	BotID           string          `json:"botId,omitempty"`
-	AgentID         string          `json:"agentId,omitempty"`
-	EntryPrice      float64         `json:"entryPrice,omitempty"`
-	StopPrice       float64         `json:"stopPrice,omitempty"`
-	TargetPrice     float64         `json:"targetPrice,omitempty"`
-	TakeProfitLegs  []TakeProfitLeg `json:"takeProfitLegs,omitempty"`
-	BreakevenOnTP1  bool            `json:"breakevenOnTp1,omitempty"`
-	ChaseOffsetBps  float64         `json:"chaseOffsetBps,omitempty"`
-	ChaseMaxPrice   float64         `json:"chaseMaxPrice,omitempty"`
-	ClipSize        float64         `json:"clipSize,omitempty"`
-	ATRMultiplier   float64         `json:"atrMultiplier,omitempty"`
-	TrailPercent    float64         `json:"trailPercent,omitempty"`
-	GridLower       float64         `json:"gridLower,omitempty"`
-	GridUpper       float64         `json:"gridUpper,omitempty"`
-	GridLevels      int             `json:"gridLevels,omitempty"`
-	Slices          int             `json:"slices,omitempty"`
-	IntervalSeconds int             `json:"intervalSeconds,omitempty"`
-	Leverage        uint32          `json:"leverage,omitempty"`
-	TimeInForce     string          `json:"timeInForce,omitempty"`
-	ReduceOnly      bool            `json:"reduceOnly,omitempty"`
-	MarginMode      string          `json:"marginMode,omitempty"`
-	TriggerPrice    float64         `json:"triggerPrice,omitempty"`
-	TriggerIsMarket bool            `json:"triggerIsMarket,omitempty"`
-	TPSL            string          `json:"tpsl,omitempty"`
-	Grouping        string          `json:"grouping,omitempty"`
-	VaultAddress    string          `json:"vaultAddress,omitempty"`
-	PrepareID       string          `json:"prepareId,omitempty"`
-	FastSwap        bool            `json:"fastSwap,omitempty"`
-	StoryID         string          `json:"storyId,omitempty"`
-	ClusterKey      string          `json:"clusterKey,omitempty"`
-	AgentNote       string          `json:"agentNote,omitempty"`
+	CancelAfterMinute bool            `json:"-"`
+	TaskMaxUSD        float64         `json:"-"`
+	TaskLossUSD       float64         `json:"-"`
+	ExpectedPolicy    string          `json:"-"`
+	ExpectedNetwork   string          `json:"-"`
+	Venue             string          `json:"venue"`
+	MarketVenue       string          `json:"marketVenue,omitempty"`
+	Symbol            string          `json:"symbol"`
+	Interval          string          `json:"interval,omitempty"`
+	Mode              string          `json:"mode,omitempty"`
+	Strategy          string          `json:"strategy,omitempty"`
+	Side              string          `json:"side"`
+	Quantity          float64         `json:"quantity"`
+	AccountID         string          `json:"accountId,omitempty"`
+	ExecutionMode     string          `json:"executionMode,omitempty"`
+	Source            string          `json:"source,omitempty"`
+	BotID             string          `json:"botId,omitempty"`
+	AgentID           string          `json:"agentId,omitempty"`
+	EntryPrice        float64         `json:"entryPrice,omitempty"`
+	StopPrice         float64         `json:"stopPrice,omitempty"`
+	TargetPrice       float64         `json:"targetPrice,omitempty"`
+	TakeProfitLegs    []TakeProfitLeg `json:"takeProfitLegs,omitempty"`
+	BreakevenOnTP1    bool            `json:"breakevenOnTp1,omitempty"`
+	ChaseOffsetBps    float64         `json:"chaseOffsetBps,omitempty"`
+	ChaseMaxPrice     float64         `json:"chaseMaxPrice,omitempty"`
+	ClipSize          float64         `json:"clipSize,omitempty"`
+	ATRMultiplier     float64         `json:"atrMultiplier,omitempty"`
+	TrailPercent      float64         `json:"trailPercent,omitempty"`
+	GridLower         float64         `json:"gridLower,omitempty"`
+	GridUpper         float64         `json:"gridUpper,omitempty"`
+	GridLevels        int             `json:"gridLevels,omitempty"`
+	Slices            int             `json:"slices,omitempty"`
+	IntervalSeconds   int             `json:"intervalSeconds,omitempty"`
+	Leverage          uint32          `json:"leverage,omitempty"`
+	TimeInForce       string          `json:"timeInForce,omitempty"`
+	ReduceOnly        bool            `json:"reduceOnly,omitempty"`
+	MarginMode        string          `json:"marginMode,omitempty"`
+	TriggerPrice      float64         `json:"triggerPrice,omitempty"`
+	TriggerIsMarket   bool            `json:"triggerIsMarket,omitempty"`
+	TPSL              string          `json:"tpsl,omitempty"`
+	Grouping          string          `json:"grouping,omitempty"`
+	VaultAddress      string          `json:"vaultAddress,omitempty"`
+	PrepareID         string          `json:"prepareId,omitempty"`
+	FastSwap          bool            `json:"fastSwap,omitempty"`
+	StoryID           string          `json:"storyId,omitempty"`
+	ClusterKey        string          `json:"clusterKey,omitempty"`
+	AgentNote         string          `json:"agentNote,omitempty"`
 }
 
 // OrderPlan persists a unified trade plan managed deterministically in SQLite.
@@ -183,6 +184,8 @@ type OrderPlan struct {
 	TaskMaxUSD        float64           `json:"taskMaxUsd,omitempty"`
 	TaskLossUSD       float64           `json:"taskLossUsd,omitempty"`
 	ExecutionNetwork  string            `json:"executionNetwork,omitempty"`
+	CancelAfterMinute bool              `json:"cancelAfterMinute,omitempty"`
+	CancelRequestedAt int64             `json:"cancelRequestedAt,omitempty"`
 	SubmittedAt       int64             `json:"submittedAt,omitempty"`
 	AmendmentDay      int64             `json:"amendmentDay,omitempty"`
 	AmendmentVolume   float64           `json:"amendmentVolume,omitempty"`
@@ -825,20 +828,21 @@ func NormalizeOrderRequest(req OrderRequest) (OrderRequest, error) {
 	}
 
 	out := OrderRequest{
-		ExpectedNetwork: req.ExpectedNetwork,
-		ExpectedPolicy:  req.ExpectedPolicy,
-		TaskMaxUSD:      req.TaskMaxUSD,
-		TaskLossUSD:     req.TaskLossUSD,
-		Venue:           venue,
-		MarketVenue:     strings.ToLower(strings.TrimSpace(req.MarketVenue)),
-		Symbol:          symbol,
-		Interval:        iv,
-		Mode:            mode,
-		Strategy:        strategy,
-		Side:            side,
-		Quantity:        req.Quantity,
-		AccountID:       accountID,
-		ExecutionMode:   execMode, PaperModel: model,
+		ExpectedNetwork:   req.ExpectedNetwork,
+		CancelAfterMinute: req.CancelAfterMinute,
+		ExpectedPolicy:    req.ExpectedPolicy,
+		TaskMaxUSD:        req.TaskMaxUSD,
+		TaskLossUSD:       req.TaskLossUSD,
+		Venue:             venue,
+		MarketVenue:       strings.ToLower(strings.TrimSpace(req.MarketVenue)),
+		Symbol:            symbol,
+		Interval:          iv,
+		Mode:              mode,
+		Strategy:          strategy,
+		Side:              side,
+		Quantity:          req.Quantity,
+		AccountID:         accountID,
+		ExecutionMode:     execMode, PaperModel: model,
 		Source:          source,
 		BotID:           strings.TrimSpace(req.BotID),
 		AgentID:         strings.TrimSpace(req.AgentID),

@@ -8,18 +8,20 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math"
+
 	"strings"
 
 	"github.com/fased-ai/fased-app/internal/marketdata"
 )
 
 var (
-	ErrBotNotFound = errors.New("trade bot not found")
+	ErrBotNotFound       = errors.New("trade bot not found")
+	ErrBotApprovalDenied = errors.New("bot start requires owner approval")
 )
 
-// TradeBot persists an automated FasedScript or AI Agent trading worker.
+// TradeBot preserves the strategy definition and execution history. Tasks owns activation.
 type TradeBot struct {
+	TaskLinked     bool    `json:"taskLinked,omitempty"`
 	ID             string  `json:"id"`
 	Name           string  `json:"name"`
 	Kind           string  `json:"kind"` // fasedscript | ai_agent
@@ -55,15 +57,6 @@ type CreateBotRequest struct {
 	ScriptID       string  `json:"scriptId,omitempty"`
 	AgentID        string  `json:"agentId,omitempty"`
 	MaxNotionalUSD float64 `json:"maxNotionalUsd"`
-}
-
-// BotEvaluateSummary reports outcomes of an EvaluateBots pass.
-type BotEvaluateSummary struct {
-	Evaluated int  `json:"evaluated"`
-	Submitted int  `json:"submitted"`
-	Paused    int  `json:"paused"`
-	Errors    int  `json:"errors"`
-	Halted    bool `json:"halted,omitempty"`
 }
 
 func newBotID() (string, error) {
@@ -109,23 +102,6 @@ ON CONFLICT(id) DO UPDATE SET
 	return err
 }
 
-// A late evaluation must not recreate a deleted bot or overwrite a newer activation.
-func (s *store) saveBotTick(ctx context.Context, bot TradeBot) error {
-	raw, err := json.Marshal(bot)
-	if err != nil {
-		return err
-	}
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	if s.closed || s.db == nil {
-		return errors.New("trade store closed")
-	}
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
-	_, err = s.db.ExecContext(ctx, `UPDATE trade_bots SET status=?,payload_json=?,updated_at=? WHERE id=? AND status=? AND coalesce(json_extract(payload_json,'$.deploymentId'),'')=?`, bot.Status, string(raw), bot.UpdatedAt, bot.ID, BotStatusRunning, bot.DeploymentID)
-	return err
-}
-
 func (s *store) getBot(ctx context.Context, id string) (TradeBot, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -148,7 +124,7 @@ func (s *store) getBot(ctx context.Context, id string) (TradeBot, error) {
 }
 
 func (s *store) listBots(ctx context.Context, status string, limit int) ([]TradeBot, error) {
-	if limit <= 0 || limit > 200 {
+	if limit == 0 || limit > 200 {
 		limit = 100
 	}
 	s.mu.RLock()
@@ -207,14 +183,7 @@ func (s *store) deleteBot(ctx context.Context, id string) (bool, error) {
 }
 
 func (s *Service) checkBotAccount(ctx context.Context, bot TradeBot) error {
-	mode := ModeBot
-	if bot.Kind == BotKindAIAgent {
-		mode = ModeAIAgent
-	}
-	if bot.AccountID == "" || (bot.ExecutionMode != ExecutionModePaper && bot.ExecutionMode != ExecutionModeLive) || (bot.ExecutionMode == ExecutionModeLive && bot.AccountID == ExecutionModePaper) {
-		return errors.New("bot account unavailable; select an account again")
-	}
-	_, err := s.bindAccount(ctx, OrderRequest{Venue: bot.Venue, Symbol: bot.Symbol, AccountID: bot.AccountID, ExecutionMode: bot.ExecutionMode, Mode: mode, AgentID: bot.AgentID})
+	_, err := s.StrategyScope(ctx, bot)
 	return err
 }
 
@@ -299,86 +268,127 @@ func (s *Service) CreateBot(ctx context.Context, raw CreateBotRequest) (TradeBot
 	if err := s.store.saveBot(ctx, bot); err != nil {
 		return TradeBot{}, err
 	}
-	return bot, nil
+	return s.strategyTask(ctx, bot, "ensure")
+}
+
+// RestoreStrategies imports saved definitions as inactive Tasks. Clear old
+// deployment flags before consulting any account, including an unavailable one.
+func (s *Service) RestoreStrategies(ctx context.Context) error {
+	rows, err := s.store.listBots(ctx, "", -1)
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, b := range rows {
+		if b.Status == BotStatusRunning || b.DeploymentID != "" {
+			b.Status, b.DeploymentID, b.LastError = BotStatusPaused, "", "Review this strategy in Tasks"
+			if err := s.store.saveBot(ctx, b); err != nil {
+				errs = append(errs, err)
+				continue
+			}
+		}
+		if b.TaskLinked {
+			continue
+		}
+		if _, err := s.strategyTask(ctx, b, "ensure"); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // ListBots returns persisted trading bots ordered by latest update.
 func (s *Service) ListBots(ctx context.Context) ([]TradeBot, error) {
-	return s.store.listBots(ctx, "", 100)
+	bots, err := s.store.listBots(ctx, "", 100)
+	if err != nil {
+		return nil, err
+	}
+	for i, b := range bots {
+		bots[i], err = s.strategyTask(ctx, b, "read")
+		if err != nil {
+			return nil, err
+		}
+	}
+	return bots, nil
 }
 
-var ErrBotApprovalDenied = errors.New("bot start requires owner approval")
-
-// SetBotStatus transitions a bot to running ("start"), paused ("pause"), or stopped ("stop").
-func (s *Service) SetBotStatus(ctx context.Context, id, action string, authorize func(context.Context, string, string) (context.Context, bool)) (TradeBot, error) {
-	cleanAction := strings.ToLower(strings.TrimSpace(action))
-	var nextStatus string
-	switch cleanAction {
-	case "start", BotStatusRunning:
-		halted, ks, err := s.isKillHalted(ctx)
+func (s *Service) strategyTask(ctx context.Context, b TradeBot, action string) (TradeBot, error) {
+	var network string
+	if action == "ensure" || action == "start" {
+		scope, err := s.StrategyScope(ctx, b)
 		if err != nil {
 			return TradeBot{}, err
 		}
-		if halted {
-			return TradeBot{}, fmt.Errorf("%w: %s", ErrKillSwitchActive, ks.Reason)
-		}
-		nextStatus = BotStatusRunning
-	case "pause", BotStatusPaused:
-		nextStatus = BotStatusPaused
-	case "stop", BotStatusStopped:
-		nextStatus = BotStatusStopped
-	default:
-		return TradeBot{}, fmt.Errorf("unsupported bot action %q", action)
+		network = scope.Network
 	}
-	bot, err := s.store.getBot(ctx, id)
+	if s.cfg.StrategyTask == nil {
+		if action == "start" {
+			return TradeBot{}, errors.New("Task engine unavailable")
+		}
+		return b, nil
+	}
+	result, err := s.cfg.StrategyTask(ctx, b, action, network)
+	if err == nil && !b.TaskLinked && (action == "ensure" || action == "start") {
+		err = s.store.updateStrategy(ctx, b.ID, false)
+		result.TaskLinked = err == nil
+	}
+	return result, err
+}
+
+func (s *Service) StrategyScope(ctx context.Context, b TradeBot) (AccountScope, error) {
+	if b.Kind != BotKindAIAgent && b.Kind != BotKindFasedScript || (b.Kind == BotKindAIAgent) != (b.AgentID != "") || (b.Kind == BotKindFasedScript) != (b.ScriptID != "") || !isFinitePositive(b.MaxNotionalUSD) {
+		return AccountScope{}, errors.New("invalid strategy binding")
+	}
+	if b.AccountID == "" || (b.ExecutionMode != ExecutionModeLive && b.ExecutionMode != ExecutionModePaper) || (b.ExecutionMode == ExecutionModePaper) != (b.AccountID == ExecutionModePaper) {
+		return AccountScope{}, errors.New("strategy account unavailable")
+	}
+	req := OrderRequest{Venue: b.Venue, Symbol: b.Symbol, AccountID: b.AccountID, ExecutionMode: b.ExecutionMode, Mode: ModeBot, BotID: b.ID}
+	scope, err := s.bindAccount(ctx, req)
+	if err != nil || b.Kind != BotKindAIAgent {
+		return scope, err
+	}
+	req.Mode, req.BotID, req.AgentID, req.ExpectedNetwork = ModeAIAgent, "", b.AgentID, scope.Network
+	return s.bindAccount(ctx, req)
+}
+
+func (s *Service) SetBotStatus(ctx context.Context, id, action string, authorize func(context.Context, string, string) (context.Context, bool)) (TradeBot, error) {
+	b, err := s.store.getBot(ctx, id)
 	if err != nil {
 		return TradeBot{}, err
 	}
-	bot.Status = nextStatus
-	if nextStatus == BotStatusRunning {
-		// Review the exact stored account for both start aliases, independent of list pagination.
-		if bot.ExecutionMode == ExecutionModeLive {
+	switch strings.ToLower(strings.TrimSpace(action)) {
+	case "start", BotStatusRunning:
+		if b.ExecutionMode == ExecutionModeLive {
 			if authorize == nil {
 				return TradeBot{}, ErrBotApprovalDenied
 			}
 			var ok bool
-			ctx, ok = authorize(ctx, bot.AccountID, bot.Venue)
+			ctx, ok = authorize(ctx, b.AccountID, b.Venue)
 			if !ok {
 				return TradeBot{}, ErrBotApprovalDenied
 			}
 		}
-		if err := s.checkBotAccount(ctx, bot); err != nil {
-			return TradeBot{}, err
-		}
-		if bot.Kind == BotKindFasedScript {
-			if s.cfg.ScriptRevision == nil {
-				return TradeBot{}, errors.New("script reader unavailable")
-			}
-			bot.ScriptDigest, err = s.cfg.ScriptRevision(ctx, bot.ScriptID)
-			if err != nil {
-				return TradeBot{}, err
-			}
-			if bot.ScriptDigest == "" {
-				return TradeBot{}, errors.New("missing script revision")
-			}
-		}
-		bot.DeploymentID, err = newBotID()
-		if err != nil {
-			return TradeBot{}, err
-		}
-		bot.LastError = ""
-	} else {
-		bot.DeploymentID = ""
+		return s.strategyTask(ctx, b, "start")
+	case "pause", BotStatusPaused:
+		return s.strategyTask(ctx, b, "pause")
+	case "stop", BotStatusStopped:
+		return s.strategyTask(ctx, b, "stop")
+	default:
+		return TradeBot{}, fmt.Errorf("unsupported bot action %q", action)
 	}
-	bot.UpdatedAt = s.now().UTC().Unix()
-	if err := s.store.saveBot(ctx, bot); err != nil {
-		return TradeBot{}, err
-	}
-	return bot, nil
 }
 
-// DeleteBot removes a persisted bot definition.
 func (s *Service) DeleteBot(ctx context.Context, id string) (bool, error) {
+	b, err := s.store.getBot(ctx, id)
+	if errors.Is(err, ErrBotNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if _, err = s.strategyTask(ctx, b, "stop"); err != nil {
+		return false, err
+	}
 	return s.store.deleteBot(ctx, id)
 }
 
@@ -414,151 +424,85 @@ func (s *Service) RecordExternalPlan(ctx context.Context, plan OrderPlan) (Order
 	return plan, nil
 }
 
-// EvaluateBots ticks all running bots against latest market candles and submits qualifying
-// FasedScript or AI Agent orders through the unified risk/kill-switch SubmitOrder gate.
-func (s *Service) EvaluateBots(ctx context.Context) (BotEvaluateSummary, error) {
-	var sum BotEvaluateSummary
-	bots, err := s.store.listBots(ctx, BotStatusRunning, 100)
+// Strategy reads one saved definition. A legacy running flag never grants execution.
+func (s *Service) Strategy(ctx context.Context, id string) (TradeBot, error) {
+	return s.store.getBot(ctx, id)
+}
+
+// Keep the strategy history monotonic, including across migration from standalone bars.
+func (s *Service) ClaimStrategyBar(ctx context.Context, id string, bar int64, signal string) (bool, error) {
+	if bar <= 0 {
+		return false, errors.New("missing strategy bar time")
+	}
+	st := s.store
+	st.mu.RLock()
+	defer st.mu.RUnlock()
+	if st.closed {
+		return false, errors.New("trade store closed")
+	}
+	st.writeMu.Lock()
+	defer st.writeMu.Unlock()
+	now := s.now().Unix()
+	res, err := st.db.ExecContext(ctx, `UPDATE trade_bots SET updated_at=?,payload_json=json_set(payload_json,'$.lastBarTime',?,'$.lastTickAt',?,'$.lastSignal',?,'$.updatedAt',?) WHERE id=? AND coalesce(json_extract(payload_json,'$.lastBarTime'),0)<?`, now, bar, now, signal, now, id, bar)
 	if err != nil {
-		return sum, err
+		return false, err
 	}
-	halted, ks, err := s.isKillHalted(ctx)
+	n, err := res.RowsAffected()
+	return n == 1, err
+}
+
+func (s *store) updateStrategy(ctx context.Context, id string, order bool) error {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.closed {
+		return errors.New("trade store closed")
+	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	query := `UPDATE trade_bots SET payload_json=json_set(payload_json,'$.taskLinked',json('true')) WHERE id=?`
+	if order {
+		query = `UPDATE trade_bots SET payload_json=json_set(payload_json,'$.totalOrders',coalesce(json_extract(payload_json,'$.totalOrders'),0)+1) WHERE id=?`
+	}
+	res, err := s.db.ExecContext(ctx, query, id)
 	if err != nil {
-		return sum, err
+		return err
 	}
-	if halted {
-		sum.Halted = true
+	n, err := res.RowsAffected()
+	if err == nil && n == 0 {
+		return ErrBotNotFound
 	}
-	if len(bots) == 0 {
-		return sum, nil
-	}
-	nowSec := s.now().UTC().Unix()
-	if halted {
-		for _, bot := range bots {
-			bot.Status = BotStatusPaused
-			bot.LastError = firstNonEmpty(ks.Reason, "Paused by global kill switch")
-			bot.LastTickAt = nowSec
-			bot.UpdatedAt = nowSec
-			if s.store.saveBotTick(ctx, bot) == nil {
-				sum.Paused++
-			}
-		}
-		return sum, nil
-	}
+	return err
+}
 
-	for _, bot := range bots {
-		sum.Evaluated++
-		bot.LastTickAt = nowSec
-		bot.UpdatedAt = nowSec
-		err := s.checkBotAccount(ctx, bot)
-		if err == nil && bot.DeploymentID == "" {
-			err = errors.New("review and restart bot before execution")
-		}
-		if err != nil {
-			bot.Status = BotStatusPaused
-			bot.LastError = err.Error()
-			if saveErr := s.store.saveBotTick(ctx, bot); saveErr != nil {
-				return sum, saveErr
-			}
-			sum.Paused++
-			continue
-		}
+func (s *Service) RecordStrategyOrder(ctx context.Context, id string) error {
+	return s.store.updateStrategy(ctx, id, true)
+}
 
-		var candles []marketdata.Candle
-		if s.cfg.MarketReader != nil {
-			c, cErr := s.readCandles(ctx, bot.Venue, bot.Symbol, bot.Interval, 120)
-			if cErr != nil {
-				bot.LastError = cErr.Error()
-				sum.Errors++
-				_ = s.store.saveBotTick(ctx, bot)
-				continue
-			}
-			candles = c
-		}
-		if len(candles) == 0 {
-			bot.LastSignal = "no_candles"
-			_ = s.store.saveBotTick(ctx, bot)
-			continue
-		}
-		lastCandle := candles[len(candles)-1]
-		if bot.LastBarTime == lastCandle.Time && lastCandle.Time > 0 {
-			_ = s.store.saveBotTick(ctx, bot)
-			continue
-		}
-
-		var (
-			sig  string
-			side string
-			note string
-			eErr error
-		)
-		switch bot.Kind {
-		case BotKindFasedScript:
-			if s.cfg.ScriptEvaluator == nil {
-				eErr = errors.New("script evaluator unavailable")
-			} else {
-				sig, side, note, eErr = s.cfg.ScriptEvaluator(ctx, bot, candles)
-			}
-		case BotKindAIAgent:
-			if s.cfg.AgentEvaluator == nil {
-				eErr = errors.New("ai agent evaluator unavailable")
-			} else {
-				sig, side, note, eErr = s.cfg.AgentEvaluator(ctx, bot, candles)
-			}
-		}
-		current, readErr := s.store.getBot(ctx, bot.ID)
-		if readErr != nil || current.Status != BotStatusRunning || current.DeploymentID != bot.DeploymentID {
-			continue
-		}
-		if eErr != nil {
-			bot.LastError = eErr.Error()
-			sum.Errors++
-			_ = s.store.saveBotTick(ctx, bot)
-			continue
-		}
-		bot.LastSignal = firstNonEmpty(sig, "hold")
-		bot.LastError = ""
-
-		if (side == SideBuy || side == SideSell) && isFinitePositive(lastCandle.Close) {
-			qty := math.Round((bot.MaxNotionalUSD/lastCandle.Close)*1e6) / 1e6
-			if qty > 0 {
-				mode := ModeBot
-				src := SourceBot
-				if bot.Kind == BotKindAIAgent {
-					mode = ModeAIAgent
-					src = SourceAIAgent
-				}
-				_, oErr := s.SubmitOrder(ctx, OrderRequest{
-					Venue:         bot.Venue,
-					Symbol:        bot.Symbol,
-					Interval:      bot.Interval,
-					Mode:          mode,
-					Strategy:      StrategyMarket,
-					Side:          side,
-					Quantity:      qty,
-					EntryPrice:    lastCandle.Close,
-					AccountID:     bot.AccountID,
-					ExecutionMode: bot.ExecutionMode,
-					Source:        src,
-					BotID:         bot.ID,
-					AgentID:       bot.AgentID,
-					AgentNote:     note,
-				})
-				if oErr != nil {
-					bot.LastError = oErr.Error()
-					sum.Errors++
-				} else {
-					bot.TotalOrders++
-					bot.LastBarTime = lastCandle.Time
-					sum.Submitted++
-				}
-			}
-		} else {
-			bot.LastBarTime = lastCandle.Time
-		}
-		_ = s.store.saveBotTick(ctx, bot)
+func (s *Service) StrategySignal(ctx context.Context, b TradeBot, network string) (string, string, string, marketdata.Candle, error) {
+	var bar marketdata.Candle
+	candles, err := s.readCandles(ctx, marketdata.EffectiveVenue(b.Venue, network), b.Symbol, b.Interval, 120)
+	if err != nil {
+		return "", "", "", bar, err
 	}
-	return sum, nil
+	if len(candles) == 0 {
+		return "no_candles", "", "", bar, nil
+	}
+	bar = candles[len(candles)-1]
+	if bar.Time <= b.LastBarTime {
+		return "already evaluated", "", "", bar, nil
+	}
+	if !isFinitePositive(bar.Close) {
+		return "", "", "", bar, errors.New("invalid strategy price")
+	}
+	eval := s.cfg.ScriptEvaluator
+	if b.Kind == BotKindAIAgent {
+		eval = s.cfg.AgentEvaluator
+	}
+	if eval == nil {
+		return "", "", "", bar, errors.New("strategy evaluator unavailable")
+	}
+	signal, side, note, err := eval(ctx, b, candles)
+	return signal, side, note, bar, err
 }
 
 func firstNonEmpty(a, b string) string {

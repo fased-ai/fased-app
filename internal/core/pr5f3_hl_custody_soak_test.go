@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -97,7 +98,9 @@ func (rt *soakHLTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 		act, _ := payload["action"].(map[string]any)
 		actType, _ := act["type"].(string)
 		orders, _ := act["orders"].([]any)
-		if actType == "batchModify" {
+		if actType == "modify" {
+			orders = []any{act["order"]}
+		} else if actType == "batchModify" {
 			orders, _ = act["modifies"].([]any)
 		}
 		// A multi-leg response consumes a contiguous range, not just its first ID.
@@ -107,7 +110,7 @@ func (rt *soakHLTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 		rt.submissions = append(rt.submissions, payload)
 		rt.mu.Unlock()
 		switch actType {
-		case "order", "batchModify":
+		case "order", "batchModify", "modify":
 			statuses := make([]map[string]any, 0, len(orders))
 			for i := range orders {
 				statuses = append(statuses, map[string]any{
@@ -124,7 +127,7 @@ func (rt *soakHLTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 			respBody = string(b)
 		case "cancel":
 			respBody = `{"status":"ok","response":{"type":"cancel","data":{"statuses":["success"]}}}`
-		case "modify", "updateIsolatedMargin":
+		case "updateIsolatedMargin":
 			respBody = `{"status":"ok","response":{"type":"default"}}`
 		case "twapOrder":
 			b, _ := json.Marshal(map[string]any{
@@ -249,8 +252,14 @@ func TestPR5F3HyperliquidTestnetCustodyV2FullSoakWithoutStage4Flags(t *testing.T
 		t.Fatalf("Testnet BTC modify failed: code=%d body=%s", modResp.StatusCode, rawMod)
 	}
 
-	// 5. Cancel order by OID.
-	canResp := doV2JSONRequest(t, http.MethodPost, ts.URL+"/api/v1/wallets/venues/"+acct.ID+"/orders/5001/cancel", ts.URL, token, csrf, `{"symbol":"BTC"}`, "application/json")
+	// 5. Cancel the replacement, never the retired order.
+	var modified struct {
+		Result hyperliquid.ExchangeSubmissionResult `json:"result"`
+	}
+	if err := json.Unmarshal(rawMod, &modified); err != nil || modified.Result.OrderID == 0 || modified.Result.OrderID == 5001 {
+		t.Fatalf("expected replacement receipt, got %s", rawMod)
+	}
+	canResp := doV2JSONRequest(t, http.MethodPost, ts.URL+"/api/v1/wallets/venues/"+acct.ID+"/orders/"+strconv.FormatUint(modified.Result.OrderID, 10)+"/cancel", ts.URL, token, csrf, `{"symbol":"BTC"}`, "application/json")
 	rawCan, _ := io.ReadAll(canResp.Body)
 	canResp.Body.Close()
 	if canResp.StatusCode != http.StatusOK {

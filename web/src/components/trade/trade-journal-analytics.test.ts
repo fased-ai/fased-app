@@ -9,6 +9,7 @@ import {
   exportJournalCsv,
   paperCsv,
   formatJournalPrice,
+  formatJournalQuantity,
   formatJournalR,
   hasDefinedRisk,
   JOURNAL_CSV_TEMPLATE,
@@ -49,6 +50,15 @@ function makeEntry(overrides: Partial<JournalEntry>): JournalEntry {
 }
 
 describe("trade-journal-analytics", () => {
+  it("preserves partial BTC closes without rounding them to zero", () => {
+    expect([0.00001, 0.00004, 0.00025].map(formatJournalQuantity)).toEqual([
+      "0.00001",
+      "0.00004",
+      "0.00025",
+    ]);
+    expect(formatJournalQuantity(120.00005)).toBe("120.00005");
+    expect(formatJournalQuantity(0.00000001)).toBe("0.00000001");
+  });
   it("computes journal KPIs, equity/drawdown curve, calendar heatmap, and attribution", () => {
     const entries: JournalEntry[] = [
       makeEntry({

@@ -14,19 +14,28 @@ import (
 	"github.com/fased-ai/fased-app/internal/tradeexec"
 )
 
-func (s *Sources) SyncHyperliquidAddressJournal(ctx context.Context, network, userAddr string) error {
+func (s *Sources) SyncHyperliquidAddressJournal(ctx context.Context, network, userAddr, accountID string) error {
 	if s == nil || strings.TrimSpace(userAddr) == "" {
 		return nil
 	}
 	svc, err := s.DeskService()
-	if err != nil || svc == nil {
+	if err != nil {
 		return err
+	}
+	if svc == nil {
+		return errors.New("journal unavailable")
 	}
 	netName := strings.ToLower(strings.TrimSpace(network))
 	if netName != "testnet" && netName != "mainnet" {
 		return errors.New("invalid Hyperliquid journal network")
 	}
 	nowMs := s.Now().UTC().UnixMilli()
+	// A stream must reconcile its exact account. The address-only fallback
+	// below imports Journal rows without verifying the risk ledger.
+	if accountID != "" {
+		_, _, err := s.syncHyperliquidVenueAccountToJournal(ctx, svc, accountID, netName, nowMs, userAddr)
+		return err
+	}
 	// Match against configured HL venue accounts first so IDs stay consistent with manual sync.
 	if venues, vErr := s.Accounts.List(); vErr == nil {
 		for _, v := range venues {
@@ -39,8 +48,8 @@ func (s *Sources) SyncHyperliquidAddressJournal(ctx context.Context, network, us
 				continue
 			}
 			if strings.EqualFold(v.MainAddress, userAddr) || strings.EqualFold(v.VaultAddress, userAddr) || strings.EqualFold(v.AgentAddress, userAddr) {
-				s.syncHyperliquidVenueAccountToJournal(ctx, svc, v.ID, netName, nowMs)
-				return nil
+				_, _, err := s.syncHyperliquidVenueAccountToJournal(ctx, svc, v.ID, netName, nowMs, "")
+				return err
 			}
 		}
 	}
@@ -56,11 +65,11 @@ func (s *Sources) SyncHyperliquidAddressJournal(ctx context.Context, network, us
 	return nil
 }
 
-func (s *Sources) syncHyperliquidVenueAccountToJournal(ctx context.Context, svc *Service, venueID, network string, nowMs int64) (int, int) {
+func (s *Sources) syncHyperliquidVenueAccountToJournal(ctx context.Context, svc *Service, venueID, network string, nowMs int64, requiredAddress string) (int, int, error) {
 	synced, skipped := 0, 0
 	netName := strings.ToLower(strings.TrimSpace(network))
 	if netName != "testnet" && netName != "mainnet" {
-		return 0, 1
+		return 0, 1, errors.New("invalid Hyperliquid journal network")
 	}
 	upsertBatch := func(entries []JournalEntry) {
 		s.enrichJournalEntriesWithCandleExcursion(ctx, entries, nil)
@@ -72,26 +81,29 @@ func (s *Sources) syncHyperliquidVenueAccountToJournal(ctx context.Context, svc 
 	if s.Fixture(netName) {
 		fills, fErr := tradeexec.ReadFills(ctx, s.Hl, s.Lt, venueID, "")
 		if fErr != nil {
-			return 0, 1
+			return 0, 1, fErr
 		}
 		if len(fills) > 0 {
 			upsertBatch(MatchHyperliquidRoundTrips(venueID, netName, tradeexec.HyperliquidJournal(fills, nil, nowMs)))
 		}
-		return synced, skipped
+		return synced, skipped, nil
 	}
 
 	rec, rErr := s.Accounts.Lookup(venueID)
 	if rErr != nil || rec.AccountType != "hyperliquid_api" {
-		return 0, 0
+		return 0, 0, errors.New("Hyperliquid account unavailable")
 	}
 	if rec.Network != netName {
-		return 0, 1
+		return 0, 1, errors.New("Hyperliquid account network mismatch")
 	}
 	ts, err := s.TradeService()
 	if err != nil {
-		return 0, 1
+		return 0, 1, err
 	}
-	err = s.Hl.VisitAccountFills(ctx, rec, nowMs, ts, func(scope string, rows []tradeexec.JournalFill, missed int) {
+	if ts == nil {
+		return 0, 1, errors.New("trade service unavailable")
+	}
+	err = s.Hl.VisitAccountFills(ctx, rec, nowMs, ts, requiredAddress, func(scope string, rows []tradeexec.JournalFill, missed int) {
 		if missed != 0 {
 			skipped += missed
 			return
@@ -101,7 +113,7 @@ func (s *Sources) syncHyperliquidVenueAccountToJournal(ctx context.Context, svc 
 	if err != nil {
 		skipped++
 	}
-	return synced, skipped
+	return synced, skipped, err
 }
 
 func MatchHyperliquidRoundTrips(venueID, network string, fills []tradeexec.JournalFill) []JournalEntry {
