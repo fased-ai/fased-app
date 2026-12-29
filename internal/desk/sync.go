@@ -165,7 +165,7 @@ func (s *Sources) Sync(ctx context.Context, svc *Service) (map[string]any, error
 	if venues, vErr := s.Accounts.List(); vErr == nil {
 		for _, v := range venues {
 			if strings.EqualFold(v.Venue, marketdata.VenueHyperliquid) || strings.EqualFold(v.Venue, marketdata.VenueHyperliquidTestnet) {
-				hlSynced, hlSkipped := s.syncHyperliquidVenueAccountToJournal(ctx, svc, v.ID, v.Network, nowMs)
+				hlSynced, hlSkipped, _ := s.syncHyperliquidVenueAccountToJournal(ctx, svc, v.ID, v.Network, nowMs, "")
 				synced += hlSynced
 				skipped += hlSkipped
 				continue
@@ -240,6 +240,14 @@ func (s *Sources) enrichJournalEntriesWithCandleExcursion(ctx context.Context, e
 		venue := strings.ToLower(strings.TrimSpace(e.Venue))
 		if venue == "" || venue == "paper" {
 			venue = marketdata.VenueHyperliquid
+		}
+		if e.Mode == "testnet" {
+			switch venue {
+			case marketdata.VenueLighter:
+				venue = marketdata.VenueLighterTestnet
+			case marketdata.VenueHyperliquid:
+				venue = marketdata.VenueHyperliquidTestnet
+			}
 		}
 		sym := e.Symbol
 		if override, ok := symbolOverrideByID[e.ID]; ok && override != "" {
@@ -327,8 +335,8 @@ func closedVenueEntry(e JournalEntry, f tradeexec.JournalFill, mode string, entr
 	e.Mode, e.Symbol = mode, f.Symbol
 	e.Score, e.Outcome = 8, classifyClosedOutcome(net)
 	e.EntryPrice, e.ExitPrice, e.Quantity = entry, f.Price, qty
-	e.FeeUSD = math.Round(fees*10000) / 10000
-	e.PnLUSD = math.Round(net*10000) / 10000
+	e.FeeUSD = math.Round(fees*1e6) / 1e6
+	e.PnLUSD = math.Round(net*1e6) / 1e6
 	e.CreatedAt, e.ClosedAt, e.UpdatedAt = opened, f.AtMS, f.AtMS
 	return e
 }

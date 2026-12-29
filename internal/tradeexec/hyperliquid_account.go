@@ -360,6 +360,7 @@ func (s *HyperliquidAdapter) ReadOrderHistory(ctx context.Context, rec tradeacco
 		for _, o := range orders {
 			ReconcileHyperliquid(ctx, ts, ref, o)
 		}
+		reconcileCancelledReplacements(ctx, ts, ref, orders)
 	}
 	return orders, nil
 }

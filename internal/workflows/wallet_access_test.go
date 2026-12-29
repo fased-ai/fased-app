@@ -55,3 +55,40 @@ func TestWorkflowQuantityWithinApproval(t *testing.T) {
 		}
 	}
 }
+
+func TestEvidenceOrderCannotSkipReview(t *testing.T) {
+	for _, venue := range []string{"hyperliquid", "lighter"} {
+		task := tasks.Task{ID: "trade", GoalDomain: tasks.GoalTrading, ApprovalPolicy: tasks.ApprovalAuto, ScheduleKind: tasks.ScheduleOnce, ExecMode: tasks.ExecStandalone, ExecutionBinding: tasks.ExecutionBinding{AccountID: "venue:one", Venue: venue, Symbol: "BTC", Cluster: "testnet"}, Constraints: tasks.TaskConstraints{MaxRuns: 1, MaxSpendUSD: 15, DailyLossCapUSD: 25}, WorkflowGraph: &tasks.WorkflowGraph{Nodes: []tasks.WorkflowNode{{ID: "action", Kind: tasks.NodeKindAction, Subtype: "trade_order", Config: map[string]any{"evidenceTask": "research", "side": "buy", "orderType": "limit", "entryPrice": 45500.0, "notionalUsd": 13.65}}}}}
+		r := Runtime{Trade: func() (*trade.Service, error) { return nil, nil }, Review: func(context.Context, trade.OrderRequest) (string, error) {
+			t.Error("unreviewed evidence reached order route", venue)
+			return "", errors.New("stop")
+		}}
+		q := trade.OrderRequest{Venue: venue, Symbol: "BTC", Quantity: 0.0003, EntryPrice: 45500, Side: trade.SideBuy, Strategy: trade.StrategyLimit}
+		if _, _, _, err := r.RouteOrder(t.Context(), task, "run", "action", q); err == nil {
+			t.Fatal("accepted automatic routing")
+		}
+		task.ApprovalPolicy = tasks.ApprovalSemiAuto
+		q.AccountID, q.ExecutionMode = "venue:one", trade.ExecutionModeLive
+		if id, err := evidenceSource(task, "action", q); err != nil || id != "research" {
+			t.Fatal(id, err)
+		}
+		for _, bad := range []string{"mainnet", ""} {
+			task.ExecutionBinding.Cluster = bad
+			if _, err := evidenceSource(task, "action", q); err == nil {
+				t.Error("accepted", bad)
+			}
+		}
+		sig := trade.PaperSignal{Direction: "positive", Confidence: 0.8, Symbol: "BTC", Venue: venue + "_testnet", Citations: []trade.PaperCitation{{Source: "FasedScript"}}}
+		if matchEvidence(sig, q) != nil {
+			t.Error("matching result blocked")
+		}
+		for _, change := range []func(*trade.PaperSignal){func(v *trade.PaperSignal) { v.Venue = venue }, func(v *trade.PaperSignal) { v.Symbol = "ETH" }, func(v *trade.PaperSignal) { v.Confidence = 0.59 }, func(v *trade.PaperSignal) { v.Direction = "negative" }, func(v *trade.PaperSignal) { v.Citations = nil }} {
+			bad := sig
+			change(&bad)
+			if matchEvidence(bad, q) == nil {
+				t.Error("mismatched evidence")
+			}
+		}
+
+	}
+}

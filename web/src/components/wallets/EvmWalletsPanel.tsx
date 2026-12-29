@@ -877,9 +877,7 @@ export function EvmWalletsPanel({
             <span className="f-pill f-mono">{t("Manual")}</span>
           </div>
           <p className="wt-wmeta-note">
-            {t(
-              "Cold storage · Owner password required for every send · Blocked from bots.",
-            )}
+            {t("Owner password required for every send · No automation")}
           </p>
         </section>
       ) : selected.role !== "watch" ? (
@@ -918,7 +916,7 @@ export function EvmWalletsPanel({
             </div>
 
             <label className="wt-toggle-row">
-              <span>{t("Allow Tasks & Bots")}</span>
+              <span>{t("Allow AI agents")}</span>
               <input
                 type="checkbox"
                 checked={allowAgents}
@@ -2076,7 +2074,7 @@ export function EvmWalletsPanel({
                   </label>
                   {createRole === "trading" && (
                     <label className="wt-toggle-row">
-                      <span>{t("Allow AI & Bots automation")}</span>
+                      <span>{t("Allow AI agents")}</span>
                       <input
                         type="checkbox"
                         checked={createAllowAgents}

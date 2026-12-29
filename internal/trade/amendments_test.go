@@ -444,3 +444,54 @@ func TestFinancialBoundaryReceiptAndTransportError(t *testing.T) {
 		t.Fatalf("lost hold: %d %v", n, e)
 	}
 }
+
+func TestAmendmentCancelledBeforeDefaultAck(t *testing.T) {
+	ctx := t.Context()
+	cfg := reservationConfig(t)
+	cfg.LiveExecutor = func(context.Context, OrderRequest, float64) (LiveExecReceipt, error) {
+		return LiveExecReceipt{VenueOrderID: "15", ExecutionNetwork: "testnet"}, nil
+	}
+	s, err := NewService(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	p, err := s.SubmitOrder(ctx, reservationOrder())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref := p.VenueOrderRef("15")
+	a := Amendment{Ref: ref, Side: SideBuy, Quantity: 1, Price: 112}
+	err = s.ExecuteAmendments(ctx, AccountScope{Network: "testnet"}, []Amendment{a}, func(context.Context) ([]LiveExecReceipt, error) {
+		if s.MarkVenueOrderTerminal(ctx, ref, StatusCancelled) != 1 {
+			t.Fatal("missing cancel")
+		}
+		return []LiveExecReceipt{{VenueOrderID: "15", FilledPrice: 112}}, nil
+	})
+	if !errors.Is(err, ErrExecutionUncertain) {
+		t.Fatal(err)
+	}
+	var n int
+	if err := s.store.db.QueryRow("SELECT count(*) FROM trade_reservations").Scan(&n); err != nil || n != 1 {
+		t.Fatal(n, err)
+	}
+	// Replaying terminal evidence must account for the amendment exactly once.
+	bad := a
+	bad.Price++
+	if s.ReconcileCancelledAmendment(ctx, bad, "16", p.CreatedAt) || s.ReconcileCancelledAmendment(ctx, a, "16", p.CreatedAt+60) {
+		t.Fatal("unrelated evidence")
+	}
+	for range 2 {
+		s.ReconcileCancelledAmendment(ctx, a, "16", p.CreatedAt)
+	}
+	got, err := s.store.getPlan(ctx, p.ID)
+	if err != nil || got.Status != StatusCancelled || got.ReplacedOrderIDs["15"] != "16" || got.EntryPrice != 112 {
+		t.Fatal(got.Status, got.ReplacedOrderIDs, got.EntryPrice, err)
+	}
+	if err := s.store.db.QueryRow("SELECT count(*) FROM trade_reservations").Scan(&n); err != nil || n != 0 {
+		t.Fatal(n, err)
+	}
+	if pol, e := s.store.getPolicy(ctx); e != nil || pol.Simulation.Hyperliquid.DailyNotionalUSD != 112 {
+		t.Fatal(pol.Simulation.Hyperliquid.DailyNotionalUSD, e)
+	}
+}

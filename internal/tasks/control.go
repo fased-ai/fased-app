@@ -100,13 +100,14 @@ func (eng *Engine) SaveDraft(ctx context.Context, a DraftInput, tainted bool) (T
 }
 
 type Control struct {
-	quickSession string
-	ownerPanel   bool       // internal only, never accepted from a serialized control
-	TaskID       string     `json:"taskId"`
-	Action       string     `json:"action"`
-	Reason       string     `json:"reason"`
-	Policy       string     `json:"policy,omitempty"`
-	Status       TaskStatus `json:"status,omitempty"`
+	paperStrategy bool
+	quickSession  string
+	ownerPanel    bool       // internal only, never accepted from a serialized control
+	TaskID        string     `json:"taskId"`
+	Action        string     `json:"action"`
+	Reason        string     `json:"reason"`
+	Policy        string     `json:"policy,omitempty"`
+	Status        TaskStatus `json:"status,omitempty"`
 }
 
 func (a Control) normalized() (Control, error) {

@@ -206,10 +206,15 @@ func TestHyperliquidPR5B2EndpointsAndTestnetParity(t *testing.T) {
 	}
 	for _, pc := range postCases {
 		r := doV2JSONRequest(t, http.MethodPost, ts.URL+"/api/v1/wallets/venues/"+acctID+pc.path, ts.URL, token, csrf, pc.body, "application/json")
-		r.Body.Close()
 		if r.StatusCode != 200 {
-			t.Fatalf("POST %s expected 200, got %d", pc.path, r.StatusCode)
+			var failure struct {
+				Error string `json:"error"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&failure)
+			r.Body.Close()
+			t.Fatalf("POST %s expected 200, got %d: %s", pc.path, r.StatusCode, failure.Error)
 		}
+		r.Body.Close()
 	}
 
 	for _, bad := range []string{`{"cancels":[{"symbol":"BTC","orderId":0}]}`, `{"cancels":[{"symbol":"BTC","orderId":101},{"symbol":"BTC","orderId":101}]}`} {

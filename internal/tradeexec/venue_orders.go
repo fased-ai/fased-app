@@ -325,3 +325,36 @@ func (s *VenueServices) reserveNative(ctx context.Context, lookup func(context.C
 	}
 	return ts.ExecuteNativeOrders(ctx, accountScope(rec), orders, send)
 }
+
+// CheckTestnetEntry reads actual venue state. A Task's saved leverage or
+// account preference is not proof of the current exchange setting.
+func CheckTestnetEntry(ctx context.Context, hl *HyperliquidAdapter, lt *LighterAdapter, v tradeaccounts.VenueAccountPublic, q trade.OrderRequest) error {
+	if v.Network != "testnet" || q.ExpectedNetwork != v.Network || q.Venue != v.Venue || q.AccountID != "venue:"+v.ID || q.MarginMode != "isolated" || q.Leverage != 1 || v.VaultAddress != "" || q.VaultAddress != "" {
+		return trade.ErrRiskRejected
+	}
+	switch v.Venue {
+	case "hyperliquid":
+		cli, err := hl.HyperliquidInfoClient(v.Network)
+		if err != nil {
+			return err
+		}
+		if cli.Network() != "testnet" {
+			return trade.ErrRiskRejected
+		}
+		state, err := cli.FetchAccountState(ctx, v.MainAddress)
+		if err != nil {
+			return err
+		}
+		if len(state.Positions) > 0 || len(state.OpenOrders) > 0 {
+			return trade.ErrRiskRejected
+		}
+		return cli.CheckTestnetMargin(ctx, v.MainAddress, q.Symbol)
+	case "lighter":
+		cli, err := lt.VenueClients.Lighter(v.Network)
+		if err != nil {
+			return err
+		}
+		return cli.CheckTestnetMargin(ctx, v.LighterAccountIndex, q.Symbol)
+	}
+	return trade.ErrRiskRejected
+}

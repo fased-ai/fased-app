@@ -257,13 +257,16 @@ export function DataPluginsPanel({
       p.id === "fred" ||
       p.id === "sec_edgar";
     if (subTab === "exchanges") {
-      return plugins.filter(
+      const venues = plugins.filter(
         (p) =>
           p.category === "exchanges" &&
           !isOnChain(p) &&
           !isMacroInstitutional(p) &&
           p.id !== "custom",
       );
+      const priority = (p: DataPluginView) =>
+        p.id === "hyperliquid" ? 0 : p.id === "lighter" ? 1 : 2;
+      return venues.sort((a, b) => priority(a) - priority(b));
     }
     if (subTab === "macro") {
       return plugins.filter(isMacroInstitutional);

@@ -715,6 +715,9 @@ func (c *Client) FetchAccountState(ctx context.Context, accountIndex int64) (Acc
 	if idx == 0 {
 		idx = a.AccountIndex
 	}
+	if len(resp.Accounts) != 1 || idx != accountIndex || a.AccountIndex != 0 && a.AccountIndex != accountIndex {
+		return AccountState{}, errors.New("Lighter account response identity mismatch")
+	}
 	state := AccountState{
 		Index:                  idx,
 		L1Address:              strings.TrimSpace(a.L1Address),
@@ -826,18 +829,20 @@ func (c *Client) FetchActiveOrders(ctx context.Context, accountIndex int64, mark
 	// Server required explicit market_id: gather candidate markets from account positions + top catalog markets (bounded).
 	seenMarkets := make(map[int64]bool)
 	marketIDs := make([]int64, 0, 12)
-	if acctState, aErr := c.FetchAccountState(ctx, accountIndex); aErr == nil {
-		for _, p := range acctState.Positions {
-			if p.OpenOrderCount > 0 || p.PendingOrderCount > 0 || p.Position > 0 {
-				if !seenMarkets[p.MarketID] {
-					seenMarkets[p.MarketID] = true
-					marketIDs = append(marketIDs, p.MarketID)
-				}
+	acctState, aErr := c.FetchAccountState(ctx, accountIndex)
+	if aErr != nil {
+		return nil, aErr
+	}
+	for _, p := range acctState.Positions {
+		if p.OpenOrderCount > 0 || p.PendingOrderCount > 0 || p.Position > 0 {
+			if !seenMarkets[p.MarketID] {
+				seenMarkets[p.MarketID] = true
+				marketIDs = append(marketIDs, p.MarketID)
 			}
 		}
-		if acctState.TotalOrderCount == 0 && acctState.PendingOrderCount == 0 && len(marketIDs) == 0 {
-			return []ActiveOrder{}, nil
-		}
+	}
+	if acctState.TotalOrderCount == 0 && acctState.PendingOrderCount == 0 && len(marketIDs) == 0 {
+		return []ActiveOrder{}, nil
 	}
 	if len(marketIDs) == 0 {
 		for _, m := range snap.Markets {
@@ -851,18 +856,22 @@ func (c *Client) FetchActiveOrders(ctx context.Context, accountIndex int64, mark
 		}
 	}
 	merged := make([]ActiveOrder, 0, 16)
-	seenOrd := make(map[int64]bool)
+	seenOrd := make(map[[2]int64]bool)
 	for _, mid := range marketIDs {
 		sub, sErr := fetchOne(mid)
 		if sErr != nil {
-			continue
+			return nil, sErr
 		}
 		for _, o := range sub {
-			if !seenOrd[o.OrderIndex] {
-				seenOrd[o.OrderIndex] = true
+			key := [2]int64{o.MarketID, o.OrderIndex}
+			if !seenOrd[key] {
+				seenOrd[key] = true
 				merged = append(merged, o)
 			}
 		}
+	}
+	if len(merged) < acctState.TotalOrderCount || len(merged) < acctState.PendingOrderCount {
+		return nil, errors.New("incomplete Lighter active order snapshot")
 	}
 	return merged, nil
 }
@@ -875,7 +884,7 @@ func (c *Client) FetchInactiveOrders(ctx context.Context, accountIndex int64, au
 	if strings.TrimSpace(authToken) == "" {
 		return nil, errors.New("lighter auth token required for accountInactiveOrders")
 	}
-	if limit <= 0 || limit > 200 {
+	if limit <= 0 || limit > 100 {
 		limit = 100
 	}
 	snap, _ := c.GetMarketsCached(ctx)
@@ -1216,6 +1225,7 @@ type rawLighterOrder struct {
 	FilledBaseAmount    any    `json:"filled_base_amount"`
 	Status              string `json:"status"`
 	CreatedAt           int64  `json:"created_at"`
+	UpdatedAt           int64  `json:"updated_at"`
 	Timestamp           int64  `json:"timestamp"`
 	OrderExpiry         int64  `json:"order_expiry"`
 }
@@ -1240,10 +1250,17 @@ func decodeRawOrder(ro rawLighterOrder, snap MarketSnapshot) ActiveOrder {
 	if created > 0 && created < 1_000_000_000_000 {
 		created *= 1000
 	}
+	updated := ro.UpdatedAt
+	if updated > 0 && updated < 1_000_000_000_000 {
+		updated *= 1000
+	}
 	initSz := parseFlexibleFloat(ro.InitialBaseAmount)
 	remSz := parseFlexibleFloat(ro.RemainingBaseAmount)
 	filledSz := parseFlexibleFloat(ro.FilledBaseAmount)
-	if filledSz == 0 && initSz > remSz && remSz >= 0 {
+	status := strings.ToLower(strings.TrimSpace(ro.Status))
+	// A cancellation can clear the remainder without executing any quantity.
+	if ro.FilledBaseAmount == nil && ro.RemainingBaseAmount != nil && initSz > remSz && remSz >= 0 &&
+		(status == "filled" || status == "partially-filled" || status == "partially_filled") {
 		filledSz = initSz - remSz
 	}
 	return ActiveOrder{
@@ -1261,28 +1278,31 @@ func decodeRawOrder(ro rawLighterOrder, snap MarketSnapshot) ActiveOrder {
 		InitialBaseAmount:   initSz,
 		RemainingBaseAmount: remSz,
 		FilledBaseAmount:    filledSz,
-		Status:              strings.ToLower(strings.TrimSpace(ro.Status)),
+		Status:              status,
 		CreatedAtMs:         created,
+		UpdatedAtMs:         updated,
 		OrderExpiryMs:       ro.OrderExpiry,
 	}
 }
 
 type rawLighterTrade struct {
-	TradeID      int64       `json:"trade_id"`
-	TxHash       string      `json:"tx_hash"`
-	MarketID     int64       `json:"market_id"`
-	Size         json.Number `json:"size"`
-	Price        json.Number `json:"price"`
-	USDAmount    json.Number `json:"usd_amount"`
-	AskAccountID int64       `json:"ask_account_id"`
-	BidAccountID int64       `json:"bid_account_id"`
-	AskOrderID   int64       `json:"ask_id"`
-	BidOrderID   int64       `json:"bid_id"`
-	IsMakerAsk   bool        `json:"is_maker_ask"`
-	MakerFee     json.Number `json:"maker_fee"`
-	TakerFee     json.Number `json:"taker_fee"`
-	Timestamp    int64       `json:"timestamp"`
-	Type         string      `json:"type"`
+	BidAccountPnL json.Number `json:"bid_account_pnl"`
+	AskAccountPnL json.Number `json:"ask_account_pnl"`
+	TradeID       int64       `json:"trade_id"`
+	TxHash        string      `json:"tx_hash"`
+	MarketID      int64       `json:"market_id"`
+	Size          json.Number `json:"size"`
+	Price         json.Number `json:"price"`
+	USDAmount     json.Number `json:"usd_amount"`
+	AskAccountID  int64       `json:"ask_account_id"`
+	BidAccountID  int64       `json:"bid_account_id"`
+	AskOrderID    int64       `json:"ask_id"`
+	BidOrderID    int64       `json:"bid_id"`
+	IsMakerAsk    bool        `json:"is_maker_ask"`
+	MakerFee      json.Number `json:"maker_fee"`
+	TakerFee      json.Number `json:"taker_fee"`
+	Timestamp     int64       `json:"timestamp"`
+	Type          string      `json:"type"`
 }
 
 func decodeRawTrade(rt rawLighterTrade, snap MarketSnapshot) AccountTrade {
@@ -1301,6 +1321,7 @@ func decodeRawTrade(rt rawLighterTrade, snap MarketSnapshot) AccountTrade {
 		usd = sz * px
 	}
 	return AccountTrade{
+		BidAccountPnL: rt.BidAccountPnL.String(), AskAccountPnL: rt.AskAccountPnL.String(),
 		SizeText: rt.Size.String(), PriceText: rt.Price.String(), USDText: rt.USDAmount.String(),
 		MakerFeeText: rt.MakerFee.String(), TakerFeeText: rt.TakerFee.String(),
 		TradeID:      rt.TradeID,
@@ -1324,3 +1345,59 @@ func decodeRawTrade(rt rawLighterTrade, snap MarketSnapshot) AccountTrade {
 
 func (c *Client) CloseIdleConnections() { c.http.CloseIdleConnections() }
 func (c *Client) Controlled() bool      { return c.controlled }
+
+// AccountState omits flat rows. For reviewed Testnet entries, require
+// explicit flatness and margin settings even before the first fill.
+type testnetMarginSnapshot struct {
+	Accounts []struct {
+		Index        int64 `json:"index"`
+		AccountIndex int64 `json:"account_index"`
+		Total        *int  `json:"total_order_count"`
+		Pending      *int  `json:"pending_order_count"`
+		Positions    []struct {
+			Symbol   string
+			Position json.Number
+			Mode     int         `json:"margin_mode"`
+			Margin   json.Number `json:"initial_margin_fraction"`
+		}
+	}
+}
+
+func (v testnetMarginSnapshot) ready(index int64, symbol string) bool {
+	if len(v.Accounts) != 1 {
+		return false
+	}
+	a := v.Accounts[0]
+	if a.Index != index || a.AccountIndex != 0 && a.AccountIndex != index || a.Total == nil || *a.Total != 0 || a.Pending == nil || *a.Pending != 0 {
+		return false
+	}
+	found := false
+	for _, row := range a.Positions {
+		qty, err := row.Position.Float64()
+		if err != nil || qty != 0 {
+			return false
+		}
+		if row.Symbol != symbol {
+			continue
+		}
+		margin, err := row.Margin.Float64()
+		if found || row.Mode != 1 || err != nil || margin != 100 {
+			return false
+		}
+		found = true
+	}
+	return found
+}
+func (c *Client) CheckTestnetMargin(ctx context.Context, index int64, symbol string) error {
+	if c.Network() != "testnet" || index <= 0 {
+		return errors.New("expected Lighter Testnet account")
+	}
+	var data testnetMarginSnapshot
+	if err := c.getJSON(ctx, "/api/v1/account", url.Values{"by": {"index"}, "value": {strconv.FormatInt(index, 10)}}, "", &data); err != nil {
+		return err
+	}
+	if !data.ready(index, symbol) {
+		return errors.New("verify a flat Lighter Testnet account at 1× isolated with no orders")
+	}
+	return nil
+}

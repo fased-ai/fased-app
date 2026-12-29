@@ -73,6 +73,9 @@ func (e *Engine) PreapproveBot(ctx context.Context, review Control, session stri
 		return err
 	}
 	defer done()
+	if e.killBlocked(ctx) {
+		return ErrReviewRequired
+	}
 	s := e.store
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -84,7 +87,7 @@ func (e *Engine) PreapproveBot(ctx context.Context, review Control, session stri
 	if err != nil {
 		return err
 	}
-	if strict || session == "" || review.Action != "activate" || review.Status != StatusDraft || t.Status != StatusDraft || t.GoalDomain != GoalTrading || !t.FinancialDeployment() || t.Imported() || t.Tainted || t.ParentTaskID != "" || t.ExecutionBinding.OrderAccount() == "paper" || t.Constraints.ExpiresAt <= s.now().Unix() || t.Constraints.MaxRuns <= 0 || t.runLimitReached() {
+	if e.killed.Load() || strict || session == "" || review.Action != "activate" || review.Status != StatusDraft || t.Status != StatusDraft || t.GoalDomain != GoalTrading || !t.FinancialDeployment() || t.Imported() || t.Tainted || t.ParentTaskID != "" || t.ExecutionBinding.OrderAccount() == "paper" || t.Constraints.ExpiresAt <= s.now().Unix() || t.Constraints.MaxRuns <= 0 || t.runLimitReached() {
 		return ErrReviewRequired
 	}
 	if err = s.pinScripts(ctx, &t); err != nil {
@@ -103,6 +106,15 @@ func (e *Engine) PreapproveBot(ctx context.Context, review Control, session stri
 	return nil
 }
 
+// StartPaperStrategy uses the same policy comparison as owner activation.
+// Trade may request only the linked, rules-only Paper path under Standard.
+func (e *Engine) StartPaperStrategy(ctx context.Context, review Control) (Task, error) {
+	if review.Action != "activate" || review.Policy == "" {
+		return Task{}, ErrReviewRequired
+	}
+	return e.transition(ctx, review.TaskID, StatusActive, "", &Control{TaskID: review.TaskID, Action: "activate", Status: review.Status, Policy: review.Policy, paperStrategy: true})
+}
+
 func (e *Engine) QuickStart(ctx context.Context, review Control, session string) (Task, error) {
 	if session == "" || review.Action != "activate" || review.Policy == "" {
 		return Task{}, ErrReviewRequired
@@ -111,11 +123,67 @@ func (e *Engine) QuickStart(ctx context.Context, review Control, session string)
 	return e.ActivateReviewed(ctx, review)
 }
 
+// ReviewedTestnetOrder describes a proposal only. Workflows must still
+// match fresh evidence and obtain an explicit decision before submission.
+func (t Task) ReviewedTestnetOrder() bool {
+	b, c := t.ExecutionBinding, t.Constraints
+	return t.GoalDomain == GoalTrading && t.ExecMode == ExecStandalone && t.ApprovalPolicy == ApprovalSemiAuto && !t.Imported() && !t.Tainted &&
+		t.ScheduleKind == ScheduleOnce && c.MaxRuns == 1 && c.MaxSpendUSD > 0 && c.MaxSpendUSD <= 25 && c.DailyLossCapUSD > 0 && c.DailyLossCapUSD <= 25 &&
+		b.Cluster == "testnet" && (b.Venue == "hyperliquid" || b.Venue == "lighter") && b.Symbol == "BTC"
+}
+
+func (t Task) quickTestnetReview(now int64) bool {
+	b, a, g := t.ExecutionBinding, t.Attachments, t.WorkflowGraph
+	if !t.ReviewedTestnetOrder() || t.Status != StatusDraft || t.RunCount != 0 || t.Constraints.ExpiresAt <= now || g == nil ||
+		!strings.HasPrefix(b.AccountID, "venue:") || len(b.AccountID) <= len("venue:") || b.WalletHandle != "" || b.Broker != "" || len(b.NotificationChannels) > 0 ||
+		len(a.SkillIDs) > 0 || a.ScriptID != "" || (a.StrategyID != "" && a.StrategyID != "trend") || a.AIProvider != "" || a.AIModel != "" || a.PersonaID != "" {
+		return false
+	}
+	var action, trigger string
+	for _, n := range g.Nodes {
+		if n.ID == "" {
+			return false
+		}
+		if n.Kind == NodeKindTrigger && n.Subtype == "once" && trigger == "" && len(n.Config) == 0 {
+			trigger = n.ID
+			continue
+		}
+		if n.Kind != NodeKindAction || n.Subtype != "trade_order" || action != "" {
+			return false
+		}
+		action = n.ID
+		source, _ := n.Config["evidenceTask"].(string)
+		amount, _ := n.Config["notionalUsd"].(float64)
+		price, _ := n.Config["entryPrice"].(float64)
+		if n.Config["cancelAfterMinute"] != true || strings.TrimSpace(source) == "" || source == t.ID || n.Config["orderType"] != "limit" || (n.Config["side"] != "buy" && n.Config["side"] != "sell") ||
+			!(amount > 0 && amount <= t.Constraints.MaxSpendUSD && price > 0) {
+			return false
+		}
+		for k := range n.Config {
+			switch k {
+			case "evidenceTask", "notionalUsd", "entryPrice", "orderType", "side", "cancelAfterMinute":
+			default:
+				return false
+			}
+		}
+	}
+	if action == "" {
+		return false
+	}
+	if trigger == "" {
+		return len(g.Edges) == 0
+	}
+	return len(g.Edges) == 1 && g.Edges[0].Source == trigger && g.Edges[0].Target == action && g.Edges[0].Condition == EdgeOnSuccess && len(g.Edges[0].PayloadMap) == 0
+}
+
 func (s *Store) quickAllowed(t Task, a Control) bool {
 	if t.Tainted || t.Imported() || t.ParentTaskID != "" || t.GoalDomain == GoalMining || t.Status == StatusActive {
 		return false
 	}
 	if t.FinancialDeployment() {
+		if t.quickTestnetReview(s.now().Unix()) {
+			return true
+		}
 		p := s.permits[t.ID]
 		return t.Status == StatusDraft && p.session == a.quickSession && p.policy == a.Policy && p.until > s.now().Unix()
 	}

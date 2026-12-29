@@ -201,7 +201,7 @@ export function useTradeCatalogs(
           ),
         );
       incompleteAccounts.current = accs.incomplete;
-      session.setTrade(snap);
+      session.setTrade({ ...snap, readEpoch: epoch });
       session.setAccounts(accs.accounts);
       session.setBots(bts);
       session.setSolanaTriggers(trigs);

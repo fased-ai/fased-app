@@ -112,3 +112,23 @@ func TestFetchHistoricalOrdersParsesAndSortsNewestFirst(t *testing.T) {
 		t.Fatalf("unexpected second order: %+v", orders[1])
 	}
 }
+
+func TestTestnetMarginEvidence(t *testing.T) {
+	for _, tc := range []struct {
+		body string
+		ok   bool
+	}{
+		{`{"leverage":{"type":"isolated","value":1}}`, true},
+		{`{"leverage":{"type":"cross","value":1}}`, false},
+		{`{"leverage":{"type":"isolated","value":2}}`, false},
+		{`{}`, false},
+	} {
+		cli, err := NewControlledClient("testnet", &historicalOrdersStubTransport{body: tc.body})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if (cli.CheckTestnetMargin(t.Context(), "0xE963c638959E8d15269ED65Ac101da08b536Fafa", "BTC") == nil) != tc.ok {
+			t.Fatal(tc.body)
+		}
+	}
+}

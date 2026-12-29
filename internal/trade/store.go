@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -99,6 +100,9 @@ CREATE TABLE IF NOT EXISTS trade_effects(
  effect_id TEXT PRIMARY KEY, order_key TEXT NOT NULL, payload_json TEXT NOT NULL, occurred_ms INTEGER NOT NULL,
  delivered INTEGER NOT NULL DEFAULT 0
 );
+CREATE INDEX IF NOT EXISTS idx_trade_effects_account ON trade_effects(
+ json_extract(order_key,'$.AccountID'), json_extract(order_key,'$.Network'), json_extract(order_key,'$.Venue'),
+ json_extract(order_key,'$.VaultAddress'), json_extract(order_key,'$.AccountIndex'), occurred_ms);
 CREATE INDEX IF NOT EXISTS idx_trade_effects_order ON trade_effects(order_key,occurred_ms);
 
 CREATE TABLE IF NOT EXISTS trade_client_ids(
@@ -122,6 +126,11 @@ CREATE TABLE IF NOT EXISTS trade_loss_receipts(
  venue TEXT NOT NULL, network TEXT NOT NULL, account TEXT NOT NULL, market TEXT NOT NULL,
  fill_id INTEGER NOT NULL, occurred_ms INTEGER NOT NULL, loss_e8 INTEGER NOT NULL CHECK(loss_e8>0),
  PRIMARY KEY(venue,network,account,market,fill_id)
+) WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS trade_loss_accounts(
+ local_account TEXT NOT NULL COLLATE NOCASE, network TEXT NOT NULL, venue TEXT NOT NULL, account TEXT NOT NULL,
+ PRIMARY KEY(local_account,network,venue,account)
 ) WITHOUT ROWID;
 
 CREATE TABLE IF NOT EXISTS trade_loss_state(
@@ -270,6 +279,8 @@ CREATE INDEX IF NOT EXISTS idx_paper_fills_created ON paper_fills (created_at DE
 	// Existing paper history predates receipts. Only newly committed
 	// fills with a configured receiver may require delivery.
 	for _, col := range []struct{ table, name, definition string }{
+		{"trade_loss_receipts", "gross_loss_e8", "INTEGER"},
+		{"trade_loss_receipts", "pending_entry", "INTEGER NOT NULL DEFAULT 0"},
 		{"trade_reservations", "attempt", "TEXT NOT NULL DEFAULT ''"},
 		{"paper_positions", "posted_gross", "REAL NOT NULL DEFAULT 0"},
 		{"paper_positions", "posted_fees", "REAL NOT NULL DEFAULT 0"},
@@ -655,10 +666,17 @@ func readPolicy(ctx context.Context, db policyDB) (RiskPolicy, error) {
 	if err := json.Unmarshal([]byte(raw), &p); err != nil {
 		return RiskPolicy{}, fmt.Errorf("read trade risk policy: %w", err)
 	}
+	// Fold legacy sub-cent remainders into the value used by every risk gate.
+	for _, u := range []*DailyUsage{&p.Simulation.Hyperliquid, &p.Simulation.Lighter} {
+		if u.CarryE8 != 0 {
+			u.DailyLossUSD = (math.Round(u.DailyLossUSD*1e8) + float64(u.CarryE8)) / 1e8
+			u.CarryE8 = 0
+		}
+	}
 	return p, nil
 }
 
-// applyExternalLoss commits the receipt, fractional-cent carry and existing
+// applyExternalLoss commits the receipt, its account binding and existing
 // risk policy together. A failed write cannot consume the venue's fill ID.
 func (s *store) applyExternalLoss(ctx context.Context, event ExternalLoss, now time.Time) error {
 	s.mu.RLock()
@@ -675,9 +693,9 @@ func (s *store) applyExternalLoss(ctx context.Context, event ExternalLoss, now t
 	}
 	defer tx.Rollback()
 	result, err := tx.ExecContext(ctx, `INSERT INTO trade_loss_receipts
- (venue,network,account,market,fill_id,occurred_ms,loss_e8)
- VALUES (?,?,?,?,?,?,?) ON CONFLICT(venue,network,account,market,fill_id) DO NOTHING`,
-		event.Venue, event.Network, event.Account, event.Market, event.FillID, event.OccurredMS, event.LossE8)
+ (venue,network,account,market,fill_id,occurred_ms,loss_e8,gross_loss_e8,pending_entry)
+ VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(venue,network,account,market,fill_id) DO NOTHING`,
+		event.Venue, event.Network, event.Account, event.Market, event.FillID, event.OccurredMS, event.LossE8, event.GrossLossE8, event.PendingEntry)
 	if err != nil {
 		return err
 	}
@@ -685,18 +703,43 @@ func (s *store) applyExternalLoss(ctx context.Context, event ExternalLoss, now t
 	if err != nil {
 		return err
 	}
+	// Replays can establish another verified local alias without incrementing
+	// the venue total. A conflicting receipt rolls the binding back too.
+	if event.LocalAccount != "" {
+		if _, err = tx.ExecContext(ctx, `INSERT INTO trade_loss_accounts(local_account,network,venue,account)
+ VALUES(?,?,?,?) ON CONFLICT DO NOTHING`, event.LocalAccount, event.Network, event.Venue, event.Account); err != nil {
+			return err
+		}
+	}
 	if inserted == 0 {
 		var occurred, loss int64
-		err = tx.QueryRowContext(ctx, `SELECT occurred_ms,loss_e8 FROM trade_loss_receipts
+		var gross sql.NullInt64
+		var pending bool
+		err = tx.QueryRowContext(ctx, `SELECT occurred_ms,loss_e8,gross_loss_e8,pending_entry FROM trade_loss_receipts
  WHERE venue=? AND network=? AND account=? AND market=? AND fill_id=?`,
-			event.Venue, event.Network, event.Account, event.Market, event.FillID).Scan(&occurred, &loss)
+			event.Venue, event.Network, event.Account, event.Market, event.FillID).Scan(&occurred, &loss, &gross, &pending)
 		if err != nil {
 			return err
 		}
-		if occurred != event.OccurredMS || loss != event.LossE8 {
+		if occurred != event.OccurredMS || gross.Valid && gross.Int64 != event.GrossLossE8 {
 			return ErrLossReconciliation
 		}
-		return nil
+		// A partial replay cannot undo a complete match. Allow a single
+		// upgrade from gross-only or closing-fee-only evidence.
+		if gross.Valid && (!pending || event.PendingEntry) {
+			if loss != event.LossE8 && (pending || !event.PendingEntry) {
+				return ErrLossReconciliation
+			}
+			return tx.Commit()
+		}
+		if !gross.Valid && loss != event.GrossLossE8 {
+			return ErrLossReconciliation
+		}
+		if _, err = tx.ExecContext(ctx, `UPDATE trade_loss_receipts SET loss_e8=?,gross_loss_e8=?,pending_entry=?
+ WHERE venue=? AND network=? AND account=? AND market=? AND fill_id=?`, event.LossE8, event.GrossLossE8, event.PendingEntry, event.Venue, event.Network, event.Account, event.Market, event.FillID); err != nil {
+			return err
+		}
+		event.LossE8 -= loss
 	}
 
 	var cutover, carry int64
@@ -721,32 +764,31 @@ func (s *store) applyExternalLoss(ctx context.Context, event ExternalLoss, now t
 		carry = 0
 	}
 
-	// Risk policy exposes cents. Carry the signed rounding remainder so
-	// splitting a fill into many small executions cannot hide or inflate loss.
+	// Keep the accumulator in hundred-millionths. The API's float is a
+	// projection, never a cent-rounded input to the next limit comparison.
 	sandbox := policy.sandbox(event.Venue, event.Network, false)
+	total := &policy.DailyLossUSD
 	if sandbox != nil {
-		carry = sandbox.CarryE8
+		total = &sandbox.DailyLossUSD
+		carry = 0
 	}
-	const cent int64 = 1_000_000
-	cents := event.LossE8 / cent
-	remainder := event.LossE8%cent + carry
-	if remainder >= cent/2 {
-		cents++
-		remainder -= cent
+	const maxExact = 1<<53 - 1
+	current := math.Round(*total * 1e8)
+	if current < 0 || current > maxExact || event.LossE8 > maxExact {
+		return ErrLossReconciliation
 	}
-	if sandbox != nil {
-		sandbox.DailyLossUSD = roundUSD(sandbox.DailyLossUSD + float64(cents)/100)
-		sandbox.CarryE8 = remainder
-	} else {
-		policy.DailyLossUSD = roundUSD(policy.DailyLossUSD + float64(cents)/100)
+	next := int64(current) + carry + event.LossE8
+	if next < 0 || next > maxExact || int64(math.Round(float64(next)/1e8*1e8)) != next {
+		return ErrLossReconciliation
 	}
+	*total = float64(next) / 1e8
 	if err = writePolicy(ctx, tx, policy, now); err != nil {
 		return err
 	}
 	if sandbox != nil {
 		return tx.Commit()
 	}
-	result, err = tx.ExecContext(ctx, `UPDATE trade_loss_state SET carry_day=?,carry_e8=? WHERE id=1`, today, remainder)
+	result, err = tx.ExecContext(ctx, `UPDATE trade_loss_state SET carry_day=?,carry_e8=? WHERE id=1`, today, 0)
 	if err != nil {
 		return err
 	}

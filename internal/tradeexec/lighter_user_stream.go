@@ -325,6 +325,10 @@ func (s *LighterAdapter) HandleLighterUserStreamNotifications(accountID string, 
 		}
 	}
 	if evt.IsSnapshot {
+		// Recover fills missed while disconnected without replaying notifications.
+		if evt.Kind == "trades" && evt.AccountIndex > 0 && strings.TrimSpace(accountID) != "" && s.SyncJournal != nil {
+			s.ScheduleLighterJournalAutoSync(accountID)
+		}
 		return lossErr
 	}
 	switch evt.Kind {
@@ -371,18 +375,7 @@ func (s *LighterAdapter) HandleLighterUserStreamNotifications(accountID string, 
 			}
 			if strings.Contains(st, "filled") {
 				shouldAutoSync = true
-				s.RecordTradeNotification(ctx, trade.TradeNotification{
-					Severity:  "info",
-					Tone:      "success",
-					Category:  "fill",
-					EventKey:  "fills",
-					Sound:     "fill",
-					Venue:     venue,
-					Symbol:    sym,
-					Title:     fmt.Sprintf("%s filled: %s", sideWord, sym),
-					Body:      fmt.Sprintf("%g @ %g", o.InitialBaseAmount, o.Price),
-					DedupeKey: fmt.Sprintf("lt-ws:order:%d:%s", o.OrderIndex, st),
-				})
+				// Only trades carry the execution price. Order events contain the limit.
 			} else if strings.Contains(st, "cancel") {
 				s.RecordTradeNotification(ctx, trade.TradeNotification{
 					Severity:  "info",
@@ -393,7 +386,7 @@ func (s *LighterAdapter) HandleLighterUserStreamNotifications(accountID string, 
 					Venue:     venue,
 					Symbol:    sym,
 					Title:     fmt.Sprintf("Order cancelled: %s", sym),
-					Body:      fmt.Sprintf("%s %g @ %g", sideWord, o.RemainingBaseAmount, o.Price),
+					Body:      fmt.Sprintf("%s %g @ %g", sideWord, o.InitialBaseAmount-o.FilledBaseAmount, o.Price),
 					DedupeKey: fmt.Sprintf("lt-ws:order:%d:%s", o.OrderIndex, st),
 				})
 			}

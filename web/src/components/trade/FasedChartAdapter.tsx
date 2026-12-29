@@ -3586,7 +3586,7 @@ export function FasedChartAdapter({
           side: isBuy ? "buy" : "sell",
           actionLabel,
           quantity: f.quantity,
-          pnlUsd: Math.abs(pnl) >= 0.01 ? pnl : undefined,
+          pnlUsd: pnl !== 0 ? pnl : undefined,
         });
       }
       for (const f of venueFills) {
@@ -3600,7 +3600,7 @@ export function FasedChartAdapter({
         const isBuy =
           sideLow === "b" || sideLow === "buy" || sideLow === "long";
         const pnl = Number(f.closedPnl);
-        const hasPnl = Number.isFinite(pnl) && Math.abs(pnl) >= 0.01;
+        const hasPnl = Number.isFinite(pnl) && pnl !== 0;
         const dirText = (f.dir || "").trim();
         const actionLabel =
           dirText ||

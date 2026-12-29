@@ -565,13 +565,20 @@ it("selects only the bound daily loss counter", async () => {
     simulation: {
       paper: { dailyLossUsd: 1 },
       hyperliquidTestnet: { dailyLossUsd: 2 },
-      lighterTestnet: { dailyLossUsd: 3 },
+      lighterTestnet: { dailyLossUsd: 0.01, carryE8: -130000 },
       solanaDevnet: { dailyLossUsd: 4 },
     },
   };
   expect(dailyRiskUsage(p, "paper", "lighter", "")).toBe(1);
-  expect(dailyRiskUsage(p, "live", "lighter", "testnet")).toBe(3);
+  expect(dailyRiskUsage(p, "live", "lighter", "testnet")).toBe(0.0087);
   expect(dailyRiskUsage(p, "live", "hyperliquid", "testnet")).toBe(2);
+  for (const state of ["pending", "failed"] as const) {
+    expect(
+      dailyRiskUsage(p, "live", "hyperliquid", "testnet", state),
+    ).toBeUndefined();
+    expect(dailyRiskUsage(p, "live", "lighter", "testnet", state)).toBe(0.0087);
+    expect(dailyRiskUsage(p, "paper", "hyperliquid", "testnet", state)).toBe(1);
+  }
   expect(dailyRiskUsage(p, "live", "solana", "devnet")).toBe(4);
   expect(dailyRiskUsage(p, "live", "lighter", "mainnet")).toBe(11);
   expect(dailyRiskUsage(p, "live", "lighter", "")).toBeUndefined();

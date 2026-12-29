@@ -114,12 +114,12 @@ export function useVenueSigning(
         onChanged(accounts.map((a) => (a.id === nextFinal.id ? nextFinal : a)));
         if (isLighterAccount(nextFinal)) {
           setNotice(
-            `${t("Rotated Lighter L2 key")}: ${shortAddress(nextFinal.lighterPublicKeyHex || "", 8, 6)} — ${t("click Register API Key")}`,
+            `${t("Rotated Lighter L2 key")}: ${shortAddress(nextFinal.lighterPublicKeyHex || "", 8, 6)} — ${t("Register")}`,
           );
           void loadLighterNonce(nextFinal);
         } else {
           setNotice(
-            `${t("Generated vault agent key")}: ${shortAddress(nextFinal.agentAddress || "")} — ${t("click Approve Agent to authorize on Hyperliquid")}`,
+            `${t("Trading key created")}: ${shortAddress(nextFinal.agentAddress || "")} — ${t("Approve the trading key")}`,
           );
         }
       };
@@ -130,7 +130,7 @@ export function useVenueSigning(
       }
     } catch (err) {
       setError(
-        err instanceof Error ? err.message : t("Could not generate agent key"),
+        err instanceof Error ? err.message : t("Trading key creation failed"),
       );
     } finally {
       setBusy(false);
@@ -479,9 +479,7 @@ export function useVenueSigning(
           a.id === acct.id ? { ...a, agentApproved: true } : a,
         ),
       );
-      setNotice(
-        `${t("Agent approved on Hyperliquid")}: ${agentName || acct.name}`,
-      );
+      setNotice(`${t("Key approved")}: ${agentName || acct.name}`);
     };
     const signApproveWithBrowserWallet = async (
       browserProviders?: DiscoveredEvmProvider[],
@@ -501,9 +499,7 @@ export function useVenueSigning(
         return;
       }
       if (!acct.mainAddress || !prep.typedData) {
-        throw new Error(
-          t("Could not prepare Hyperliquid ApproveAgent payload"),
-        );
+        throw new Error(t("Key approval failed"));
       }
       const { r, s, v } = await signEip712WithBrowserWallet({
         expectedAddress: acct.mainAddress,
@@ -575,7 +571,7 @@ export function useVenueSigning(
       if (err instanceof NoBrowserWalletError) {
         await openDesktopBrowserSignModal(acct, "approve-agent");
       } else {
-        setError(extractWalletErrorMessage(err, t("Approve Agent failed")));
+        setError(extractWalletErrorMessage(err, t("Key approval failed")));
       }
     } finally {
       setBusy(false);

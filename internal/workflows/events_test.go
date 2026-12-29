@@ -292,3 +292,20 @@ func reviewedTask(t *testing.T, e *tasks.Engine, draft tasks.Task) (tasks.Task, 
 	}
 	return e.ActivateReviewed(ctx, review)
 }
+
+func TestRoutedOrderSummary(t *testing.T) {
+	for _, tc := range []struct{ mode, network, label string }{
+		{"live", "testnet", "testnet"},
+		{"live", "mainnet", "mainnet"},
+		{"live", "", "live"},
+		{"paper", "testnet", "paper"},
+	} {
+		plan := &trade.OrderPlan{ID: "order", ExecutionMode: tc.mode, ExecutionNetwork: tc.network, Strategy: "limit", Side: "buy", Symbol: "BTC"}
+		if got := approvedOrderSummary(plan); got != "Approved & routed LIMIT BUY BTC ("+tc.label+": order)" {
+			t.Errorf("wrong approval destination: %s", got)
+		}
+		if got := routedOrderSummary("buy", "BTC", 13.65, plan); got != "Order BUY BTC $13.65 ("+tc.label+") routed: order" {
+			t.Errorf("wrong amount or destination: %s", got)
+		}
+	}
+}

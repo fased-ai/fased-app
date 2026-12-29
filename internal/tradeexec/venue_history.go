@@ -59,7 +59,7 @@ func (s *HyperliquidAdapter) AddressFills(ctx context.Context, network, address 
 
 // VisitAccountFills binds each observed fill batch to its actual vault.
 // Stop on a primary reconciliation error. Subaccount discovery is best effort.
-func (s *HyperliquidAdapter) VisitAccountFills(ctx context.Context, rec tradeaccounts.Record, nowMs int64, ts *trade.Service, accept func(scope string, rows []JournalFill, missed int)) error {
+func (s *HyperliquidAdapter) VisitAccountFills(ctx context.Context, rec tradeaccounts.Record, nowMs int64, ts *trade.Service, requiredAddress string, accept func(scope string, rows []JournalFill, missed int)) error {
 	addr, err := s.ResolveHyperliquidReadAddress(ctx, rec, "")
 	if err != nil {
 		return err
@@ -73,23 +73,33 @@ func (s *HyperliquidAdapter) VisitAccountFills(ctx context.Context, rec tradeacc
 	if !strings.EqualFold(addr, nonEmpty(rec.MainAddress, rec.AgentAddress)) {
 		ref.VaultAddress = addr
 	}
-	visit := func(scope string, batch []hyperliquid.UserFill) bool {
+	visit := func(scope string, batch []hyperliquid.UserFill) error {
 		if err := ReconcileHLFills(ctx, ts, ref, batch, names); err != nil {
 			accept(scope, nil, len(batch))
-			return false
+			return err
+		}
+		if err := recordHLLosses(ctx, ts, ref, nonEmpty(ref.VaultAddress, addr), batch, names); err != nil {
+			accept(scope, nil, len(batch))
+			return err
 		}
 		accept(scope, HyperliquidJournal(batch, names, nowMs), 0)
-		return true
+		return nil
 	}
 	fills, err := historyFills(ctx, cli, addr, nowMs, false)
 	if err != nil {
 		return err
 	}
-	if len(fills) > 0 && !visit(rec.ID, fills) {
-		return nil
+	if len(fills) > 0 {
+		if err := visit(rec.ID, fills); err != nil {
+			return err
+		}
 	}
+	matched := requiredAddress == "" || strings.EqualFold(requiredAddress, addr)
 	mainAddr := strings.TrimSpace(rec.MainAddress)
 	if mainAddr == "" {
+		if !matched {
+			return errors.New("unverified Hyperliquid history address")
+		}
 		return nil
 	}
 	subCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
@@ -106,10 +116,20 @@ func (s *HyperliquidAdapter) VisitAccountFills(ctx context.Context, rec tradeacc
 			continue
 		}
 		seen[key] = true
-		if fills, err := historyFills(ctx, cli, target, nowMs, false); err == nil && len(fills) > 0 {
-			ref.VaultAddress = target
-			visit(rec.ID+":"+key, fills)
+		fills, err := historyFills(ctx, cli, target, nowMs, false)
+		if requiredAddress != "" && err != nil {
+			return err
 		}
+		matched = matched || strings.EqualFold(requiredAddress, target)
+		if err == nil && len(fills) > 0 {
+			ref.VaultAddress = target
+			if err := visit(rec.ID+":"+key, fills); err != nil && requiredAddress != "" {
+				return err
+			}
+		}
+	}
+	if !matched {
+		return errors.New("unverified Hyperliquid history address")
 	}
 	return nil
 }

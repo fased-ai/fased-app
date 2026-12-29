@@ -1,4 +1,4 @@
-import { solscanTxUrl } from "../wallets/wallet-helpers";
+import { fillAmount, solscanTxUrl } from "../wallets/wallet-helpers";
 import { useMemo } from "react";
 
 import { venueDisplayName } from "../../market-data";
@@ -79,8 +79,8 @@ export function useMemoFillRows(
           : undefined,
       price: Number(f.px) || 0,
       size: Number(f.sz) || 0,
-      feeUsd: Number(f.fee) || 0,
-      pnlUsd: Number(f.closedPnl) || 0,
+      feeUsd: fillAmount(f.fee),
+      pnlUsd: fillAmount(f.closedPnl),
     })),
     ...paperFills.map((pf) => ({
       key: `pf-${pf.id}`,

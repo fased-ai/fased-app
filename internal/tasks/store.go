@@ -797,7 +797,10 @@ func (s *Store) setTaskStatus(ctx context.Context, id string, status TaskStatus,
 		if t.ResearchGraph() && (reviewed == nil || !reviewed.ownerPanel || t.Status == StatusActive) {
 			return Task{}, errors.New("pause and review research before activation")
 		}
-		if reviewed != nil && !reviewed.ownerPanel && (t.HasLiveWalletBinding() || t.NeedsOwnerStepUpToActivate()) {
+		if reviewed != nil && reviewed.paperStrategy && (t.FinancialDeployment() || !s.quickAllowed(t, *reviewed) || t.CreatedVia != "trade" || t.Attachments.StrategyID != t.ID || t.WorkflowGraph != nil || t.GoalDomain != GoalTrading) {
+			return Task{}, ErrReviewRequired
+		}
+		if reviewed != nil && !reviewed.ownerPanel && !reviewed.paperStrategy && (t.HasLiveWalletBinding() || t.NeedsOwnerStepUpToActivate()) {
 			return Task{}, errors.New("activation requires owner step-up in the Tasks panel")
 		}
 
@@ -864,6 +867,9 @@ func (s *Store) setTaskStatus(ctx context.Context, id string, status TaskStatus,
 // killAllTasks marks all active/paused tasks as killed in SQLite.
 func (s *Store) killAllTasks(ctx context.Context, reason, actor, incident string) ([]string, error) {
 	s.mu.Lock()
+	// Drafts are outside the status update. Revoke their one-start permissions
+	// even if persisting the stop fails.
+	clear(s.permits)
 	mutated := false
 	defer func() { s.finishMutation(mutated, "") }()
 	nowUnix := s.now().Unix()
@@ -1455,6 +1461,12 @@ const waitingOrder = approvalRun + ` AND deployment_policy=? AND EXISTS(
  AND t.policy_hash=task_runs.deployment_policy AND t.active_revision=task_runs.revision_version)`
 
 func (e *Engine) CheckPendingOrder(ctx context.Context, t Task, runID, id string, created int64) error {
+	if !OrderReviewCurrent(created, e.now().Unix()) {
+		return errors.New("workflow order review expired or revoked")
+	}
+	return e.CheckReviewBinding(ctx, t, runID, id)
+}
+func (e *Engine) CheckReviewBinding(ctx context.Context, t Task, runID, id string) error {
 	if err := e.checkRunRisk(ctx, t, e.now().UTC(), false); err != nil {
 		return err
 	}
@@ -1463,7 +1475,7 @@ func (e *Engine) CheckPendingOrder(ctx context.Context, t Task, runID, id string
 		return err
 	}
 	now := e.now().Unix()
-	if e.killBlocked(ctx) || t.expired(now) || !OrderReviewCurrent(created, now) {
+	if e.killBlocked(ctx) || t.expired(now) {
 		return errors.New("workflow order review expired or revoked")
 	}
 	return ctx.Err()
@@ -1984,6 +1996,25 @@ func SuspendRestoredTasks(ctx context.Context, tx *sql.Tx) error {
 		if _, err = tx.ExecContext(ctx, `UPDATE tasks SET status=?, next_run_at=0, attachments_json=json_remove(attachments_json,'$.grantId','$.scriptDigests'),policy_hash=? WHERE id=?`, t.Status, ComputeTaskPolicyHash(t), t.ID); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+// ReplacePendingReview only changes which owner decision can claim this run.
+// Competing refreshes, cancellations and dispatches cannot acquire it twice.
+func (e *Engine) ReplacePendingReview(ctx context.Context, t Task, run, oldID, newID string) error {
+	if newID == "" || newID == oldID || t.ExecutionBinding.Cluster != "testnet" {
+		return ErrReviewRequired
+	}
+	if _, err := e.ActiveGrant(ctx, t.ID, t.PolicyHash); err != nil {
+		return err
+	}
+	res, err := e.store.db.ExecContext(ctx, `UPDATE task_runs SET result_json=json_set(result_json,'$.context.pendingOrder.approvalId',?)`+waitingOrder, newID, t.ID, run, "pending_approval", oldID, t.PolicyHash)
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil || n != 1 {
+		return ErrReviewRequired
 	}
 	return nil
 }

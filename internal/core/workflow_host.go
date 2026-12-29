@@ -9,12 +9,21 @@ import (
 	"github.com/fased-ai/fased-app/internal/predictions"
 	"github.com/fased-ai/fased-app/internal/providers"
 	"github.com/fased-ai/fased-app/internal/tasks"
+	"github.com/fased-ai/fased-app/internal/trade"
+	"github.com/fased-ai/fased-app/internal/tradeexec"
 	"github.com/fased-ai/fased-app/internal/workflows"
 )
 
 func (s *Store) workflows() workflows.Runtime {
 	accounts := s.tradeAccounts()
 	return workflows.Runtime{
+		CheckTestnetEntry: func(ctx context.Context, q trade.OrderRequest) error {
+			binding, err := accounts.Bind(ctx, q)
+			if err != nil {
+				return err
+			}
+			return tradeexec.CheckTestnetEntry(ctx, &s.hl, &s.lt, binding.Account, q)
+		},
 		Wrap:        agents.WrapUntrustedContextBlock,
 		Tasks:       s.tasksEngine,
 		LoadedTasks: s.loadedTasksEngine,
@@ -31,6 +40,10 @@ func (s *Store) workflows() workflows.Runtime {
 		PlanSweep:     s.funds.PlanTaskSweep,
 		SubmitSweep:   s.funds.RunSweep,
 		Review:        accounts.Review, Queue: s.queueTaskReview,
+		RetireReview: func(ctx context.Context, id string) error {
+			_, err := s.History.DecideApproval(ctx, id, "rejected", "Superseded Testnet review")
+			return err
+		},
 		AlertApproval: func(ctx context.Context, ap workflows.Approval) {
 			s.notifyApprovalRequired(ctx, ap.ID, ap.Title, ap.Summary, agents.AllowTelegramButtonsForApproval(ap.ToolName, ap.PayloadJSON, ap.Tainted))
 		},

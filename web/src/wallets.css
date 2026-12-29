@@ -289,6 +289,27 @@
   min-width: 0;
 }
 
+.wt-venue-panel .wt-wrow {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.wt-venue-panel .wt-wrow-right {
+  flex: none;
+  text-align: right;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.wt-venue-panel .wt-wrow-meta > span:first-child {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.wt-venue-panel .wt-wrow-meta > span:last-child {
+  flex: none;
+}
+
 .wt-wrow-name {
   display: flex;
   align-items: center;

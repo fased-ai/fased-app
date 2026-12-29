@@ -1356,7 +1356,11 @@ func (e *Engine) RunTaskNow(ctx context.Context, id string, input RunInput) (Tas
 	if research {
 		if err := input.CheckResearchLease(runCtx); err != nil {
 			out = RunOutput{}
-			runErr = errors.New("research cancelled, expired or revoked")
+			if errors.Is(runCtx.Err(), context.DeadlineExceeded) {
+				runErr = errors.New("research deadline expired")
+			} else {
+				runErr = errors.New("research cancelled, expired or revoked")
+			}
 		}
 	}
 	finished := e.now()

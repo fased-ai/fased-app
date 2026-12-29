@@ -6,6 +6,35 @@ import type {
 } from "../../trade-engine";
 import type { VenueOpenOrder, VenuePosition } from "../../wallets";
 
+function venueOrderIds(venueOrders: readonly VenueOpenOrder[]) {
+  const liveVenueOrderIds = new Set<string>();
+  for (const vo of venueOrders) {
+    const oid = String(vo.orderId || "").trim();
+    const cid = String(vo.clientOrderId || "").trim();
+    if (oid) liveVenueOrderIds.add(oid);
+    if (cid) liveVenueOrderIds.add(cid);
+  }
+  return liveVenueOrderIds;
+}
+
+export function countVenueOrders(
+  accountId: string,
+  orders: readonly VenueOpenOrder[],
+  plans: readonly TradeOrderPlan[],
+) {
+  const linked = venueOrderIds(orders);
+  return (
+    orders.length +
+    plans.filter(
+      (plan) =>
+        plan.accountId === accountId &&
+        !plan.simulated &&
+        ["active", "pending", "queued"].includes(plan.status) &&
+        !linked.has(plan.venueOrderId?.trim() ?? ""),
+    ).length
+  );
+}
+
 function normalizeVenueBase(v?: string): string {
   return (v ?? "")
     .trim()
@@ -100,13 +129,10 @@ export function collectOrderbookOwnItems(params: {
   const symMatch = (targetSym: string) =>
     matchInstrumentSymbol(venueBase, symbol, targetSym);
   const items: OrderbookOwnOrderItem[] = [];
-  const liveVenueOrderIds = new Set<string>();
+  const liveVenueOrderIds = venueOrderIds(venueOrders);
 
   for (const vo of venueOrders) {
     const oid = String(vo.orderId || "").trim();
-    const cid = String(vo.clientOrderId || "").trim();
-    if (oid) liveVenueOrderIds.add(oid);
-    if (cid) liveVenueOrderIds.add(cid);
     const tag = classifyVenueOrderTag(vo);
     const px =
       tag !== "LMT" && vo.triggerPrice && vo.triggerPrice > 0
@@ -559,15 +585,9 @@ export function buildChartOrderPillItems(params: {
   };
 
   const out: ChartOrderPillItem[] = [];
-  const liveVenueOrderIds = new Set<string>();
+  const liveVenueOrderIds = venueOrderIds(venueOrders);
   const linkedPlanByVenueId = new Map<string, TradeOrderPlan>();
 
-  for (const vo of venueOrders) {
-    const oid = String(vo.orderId || "").trim();
-    const cid = String(vo.clientOrderId || "").trim();
-    if (oid) liveVenueOrderIds.add(oid);
-    if (cid) liveVenueOrderIds.add(cid);
-  }
   for (const pl of tradePlans) {
     if (pl.status !== "active" || pl.simulated) continue;
     const vid = String(pl.venueOrderId || "").trim();

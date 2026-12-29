@@ -490,8 +490,15 @@ func (s *HyperliquidAdapter) PrepareHLBatchModifyAction(ctx context.Context, ses
 func (s *HyperliquidAdapter) DispatchPreparedHLBatchModify(ctx context.Context, prep *HyperliquidAction) (hyperliquid.BatchOrderSubmissionResult, error) {
 	if prep.IsFixture {
 		res := hyperliquid.BatchOrderSubmissionResult{State: "ok"}
+		// The success fixture must prove replacement. Echoing the old ID
+		// is an ambiguous acknowledgement and keeps risk reserved.
+		next := uint64(s.Now().UnixMicro())
 		for _, m := range prep.BatchModifyIntent.Modifies {
-			res.Statuses = append(res.Statuses, hyperliquid.ExchangeSubmissionResult{State: "ok", OrderID: m.OrderID})
+			if next == m.OrderID {
+				next++
+			}
+			res.Statuses = append(res.Statuses, hyperliquid.ExchangeSubmissionResult{State: "resting", OrderID: next})
+			next++
 		}
 		return res, nil
 	}

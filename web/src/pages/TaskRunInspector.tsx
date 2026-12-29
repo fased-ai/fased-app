@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { WorkflowOrderReview } from "../components/tasks/WorkflowOrderReview";
 import { PaperExit } from "../components/tasks/PaperExit";
 import { ReflectionPanel } from "../components/tasks/ReflectionPanel";
 import {
@@ -381,6 +382,20 @@ export function TaskRunInspector({
         </div>
       </header>
 
+      {task.executionBinding?.cluster === "testnet" &&
+        task.status === "active" &&
+        runs[0]?.status === "pending_approval" &&
+        runs[0].taskId === task.id &&
+        task.workflowGraph?.nodes.some(
+          (n) => n.subtype === "trade_order" && n.config?.evidenceTask,
+        ) && (
+          <WorkflowOrderReview
+            key={runs[0].id}
+            task={task}
+            run={runs[0]}
+            refresh={onRefresh}
+          />
+        )}
       <div className="f-tabs tsk-detail-tabs" role="tablist">
         <button
           type="button"

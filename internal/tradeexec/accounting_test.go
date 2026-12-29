@@ -1,7 +1,9 @@
 package tradeexec
 
 import (
+	"context"
 	"testing"
+	"time"
 
 	"github.com/fased-ai/fased-app/internal/accounting"
 	"github.com/fased-ai/fased-app/internal/custody"
@@ -9,6 +11,7 @@ import (
 	"github.com/fased-ai/fased-app/internal/lighter"
 	"github.com/fased-ai/fased-app/internal/onchain"
 	"github.com/fased-ai/fased-app/internal/trade"
+	"github.com/fased-ai/fased-app/internal/tradeaccounts"
 )
 
 func TestAccountingWalletFeeAndNetwork(t *testing.T) {
@@ -164,5 +167,119 @@ func TestUnresolvedSpotFillWaitsForInstrument(t *testing.T) {
 	hl[0].FeeToken = ""
 	if ReconcileHLFills(ctx, s, ref, hl, map[string]string{"@42": "ETH/USDC"}) == nil {
 		t.Error("malformed fee silently dropped")
+	}
+}
+
+func TestLighterHistoryMatchesAccounting(t *testing.T) {
+	row := lighter.AccountTrade{BidAccountPnL: "-0.008700", AskAccountPnL: "0.125", TradeID: 12, Symbol: "ETH", Size: 2, Price: 1.25, TimestampMs: 1700000000000, AskAccountID: 3, AskOrderID: 8, BidAccountID: 4, BidOrderID: 9, IsMakerAsk: true, MakerFee: -2, TakerFee: 3, PriceText: "1.250000000000000001", SizeText: "2"}
+	for index, want := range map[int64]string{3: "-0.000005000000000000000004", 4: "0.000007500000000000000006", 5: ""} {
+		var rec tradeaccounts.Record
+		rec.LighterAccountIndex = index
+		fills, err := lighterFillHistory(rec, nil, []lighter.AccountTrade{row})
+		if want == "" {
+			if err == nil || len(fills) != 0 {
+				t.Error("foreign trade accepted")
+			}
+			continue
+		}
+		if err != nil || len(fills) != 1 || fills[0].ClosedPnl != map[int64]string{3: "0.125", 4: "-0.008700"}[index] || fills[0].Fee != want || fills[0].Px != row.PriceText {
+			t.Errorf("account %d: %+v %v", index, fills, err)
+		}
+	}
+}
+
+func TestLighterUnavailableReadsAreNotEmptyBalancesOrOrders(t *testing.T) {
+	var rec tradeaccounts.Record
+	rec.Network = "unavailable"
+	rec.LighterAccountIndex = 3
+	s := new(LighterAdapter)
+	_, balances := s.FetchLighterAccountSpotBalances(t.Context(), rec)
+	_, positions := s.FetchLighterAccountPositions(t.Context(), rec)
+	_, open := s.FetchLighterAccountOpenOrders(t.Context(), rec)
+	_, history := s.FetchLighterAccountOrderHistory(t.Context(), rec)
+	_, fills := s.FetchLighterAccountFills(t.Context(), rec)
+	_, funding := s.FetchLighterAccountFunding(t.Context(), rec)
+	for name, err := range map[string]error{"balances": balances, "positions": positions, "open": open, "history": history, "fills": fills, "funding": funding} {
+		if err == nil {
+			t.Errorf("%s reported success without a venue", name)
+		}
+	}
+}
+
+func TestLighterNetLossPartialFees(t *testing.T) {
+	now := time.UnixMilli(1798554600000)
+	s, err := trade.NewService(trade.Config{DataDir: t.TempDir(), Now: func() time.Time { return now }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	open := lighter.AccountTrade{TradeID: 11, MarketID: 4096, Symbol: "BTC", AskAccountID: 530, AskOrderID: 1, Price: 10, Size: 2, USDAmount: 20, IsMakerAsk: true, MakerFee: 100, TimestampMs: now.UnixMilli() - 1000}
+	close1 := lighter.AccountTrade{TradeID: 12, MarketID: 4096, Symbol: "BTC", BidAccountID: 530, BidOrderID: 2, Price: 10, Size: 1, USDAmount: 10, IsMakerAsk: true, TakerFee: 20, BidAccountPnL: "0.00000199", TimestampMs: now.UnixMilli() - 500}
+	close2 := close1
+	close2.TradeID++
+	close2.TimestampMs++
+	close2.IsMakerAsk = false
+	close2.MakerFee = -10
+	close2.BidAccountPnL = "-0.003"
+	for range 2 {
+		if err := ReconcileLighterFills(t.Context(), s, "lt", "testnet", 530, []lighter.AccountTrade{close2, close1, open, close1}, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// 0.001 opening fee each, plus 0.0002 taker or minus 0.0001 maker rebate.
+	if _, loss, err := s.VenueUsage(t.Context(), "venue:lt", "testnet"); err != nil || loss != .00509801 {
+		t.Fatalf("partial fees %.8f %v", loss, err)
+	}
+}
+
+func TestNetLossLateEntryFee(t *testing.T) {
+	now := time.UnixMilli(1798554600000)
+	s, err := trade.NewService(trade.Config{DataDir: t.TempDir(), Now: func() time.Time { return now }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	open := lighter.AccountTrade{TradeID: 11, MarketID: 4096, Symbol: "BTC", AskAccountID: 530, AskOrderID: 1, Price: 10, Size: 1, USDAmount: 10, IsMakerAsk: true, MakerFee: 100, TimestampMs: now.Add(-24 * time.Hour).UnixMilli()}
+	closeFill := lighter.AccountTrade{TradeID: 12, MarketID: 4096, Symbol: "BTC", BidAccountID: 530, BidOrderID: 2, Price: 10, Size: 1, USDAmount: 10, IsMakerAsk: true, TakerFee: 20, BidAccountPnL: "-0.001", TimestampMs: now.UnixMilli()}
+	for i, rows := range [][]lighter.AccountTrade{{closeFill}, {open, closeFill}, {open, closeFill}} {
+		if err := ReconcileLighterFills(t.Context(), s, "lt", "testnet", 530, rows, nil); err != nil {
+			t.Fatal(err)
+		}
+		if _, loss, err := s.VenueUsage(t.Context(), "venue:lt", "testnet"); err != nil || loss != []float64{.0012, .0022, .0022}[i] {
+			t.Errorf("page %d loss %.8f %v", i, loss, err)
+		}
+	}
+}
+
+func TestHLRiskSyncRejectsPreviousConnection(t *testing.T) {
+	ch := make(chan hyperliquid.UserStreamEvent, 8)
+	r := &hlUserStreamRunner{network: "testnet", address: "owner", subs: map[uint64]chan hyperliquid.UserStreamEvent{1: ch}}
+	old := r.beginRiskSync()
+	ctx, cancel := context.WithCancel(t.Context())
+	r.riskCancel = cancel
+	current := r.beginRiskSync()
+	if ctx.Err() == nil {
+		t.Fatal("previous history request was not cancelled")
+	}
+	for _, channel := range []string{"connected", "disconnected", "riskSync"} {
+		if _, ok := hyperliquid.ParseUserWSMessage("testnet", "owner", []byte(`{"channel":"`+channel+`","data":"ready"}`), 1); ok {
+			t.Fatalf("upstream forged internal %s", channel)
+		}
+	}
+	r.finishRiskSync(old, nil)
+	r.finishRiskSync(current, context.DeadlineExceeded)
+	r.finishRiskSync(r.beginRiskSync(), nil)
+	for _, want := range []string{`"pending"`, `"pending"`, `"failed"`, `"pending"`, `"ready"`} {
+		select {
+		case e := <-ch:
+			if e.Channel != "riskSync" || e.Network != "testnet" || e.User != "owner" || string(e.Data) != want {
+				t.Fatalf("risk sync got %+v %s want %s", e, e.Data, want)
+			}
+		default:
+			t.Fatalf("missing %s", want)
+		}
+	}
+	if len(ch) != 0 || string(r.lastRisk.Data) != `"ready"` {
+		t.Fatal("late completion or stale replay")
 	}
 }

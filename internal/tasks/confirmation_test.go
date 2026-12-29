@@ -64,6 +64,28 @@ func TestConfirmationOwnerStart(t *testing.T) {
 	if err = e.PreapproveBot(ctx, b, "owner"); err != nil {
 		t.Fatal(err)
 	}
+	if _, err = e.KillAll(ctx, "emergency", "owner"); err != nil {
+		t.Fatal(err)
+	}
+	if err = e.PreapproveBot(ctx, b, "owner"); err == nil {
+		t.Error("issued a start permit during emergency stop")
+	}
+	if err = e.ClearKill(ctx); err != nil {
+		t.Fatal(err)
+	}
+	requireReview(b, "owner")
+	if err = e.PreapproveBot(ctx, b, "owner"); err != nil {
+		t.Fatal(err)
+	}
+	e.Close()
+	e, err = NewEngine(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	requireReview(b, "owner")
+	if err = e.PreapproveBot(ctx, b, "owner"); err != nil {
+		t.Fatal(err)
+	}
 	requireReview(b, "other")
 	now = now.Add(time.Hour)
 	requireReview(b, "owner")
@@ -117,6 +139,42 @@ func TestCompletion2ActivationReview(t *testing.T) {
 	} {
 		if err := task.CheckActivationReview(Control{Policy: tc.policy}, tc.pinned, tc.quick, tc.preapprove); (err == nil) != tc.ok {
 			t.Errorf("%+v: %v", tc, err)
+		}
+	}
+}
+
+func TestStandardTestnetProposalScope(t *testing.T) {
+	draft := func() Task {
+		return Task{ID: "draft", Status: StatusDraft, GoalDomain: GoalTrading, ExecMode: ExecStandalone, ScheduleKind: ScheduleOnce, ApprovalPolicy: ApprovalSemiAuto,
+			ExecutionBinding: ExecutionBinding{Venue: "lighter", Cluster: "testnet", Symbol: "BTC", AccountID: "venue:lt"},
+			Constraints:      TaskConstraints{MaxRuns: 1, MaxSpendUSD: 20, DailyLossCapUSD: 20, ExpiresAt: 100},
+			Attachments:      TaskAttachments{StrategyID: "trend"},
+			WorkflowGraph:    &WorkflowGraph{Version: 1, Nodes: []WorkflowNode{{ID: "trigger", Kind: NodeKindTrigger, Subtype: "once"}, {ID: "action", Kind: NodeKindAction, Subtype: "trade_order", Config: map[string]any{"entryPrice": 48000.0, "side": "sell", "orderType": "limit", "notionalUsd": 14.4, "evidenceTask": "research", "cancelAfterMinute": true}}}, Edges: []WorkflowEdge{{Source: "trigger", Target: "action", Condition: EdgeOnSuccess}}}}
+	}
+	s := &Store{now: func() time.Time { return time.Unix(99, 0) }}
+	review := Control{quickSession: "owner"}
+	if !s.quickAllowed(draft(), review) {
+		t.Fatal("expected review start")
+	}
+	for name, change := range map[string]func(*Task){
+		"mainnet":      func(t *Task) { t.ExecutionBinding.Cluster = "mainnet" },
+		"automatic":    func(t *Task) { t.ApprovalPolicy = ApprovalAuto },
+		"expired":      func(t *Task) { t.Constraints.ExpiresAt = 99 },
+		"extra runs":   func(t *Task) { t.Constraints.MaxRuns = 2 },
+		"spend":        func(t *Task) { t.Constraints.MaxSpendUSD = 26 },
+		"loss":         func(t *Task) { t.Constraints.DailyLossCapUSD = 26 },
+		"tool":         func(t *Task) { t.Attachments.SkillIDs = []string{"tool"} },
+		"notification": func(t *Task) { t.ExecutionBinding.NotificationChannels = []string{"webhook"} },
+		"extra action": func(t *Task) { t.WorkflowGraph.Nodes = append(t.WorkflowGraph.Nodes, t.WorkflowGraph.Nodes[1]) },
+		"unlinked":     func(t *Task) { delete(t.WorkflowGraph.Nodes[1].Config, "evidenceTask") },
+		"no timer":     func(t *Task) { delete(t.WorkflowGraph.Nodes[1].Config, "cancelAfterMinute") },
+		"amount":       func(t *Task) { t.WorkflowGraph.Nodes[1].Config["notionalUsd"] = 21.0 },
+		"tainted":      func(t *Task) { t.Tainted = true },
+	} {
+		j := draft()
+		change(&j)
+		if s.quickAllowed(j, review) {
+			t.Errorf("accepted %s", name)
 		}
 	}
 }

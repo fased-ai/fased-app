@@ -149,6 +149,22 @@ test("Tasks Command Center (#tasks): templates, create/edit/run/link/delete, wor
   );
   await expect(inspector.getByLabel("Prompt")).toBeVisible();
   await inspector.getByRole("button", { name: "Remove node" }).click();
+  await canvas.getByRole("button", { name: "Add Node", exact: true }).click();
+  await canvas
+    .getByRole("menuitem", { name: "Trade Order", exact: true })
+    .click();
+  await expect(inspector.getByLabel("Notional USD")).toHaveValue("");
+  await inspector.getByLabel("Notional USD").fill("11");
+  await inspector.getByLabel("Order type").selectOption("limit");
+  await inspector.getByLabel("Limit price").fill("44000");
+  await expect(inspector.getByLabel("Limit price")).toHaveValue("44000");
+  await inspector.getByLabel("Order type").selectOption("market");
+  await expect(inspector.getByLabel("Limit price")).toHaveCount(0);
+  await inspector.getByLabel("Order type").selectOption("limit");
+  await expect(inspector.getByLabel("Limit price")).toHaveValue("");
+  await inspector.getByRole("button", { name: "Remove node" }).click();
+  await canvas.getByRole("button", { name: "Save Graph", exact: true }).click();
+  await expect(canvas).toContainText("Saved");
   for (const name of ["AI analysis", "AI classification", "AI generation"]) {
     await canvas.getByRole("button", { name: "Add Node", exact: true }).click();
     await canvas.getByRole("menuitem", { name, exact: true }).click();

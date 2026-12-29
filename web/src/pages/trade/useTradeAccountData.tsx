@@ -330,8 +330,10 @@ export function useTradeAccountData(
             acctId,
             vault || undefined,
           );
-          if (session.mountedRef.current)
+          if (session.mountedRef.current) {
             session.setVenueOrderHistory(res.orders ?? []);
+            if (res.orders?.length) void catalogs.refreshTrade();
+          }
         } else if (dockTab === "fills") {
           const res = await fetchVenueAccountFills(
             session.core,
@@ -369,10 +371,11 @@ export function useTradeAccountData(
           }
         }
       } catch {
-        /* keep latest cached venue history if transient network error */
+        if (session.mountedRef.current && dockTab === "history")
+          session.setTradeError("Order history unavailable. Retry shortly.");
       }
     },
-    [session.core],
+    [session.core, catalogs.refreshTrade],
   );
 
   useEffect(() => {

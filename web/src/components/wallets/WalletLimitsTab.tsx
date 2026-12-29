@@ -88,7 +88,7 @@ export function WalletLimitsTab({
   const [autoClaim, setAutoClaim] = useState(true);
   const [autoStakeWensat, setAutoStakeWensat] = useState(false);
 
-  // Tasks & AI automation bindings (Trading / AI & Bots)
+  // Tasks & AI automation bindings (Trading / Automation)
   const [connDraft, setConnDraft] = useState<WalletConnections>(
     wallet.connections,
   );
@@ -292,9 +292,7 @@ export function WalletLimitsTab({
             <span className="f-pill f-mono">{t("Manual")}</span>
           </div>
           <p className="wt-wmeta-note">
-            {t(
-              "Cold storage · Owner password required for every send · Blocked from bots.",
-            )}
+            {t("Owner password required for every send · No automation")}
           </p>
         </section>
       ) : !isWatch ? (
@@ -306,7 +304,7 @@ export function WalletLimitsTab({
                 {isMining
                   ? t("Mining Caps")
                   : isAgent
-                    ? t("Bot Spend Caps")
+                    ? t("Automation limits")
                     : t("Quick-Trade Caps")}
               </h3>
             </div>
@@ -396,7 +394,7 @@ export function WalletLimitsTab({
             <div className="wt-wcard-foot">
               <span className="wt-wmeta-note">
                 {isAgent
-                  ? t("Swaps & orders only · Bots cannot withdraw")
+                  ? t("Swaps and orders only · No withdrawals")
                   : isTrading
                     ? t("Larger trades prompt password")
                     : t("Applied to autonomous rounds")}
@@ -420,11 +418,11 @@ export function WalletLimitsTab({
         aria-label={t("Wallet Safety")}
       >
         <div className="wt-form-stack">
-          {/* Tasks & AI Automation (Trading / AI & Bots) */}
+          {/* Tasks & AI Automation (Trading / Automation) */}
           {(isTrading || isAgent) && onSaveConnections && (
             <div className="wt-wdrawer-box">
               <label className="wt-toggle-row">
-                <span>{t("Allow Tasks & Bots")}</span>
+                <span>{t("Allow Tasks & AI agents")}</span>
                 <input
                   type="checkbox"
                   checked={connDraft.allowTradeBots}
@@ -455,7 +453,7 @@ export function WalletLimitsTab({
 
                   {agents.length > 0 && (
                     <div className="wt-field">
-                      <span>{t("Assigned Agents")}</span>
+                      <span>{t("Assigned AI agents")}</span>
                       <div className="wt-preset-chips">
                         {agents.map((ag) => {
                           const on = connDraft.agentIds.includes(ag.id);

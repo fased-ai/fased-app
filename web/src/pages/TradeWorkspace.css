@@ -8767,9 +8767,7 @@ select.trd-tif-inline {
   padding: 14px;
   border-radius: var(--radius-md);
   background: var(--wt-surface);
-  box-shadow:
-    var(--wt-shadow),
-    0 0 0 1px var(--wt-border-strong);
+  box-shadow: var(--wt-shadow);
   overflow-y: auto;
 }
 

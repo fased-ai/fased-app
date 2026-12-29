@@ -326,7 +326,22 @@ export class FasedStreamClient {
     }
   }
 
+  private invalidateRisk(): void {
+    for (const [topic, listeners] of this.topics) {
+      if (!topic.startsWith("hl_user:")) continue;
+      for (const listener of [...listeners]) {
+        listener({
+          type: "event",
+          topic,
+          event: "riskSync",
+          payload: { data: "pending" },
+        });
+      }
+    }
+  }
+
   private teardownTransport(): void {
+    this.invalidateRisk();
     this.refreshOnConnect = false;
     this.runGeneration++;
     if (this.gapRefreshTimer !== null) {
@@ -415,6 +430,7 @@ export class FasedStreamClient {
       return;
     }
     this.refreshOnConnect = true;
+    this.invalidateRisk();
     this.status = "reconnecting";
     const delay =
       RETRY_DELAYS_MS[Math.min(this.retryAttempt, RETRY_DELAYS_MS.length - 1)];
@@ -632,6 +648,12 @@ export class FasedStreamClient {
     if (!isEvent && msg.type !== "gap") return;
 
     if (msg.gap === true || msg.type === "gap") this.refreshAfterGap();
+    // Deliver lifecycle changes synchronously so a queued ready signal
+    // cannot cross a socket close or a hidden tab's animation-frame delay.
+    if (isEvent && topic?.startsWith("hl_user:") && msg.event === "riskSync") {
+      for (const listener of [...(this.topics.get(topic) ?? [])]) listener(msg);
+      return;
+    }
     if (isEvent && topic) this.enqueueFrame(topic, msg);
   }
 

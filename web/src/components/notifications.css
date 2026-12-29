@@ -77,28 +77,15 @@
   pointer-events: auto;
   overflow: hidden;
   padding: 10px 12px 12px;
-  border-radius: 0 6px 6px 0;
+  border-radius: 6px;
   background: color-mix(in srgb, var(--wt-raised) 97%, transparent);
-  border: 1px solid var(--wt-border-strong);
-  border-left: 3px solid var(--wt-ok-fill);
+  border: 0;
   box-shadow: var(--wt-shadow);
   backdrop-filter: blur(12px);
   display: flex;
   align-items: center;
   gap: 10px;
   animation: f-ntf-in-up 0.18s cubic-bezier(0.22, 1, 0.36, 1) both;
-}
-
-.f-ntf-toast.is-info {
-  border-left-color: var(--wt-cyan);
-}
-
-.f-ntf-toast.is-warn {
-  border-left-color: var(--wt-warn-fill);
-}
-
-.f-ntf-toast.is-error {
-  border-left-color: var(--wt-danger-fill);
 }
 
 .f-ntf-toast-copy {
@@ -168,9 +155,7 @@
   padding: 7px 10px 9px 12px;
   border-radius: 6px;
   background: color-mix(in srgb, var(--wt-surface) 97%, transparent);
-  box-shadow:
-    var(--wt-shadow),
-    0 0 0 1px var(--wt-border-strong);
+  box-shadow: var(--wt-shadow);
   backdrop-filter: blur(12px);
   animation: f-ntf-in-down 0.18s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
@@ -242,9 +227,7 @@
   padding: 8px 10px;
   border-radius: 6px;
   background: color-mix(in srgb, var(--wt-surface) 97%, transparent);
-  box-shadow:
-    var(--wt-shadow),
-    0 0 0 1px var(--wt-border-strong);
+  box-shadow: var(--wt-shadow);
   backdrop-filter: blur(12px);
   animation: f-ntf-in-up 0.16s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
@@ -253,11 +236,6 @@
   align-items: flex-start;
   padding: 10px 12px;
   background: var(--wt-surface);
-  border-left: 3px solid var(--wt-warn-fill);
-}
-
-.f-ntf-action-card.is-error {
-  border-left-color: var(--wt-danger-fill);
 }
 
 .f-ntf-copy {
@@ -314,14 +292,7 @@
   padding: 9px 12px;
   border-radius: 6px;
   background: var(--wt-surface);
-  box-shadow:
-    var(--wt-shadow),
-    0 0 0 1px var(--wt-border-strong);
-  border-left: 3px solid var(--wt-danger-fill);
-}
-
-.f-ntf-banner.is-warn {
-  border-left-color: var(--wt-warn-fill);
+  box-shadow: var(--wt-shadow);
 }
 
 .f-ntf-source-tag {
@@ -438,9 +409,7 @@
   padding: 12px;
   border-radius: 6px;
   background: var(--wt-surface);
-  box-shadow:
-    var(--wt-shadow),
-    0 0 0 1px var(--wt-border-strong);
+  box-shadow: var(--wt-shadow);
 }
 
 .f-inbox-head {

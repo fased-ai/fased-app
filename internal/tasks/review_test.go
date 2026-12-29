@@ -1297,4 +1297,40 @@ func TestPaperSignalDraftScriptReview(t *testing.T) {
 	if err != nil || active.Status != StatusActive || active.CheckSource("vwap", source) != nil {
 		t.Fatal("fresh draft could not start", err)
 	}
+	paused, err := e.Pause(ctx, j.ID, "review")
+	if err != nil {
+		t.Fatal(err)
+	}
+	paused.Constraints.MaxRuns = 2
+	saved, err = e.SaveEdit(ctx, paused)
+	if err != nil || saved.Status != StatusPaused || saved.Attachments.GrantID != "" {
+		t.Fatal("edit must stay paused without authority", err)
+	}
+	review, _, err = e.ReviewControl(ctx, a)
+	if err != nil || saved.CheckActivationReview(review, true, true, false) != nil {
+		t.Fatal("paused revision lost script review", err)
+	}
+	source = "changed again"
+	if _, err = e.QuickStart(ctx, review, "session"); err == nil {
+		t.Fatal("stale paused script review accepted")
+	}
+
+	ended, err := e.store.SetTaskStatus(ctx, j.ID, StatusCompleted, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ended.Constraints.MaxRuns++
+	saved, err = e.SaveEdit(ctx, ended)
+	if err != nil || saved.Status != StatusCompleted || saved.Attachments.GrantID != "" || saved.NextRunAt != 0 {
+		t.Fatal("editing a completed source must not issue authority or schedule it", err)
+	}
+	review, _, err = e.ReviewControl(ctx, a)
+	if err != nil || review.Policy != saved.PolicyHash || saved.CheckSource("vwap", source) != nil {
+		t.Fatal("renewed research lost its script binding", err)
+	}
+	source = "changed after renewal"
+	if _, err = e.QuickStart(ctx, review, "session"); err == nil {
+		t.Fatal("renewal accepted a stale script")
+	}
+
 }

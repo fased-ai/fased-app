@@ -449,8 +449,8 @@ func openStoreWithTaskSecrets(dir string, secrets providersecrets.Source) (_ *St
 
 		IsCustodyGlobalFrozen: store.isCustodyGlobalFrozen,
 		LegacySecretKey:       store.pluginSecretKey,
-		SyncHyperliquidAddressJournal: func(ctx context.Context, network, address string) error {
-			return store.journalSources().SyncHyperliquidAddressJournal(ctx, network, address)
+		SyncHyperliquidAddressJournal: func(ctx context.Context, network, address, accountID string) error {
+			return store.journalSources().SyncHyperliquidAddressJournal(ctx, network, address, accountID)
 		},
 	}
 	store.lt = tradeexec.LighterAdapter{

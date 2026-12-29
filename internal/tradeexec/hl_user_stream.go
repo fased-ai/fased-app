@@ -33,9 +33,97 @@ type hlUserStreamRunner struct {
 	client         *hyperliquid.UserStreamClient
 	cancel         context.CancelFunc
 	margin         marginCache
+	riskEpoch      uint64
+	riskCancel     context.CancelFunc
+	lastRisk       *hyperliquid.UserStreamEvent
 	lastWebData2   *hyperliquid.UserStreamEvent
 	lastTwapStates *hyperliquid.UserStreamEvent
 	activeTwaps    []hyperliquid.TwapState
+}
+
+func (r *hlUserStreamRunner) publishLocked(evt hyperliquid.UserStreamEvent) {
+	for _, subCh := range r.subs {
+		select {
+		case subCh <- evt:
+		default:
+			select {
+			case <-subCh:
+			default:
+			}
+			select {
+			case subCh <- evt:
+			default:
+			}
+		}
+	}
+}
+
+func (r *hlUserStreamRunner) riskLocked(state string) {
+	r.lastRisk = &hyperliquid.UserStreamEvent{Channel: "riskSync", Network: r.network, User: r.address, Timestamp: time.Now().UnixMilli(), Data: json.RawMessage(strconv.Quote(state))}
+	r.publishLocked(*r.lastRisk)
+}
+
+// Each upstream socket owns one history read. Disconnect invalidates any
+// response still in flight, even when the browser subscription survives.
+func (r *hlUserStreamRunner) beginRiskSync() uint64 {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.riskCancel != nil {
+		r.riskCancel()
+		r.riskCancel = nil
+	}
+	r.riskEpoch++
+	r.riskLocked("pending")
+	return r.riskEpoch
+}
+
+func (r *hlUserStreamRunner) finishRiskSync(epoch uint64, err error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if epoch != r.riskEpoch {
+		return
+	}
+	if err != nil {
+		r.riskLocked("failed")
+		return
+	}
+	r.riskLocked("ready")
+}
+
+func (s *HyperliquidAdapter) recoverStreamRisk(parent context.Context, r *hlUserStreamRunner, rec tradeaccounts.Record) {
+	epoch := r.beginRiskSync()
+	r.mu.Lock()
+	if r.cancel == nil || s.Closing() || s.SyncHyperliquidAddressJournal == nil {
+		r.mu.Unlock()
+		return
+	}
+	ctx, cancel := context.WithTimeout(parent, 20*time.Second)
+	r.riskCancel = cancel
+	s.BeginVenueWork()
+	r.mu.Unlock()
+	go func() {
+		defer s.FinishVenueWork()
+		defer cancel()
+		err := s.SyncHyperliquidAddressJournal(ctx, r.network, r.address, rec.ID)
+		// History can briefly lag behind a recovered socket. Retry once
+		// inside the same deadline and only while the binding is current.
+		if err != nil && ctx.Err() == nil {
+			select {
+			case <-ctx.Done():
+			case <-time.After(2 * time.Second):
+				if s.Accounts.RecheckIdentity(rec) == nil {
+					err = s.SyncHyperliquidAddressJournal(ctx, r.network, r.address, rec.ID)
+				}
+			}
+		}
+		if err == nil {
+			err = s.Accounts.RecheckIdentity(rec)
+		}
+		if err == nil {
+			err = ctx.Err()
+		}
+		r.finishRiskSync(epoch, err)
+	}()
 }
 
 func (s *HyperliquidAdapter) SubscribeHyperliquidUserStream(ctx context.Context, accountID, vaultAddress string) (<-chan hyperliquid.UserStreamEvent, func(), error) {
@@ -84,6 +172,9 @@ func (s *HyperliquidAdapter) SubscribeHyperliquidUserStream(ctx context.Context,
 	runner.nextID++
 	subID := runner.nextID
 	runner.subs[subID] = ch
+	if runner.lastRisk != nil {
+		ch <- *runner.lastRisk
+	}
 	if runner.lastWebData2 != nil {
 		cp := *runner.lastWebData2
 		select {
@@ -111,11 +202,19 @@ func (s *HyperliquidAdapter) SubscribeHyperliquidUserStream(ctx context.Context,
 			s.BeginVenueWork()
 			runner.mu.Unlock()
 			defer s.FinishVenueWork()
+			if evt.Channel == "disconnected" {
+				runner.beginRiskSync()
+				return
+			}
 			if s.Accounts.RecheckIdentity(rec) != nil {
 				return
 			}
 			binding := HLStreamOrderBinding(rec, targetAddr, evt)
 			if binding.AccountID == "" {
+				return
+			}
+			if evt.Channel == "connected" {
+				s.recoverStreamRisk(runCtx, runner, rec)
 				return
 			}
 			s.HandleBoundHLNotifications(evt, binding)
@@ -135,20 +234,7 @@ func (s *HyperliquidAdapter) SubscribeHyperliquidUserStream(ctx context.Context,
 				runner.lastTwapStates = &cp
 				runner.activeTwaps = hyperliquid.ParseTwapStates(evt.Data)
 			}
-			for _, subCh := range runner.subs {
-				select {
-				case subCh <- evt:
-				default:
-					select {
-					case <-subCh:
-					default:
-					}
-					select {
-					case subCh <- evt:
-					default:
-					}
-				}
-			}
+			runner.publishLocked(evt)
 			runner.mu.Unlock()
 		})
 		if startErr != nil {
@@ -211,7 +297,7 @@ func (s *HyperliquidAdapter) ScheduleHyperliquidJournalAutoSync(network, userAdd
 	}
 	key := netName + "|" + strings.ToLower(addr)
 
-	s.schedule(s.VenueServices, key, func(ctx context.Context) { _ = s.SyncHyperliquidAddressJournal(ctx, netName, addr) })
+	s.schedule(s.VenueServices, key, func(ctx context.Context) { _ = s.SyncHyperliquidAddressJournal(ctx, netName, addr, "") })
 }
 
 func (s *HyperliquidAdapter) CloseHLUserStreams() {
@@ -281,29 +367,6 @@ func HLStreamOrderBinding(rec tradeaccounts.Record, target string, evt hyperliqu
 		vault = ""
 	}
 	return trade.VenueOrderRef{AccountID: "venue:" + rec.ID, Venue: marketdata.VenueHyperliquid, Network: rec.Network, VaultAddress: vault}
-}
-
-func (s *HyperliquidAdapter) recordHLLoss(ctx context.Context, binding trade.VenueOrderRef, evt hyperliquid.UserStreamEvent, market string, tid, at int64, closed string) error {
-	user := strings.ToLower(strings.TrimSpace(evt.User))
-	account, bound := strings.CutPrefix(binding.AccountID, "venue:")
-	if !bound || strings.TrimSpace(account) == "" || user == "" || binding.Venue != marketdata.VenueHyperliquid ||
-		!strings.EqualFold(binding.Network, evt.Network) || (binding.VaultAddress != "" && !strings.EqualFold(binding.VaultAddress, user)) {
-		return trade.ErrLossReconciliation
-	}
-	amount := strings.TrimPrefix(strings.TrimSpace(closed), "-")
-	if strings.Trim(amount, "0.") == "" && strings.Contains(amount, "0") {
-		return nil
-	}
-	units, err := ParseDecimalToAtomic(amount, 8)
-	if err != nil {
-		return trade.ErrLossReconciliation
-	}
-	loss, err := strconv.ParseInt(units, 10, 64)
-	if err != nil {
-		return trade.ErrLossReconciliation
-	}
-	return s.RecordExternalFillLossOnce(ctx, trade.ExternalLoss{Venue: binding.Venue, Network: binding.Network,
-		Account: user, Market: market, FillID: tid, OccurredMS: at, LossE8: loss})
 }
 
 func (s *HyperliquidAdapter) HandleBoundHLNotifications(evt hyperliquid.UserStreamEvent, binding trade.VenueOrderRef) error {
@@ -431,9 +494,20 @@ func (s *HyperliquidAdapter) HandleBoundHLNotifications(evt hyperliquid.UserStre
 		if err := json.Unmarshal(evt.Data, &payload); err != nil {
 			return nil
 		}
-		if binding.AccountID != "" && binding.Network == evt.Network {
-			if ts := s.LoadedOrExistingTradeService(); ts != nil {
-				lossErr = ReconcileHLFills(ctx, ts, binding, payload.Fills, nil)
+		user := strings.ToLower(strings.TrimSpace(evt.User))
+		account, bound := strings.CutPrefix(binding.AccountID, "venue:")
+		if bound && strings.TrimSpace(account) != "" && user != "" && binding.Venue == marketdata.VenueHyperliquid &&
+			strings.EqualFold(binding.Network, evt.Network) && (binding.VaultAddress == "" || strings.EqualFold(binding.VaultAddress, user)) && len(payload.Fills) > 0 {
+			ts, err := s.TradeService()
+			if err != nil {
+				return err
+			}
+			lossErr = ReconcileHLFills(ctx, ts, binding, payload.Fills, nil)
+			if !payload.IsSnapshot {
+				if err := recordHLLosses(ctx, ts, binding, user, payload.Fills, nil); err != nil {
+					lossErr = errors.Join(lossErr, err)
+					s.NotifyLossGap(ctx, venue, binding.AccountID, err)
+				}
 			}
 		}
 		if payload.IsSnapshot {
@@ -443,15 +517,6 @@ func (s *HyperliquidAdapter) HandleBoundHLNotifications(evt hyperliquid.UserStre
 			shouldAutoSync = true
 		}
 		for _, f := range payload.Fills {
-			// closedPnl belongs to this execution. An order can have many fills.
-			// Use the verified venue user (master or vault), not a local connection alias.
-			if strings.HasPrefix(strings.TrimSpace(f.ClosedPnl), "-") {
-				err := s.recordHLLoss(ctx, binding, evt, f.Coin, f.Tid, f.Time, f.ClosedPnl)
-				if err != nil {
-					lossErr = errors.Join(lossErr, err)
-					s.NotifyLossGap(ctx, venue, binding.AccountID+":"+strings.TrimSpace(f.Coin), err)
-				}
-			}
 			coin := strings.TrimSpace(f.Coin)
 			if coin == "" {
 				continue

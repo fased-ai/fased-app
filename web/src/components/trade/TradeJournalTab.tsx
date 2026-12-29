@@ -60,6 +60,7 @@ import {
   type PaperStatement,
   downloadJournalCsvTemplate,
   formatJournalPrice,
+  formatJournalQuantity,
   formatJournalR,
   isGrossOnly,
   normalizeJournalEntryOutcome,
@@ -84,15 +85,15 @@ function normalizeReplayVenue(venue: string, symbol: string): string {
 }
 
 function fmtUsdSigned(value: number): string {
-  const abs = Math.abs(value);
-  const formatted = abs >= 1000 ? abs.toFixed(0) : abs.toFixed(2);
-  if (value > 0.0001) return `+$${formatted}`;
-  if (value < -0.0001) return `-$${formatted}`;
-  return "$0.00";
+  const formatted = fmtUsdAbs(value);
+  if (formatted === "$0.00") return formatted;
+  return (value < 0 ? "-" : "+") + formatted;
 }
 
 function fmtUsdAbs(value: number): string {
   const abs = Math.abs(value);
+  if (abs >= 0.0000005 && abs < 0.01)
+    return "$" + abs.toFixed(6).replace(/0+$/, "");
   return `$${abs >= 1000 ? abs.toFixed(0) : abs.toFixed(2)}`;
 }
 
@@ -641,7 +642,7 @@ export function TradeJournalTab({
     ctx2d.fillStyle = text;
     ctx2d.font = "500 18px monospace";
     ctx2d.fillText(
-      `Entry: ${formatJournalPrice(entry.entryPrice)}   Exit: ${formatJournalPrice(entry.exitPrice ?? entry.entryPrice)}   Qty: ${entry.quantity.toFixed(4)}`,
+      `Entry: ${formatJournalPrice(entry.entryPrice)}   Exit: ${formatJournalPrice(entry.exitPrice ?? entry.entryPrice)}   Qty: ${formatJournalQuantity(entry.quantity)}`,
       56,
       274,
     );
@@ -1023,9 +1024,7 @@ export function TradeJournalTab({
                       </span>
                     </td>
                     <td className="is-num mono">
-                      {pos.size >= 100
-                        ? pos.size.toFixed(2)
-                        : pos.size.toFixed(4)}
+                      {formatJournalQuantity(pos.size)}
                     </td>
                     <td className="is-num mono">
                       {formatJournalPrice(pos.entryPrice)} →{" "}
@@ -1309,7 +1308,7 @@ export function TradeJournalTab({
                           )}
                         </td>
                         <td className="is-num mono">
-                          {entry.quantity.toFixed(4)}
+                          {formatJournalQuantity(entry.quantity)}
                         </td>
                         <td
                           className={`is-num mono ${outcomeKind === "WIN" ? "wt-pos" : outcomeKind === "LOSS" ? "wt-neg" : "subtle"}`}

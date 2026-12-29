@@ -204,27 +204,37 @@ type SimulationNetwork =
   | "solanaDevnet"
   | "solanaTestnet"
   | "amoy";
-type DailyRisk = { dailyLossUsd: number; dailyNotionalUsd?: number };
+type DailyRisk = {
+  dailyLossUsd: number;
+  dailyNotionalUsd?: number;
+  carryE8?: number;
+};
 export function dailyRiskUsage(
   policy: Pick<TradeRiskPolicy, "dailyLossUsd" | "simulation"> | undefined,
   mode: string,
   venue: string,
   cluster: string | undefined,
+  riskSync?: TradeSnapshot["hlRiskSync"],
 ): number | undefined {
   if (!policy) return;
   const scopes = policy.simulation;
   if (mode === "paper") return scopes?.paper?.dailyLossUsd;
   if (mode !== "live") return;
+  if (venue === "hyperliquid" && riskSync && riskSync !== "ready") return;
   switch (venue) {
     case "lighter":
     case "hyperliquid":
       if (cluster === "mainnet") return policy.dailyLossUsd;
-      if (cluster === "testnet")
-        return (
+      if (cluster === "testnet") {
+        const usage =
           venue === "lighter"
             ? scopes?.lighterTestnet
-            : scopes?.hyperliquidTestnet
-        )?.dailyLossUsd;
+            : scopes?.hyperliquidTestnet;
+        if (!usage) return;
+        return (
+          (Math.round(usage.dailyLossUsd * 1e8) + (usage.carryE8 ?? 0)) / 1e8
+        );
+      }
       break;
     case "solana":
       if (cluster === "mainnet-beta") return policy.dailyLossUsd;
@@ -403,6 +413,9 @@ export interface TradePaperFill {
 }
 
 export interface TradeSnapshot {
+  // Local view metadata. Never infer freshness from the saved policy.
+  readEpoch?: number;
+  hlRiskSync?: "pending" | "ready" | "failed";
   executionProfile: string;
   simulated: boolean;
   killSwitchActive: boolean;

@@ -177,11 +177,13 @@ type ActiveOrder struct {
 	FilledBaseAmount    float64 `json:"filledBaseAmount"`
 	Status              string  `json:"status"`
 	CreatedAtMs         int64   `json:"createdAtMs"`
+	UpdatedAtMs         int64   `json:"updatedAtMs,omitempty"`
 	OrderExpiryMs       int64   `json:"orderExpiryMs"`
 }
 
 // AccountTrade represents a fill from GET /api/v1/trades or account_all_trades WS.
 type AccountTrade struct {
+	BidAccountPnL, AskAccountPnL string `json:"-"`
 	// Preserve provider decimals for ledger postings. The public display fields remain numeric.
 	SizeText, PriceText, USDText, MakerFeeText, TakerFeeText string  `json:"-"`
 	TradeID                                                  int64   `json:"tradeId"`

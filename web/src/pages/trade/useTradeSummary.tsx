@@ -1,3 +1,4 @@
+import { countVenueOrders } from "../../components/trade/trader-edge-helpers";
 import { hyperliquidFunds, formatUSDC } from "../../wallets";
 import {
   ACTIVE_TRADE_VENUES,
@@ -149,29 +150,13 @@ export function useTradeSummary(
     : openPaperPositions.length;
   const openOrdersTotal = useMemo(() => {
     if (!session.selectedVenueAccount) return activeOrdersCount;
-    const venueOrderIdSet = new Set(
-      session.venueOrders
-        .map((o) => String(o.orderId || "").trim())
-        .filter(Boolean),
+    return countVenueOrders(
+      session.selectedAccountId,
+      session.venueOrders,
+      session.trade?.plans ?? [],
     );
-    const unlinkedPlans = (session.trade?.plans ?? []).filter((p) => {
-      if (
-        p.status !== "active" &&
-        p.status !== "pending" &&
-        p.status !== "queued"
-      ) {
-        return false;
-      }
-      if (
-        !p.simulated &&
-        venueOrderIdSet.has(String(p.venueOrderId || "").trim())
-      ) {
-        return false;
-      }
-      return true;
-    }).length;
-    return session.venueOrders.length + unlinkedPlans;
   }, [
+    session.selectedAccountId,
     session.selectedVenueAccount,
     session.venueOrders,
     session.trade?.plans,

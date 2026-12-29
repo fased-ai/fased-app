@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   buildChartOrderPillItems,
+  countVenueOrders,
   canSnapToBreakeven,
   collectOrderbookOwnItems,
   findVenuePositionTpSl,
@@ -597,4 +598,19 @@ describe("trader-edge-helpers", () => {
     expect(tops.get("sl")!).toBeGreaterThan(218);
     expect(tops.get("lmt")!).toBeGreaterThan(tops.get("sl")!);
   });
+});
+
+it("counts a venue order once before and after client ID reconciliation", () => {
+  const orders = [
+    { orderId: "9001", clientOrderId: "123" },
+  ] as VenueOpenOrder[];
+  for (const venueOrderId of ["123", "9001"]) {
+    const plans = [
+      { status: "active", accountId: "venue:lt", venueOrderId },
+      { status: "pending", accountId: "venue:lt" },
+      { status: "active", accountId: "venue:other" },
+      { status: "active", simulated: true, accountId: "venue:lt" },
+    ] as TradeOrderPlan[];
+    expect(countVenueOrders("venue:lt", orders, plans)).toBe(2);
+  }
 });

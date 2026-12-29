@@ -2,6 +2,7 @@ package trade
 
 import (
 	"context"
+
 	"fmt"
 	"sync"
 	"testing"
@@ -543,5 +544,132 @@ func TestCompletion2StopPeers(t *testing.T) {
 	calls = ""
 	if failed, err := applyStopControls(true, peers); err == nil || calls != "TSA" || fmt.Sprint(failed) != "[tasks automation]" {
 		t.Fatalf("incomplete stop: %s %v %v", calls, failed, err)
+	}
+}
+
+func TestTimedTaskCancel(t *testing.T) {
+	ctx := t.Context()
+	for _, venue := range []string{"lighter", "hyperliquid"} {
+		t.Run(venue, func(t *testing.T) {
+			now := int64(1000)
+			calls := 0
+			cfg := Config{DataDir: t.TempDir(), Now: func() time.Time { return time.Unix(now, 0) }, LiveCanceler: func(_ context.Context, p OrderPlan) error {
+				calls++
+				if p.VenueOrderID != "123" || p.ExecutionNetwork != "testnet" || p.Venue != venue {
+					t.Fatal("wrong order")
+				}
+				if venue == "lighter" {
+					return fmt.Errorf("confirmation pending")
+				}
+				return nil
+			}}
+			cfg.LiveExecutor = func(context.Context, OrderRequest, float64) (LiveExecReceipt, error) {
+				return LiveExecReceipt{VenueOrderID: "123", ExecutionNetwork: "testnet"}, nil
+			}
+			svc, err := NewService(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			p, err := svc.SubmitOrder(ctx, OrderRequest{Venue: venue, Symbol: "BTC", Mode: ModeBot, Source: SourceBot, BotID: "task", ExecutionMode: ExecutionModeLive, AccountID: "venue:a", Strategy: StrategyLimit, Side: SideBuy, Quantity: 0.0003, EntryPrice: 45500, CancelAfterMinute: true})
+			if err != nil || !p.CancelAfterMinute {
+				t.Fatal("timed plan", err)
+			}
+			now += 59
+			if _, err = svc.EvaluateActive(ctx); err != nil || calls != 0 {
+				t.Fatal("early", err)
+			}
+			svc.Close()
+			svc, err = NewService(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer svc.Close()
+			now++
+			for _, id := range []string{"filled", "unbound", "other", "amended"} {
+				x := p
+				x.ID = id
+				switch id {
+				case "filled":
+					x.Status = StatusFilled
+				case "unbound":
+					x.VenueOrderID = ""
+				case "other":
+					x.ExecutionNetwork = ""
+				case "amended":
+					x.ReplacedOrderIDs = map[string]string{"122": "123"}
+				}
+				if err = svc.store.savePlan(ctx, x); err != nil {
+					t.Fatal(err)
+				}
+			}
+			_, err = svc.EvaluateActive(ctx)
+			if calls != 1 || (err != nil) != (venue == "lighter") {
+				t.Fatalf("dispatches %d err %v", calls, err)
+			}
+			now += 75
+			svc.EvaluateActive(ctx)
+			got, err := svc.store.getPlan(ctx, p.ID)
+			if err != nil || calls != 1 || venue == "lighter" && got.Status != StatusActive || venue == "hyperliquid" && got.Status != StatusCancelled {
+				t.Fatal(calls, got.Status, err)
+			}
+		})
+	}
+}
+
+func TestTimedLighterClientBinding(t *testing.T) {
+	ctx := t.Context()
+	now := int64(1000)
+	var sent []string
+	svc, err := NewService(Config{DataDir: t.TempDir(), Now: func() time.Time { return time.Unix(now, 0) },
+		LiveExecutor: func(context.Context, OrderRequest, float64) (LiveExecReceipt, error) {
+			return LiveExecReceipt{VenueOrderID: "123", VenueAccountIndex: 530, TxSignature: "submitted", ExecutionNetwork: "testnet"}, nil
+		},
+		LiveCanceler: func(_ context.Context, p OrderPlan) error {
+			sent = append(sent, p.VenueOrderID)
+			return fmt.Errorf("pending")
+		}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+	p, err := svc.SubmitOrder(ctx, OrderRequest{Venue: "lighter", Symbol: "BTC", Mode: ModeBot, Source: SourceBot, BotID: "task", ExecutionMode: ExecutionModeLive, AccountID: "venue:a", Strategy: StrategyLimit, Side: SideBuy, Quantity: 0.0003, EntryPrice: 45500, CancelAfterMinute: true})
+	if err != nil || p.ClientOrderID != "123" {
+		t.Fatal("missing provisional index", err, p.ClientOrderID)
+	}
+	now += 61
+	svc.EvaluateActive(ctx)
+	got, _ := svc.store.getPlan(ctx, p.ID)
+	if len(sent) != 0 || got.CancelRequestedAt != 0 {
+		t.Errorf("provisional ID consumed timer: %v %d", sent, got.CancelRequestedAt)
+	}
+	reduce := false
+	v := VenueReceipt{Ref: p.VenueOrderRef("456"), ClientID: "123", Price: 45500, Quantity: p.Quantity, Side: p.Side, Status: StatusActive, At: 1001, CreatedAt: 1000, ReduceOnly: &reduce}
+	if svc.ReconcileVenueReceipt(ctx, v) != 1 {
+		t.Fatal("active order did not bind")
+	}
+	svc.EvaluateActive(ctx)
+	svc.EvaluateActive(ctx)
+	if len(sent) != 1 || sent[0] != "456" {
+		t.Errorf("expected one verified cancellation, got %v", sent)
+	}
+	v.Status = StatusCancelled
+	v.CreatedAt = 980
+	v.At = now + 1
+	for _, edit := range []func(*VenueReceipt){
+		func(x *VenueReceipt) { x.ClientID = "999" }, func(x *VenueReceipt) { x.Ref.OrderID = "999" },
+		func(x *VenueReceipt) { x.At = 999 }, func(x *VenueReceipt) { x.Price++ },
+	} {
+		bad := v
+		edit(&bad)
+		if svc.ReconcileVenueReceipt(ctx, bad) != 0 {
+			t.Fatal("accepted unrelated late cancellation")
+		}
+	}
+	if svc.ReconcileVenueReceipt(ctx, v) != 1 || svc.ReconcileVenueReceipt(ctx, v) != 0 {
+		t.Fatal("bound order with earlier venue creation did not settle exactly once")
+	}
+	got, _ = svc.store.getPlan(ctx, p.ID)
+	if got.Status != StatusCancelled {
+		t.Error(got.Status)
 	}
 }

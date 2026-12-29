@@ -929,6 +929,11 @@ func (t Task) usesModel(n WorkflowNode) bool {
 
 func (s *Store) checkAuthority(ctx context.Context, t Task) error {
 	if t.FinancialDeployment() {
+		// Imported agent strategies classify directly. Their deployment grant
+		// cannot authorize an order based on a future, unreviewed signal.
+		if t.GoalDomain == GoalTrading && t.CreatedVia == "trade" && t.WorkflowGraph == nil && t.Attachments.StrategyID == t.ID && t.Attachments.PersonaID != "" {
+			return errors.New("use a reviewed evidence workflow for AI trading on venue accounts")
+		}
 		c := t.Constraints
 		if !(c.MaxSpendUSD > 0) || (c.ExpiresAt <= 0 && c.MaxRuns <= 0 && t.ScheduleKind != ScheduleOnce) {
 			return errors.New("set a positive USD cap and an expiry or run limit before activating a financial task")

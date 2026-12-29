@@ -558,7 +558,7 @@ test("Wallets workspace creates Mining & Trading wallets with step-up, updates R
     await expect(overview).not.toContainText("Hyperliquid");
     await ensureControlsVisible();
     await expect(controls).toContainText("Quick-Trade Caps");
-    await expect(controls).toContainText("Allow Tasks & Bots");
+    await expect(controls).toContainText("Allow Tasks & AI agents");
     await expect(controls).not.toContainText("Permissions & Guardrails");
     await expect(controls).not.toContainText("Min SOL reserve floor");
     await expect(controls).not.toContainText("Swaps & Orders");
@@ -1515,6 +1515,7 @@ test("PR 5H.2 Lighter API wallet onboarding, L1 lookup, key registration, rotati
   await expect(ltrDlg.getByTestId("lighter-account-index-input")).toHaveValue(
     "141",
   );
+  await expect(ltrDlg.getByLabel("Allow Tasks", { exact: true })).toBeChecked();
   await ltrDlg
     .getByRole("button", { name: "Connect API wallet", exact: true })
     .click();
@@ -1529,6 +1530,9 @@ test("PR 5H.2 Lighter API wallet onboarding, L1 lookup, key registration, rotati
     "Unregistered",
   );
 
+  await expect(page.getByTestId("lighter-register-key-btn")).toHaveText(
+    "Register",
+  );
   // 3. Register API Key (Tx 8) with local Custody V2 EVM L1 signer via digest-bound step-up!
   await page.getByTestId("lighter-register-key-btn").click();
   await confirmStepUp();
@@ -1536,12 +1540,20 @@ test("PR 5H.2 Lighter API wallet onboarding, L1 lookup, key registration, rotati
     "Registered",
   );
 
+  await expect(page.getByTestId("lighter-register-key-btn")).toHaveCount(0);
+  await expect(page.getByTestId("lighter-rotate-key-btn")).toHaveText("Rotate");
+  await expect(page.getByTestId("lighter-test-btn")).toHaveText("Sync");
   // 4. Test & Sync live connection.
   await page.getByTestId("lighter-test-btn").click();
   await expect(
     page.locator(".f-ntf-toast").filter({ hasText: "Lighter" }).first(),
   ).toBeVisible();
 
+  if (!isMobile) {
+    await expect(
+      page.locator(".wt-venue-panel .wt-wrow.is-selected .wt-wrow-right"),
+    ).toHaveText("$10,000.00");
+  }
   // 5. Rotate L2 key (resets registered status cleanly with step-up).
   const initialPubText = await page
     .getByTestId("lighter-pubkey-copy")
@@ -1562,6 +1574,10 @@ test("PR 5H.2 Lighter API wallet onboarding, L1 lookup, key registration, rotati
       .getByRole("tab", { name: "Limits & Safety", exact: true })
       .click();
   }
+  await expect(page.getByLabel("Allow Tasks", { exact: true })).toBeChecked();
+  await expect(
+    page.getByLabel("Allow AI agents", { exact: true }),
+  ).not.toBeChecked();
   await page.getByRole("button", { name: "Save limits", exact: true }).click();
   await confirmStepUp();
   await expect(

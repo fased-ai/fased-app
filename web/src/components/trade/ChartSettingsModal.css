@@ -10,7 +10,7 @@ dialog.dialog.chart-settings-modal[open] {
   overflow: hidden;
   background: var(--wt-surface);
   color: var(--wt-text);
-  border: 1px solid var(--wt-border);
+  border: 0;
   border-radius: var(--radius-md);
 }
 

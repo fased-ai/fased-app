@@ -911,3 +911,61 @@ func TestJupiterContinuationFlag(t *testing.T) {
 		})
 	}
 }
+
+func TestCancelledReplacementPairs(t *testing.T) {
+	a := hyperliquid.HistoricalOrder{OrderID: 1, Timestamp: 100, StatusTimestamp: 200, Coin: "BTC", Side: "B", Status: "canceled", Sz: "1", OrigSz: "1"}
+	b := a
+	b.OrderID, b.Timestamp, b.StatusTimestamp = 2, 200, 300
+	count := func(os ...hyperliquid.HistoricalOrder) int {
+		n := 0
+		cancelledReplacements(os, func(old, next hyperliquid.HistoricalOrder) { n++ })
+		return n
+	}
+	if count(b, a) != 1 || count(a, b, b) != 0 || count(a, a, b) != 0 {
+		t.Fatal("ambiguous pair")
+	}
+	for _, change := range []func(*hyperliquid.HistoricalOrder){
+		func(o *hyperliquid.HistoricalOrder) { o.Timestamp++ },
+		func(o *hyperliquid.HistoricalOrder) { o.Status = "open" },
+		func(o *hyperliquid.HistoricalOrder) { o.Sz = "0.5" },
+		func(o *hyperliquid.HistoricalOrder) { o.Coin = "ETH" },
+		func(o *hyperliquid.HistoricalOrder) { o.ReduceOnly = true },
+	} {
+		c := b
+		change(&c)
+		if count(a, c) != 0 {
+			t.Fatal(c)
+		}
+	}
+}
+
+func TestTimedLighterOrderIdentity(t *testing.T) {
+	p := trade.OrderPlan{ClientOrderID: "123", Venue: "lighter", Symbol: "BTC", Side: "buy", EntryPrice: 45500, Quantity: 0.0003, SubmittedAt: 1000}
+	o := tradeaccounts.VenueOpenOrder{ClientOrderID: "123", OrderID: "456", Venue: "lighter", Symbol: "BTC", Side: "buy", OrderType: "limit", Price: 45500, Quantity: p.Quantity, OrigSize: p.Quantity, CreatedAt: 999000}
+	other := o
+	other.ClientOrderID = "321"
+	if got, err := timedLighterOrder(p, []tradeaccounts.VenueOpenOrder{other, o}); err != nil || got == nil || got.OrderID != "456" {
+		t.Fatal(got, err)
+	}
+	if got, err := timedLighterOrder(p, []tradeaccounts.VenueOpenOrder{other}); err != nil || got != nil {
+		t.Fatal("missing order inferred")
+	}
+	if _, err := timedLighterOrder(p, []tradeaccounts.VenueOpenOrder{o, o}); err == nil {
+		t.Fatal("ambiguous client")
+	}
+	for i, change := range []func(*tradeaccounts.VenueOpenOrder){
+		func(x *tradeaccounts.VenueOpenOrder) { x.OrderID = "123" },
+		func(x *tradeaccounts.VenueOpenOrder) { x.CreatedAt = 0 },
+		func(x *tradeaccounts.VenueOpenOrder) { x.Symbol = "ETH" },
+		func(x *tradeaccounts.VenueOpenOrder) { x.Price++ },
+		func(x *tradeaccounts.VenueOpenOrder) { x.Side = "sell" },
+		func(x *tradeaccounts.VenueOpenOrder) { x.ReduceOnly = true },
+		func(x *tradeaccounts.VenueOpenOrder) { x.OrigSize *= 2 },
+	} {
+		bad := o
+		change(&bad)
+		if _, err := timedLighterOrder(p, []tradeaccounts.VenueOpenOrder{bad}); err == nil {
+			t.Fatal("accepted mismatched order", i)
+		}
+	}
+}

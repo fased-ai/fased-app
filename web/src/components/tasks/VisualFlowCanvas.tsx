@@ -224,6 +224,7 @@ type WireDraft = {
 };
 
 export function VisualFlowCanvas({
+  sources,
   task,
   latestRun,
   busy = false,
@@ -231,6 +232,7 @@ export function VisualFlowCanvas({
   onRunNow,
 }: {
   task: UniversalTask;
+  sources?: UniversalTask[];
   latestRun?: TaskRun | null;
   busy?: boolean;
   onSaveGraph: (
@@ -275,7 +277,7 @@ export function VisualFlowCanvas({
       }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [taskSyncKey]);
+  }, [taskSyncKey, task.policyHash, dirty]);
 
   const traceMap = useMemo(() => {
     const map = new Map<string, NodeTrace>();
@@ -354,7 +356,7 @@ export function VisualFlowCanvas({
               : tpl.kind === "condition"
                 ? { minUrgency: 0.7 }
                 : tpl.kind === "action" && tpl.subtype === "trade_order"
-                  ? { side: "buy", notionalUsd: 250, orderType: "market" }
+                  ? { side: "buy", orderType: "market" }
                   : tpl.kind === "ai_governor"
                     ? {
                         provider: "auto",
@@ -450,6 +452,37 @@ export function VisualFlowCanvas({
     if (hasCycleInWorkflowGraph(graph.nodes, graph.edges)) {
       setCanvasNotice(t("Cycles are not allowed in workflow graphs."));
       return false;
+    }
+    for (const node of graph.nodes) {
+      if (node.kind !== "action" || node.subtype !== "trade_order") continue;
+      const order = node.config;
+      if (
+        order?.evidenceTask &&
+        (task.execMode !== "standalone" ||
+          task.approvalPolicy !== "semi_auto" ||
+          task.scheduleKind !== "once" ||
+          task.constraints.maxRuns !== 1)
+      ) {
+        setCanvasNotice(
+          t("Use Rules, Review first and Run once for Testnet evidence."),
+        );
+        return false;
+      }
+      if (
+        !order ||
+        !("notionalUsd" in order || "side" in order || "orderType" in order)
+      )
+        continue;
+      const amount = Number(order.notionalUsd);
+      const cap = task.constraints.maxSpendUsd ?? 0;
+      if (!(amount > 0) || (cap > 0 && amount > cap)) {
+        setCanvasNotice(t("Enter an order amount within the Task limit."));
+        return false;
+      }
+      if (order.orderType === "limit" && !(Number(order.entryPrice) > 0)) {
+        setCanvasNotice(t("Enter a limit price."));
+        return false;
+      }
     }
     setSaving(true);
     setCanvasNotice("");
@@ -876,6 +909,8 @@ export function VisualFlowCanvas({
         <WorkflowNodeInspector
           key={selectedNode.id}
           selectedNode={selectedNode}
+          task={task}
+          sources={sources}
           graph={graph}
           mutateGraph={mutateGraph}
           tryAddEdge={tryAddEdge}

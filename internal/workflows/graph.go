@@ -522,7 +522,11 @@ func (s Runtime) RunGraph(ctx context.Context, task tasks.Task, input tasks.RunI
 						iv := nonEmpty(configString(node.Config, "interval"), "15m")
 						seconds, _ := marketdata.IntervalSeconds(iv)
 						if bar > 0 && seconds > 0 {
-							st.evidence = []observation{{Source: "FasedScript", ID: scriptID, Observed: bar + seconds, Text: sigSummary, Value: float64(count), Unit: "closed_bars"}}
+							entry, _ := graphContext["strategySignal"].(string)
+							if !matched || (entry != "long" && entry != "short") {
+								entry = ""
+							}
+							st.evidence = []observation{{Entry: entry, Source: "FasedScript", ID: scriptID, Observed: bar + seconds, Text: sigSummary, Value: float64(count), Unit: "closed_bars"}}
 						}
 					}
 					if sErr != nil {
@@ -952,10 +956,10 @@ func (s Runtime) RunGraph(ctx context.Context, task tasks.Task, input tasks.RunI
 				} else if plan != nil {
 					if reused {
 						finalOut.ActionTaken = "grid_ladder_evaluated"
-						trace.Summary = fmt.Sprintf("Grid %s (%s): evaluated active plan %s (%d levels)", sym, plan.ExecutionMode, plan.ID, levels)
+						trace.Summary = fmt.Sprintf("Grid %s (%s): evaluated active plan %s (%d levels)", sym, orderDestination(plan), plan.ID, levels)
 					} else {
 						finalOut.ActionTaken = "grid_ladder_routed"
-						trace.Summary = fmt.Sprintf("Grid %d levels [%.2f..%.2f] ($%.0f) routed (%s: %s)", levels, lower, upper, totalUSD, plan.ExecutionMode, plan.ID)
+						trace.Summary = fmt.Sprintf("Grid %d levels [%.2f..%.2f] ($%.0f) routed (%s: %s)", levels, lower, upper, totalUSD, orderDestination(plan), plan.ID)
 					}
 				}
 
@@ -1018,10 +1022,10 @@ func (s Runtime) RunGraph(ctx context.Context, task tasks.Task, input tasks.RunI
 				} else if plan != nil {
 					if reused {
 						finalOut.ActionTaken = "dca_order_evaluated"
-						trace.Summary = fmt.Sprintf("DCA %s (%s): %d/%d slices filled (%s)", sym, plan.ExecutionMode, plan.SlicesFilled, plan.Slices, plan.ID)
+						trace.Summary = fmt.Sprintf("DCA %s (%s): %d/%d slices filled (%s)", sym, orderDestination(plan), plan.SlicesFilled, plan.Slices, plan.ID)
 					} else {
 						finalOut.ActionTaken = "dca_order_routed"
-						trace.Summary = fmt.Sprintf("DCA $%.0f x %d routed (%s: %s)", amtUSD, maxOrders, plan.ExecutionMode, plan.ID)
+						trace.Summary = fmt.Sprintf("DCA $%.0f x %d routed (%s: %s)", amtUSD, maxOrders, orderDestination(plan), plan.ID)
 					}
 				}
 
@@ -1091,10 +1095,10 @@ func (s Runtime) RunGraph(ctx context.Context, task tasks.Task, input tasks.RunI
 				} else if plan != nil {
 					if reused {
 						finalOut.ActionTaken = "twap_order_evaluated"
-						trace.Summary = fmt.Sprintf("TWAP %s (%s): %d/%d slices filled (%s)", sym, plan.ExecutionMode, plan.SlicesFilled, plan.Slices, plan.ID)
+						trace.Summary = fmt.Sprintf("TWAP %s (%s): %d/%d slices filled (%s)", sym, orderDestination(plan), plan.SlicesFilled, plan.Slices, plan.ID)
 					} else {
 						finalOut.ActionTaken = "twap_order_routed"
-						trace.Summary = fmt.Sprintf("TWAP %s $%.0f (%d/%d slices) routed (%s: %s)", strings.ToUpper(side), totalUSD, plan.SlicesFilled, plan.Slices, plan.ExecutionMode, plan.ID)
+						trace.Summary = fmt.Sprintf("TWAP %s $%.0f (%d/%d slices) routed (%s: %s)", strings.ToUpper(side), totalUSD, plan.SlicesFilled, plan.Slices, orderDestination(plan), plan.ID)
 					}
 				}
 
@@ -1159,10 +1163,10 @@ func (s Runtime) RunGraph(ctx context.Context, task tasks.Task, input tasks.RunI
 					}
 					if approvalID != "" {
 						graphContext["pendingOrder"] = map[string]any{"approvalId": approvalID, "strategy": orderType, "symbol": sym, "venue": venue, "side": side, "notionalUsd": notionalUSD}
-						trace.Summary = fmt.Sprintf("Order %s %s $%.0f awaiting owner approval", strings.ToUpper(side), sym, notionalUSD)
+						trace.Summary = fmt.Sprintf("Order %s %s $%.2f awaiting owner approval", strings.ToUpper(side), sym, notionalUSD)
 					} else if plan != nil {
 						finalOut.ActionTaken = "trade_order_routed"
-						trace.Summary = fmt.Sprintf("Order %s %s $%.0f (%s) routed: %s", strings.ToUpper(side), sym, notionalUSD, plan.ExecutionMode, plan.ID)
+						trace.Summary = routedOrderSummary(side, sym, notionalUSD, plan)
 					}
 					break
 				}
@@ -1366,4 +1370,16 @@ func boundedQuantity(amount, price float64) float64 {
 		return math.Nextafter(qty, 0)
 	}
 	return qty
+}
+
+func orderDestination(plan *trade.OrderPlan) string {
+	destination := plan.ExecutionMode
+	if destination == trade.ExecutionModeLive && plan.ExecutionNetwork != "" {
+		destination = plan.ExecutionNetwork
+	}
+	return destination
+}
+
+func routedOrderSummary(side, sym string, notionalUSD float64, plan *trade.OrderPlan) string {
+	return fmt.Sprintf("Order %s %s $%.2f (%s) routed: %s", strings.ToUpper(side), sym, notionalUSD, orderDestination(plan), plan.ID)
 }

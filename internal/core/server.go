@@ -305,7 +305,6 @@ func (s *Server) startAgentTasks() {
 				if scope == automation.SweepAll || scope == automation.SweepMarket {
 					if ts := s.Store.loadedOrExistingTradeService(); ts != nil {
 						evaluateSweep(ctx, "trade evaluator", 15*time.Second, ts.EvaluateActive)
-						evaluateSweep(ctx, "trade bots", 15*time.Second, ts.EvaluateBots)
 						trigCtx, stopTrigs := context.WithTimeout(ctx, 15*time.Second)
 						_, _ = s.Store.evaluateSolanaTriggers(trigCtx, ts)
 						stopTrigs()

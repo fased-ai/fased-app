@@ -35,7 +35,11 @@ export function useTradeWorkspace() {
   useTradeHandoffs(session, tradeLayout);
   const catalogs = useTradeCatalogs(session, tradeLayout);
   const tradeAccountData = useTradeAccountData(session, tradeLayout, catalogs);
-  usePrivateStreams(session, tradeAccountData);
+  const hlRiskSync = usePrivateStreams(
+    session,
+    tradeAccountData,
+    catalogs.refreshTrade,
+  );
   useTradeRefresh(session, tradeLayout, catalogs, tradeAccountData);
   useLinkedCharts(tradeLayout, session, catalogs, tradeAccountData);
   const chartTiles = useChartTiles(session, tradeLayout);
@@ -203,6 +207,7 @@ export function useTradeWorkspace() {
   }
   return {
     openTasksWorkspace,
+    hlRiskSync,
     tradeLayout,
     session,
     catalogs,

@@ -8,8 +8,9 @@ import (
 	"strings"
 
 	"github.com/fased-ai/fased-app/internal/hyperliquid"
+	"github.com/fased-ai/fased-app/internal/lighter"
+	"github.com/fased-ai/fased-app/internal/trade"
 	"github.com/fased-ai/fased-app/internal/tradeaccounts"
-	"github.com/fased-ai/fased-app/internal/venuecrypto"
 )
 
 func (s *LighterAdapter) FetchLighterAccountPositions(ctx context.Context, rec tradeaccounts.Record) ([]tradeaccounts.VenuePosition, error) {
@@ -18,7 +19,7 @@ func (s *LighterAdapter) FetchLighterAccountPositions(ctx context.Context, rec t
 	}
 	cli, snap, isFixture, err := s.LoadLighterMarketsForExec(ctx, rec.Network)
 	if err != nil {
-		return []tradeaccounts.VenuePosition{}, nil
+		return nil, err
 	}
 	if isFixture {
 		return []tradeaccounts.VenuePosition{{
@@ -38,7 +39,7 @@ func (s *LighterAdapter) FetchLighterAccountPositions(ctx context.Context, rec t
 	}
 	state, err := cli.FetchAccountState(ctx, rec.LighterAccountIndex)
 	if err != nil {
-		return []tradeaccounts.VenuePosition{}, nil
+		return nil, err
 	}
 	out := make([]tradeaccounts.VenuePosition, 0, len(state.Positions))
 	for _, p := range state.Positions {
@@ -118,7 +119,7 @@ func (s *LighterAdapter) FetchLighterAccountOpenOrders(ctx context.Context, rec 
 	}
 	cli, snap, isFixture, err := s.LoadLighterMarketsForExec(ctx, rec.Network)
 	if err != nil {
-		return []tradeaccounts.VenueOpenOrder{}, nil
+		return nil, err
 	}
 	if isFixture {
 		return []tradeaccounts.VenueOpenOrder{{
@@ -136,16 +137,15 @@ func (s *LighterAdapter) FetchLighterAccountOpenOrders(ctx context.Context, rec 
 	}
 	cs, cErr := s.CustodyBackend()
 	if cErr != nil || cs == nil {
-		return []tradeaccounts.VenueOpenOrder{}, nil
+		return nil, trade.ErrExecutionUncertain
 	}
 	authTok, aErr := s.LighterAuthTokenForAccount(ctx, cs, rec)
 	if aErr != nil {
-		// Gracefully return empty orders when key is locked or not registered yet (prevents noisy UI errors).
-		return []tradeaccounts.VenueOpenOrder{}, nil
+		return nil, aErr
 	}
 	orders, err := cli.FetchActiveOrders(ctx, rec.LighterAccountIndex, -1, authTok)
 	if err != nil {
-		return []tradeaccounts.VenueOpenOrder{}, nil
+		return nil, err
 	}
 	out := make([]tradeaccounts.VenueOpenOrder, 0, len(orders))
 	for _, o := range orders {
@@ -218,7 +218,7 @@ func (s *LighterAdapter) FetchLighterAccountSpotBalances(ctx context.Context, re
 	}
 	cli, _, isFixture, err := s.LoadLighterMarketsForExec(ctx, rec.Network)
 	if err != nil {
-		return []hyperliquid.SpotBalance{}, nil
+		return nil, err
 	}
 	if isFixture {
 		return []hyperliquid.SpotBalance{
@@ -227,7 +227,7 @@ func (s *LighterAdapter) FetchLighterAccountSpotBalances(ctx context.Context, re
 	}
 	state, err := cli.FetchAccountState(ctx, rec.LighterAccountIndex)
 	if err != nil {
-		return []hyperliquid.SpotBalance{}, nil
+		return nil, err
 	}
 	out := make([]hyperliquid.SpotBalance, 0, len(state.Assets)+1)
 	seenUSDC := false
@@ -248,7 +248,7 @@ func (s *LighterAdapter) FetchLighterAccountSpotBalances(ctx context.Context, re
 	if !seenUSDC && state.Collateral > 0 {
 		out = append([]hyperliquid.SpotBalance{{
 			Coin:  "USDC",
-			Total: strconv.FormatFloat(state.Collateral, 'f', 4, 64),
+			Total: strconv.FormatFloat(state.Collateral, 'f', -1, 64),
 			Hold:  "0",
 		}}, out...)
 	}
@@ -261,7 +261,7 @@ func (s *LighterAdapter) FetchLighterAccountOrderHistory(ctx context.Context, re
 	}
 	cli, snap, isFixture, err := s.LoadLighterMarketsForExec(ctx, rec.Network)
 	if err != nil {
-		return []hyperliquid.HistoricalOrder{}, nil
+		return nil, err
 	}
 	if isFixture {
 		nowMs := s.Now().UTC().UnixMilli()
@@ -296,84 +296,71 @@ func (s *LighterAdapter) FetchLighterAccountOrderHistory(ctx context.Context, re
 	}
 	cs, cErr := s.CustodyBackend()
 	if cErr != nil || cs == nil {
-		return []hyperliquid.HistoricalOrder{}, nil
+		return nil, trade.ErrExecutionUncertain
 	}
 	authTok, aErr := s.LighterAuthTokenForAccount(ctx, cs, rec)
 	if aErr != nil {
-		return []hyperliquid.HistoricalOrder{}, nil
+		return nil, aErr
 	}
-	orders, err := cli.FetchInactiveOrders(ctx, rec.LighterAccountIndex, authTok, 200)
-	if err == nil && len(orders) > 0 {
-		ts := s.LoadedOrExistingTradeService()
-		out := make([]hyperliquid.HistoricalOrder, 0, len(orders))
-		for _, o := range orders {
-			sym := strings.TrimSpace(o.Symbol)
-			if sym == "" && snap != nil {
-				if m, ok := snap.FindByID(o.MarketID); ok {
-					sym = m.Symbol
-				}
+	orders, err := cli.FetchInactiveOrders(ctx, rec.LighterAccountIndex, authTok, 100)
+	if err != nil {
+		return nil, err
+	}
+
+	ts := s.LoadedOrExistingTradeService()
+	out := make([]hyperliquid.HistoricalOrder, 0, len(orders))
+	for _, o := range orders {
+		sym := strings.TrimSpace(o.Symbol)
+		if sym == "" && snap != nil {
+			if m, ok := snap.FindByID(o.MarketID); ok {
+				sym = m.Symbol
 			}
-			if sym == "" {
-				sym = fmt.Sprintf("MKT-%d", o.MarketID)
-			}
-			if ts != nil {
-				o.Symbol = sym
-				ReconcileLighter(ctx, ts, rec.ID, rec.Network, rec.LighterAccountIndex, o)
-			}
-			sideCode := "B"
-			if o.IsAsk {
-				sideCode = "A"
-			}
-			status := strings.TrimSpace(o.Status)
-			if status == "" {
-				if o.FilledBaseAmount > 0 && o.RemainingBaseAmount <= 0 {
-					status = "filled"
-				} else {
-					status = "canceled"
-				}
-			}
-			ts := o.CreatedAtMs
-			if ts > 0 && ts < 1_000_000_000_000 {
-				ts *= 1000
-			}
-			out = append(out, hyperliquid.HistoricalOrder{
-				OrderID:         uint64(max(o.OrderIndex, 0)),
-				ClientOrderID:   strconv.FormatInt(o.ClientOrderIndex, 10),
-				Coin:            sym,
-				Side:            sideCode,
-				LimitPx:         strconv.FormatFloat(o.Price, 'f', -1, 64),
-				Sz:              strconv.FormatFloat(o.RemainingBaseAmount, 'f', -1, 64),
-				OrigSz:          strconv.FormatFloat(o.InitialBaseAmount, 'f', -1, 64),
-				Timestamp:       ts,
-				StatusTimestamp: ts,
-				Status:          status,
-				OrderType:       nonEmpty(strings.TrimSpace(o.OrderType), "limit"),
-				TimeInForce:     strings.TrimSpace(o.TimeInForce),
-				ReduceOnly:      o.ReduceOnly,
-				IsTrigger:       o.TriggerPrice > 0,
-				TriggerPx:       strconv.FormatFloat(o.TriggerPrice, 'f', -1, 64),
-			})
 		}
-		return out, nil
-	}
-	// Fallback: synthesize filled order history from recent trades if inactiveOrders endpoint is empty/unavailable.
-	fills, fErr := s.FetchLighterAccountFills(ctx, rec)
-	if fErr != nil || len(fills) == 0 {
-		return []hyperliquid.HistoricalOrder{}, nil
-	}
-	out := make([]hyperliquid.HistoricalOrder, 0, len(fills))
-	for _, f := range fills {
+		if sym == "" {
+			sym = fmt.Sprintf("MKT-%d", o.MarketID)
+		}
+		if ts != nil {
+			o.Symbol = sym
+			ReconcileLighter(ctx, ts, rec.ID, rec.Network, rec.LighterAccountIndex, o)
+		}
+		sideCode := "B"
+		if o.IsAsk {
+			sideCode = "A"
+		}
+		status := strings.TrimSpace(o.Status)
+		if status == "" {
+			if o.FilledBaseAmount > 0 && o.RemainingBaseAmount <= 0 {
+				status = "filled"
+			} else {
+				status = "unknown"
+			}
+		}
+		ts := o.CreatedAtMs
+		if ts > 0 && ts < 1_000_000_000_000 {
+			ts *= 1000
+		}
+		// The shared history view derives fills from original minus unfilled.
+		// Lighter clears resting size on cancellation even when nothing traded.
+		unfilled := o.RemainingBaseAmount
+		if strings.HasPrefix(status, "cancel") && o.FilledBaseAmount >= 0 && o.FilledBaseAmount <= o.InitialBaseAmount {
+			unfilled = o.InitialBaseAmount - o.FilledBaseAmount
+		}
 		out = append(out, hyperliquid.HistoricalOrder{
-			OrderID:         f.Oid,
-			Coin:            f.Coin,
-			Side:            f.Side,
-			LimitPx:         f.Px,
-			Sz:              "0",
-			OrigSz:          f.Sz,
-			Timestamp:       f.Time,
-			StatusTimestamp: f.Time,
-			Status:          "filled",
-			OrderType:       "Trade",
+			OrderID:         uint64(max(o.OrderIndex, 0)),
+			ClientOrderID:   strconv.FormatInt(o.ClientOrderIndex, 10),
+			Coin:            sym,
+			Side:            sideCode,
+			LimitPx:         strconv.FormatFloat(o.Price, 'f', -1, 64),
+			Sz:              strconv.FormatFloat(unfilled, 'f', -1, 64),
+			OrigSz:          strconv.FormatFloat(o.InitialBaseAmount, 'f', -1, 64),
+			Timestamp:       ts,
+			StatusTimestamp: max(ts, o.UpdatedAtMs),
+			Status:          status,
+			OrderType:       nonEmpty(strings.TrimSpace(o.OrderType), "limit"),
+			TimeInForce:     strings.TrimSpace(o.TimeInForce),
+			ReduceOnly:      o.ReduceOnly,
+			IsTrigger:       o.TriggerPrice > 0,
+			TriggerPx:       strconv.FormatFloat(o.TriggerPrice, 'f', -1, 64),
 		})
 	}
 	return out, nil
@@ -385,7 +372,7 @@ func (s *LighterAdapter) FetchLighterAccountFills(ctx context.Context, rec trade
 	}
 	cli, snap, isFixture, err := s.LoadLighterMarketsForExec(ctx, rec.Network)
 	if err != nil {
-		return []hyperliquid.UserFill{}, nil
+		return nil, err
 	}
 	if isFixture {
 		nowMs := s.Now().UTC().UnixMilli()
@@ -395,16 +382,19 @@ func (s *LighterAdapter) FetchLighterAccountFills(ctx context.Context, rec trade
 	}
 	cs, cErr := s.CustodyBackend()
 	if cErr != nil || cs == nil {
-		return []hyperliquid.UserFill{}, nil
+		return nil, trade.ErrExecutionUncertain
 	}
 	authTok, aErr := s.LighterAuthTokenForAccount(ctx, cs, rec)
 	if aErr != nil {
-		return []hyperliquid.UserFill{}, nil
+		return nil, aErr
 	}
 	trades, err := cli.FetchAccountTrades(ctx, rec.LighterAccountIndex, authTok, 200)
 	if err != nil {
-		return []hyperliquid.UserFill{}, nil
+		return nil, err
 	}
+	return lighterFillHistory(rec, snap, trades)
+}
+func lighterFillHistory(rec tradeaccounts.Record, snap *lighter.MarketSnapshot, trades []lighter.AccountTrade) ([]hyperliquid.UserFill, error) {
 	out := make([]hyperliquid.UserFill, 0, len(trades))
 	for _, tr := range trades {
 		sym := strings.TrimSpace(tr.Symbol)
@@ -416,52 +406,31 @@ func (s *LighterAdapter) FetchLighterAccountFills(ctx context.Context, rec trade
 		if sym == "" {
 			sym = fmt.Sprintf("MKT-%d", tr.MarketID)
 		}
-		isBuy := tr.BidAccountID == rec.LighterAccountIndex
-		sideCode := "A"
-		dir := "Sell"
-		oid := uint64(0)
-		feeRate := tr.TakerFee
-		if isBuy {
-			sideCode = "B"
-			dir = "Buy"
-			if tr.BidOrderID > 0 {
-				oid = uint64(tr.BidOrderID)
-			}
-			if !tr.IsMakerAsk {
-				feeRate = tr.MakerFee
-			}
-		} else {
-			if tr.AskOrderID > 0 {
-				oid = uint64(tr.AskOrderID)
-			}
-			if tr.IsMakerAsk {
-				feeRate = tr.MakerFee
-			}
+		tr.Symbol = sym
+		effect, ok := LighterFill(rec.ID, rec.Network, rec.LighterAccountIndex, tr)
+		if !ok {
+			return nil, trade.ErrExecutionUncertain
 		}
-		ts := tr.TimestampMs
-		if ts > 0 && ts < 1_000_000_000_000 {
-			ts *= 1000
+		// Realized P&L belongs to the account side, independently of maker/taker fees.
+		side, dir, oid, pnl := "A", "Sell", tr.AskOrderID, tr.AskAccountPnL
+		if effect.Side == trade.SideBuy {
+			side, dir, oid, pnl = "B", "Buy", tr.BidOrderID, tr.BidAccountPnL
 		}
-		notional := tr.USDAmount
-		if notional <= 0 {
-			notional = tr.Price * tr.Size
+		if _, valid := trade.Decimal(pnl); !valid {
+			pnl = ""
 		}
-		feeUSD := 0.0
-		if feeRate > 0 && notional > 0 {
-			feeUSD = notional * (feeRate / float64(venuecrypto.LighterFeeTick))
+		fee := "0"
+		for _, leg := range effect.Postings {
+			if leg.To == "fee" {
+				fee = leg.Units
+			}
+			if leg.From == "fee" {
+				fee = "-" + leg.Units
+			}
 		}
 		out = append(out, hyperliquid.UserFill{
-			Coin:     sym,
-			Px:       strconv.FormatFloat(tr.Price, 'f', -1, 64),
-			Sz:       strconv.FormatFloat(tr.Size, 'f', -1, 64),
-			Side:     sideCode,
-			Time:     ts,
-			Dir:      dir,
-			Fee:      strconv.FormatFloat(feeUSD, 'f', 4, 64),
-			FeeToken: "USDC",
-			Oid:      oid,
-			Tid:      tr.TradeID,
-			Hash:     tr.TxHash,
+			Coin: sym, Px: effect.Price, Sz: effect.Quantity, Side: side, Time: effect.AtMS, Dir: dir,
+			ClosedPnl: pnl, Crossed: (effect.Side == trade.SideBuy) == tr.IsMakerAsk, Fee: fee, FeeToken: "USDC", Oid: uint64(oid), Tid: tr.TradeID, Hash: tr.TxHash,
 		})
 	}
 	return out, nil
@@ -472,20 +441,23 @@ func (s *LighterAdapter) FetchLighterAccountFunding(ctx context.Context, rec tra
 		return []hyperliquid.UserFunding{}, nil
 	}
 	cli, snap, isFixture, err := s.LoadLighterMarketsForExec(ctx, rec.Network)
-	if err != nil || isFixture {
+	if err != nil {
+		return nil, err
+	}
+	if isFixture {
 		return []hyperliquid.UserFunding{}, nil
 	}
 	cs, cErr := s.CustodyBackend()
 	if cErr != nil || cs == nil {
-		return []hyperliquid.UserFunding{}, nil
+		return nil, trade.ErrExecutionUncertain
 	}
 	authTok, aErr := s.LighterAuthTokenForAccount(ctx, cs, rec)
 	if aErr != nil {
-		return []hyperliquid.UserFunding{}, nil
+		return nil, aErr
 	}
 	rows, err := cli.FetchPositionFunding(ctx, rec.LighterAccountIndex, authTok, 100)
 	if err != nil {
-		return []hyperliquid.UserFunding{}, nil
+		return nil, err
 	}
 	out := make([]hyperliquid.UserFunding, 0, len(rows))
 	for _, r := range rows {
@@ -584,3 +556,58 @@ func (s *LighterAdapter) FetchLighterAccountTwapStates(ctx context.Context, rec 
 }
 
 // --- HTTP Dispatch Helpers for Lighter Venue Routes ---
+
+// RefreshTimedOrder resolves the client index from the authenticated account
+// snapshot. Absence from the open book alone never settles an order.
+func (s *LighterAdapter) RefreshTimedOrder(ctx context.Context, p trade.OrderPlan) error {
+	id := strings.TrimPrefix(p.AccountID, "venue:")
+	rec, err := s.Accounts.Lookup(id)
+	if err != nil {
+		return err
+	}
+	target := Target{AccountID: id, Network: p.ExecutionNetwork, Venue: p.Venue, AccountIndex: p.VenueAccountIndex, Vault: p.VaultAddress}
+	if p.ExecutionNetwork != "testnet" || p.Venue != "lighter" || p.VenueAccountIndex <= 0 || id == p.AccountID || target.VerifyAccount(rec.VenueAccountPublic, "") != nil {
+		return trade.ErrExecutionUncertain
+	}
+	if p.CancelRequestedAt == 0 {
+		rows, err := s.FetchLighterAccountOpenOrders(ctx, rec)
+		if err != nil {
+			return err
+		}
+		o, err := timedLighterOrder(p, rows)
+		if err != nil {
+			return err
+		}
+		if o != nil {
+			if err = s.Accounts.RecheckIdentity(rec); err != nil {
+				return err
+			}
+			ts := s.LoadedOrExistingTradeService()
+			if ts == nil {
+				return trade.ErrExecutionUncertain
+			}
+			// The authenticated open snapshot establishes current liveness even
+			// when the venue's creation timestamp precedes local persistence.
+			ts.ReconcileVenueReceipt(ctx, trade.VenueReceipt{Ref: p.VenueOrderRef(o.OrderID), ClientID: p.ClientOrderID, Status: trade.StatusActive, Side: o.Side, Price: o.Price, Quantity: o.OrigSize, Filled: o.OrigSize - o.Quantity, ReduceOnly: &o.ReduceOnly})
+			return nil
+		}
+	}
+	_, err = s.FetchLighterAccountOrderHistory(ctx, rec)
+	return err
+}
+
+func timedLighterOrder(p trade.OrderPlan, rows []tradeaccounts.VenueOpenOrder) (*tradeaccounts.VenueOpenOrder, error) {
+	var match *tradeaccounts.VenueOpenOrder
+	for i := range rows {
+		o := &rows[i]
+		if o.ClientOrderID != p.ClientOrderID {
+			continue
+		}
+		oid, err := strconv.ParseUint(o.OrderID, 10, 63)
+		if match != nil || err != nil || oid == 0 || strconv.FormatUint(oid, 10) != o.OrderID || o.OrderID == p.ClientOrderID || p.ClientOrderID == "" || p.ClientOrderID == "0" || o.Venue != p.Venue || o.Symbol != p.Symbol || o.Side != p.Side || o.OrderType != "limit" || o.IsTrigger || o.ReduceOnly != p.ReduceOnly || o.Price != p.EntryPrice || o.OrigSize != p.Quantity || !(o.Quantity > 0 && o.Quantity <= p.Quantity) || o.CreatedAt/1000 < p.SubmittedAt-90 || o.CreatedAt/1000 > p.SubmittedAt+90 {
+			return nil, trade.ErrExecutionUncertain
+		}
+		match = o
+	}
+	return match, nil
+}

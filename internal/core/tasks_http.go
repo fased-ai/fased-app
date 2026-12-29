@@ -100,6 +100,11 @@ func (s *Store) startTasksEngine(ctx context.Context) {
 		// receiver could have declined a fill since then. Revisit only
 		// undelivered evidence once the engine can accept it again.
 		svc := s.loadedOrExistingTradeService()
+		if svc != nil {
+			if err := svc.RestoreStrategies(ctx); err != nil {
+				warnBackground("saved strategies require review", err)
+			}
+		}
 		eng.Start(ctx)
 		if prepared {
 			recoverTaskFills(ctx, svc)
@@ -904,6 +909,13 @@ func (c taskHTTP) task(ctx context.Context, parts []string) {
 	case len(parts) == 2:
 		action := parts[1]
 		switch action {
+		case "refresh-review":
+			var body struct {
+				ApprovalID string `json:"approvalId"`
+			}
+			if c.method(http.MethodPost) && httpapi.DecodeStrictJSON(c.w, c.r, 1024, &body) {
+				c.result(200, map[string]bool{"refreshed": true}, c.h.store.workflows().RefreshOrder(ctx, id, body.ApprovalID))
+			}
 		case "preapproval":
 			if c.method(http.MethodDelete) {
 				c.result(200, map[string]bool{"revoked": true}, c.eng.RevokeStart(ctx, id))

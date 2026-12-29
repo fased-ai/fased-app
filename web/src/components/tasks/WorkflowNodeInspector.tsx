@@ -5,10 +5,13 @@ import { Trash2, X } from "../../icons";
 import {
   researchNode,
   type WorkflowGraph,
+  type UniversalTask,
   type WorkflowNode,
 } from "../../tasks";
 import { useUI } from "../../ui-preferences";
 export function WorkflowNodeInspector({
+  task,
+  sources = [],
   selectedNode,
   graph,
   mutateGraph,
@@ -16,6 +19,8 @@ export function WorkflowNodeInspector({
   close,
 }: {
   selectedNode: WorkflowNode;
+  task: UniversalTask;
+  sources?: UniversalTask[];
   graph: WorkflowGraph;
   mutateGraph: (updater: (current: WorkflowGraph) => WorkflowGraph) => void;
   tryAddEdge: (source: string, target: string) => void;
@@ -23,6 +28,21 @@ export function WorkflowNodeInspector({
 }) {
   const { t } = useUI();
   const research = researchNode(selectedNode);
+  const evidenceId = String(selectedNode.config?.evidenceTask ?? "");
+  const eligible = sources.filter(
+    (source) =>
+      source.goalDomain === "research" &&
+      !source.tainted &&
+      source.workflowGraph?.nodes.some(
+        (n) => researchNode(n) && n.subtype === "classification",
+      ) &&
+      source.workflowGraph.nodes.some(
+        (n) =>
+          n.subtype === "fasedscript" &&
+          n.config?.venue === task.executionBinding.venue + "_testnet",
+      ),
+  );
+
   const pin = {
     connectionRef: String(selectedNode.config?.provider || "").replace(
       /^auto$/,
@@ -378,6 +398,31 @@ export function WorkflowNodeInspector({
         {selectedNode.kind === "condition" &&
           selectedNode.subtype === "fasedscript" && (
             <>
+              {task.goalDomain === "research" && (
+                <label className="tsk-insp-field">
+                  <span>{t("Market")}</span>
+                  <select
+                    value={String(selectedNode.config?.venue ?? "")}
+                    onChange={(e) =>
+                      updateSelectedNodeConfig("venue", e.target.value)
+                    }
+                  >
+                    <option value="">{t("Default")}</option>
+                    {selectedNode.config?.venue &&
+                    !["hyperliquid_testnet", "lighter_testnet"].includes(
+                      String(selectedNode.config.venue),
+                    ) ? (
+                      <option value={String(selectedNode.config.venue)}>
+                        {String(selectedNode.config.venue)}
+                      </option>
+                    ) : null}
+                    <option value="hyperliquid_testnet">
+                      Hyperliquid · Testnet
+                    </option>
+                    <option value="lighter_testnet">Lighter · Testnet</option>
+                  </select>
+                </label>
+              )}
               <label className="tsk-insp-field">
                 <span>{t("Script ID")}</span>
                 <input
@@ -433,6 +478,38 @@ export function WorkflowNodeInspector({
         {selectedNode.kind === "action" &&
           selectedNode.subtype === "trade_order" && (
             <>
+              {(evidenceId ||
+                (task.executionBinding.cluster === "testnet" &&
+                  task.executionBinding.symbol === "BTC" &&
+                  selectedNode.config?.orderType === "limit")) && (
+                <label className="tsk-insp-field">
+                  <span>{t("Evidence")}</span>
+                  <select
+                    value={evidenceId}
+                    onChange={(e) => {
+                      const config = { ...selectedNode.config };
+                      if (e.target.value) {
+                        config.evidenceTask = e.target.value;
+                        config.side ??= "buy";
+                      } else delete config.evidenceTask;
+                      updateSelectedNode({ config });
+                    }}
+                  >
+                    <option value="">{t("None")}</option>
+                    {evidenceId &&
+                      !eligible.some((source) => source.id === evidenceId) && (
+                        <option value={evidenceId} disabled>
+                          {t("Unavailable")}
+                        </option>
+                      )}
+                    {eligible.map((source) => (
+                      <option key={source.id} value={source.id}>
+                        {source.name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
               <label className="tsk-insp-field">
                 <span>{t("Side")}</span>
                 <select
@@ -450,11 +527,12 @@ export function WorkflowNodeInspector({
                 <input
                   type="number"
                   min="10"
-                  value={Number(selectedNode.config?.notionalUsd ?? 250)}
+                  step="any"
+                  value={String(selectedNode.config?.notionalUsd ?? "")}
                   onChange={(e) =>
                     updateSelectedNodeConfig(
                       "notionalUsd",
-                      Number(e.target.value) || 250,
+                      Number(e.target.value),
                     )
                   }
                 />
@@ -463,14 +541,55 @@ export function WorkflowNodeInspector({
                 <span>{t("Order type")}</span>
                 <select
                   value={String(selectedNode.config?.orderType ?? "market")}
-                  onChange={(e) =>
-                    updateSelectedNodeConfig("orderType", e.target.value)
-                  }
+                  onChange={(e) => {
+                    const config = { ...selectedNode.config };
+                    delete config.entryPrice;
+                    delete config.cancelAfterMinute;
+                    updateSelectedNode({
+                      config: { ...config, orderType: e.target.value },
+                    });
+                  }}
                 >
                   <option value="market">{t("Market")}</option>
                   <option value="limit">{t("Limit")}</option>
                 </select>
               </label>
+              {selectedNode.config?.orderType === "limit" &&
+                task.executionBinding.cluster === "testnet" &&
+                ["hyperliquid", "lighter"].includes(
+                  task.executionBinding.venue ?? "",
+                ) && (
+                  <label className="tsk-insp-field">
+                    <span>{t("Cancel after 1 min")}</span>
+                    <input
+                      type="checkbox"
+                      checked={selectedNode.config?.cancelAfterMinute === true}
+                      onChange={(e) =>
+                        updateSelectedNodeConfig(
+                          "cancelAfterMinute",
+                          e.target.checked,
+                        )
+                      }
+                    />
+                  </label>
+                )}
+              {selectedNode.config?.orderType === "limit" && (
+                <label className="tsk-insp-field">
+                  <span>{t("Limit price")}</span>
+                  <input
+                    type="number"
+                    min="0"
+                    step="any"
+                    value={String(selectedNode.config?.entryPrice ?? "")}
+                    onChange={(e) =>
+                      updateSelectedNodeConfig(
+                        "entryPrice",
+                        Number(e.target.value),
+                      )
+                    }
+                  />
+                </label>
+              )}
             </>
           )}
 

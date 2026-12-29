@@ -653,3 +653,75 @@ func TestFinancialBoundaryLateSlicesAfterRestart(t *testing.T) {
 		t.Fatalf("fills=%v saved=%v qty=%v calls=%d err=%v", seen, saved.Status, saved.FilledQty, calls, e)
 	}
 }
+
+func TestLighterDelayedCancellation(t *testing.T) {
+	ctx := t.Context()
+	s, err := NewService(Config{DataDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	p := OrderPlan{ID: "lt", AccountID: "venue:a", Venue: "lighter", Symbol: "BTC", ExecutionNetwork: "testnet", VenueAccountIndex: 530, ExecutionMode: ExecutionModeLive, Status: StatusActive, Quantity: .0003, PendingQty: .0003, Side: SideBuy, Strategy: StrategyLimit, EntryPrice: 45500, CreatedAt: 1000, ClientOrderID: "123", VenueOrderID: "123"}
+	if err := s.store.savePlan(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	reduce := false
+	v := VenueReceipt{Ref: p.VenueOrderRef("9001"), ClientID: "123", Quantity: .0003, Price: 45500, Status: StatusCancelled, Side: SideBuy, CreatedAt: 980, At: 1010, ReduceOnly: &reduce}
+	for _, edit := range []func(*VenueReceipt){
+		func(x *VenueReceipt) { x.At = 990 }, func(x *VenueReceipt) { x.Price++ }, func(x *VenueReceipt) { x.ClientID = "124" }, func(x *VenueReceipt) { x.Status = StatusFilled; x.Filled = x.Quantity }, func(x *VenueReceipt) { x.Ref.AccountIndex++ },
+	} {
+		bad := v
+		edit(&bad)
+		if s.ReconcileVenueReceipt(ctx, bad) != 0 {
+			t.Fatal("unmatched receipt accepted")
+		}
+	}
+	if s.ReconcileVenueReceipt(ctx, v) != 1 || s.ReconcileVenueReceipt(ctx, v) != 0 {
+		t.Fatal("cancel did not reconcile exactly once")
+	}
+	got, err := s.store.getPlan(ctx, p.ID)
+	if err != nil || got.Status != StatusCancelled || got.FilledQty != 0 || got.VenueOrderID != "9001" {
+		t.Fatal(got.Status, err)
+	}
+}
+
+func TestLighterEarlyMatchedFill(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		at   int64
+		ms   int64
+	}{{"immediate", 990, 990735}, {"resting", 1033, 1033096}} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			s, err := NewService(Config{DataDir: t.TempDir()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer s.Close()
+			p := OrderPlan{ID: "early", AccountID: "venue:a", Venue: "lighter", Symbol: "BTC", ExecutionNetwork: "testnet", VenueAccountIndex: 530, ExecutionMode: ExecutionModeLive, Status: StatusActive, Quantity: .0003, PendingQty: .0003, Side: SideBuy, Strategy: StrategyLimit, EntryPrice: 48900, CreatedAt: 1000, ClientOrderID: "123", VenueOrderID: "123"}
+			if err := s.store.savePlan(ctx, p); err != nil {
+				t.Fatal(err)
+			}
+			reduce := false
+			v := VenueReceipt{Ref: p.VenueOrderRef("9001"), ClientID: "123", Quantity: .0003, Filled: .0003, Price: 48900, Status: StatusFilled, Side: SideBuy, CreatedAt: 990, At: tc.at, ReduceOnly: &reduce}
+			if s.ReconcileVenueReceipt(ctx, v) != 0 {
+				t.Fatal("no corroborating fill")
+			}
+			if err := s.ReconcileFills(ctx, []Effect{{Ref: v.Ref, ID: "55", Side: SideBuy, Quantity: "0.0003", Price: "48708.5", AtMS: tc.ms}}); err != nil {
+				t.Fatal(err)
+			}
+			stale := v
+			stale.CreatedAt, stale.At = 984, 984
+			if s.ReconcileVenueReceipt(ctx, stale) != 0 {
+				t.Fatal("accepted stale receipt")
+			}
+			if s.ReconcileVenueReceipt(ctx, v) != 1 || s.ReconcileVenueReceipt(ctx, v) != 0 {
+				t.Fatal("fill did not reconcile exactly once")
+			}
+			got, err := s.store.getPlan(ctx, p.ID)
+			if err != nil || got.Status != StatusFilled || got.FilledQty != .0003 || got.AvgFillPrice != 48708.5 {
+				t.Fatal(got.Status, got.AvgFillPrice, err)
+			}
+		})
+	}
+}

@@ -1864,6 +1864,25 @@
   padding: 1rem;
   overflow-wrap: anywhere;
 }
+:root.wt[data-theme="light"] .tsk-permissions {
+  flex: 0 1 auto;
+  width: min(calc(100% - 2rem), 44rem);
+  margin-block: 1rem;
+  background: var(--shell-primary-text);
+  border-radius: var(--radius-md);
+  box-shadow: 0 8px 24px var(--shell-shadow);
+}
+:root.wt[data-theme="light"] .tsk-permissions .wt-field input {
+  background: var(--shell-primary-text);
+  border: 1px solid #64748b;
+}
+:root.wt[data-theme="light"] .tsk-permissions .wt-field input:focus {
+  outline: 2px solid var(--shell-accent-text);
+  outline-offset: 2px;
+}
+:root.wt[data-theme="light"] .tsk-permissions > button.wt-btn-soft {
+  margin-top: 0.75rem;
+}
 .tsk-permissions h2 {
   font-size: 15px;
   margin: 0 0 12px;

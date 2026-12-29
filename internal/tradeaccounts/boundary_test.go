@@ -2,6 +2,7 @@ package tradeaccounts
 
 import (
 	"context"
+	"math"
 	"testing"
 
 	"github.com/fased-ai/fased-app/internal/custody"
@@ -130,5 +131,81 @@ func TestPermissionActorAtVenue(t *testing.T) {
 	q.AgentID = "another"
 	if v.ValidateOrder(q, 1) == nil {
 		t.Fatal("ambiguous actor admitted")
+	}
+}
+
+func TestVenueControl(t *testing.T) {
+	for _, venue := range []string{"hyperliquid", "lighter"} {
+		t.Run(venue, func(t *testing.T) {
+			r := fixtureRecord().VenueAccountPublic
+			r.Venue, r.AccountType, r.MainAddress, r.HasCredentials = venue, venue+"_api", "owner", true
+			r.Policy = VenueAccountPolicy{ApprovalMode: custody.ApprovalBoundedAuto, AllowTasks: true, MaxOrderUSD: 25, MaxDailyVolumeUSD: 50, MaxDailyLossUSD: 10, MaxLeverage: 1, AllowedPairs: []string{"BTC"}}
+			var keys signerRead
+			if venue == "lighter" {
+				r.LighterKeyRegistered = true
+				keys.lt = []custody.LighterKeyPublic{{AccountID: r.ID, Network: r.Network, MainAddress: r.MainAddress, L2AccountIndex: r.LighterAccountIndex, ApiKeyIndex: r.LighterApiKeyIndex, PublicKeyHex: r.LighterPublicKeyHex}}
+			} else {
+				r.AgentApproved, r.AgentAddress = true, "agent"
+				keys.hl = []custody.HyperliquidKeyPublic{{AccountID: r.ID, Network: r.Network, MainAddress: r.MainAddress, AgentAddress: r.AgentAddress}}
+			}
+			enabled := true
+			svc := Service{ReadCustody: func(context.Context) (PublicCustody, error) { return keys, nil }, Venues: func() ([]VenueFact, error) { return []VenueFact{{r, enabled}}, nil }}
+			q := trade.OrderRequest{AccountID: "venue:" + r.ID, Venue: venue, ExpectedNetwork: r.Network, ExecutionMode: trade.ExecutionModeLive, Mode: trade.ModeBot, BotID: "task", Symbol: "BTC", Quantity: 1, EntryPrice: 25, Leverage: 1}
+			b, err := svc.Bind(t.Context(), q)
+			if err != nil {
+				t.Fatal(err)
+			}
+			enabled = false
+			if svc.Recheck(t.Context(), q, b) == nil || len(svc.List(t.Context())) != 1 {
+				t.Fatal("disabled exchange retained trading access")
+			}
+			enabled = true
+			r.Policy.AllowTasks = false
+			r.Policy.AllowAgents = true
+			if svc.Recheck(t.Context(), q, b) == nil {
+				t.Fatal("agent grant replaced Task permission")
+			}
+			q.Mode, q.BotID, q.AgentID = trade.ModeAIAgent, "", "agent"
+			if err := svc.Check(t.Context(), q); err != nil {
+				t.Fatal(err)
+			}
+			r.Policy.Frozen = true
+			if svc.Check(t.Context(), q) == nil {
+				t.Fatal("frozen wallet accepted")
+			}
+			r.Policy.Frozen = false
+			q.Mode, q.AgentID = trade.ModeManual, ""
+			if r.ValidateOrder(q, 25) != nil || r.CheckDailyLimits(25, 25, 9) != nil {
+				t.Fatal("exact cap rejected")
+			}
+			for name, change := range map[string]func(*trade.OrderRequest){
+				"pair":     func(x *trade.OrderRequest) { x.Symbol = "ETH" },
+				"leverage": func(x *trade.OrderRequest) { x.Leverage = 2 },
+				"actor":    func(x *trade.OrderRequest) { x.BotID = "task" },
+				"network":  func(x *trade.OrderRequest) { x.ExpectedNetwork = "other" },
+				"venue":    func(x *trade.OrderRequest) { x.Venue = "other" },
+				"account":  func(x *trade.OrderRequest) { x.AccountID = "venue:other" },
+			} {
+				x := q
+				change(&x)
+				if r.ValidateOrder(x, 25) == nil {
+					t.Errorf("policy accepted %s mismatch", name)
+				}
+				if svc.Check(t.Context(), x) == nil {
+					t.Errorf("binding accepted %s mismatch", name)
+				}
+			}
+			if r.ValidateOrder(q, 25.01) == nil || r.CheckDailyLimits(25, 25.01, 0) == nil || r.CheckDailyLimits(1, 0, 10) == nil {
+				t.Error("spending limit ignored")
+			}
+			for _, bad := range []float64{math.NaN(), math.Inf(1), -1, 0} {
+				if r.ValidateOrder(q, bad) == nil {
+					t.Errorf("invalid order amount %v", bad)
+				}
+				if bad != 0 && (r.CheckDailyLimits(1, bad, 0) == nil || r.CheckDailyLimits(1, 0, bad) == nil) {
+					t.Errorf("invalid usage %v", bad)
+				}
+			}
+		})
 	}
 }

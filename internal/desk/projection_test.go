@@ -699,3 +699,13 @@ func TestJournalPredictionHistoryOnly(t *testing.T) {
 		t.Fatal("missing read client masked", calls, err)
 	}
 }
+
+func TestLighterTestnetSmallRoundTrip(t *testing.T) {
+	rows := MatchLighterRoundTrips("lt", "testnet", 530, []tradeexec.JournalFill{
+		{TradeID: 1, MarketID: 4096, Symbol: "BTC", AtMS: 1798495791083, Size: .0003, Price: 48708.5, Side: "BUY"},
+		{TradeID: 2, MarketID: 4096, Symbol: "BTC", AtMS: 1798495871083, Size: .0003, Price: 48718.9, Side: "SELL"},
+	})
+	if len(rows) != 1 || rows[0].PnLUSD != .003120 || rows[0].FeeUSD != 0 || rows[0].Mode != "testnet" {
+		t.Fatalf("testnet projection %+v", rows)
+	}
+}

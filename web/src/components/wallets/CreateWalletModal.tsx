@@ -30,7 +30,7 @@ export type CreateModalTab = "create" | "cluster" | "watch" | "restore";
 const PURPOSE_CAPABILITY_SUMMARY: Record<string, string> = {
   mining: "WEN Mining · Auto-claim, Receive, Send & optional Vault sweep",
   trading: "Ready immediately · Swaps, Limit/DCA orders, Bridge & Send",
-  agent: "AI & Tasks · Swaps & orders under caps · Bots cannot withdraw",
+  agent: "Swaps and orders only · No withdrawals",
   vault: "Cold storage · Owner password required for every send",
 };
 
@@ -41,7 +41,7 @@ const PURPOSE_CARDS: readonly {
 }[] = [
   { id: "mining", label: "WEN Mining", icon: Pickaxe },
   { id: "trading", label: "Trading", icon: TrendingUp },
-  { id: "agent", label: "AI & Bots", icon: Bot },
+  { id: "agent", label: "Automation", icon: Bot },
   { id: "vault", label: "Vault", icon: LockKeyhole },
 ];
 

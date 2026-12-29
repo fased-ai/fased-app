@@ -277,7 +277,6 @@ func TestLiveExecutionRoutingAndPersistentBots(t *testing.T) {
 				Immediate:    true,
 			}, nil
 		},
-		ScriptRevision: func(context.Context, string) (string, error) { return "fixture", nil },
 		ScriptEvaluator: func(_ context.Context, bot TradeBot, _ []marketdata.Candle) (string, string, string, error) {
 			evalCalls++
 			return "enter_long", SideBuy, "fasedscript trigger " + bot.ScriptID, nil
@@ -313,43 +312,28 @@ func TestLiveExecutionRoutingAndPersistentBots(t *testing.T) {
 	if err != nil || bot.Status != BotStatusPaused {
 		t.Fatalf("CreateBot failed: %+v err=%v", bot, err)
 	}
-	started, err := svc.SetBotStatus(t.Context(), bot.ID, "start", nil)
-	if err != nil || started.Status != BotStatusRunning {
-		t.Fatalf("SetBotStatus(start) failed: %+v err=%v", started, err)
+	if _, err := svc.SetBotStatus(t.Context(), bot.ID, "start", nil); err == nil {
+		t.Fatal("standalone start without Tasks")
 	}
-	sum1, err := svc.EvaluateBots(t.Context())
-	if err != nil || sum1.Evaluated != 1 || sum1.Submitted != 1 {
-		t.Fatalf("EvaluateBots first bar failed: %+v err=%v", sum1, err)
+	signal, side, _, bar, err := svc.StrategySignal(t.Context(), bot, "")
+	if err != nil || signal != "enter_long" || side != SideBuy {
+		t.Fatal(signal, side, err)
 	}
-	// Re-evaluating the same bar must not duplicate the order.
-	sum2, err := svc.EvaluateBots(t.Context())
-	if err != nil || sum2.Submitted != 0 {
-		t.Fatalf("EvaluateBots same-bar dedupe failed: %+v err=%v", sum2, err)
-	}
-	if evalCalls != 1 {
-		t.Fatalf("expected 1 eval call after bar dedupe, got %d", evalCalls)
-	}
-	snap, _ := svc.GetSnapshot(t.Context())
-	foundBotOrder := false
-	for _, p := range snap.Plans {
-		if p.BotID == bot.ID && p.Source == SourceBot && p.Mode == ModeBot {
-			foundBotOrder = true
+	for i := 0; i < 2; i++ {
+		ok, err := svc.ClaimStrategyBar(t.Context(), bot.ID, bar.Time, signal)
+		if err != nil || ok != (i == 0) {
+			t.Fatal("bar claim", i, ok, err)
 		}
 	}
-	if !foundBotOrder {
-		t.Fatalf("expected bot order plan in trade snapshot, got %+v", snap.Plans)
+	saved, err := svc.Strategy(t.Context(), bot.ID)
+	if err != nil || saved.LastBarTime != bar.Time {
+		t.Fatal(saved, err)
+	}
+	_, side, _, _, err = svc.StrategySignal(t.Context(), saved, "")
+	if err != nil || side != "" || evalCalls != 1 {
+		t.Fatal("same bar evaluated twice", side, evalCalls, err)
 	}
 
-	// Kill switch must immediately pause running bots on activation and keep EvaluateBots halted.
-	_, _ = svc.SetKillSwitch(t.Context(), true, "risk stop", "owner")
-	botsAfterKill, err := svc.ListBots(t.Context())
-	if err != nil || len(botsAfterKill) != 1 || botsAfterKill[0].Status != BotStatusPaused {
-		t.Fatalf("expected kill switch to immediately pause running bot, got %+v err=%v", botsAfterKill, err)
-	}
-	sumKill, err := svc.EvaluateBots(t.Context())
-	if err != nil || !sumKill.Halted {
-		t.Fatalf("expected EvaluateBots to report halted under kill switch, got %+v err=%v", sumKill, err)
-	}
 }
 
 func TestTradeServiceOpMuDoesNotBlockDuringNetworkIO(t *testing.T) {
@@ -694,8 +678,8 @@ func TestEligibilityRestoredBot(t *testing.T) {
 	if err = s.store.saveBot(ctx, b); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = s.EvaluateBots(ctx); err != nil {
-		t.Fatal(err)
+	if err = s.RestoreStrategies(ctx); err == nil {
+		t.Fatal("stale account was accepted")
 	}
 	got, err = s.store.getBot(ctx, b.ID)
 	if err != nil || got.Status != BotStatusPaused || got.LastError == "" || got.AccountID != b.AccountID {
@@ -813,12 +797,15 @@ func TestBotExplicitDeploymentAndPause(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = svc.SetBotStatus(ctx, b.ID, "start", nil); err != nil {
-		t.Fatal(err)
+	if _, err = svc.SetBotStatus(ctx, b.ID, "start", nil); err == nil {
+		t.Fatal("missing Task engine")
 	}
-	sum, err := svc.EvaluateBots(ctx)
-	got, getErr := svc.store.getBot(ctx, b.ID)
-	if err != nil || getErr != nil || sum.Submitted != 0 || got.Status != BotStatusPaused {
-		t.Fatalf("late decision after pause: %s submissions %d: %v %v", got.Status, sum.Submitted, err, getErr)
+	_, side, _, _, err := svc.StrategySignal(ctx, b, "")
+	if err != nil || side != SideBuy {
+		t.Fatal("agent strategy lost", side, err)
+	}
+	snap, err := svc.GetSnapshot(ctx)
+	if err != nil || len(snap.Plans) != 0 {
+		t.Fatal("signal directly placed an order", err)
 	}
 }

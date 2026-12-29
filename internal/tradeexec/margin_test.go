@@ -113,3 +113,17 @@ func BenchmarkPortfolioRead(b *testing.B) {
 		}
 	}
 }
+
+func TestLighterSnapshotJournalRecovery(t *testing.T) {
+	s := &LighterAdapter{VenueServices: &VenueServices{Closing: func() bool { return false }, LoadedOrExistingTradeService: func() *trade.Service { return nil }}}
+	s.SyncJournal = func(context.Context, tradeaccounts.Record) {}
+	s.JournalDelay = time.Hour
+	defer s.stop()
+	e := lighter.UserWSEvent{Kind: "trades", IsSnapshot: true, Network: "testnet", AccountIndex: 530, Trades: []lighter.AccountTrade{{TradeID: 1, BidAccountID: 530}}}
+	if err := s.HandleLighterUserStreamNotifications("LT", e); err != nil {
+		t.Fatal(err)
+	}
+	if s.timers["LT"] == nil {
+		t.Fatal("missed snapshot recovery")
+	}
+}

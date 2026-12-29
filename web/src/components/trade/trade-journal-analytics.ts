@@ -254,6 +254,15 @@ function finalizeBuckets(map: Map<string, Accumulator>): AttributionRow[] {
   });
 }
 
+const journalQuantity = new Intl.NumberFormat("en-US", {
+  useGrouping: false,
+  maximumSignificantDigits: 15,
+});
+
+export function formatJournalQuantity(quantity: number): string {
+  return Number.isFinite(quantity) ? journalQuantity.format(quantity) : "—";
+}
+
 export function formatJournalPrice(price: number): string {
   if (!Number.isFinite(price) || price === 0) return "0";
   const abs = Math.abs(price);

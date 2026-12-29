@@ -9,11 +9,13 @@ import {
   formatCronHuman,
   formatEventTopicLabel,
   formatTaskSchedule,
+  taskExpiryLabel,
   hasCycleInWorkflowGraph,
   needsStepUpToActivate,
   NODE_PALETTE_TEMPLATES,
   nodeKindLabel,
   parseNodeTraces,
+  workflowOrderDeadline,
   parseRunRejection,
   taskApprovalLabel,
   taskDomainLabel,
@@ -565,4 +567,78 @@ it("separates the scheduled classification review from the Chat draft", async ()
   expect(render("positive", { triggerSource: "manual" })).toBe("");
   expect(render("positive", { tainted: true })).toBe("");
   expect(render("negative", { status: "cancelled" })).toBe("");
+});
+
+it("binds inline Testnet order review to the active run and earlier evidence expiry", () => {
+  const task = {
+    id: "t",
+    policyHash: "policy",
+    status: "active" as const,
+    executionBinding: {
+      venue: "lighter",
+      accountId: "venue:a",
+      symbol: "BTC",
+      cluster: "testnet",
+    },
+  };
+  const run = {
+    id: "r",
+    taskId: "t",
+    status: "pending_approval",
+    resultJson: JSON.stringify({
+      context: { pendingOrder: { approvalId: "a" } },
+    }),
+  };
+  const data = {
+    taskId: "t",
+    runId: "r",
+    taskPolicy: "policy",
+    accountId: "venue:a",
+    venue: "lighter",
+    symbol: "BTC",
+    evidence: { signal: { expiresAt: 190 } },
+  };
+  const ap = {
+    id: "a",
+    toolName: "workflow_trade_order",
+    status: "pending",
+    createdAt: 100,
+    payloadJson: JSON.stringify(data),
+  };
+  expect(workflowOrderDeadline(task, run, ap)).toBe(190);
+  expect(
+    workflowOrderDeadline(task, run, {
+      ...ap,
+      payloadJson: JSON.stringify({
+        ...data,
+        evidence: { signal: { expiresAt: 900 } },
+      }),
+    }),
+  ).toBe(400);
+  for (const patch of [
+    { id: "b" },
+    { status: "approved" },
+    { toolName: "other" },
+    { payloadJson: "{" },
+    { payloadJson: JSON.stringify({ ...data, runId: "old" }) },
+    { payloadJson: JSON.stringify({ ...data, taskPolicy: "old" }) },
+    { payloadJson: JSON.stringify({ ...data, accountId: "venue:b" }) },
+  ]) {
+    expect(workflowOrderDeadline(task, run, { ...ap, ...patch })).toBe(0);
+  }
+  expect(
+    workflowOrderDeadline(
+      {
+        ...task,
+        executionBinding: { ...task.executionBinding, cluster: "mainnet" },
+      },
+      run,
+      ap,
+    ),
+  ).toBe(0);
+});
+
+it("keeps the UTC date and seconds visible across a local midnight boundary", () => {
+  expect(taskExpiryLabel(1798518600)).toContain("2026-12-29 04:30:00 UTC");
+  expect(taskExpiryLabel(1798515393)).toContain("2026-12-29 03:36:33 UTC");
 });

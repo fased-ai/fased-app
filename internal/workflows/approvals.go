@@ -15,30 +15,32 @@ import (
 )
 
 type workflowOrderApprovalPayload struct {
-	TaskPolicy      string  `json:"taskPolicy"`
-	AccountPolicy   string  `json:"accountPolicy"`
-	TaskID          string  `json:"taskId"`
-	TaskName        string  `json:"taskName"`
-	RunID           string  `json:"runId,omitempty"`
-	NodeID          string  `json:"nodeId,omitempty"`
-	Venue           string  `json:"venue"`
-	Symbol          string  `json:"symbol"`
-	Interval        string  `json:"interval"`
-	AccountID       string  `json:"accountId,omitempty"`
-	WalletHandle    string  `json:"walletHandle,omitempty"`
-	Strategy        string  `json:"strategy"`
-	Side            string  `json:"side"`
-	Quantity        float64 `json:"quantity"`
-	EntryPrice      float64 `json:"entryPrice,omitempty"`
-	NotionalUSD     float64 `json:"notionalUsd,omitempty"`
-	GridLower       float64 `json:"gridLower,omitempty"`
-	GridUpper       float64 `json:"gridUpper,omitempty"`
-	GridLevels      int     `json:"gridLevels,omitempty"`
-	Slices          int     `json:"slices,omitempty"`
-	IntervalSeconds int     `json:"intervalSeconds,omitempty"`
-	ReduceOnly      bool    `json:"reduceOnly,omitempty"`
-	StoryID         string  `json:"storyId,omitempty"`
-	ClusterKey      string  `json:"clusterKey,omitempty"`
+	Evidence          *orderEvidence `json:"evidence,omitempty"`
+	TaskPolicy        string         `json:"taskPolicy"`
+	AccountPolicy     string         `json:"accountPolicy"`
+	TaskID            string         `json:"taskId"`
+	TaskName          string         `json:"taskName"`
+	RunID             string         `json:"runId,omitempty"`
+	NodeID            string         `json:"nodeId,omitempty"`
+	Venue             string         `json:"venue"`
+	Symbol            string         `json:"symbol"`
+	Interval          string         `json:"interval"`
+	AccountID         string         `json:"accountId,omitempty"`
+	WalletHandle      string         `json:"walletHandle,omitempty"`
+	Strategy          string         `json:"strategy"`
+	Side              string         `json:"side"`
+	Quantity          float64        `json:"quantity"`
+	CancelAfterMinute bool           `json:"cancelAfterMinute,omitempty"`
+	EntryPrice        float64        `json:"entryPrice,omitempty"`
+	NotionalUSD       float64        `json:"notionalUsd,omitempty"`
+	GridLower         float64        `json:"gridLower,omitempty"`
+	GridUpper         float64        `json:"gridUpper,omitempty"`
+	GridLevels        int            `json:"gridLevels,omitempty"`
+	Slices            int            `json:"slices,omitempty"`
+	IntervalSeconds   int            `json:"intervalSeconds,omitempty"`
+	ReduceOnly        bool           `json:"reduceOnly,omitempty"`
+	StoryID           string         `json:"storyId,omitempty"`
+	ClusterKey        string         `json:"clusterKey,omitempty"`
 }
 
 func (s Runtime) QueueOrder(ctx context.Context, task tasks.Task, runID, nodeID string, req trade.OrderRequest) (string, error) {
@@ -47,6 +49,18 @@ func (s Runtime) QueueOrder(ctx context.Context, task tasks.Task, runID, nodeID 
 	}
 	req.BotID = task.ID
 	req.ExpectedNetwork = task.ExecutionBinding.Cluster
+	source, err := evidenceSource(task, nodeID, req)
+	if err != nil {
+		return "", err
+	}
+	var proof *orderEvidence
+	if source != "" {
+		proof, err = s.localEvidence(ctx, source, "", req)
+		if err != nil {
+			return "", err
+		}
+		req.Leverage, req.MarginMode = 1, "isolated"
+	}
 	policy, err := s.Review(ctx, req)
 	if err != nil {
 		return "", err
@@ -59,32 +73,38 @@ func (s Runtime) QueueOrder(ctx context.Context, task tasks.Task, runID, nodeID 
 	}
 	notional := req.Quantity * req.EntryPrice
 	payload := workflowOrderApprovalPayload{
-		TaskPolicy:      tasks.ComputeTaskPolicyHash(task),
-		AccountPolicy:   policy,
-		TaskID:          task.ID,
-		TaskName:        task.Name,
-		RunID:           runID,
-		NodeID:          nodeID,
-		Venue:           req.Venue,
-		Symbol:          req.Symbol,
-		Interval:        req.Interval,
-		AccountID:       req.AccountID,
-		WalletHandle:    task.ExecutionBinding.WalletHandle,
-		Strategy:        req.Strategy,
-		Side:            req.Side,
-		Quantity:        req.Quantity,
-		EntryPrice:      req.EntryPrice,
-		NotionalUSD:     notional,
-		GridLower:       req.GridLower,
-		GridUpper:       req.GridUpper,
-		GridLevels:      req.GridLevels,
-		Slices:          req.Slices,
-		IntervalSeconds: req.IntervalSeconds,
-		ReduceOnly:      req.ReduceOnly,
-		StoryID:         req.StoryID,
-		ClusterKey:      req.ClusterKey,
+		Evidence:          proof,
+		TaskPolicy:        tasks.ComputeTaskPolicyHash(task),
+		AccountPolicy:     policy,
+		TaskID:            task.ID,
+		TaskName:          task.Name,
+		RunID:             runID,
+		NodeID:            nodeID,
+		Venue:             req.Venue,
+		Symbol:            req.Symbol,
+		Interval:          req.Interval,
+		AccountID:         req.AccountID,
+		WalletHandle:      task.ExecutionBinding.WalletHandle,
+		Strategy:          req.Strategy,
+		Side:              req.Side,
+		Quantity:          req.Quantity,
+		EntryPrice:        req.EntryPrice,
+		CancelAfterMinute: req.CancelAfterMinute,
+		NotionalUSD:       notional,
+		GridLower:         req.GridLower,
+		GridUpper:         req.GridUpper,
+		GridLevels:        req.GridLevels,
+		Slices:            req.Slices,
+		IntervalSeconds:   req.IntervalSeconds,
+		ReduceOnly:        req.ReduceOnly,
+		StoryID:           req.StoryID,
+		ClusterKey:        req.ClusterKey,
 	}
-	rawArgs, err := json.Marshal(payload)
+	return s.queuePayload(ctx, task, payload)
+}
+func (s Runtime) queuePayload(ctx context.Context, task tasks.Task, req workflowOrderApprovalPayload) (string, error) {
+	proof, notional := req.Evidence, req.NotionalUSD
+	rawArgs, err := json.Marshal(req)
 	if err != nil {
 		return "", err
 	}
@@ -94,6 +114,12 @@ func (s Runtime) QueueOrder(ctx context.Context, task tasks.Task, runID, nodeID 
 	if req.GridLevels > 0 {
 		summary = fmt.Sprintf("Workflow %s: GRID %s [%.2f..%.2f] %d levels (~$%.2f)",
 			nonEmpty(task.Name, task.ID), req.Symbol, req.GridLower, req.GridUpper, req.GridLevels, notional)
+	}
+	if proof != nil {
+		summary = fmt.Sprintf("%s · %s %s %.8g @ $%.8g · %s", req.Venue, req.Side, req.Symbol, req.Quantity, req.EntryPrice, proof.summary())
+	}
+	if req.CancelAfterMinute {
+		summary += " · Cancel after 1 min"
 	}
 	return s.Queue(ctx, task, fmt.Sprintf("Approve Workflow %s %s", strings.ToUpper(req.Strategy), req.Symbol), summary, rawArgs)
 }
@@ -126,7 +152,7 @@ func (s Runtime) ReviewOrder(ctx context.Context, ap Approval, raw json.RawMessa
 	if err = eng.CheckPendingOrder(ctx, t, p.RunID, ap.ID, ap.CreatedAt); err != nil {
 		return p, t, errors.New("workflow review expired or deployment changed; request fresh approval")
 	}
-	return p, t, nil
+	return p, t, s.checkOrderEvidence(ctx, t, p)
 }
 
 func (s Runtime) ExecuteApproval(ctx context.Context, approvalID string, rawArgs json.RawMessage) (any, error) {
@@ -167,31 +193,47 @@ func (s Runtime) ExecuteApproval(ctx context.Context, approvalID string, rawArgs
 		}
 	}
 	req := trade.OrderRequest{
-		Venue:           p.Venue,
-		Symbol:          p.Symbol,
-		Interval:        nonEmpty(p.Interval, "15m"),
-		ExecutionMode:   trade.ExecutionModeLive,
-		ExpectedPolicy:  p.AccountPolicy,
-		ExpectedNetwork: t.ExecutionBinding.Cluster,
-		TaskMaxUSD:      t.Constraints.MaxSpendUSD,
-		TaskLossUSD:     t.Constraints.DailyLossCapUSD,
-		AccountID:       p.AccountID,
-		Strategy:        p.Strategy,
-		Side:            p.Side,
-		Quantity:        p.Quantity,
-		EntryPrice:      p.EntryPrice,
-		GridLower:       p.GridLower,
-		GridUpper:       p.GridUpper,
-		GridLevels:      p.GridLevels,
-		Slices:          p.Slices,
-		IntervalSeconds: p.IntervalSeconds,
-		ReduceOnly:      p.ReduceOnly,
-		StoryID:         p.StoryID,
-		ClusterKey:      p.ClusterKey,
-		Mode:            trade.ModeBot,
-		Source:          trade.SourceBot,
-		BotID:           p.TaskID,
-		AgentNote:       "Approved workflow " + nonEmpty(p.TaskName, p.TaskID),
+		Venue:             p.Venue,
+		Symbol:            p.Symbol,
+		Interval:          nonEmpty(p.Interval, "15m"),
+		ExecutionMode:     trade.ExecutionModeLive,
+		ExpectedPolicy:    p.AccountPolicy,
+		ExpectedNetwork:   t.ExecutionBinding.Cluster,
+		TaskMaxUSD:        t.Constraints.MaxSpendUSD,
+		TaskLossUSD:       t.Constraints.DailyLossCapUSD,
+		AccountID:         p.AccountID,
+		Strategy:          p.Strategy,
+		Side:              p.Side,
+		Quantity:          p.Quantity,
+		EntryPrice:        p.EntryPrice,
+		CancelAfterMinute: p.CancelAfterMinute,
+		GridLower:         p.GridLower,
+		GridUpper:         p.GridUpper,
+		GridLevels:        p.GridLevels,
+		Slices:            p.Slices,
+		IntervalSeconds:   p.IntervalSeconds,
+		ReduceOnly:        p.ReduceOnly,
+		StoryID:           p.StoryID,
+		ClusterKey:        p.ClusterKey,
+		Mode:              trade.ModeBot,
+		Source:            trade.SourceBot,
+		BotID:             p.TaskID,
+		AgentNote:         "Approved workflow " + nonEmpty(p.TaskName, p.TaskID),
+	}
+	if p.Evidence != nil {
+		req.AgentNote = "Reviewed Testnet evidence " + p.Evidence.Run
+	}
+	if p.Evidence != nil || p.CancelAfterMinute {
+		req.Leverage, req.MarginMode = 1, "isolated"
+		if s.CheckTestnetEntry == nil {
+			return nil, errEvidence
+		}
+		if err = s.CheckTestnetEntry(ctx, req); err != nil {
+			return nil, err
+		}
+		if err = s.checkOrderEvidence(ctx, t, p); err != nil {
+			return nil, err
+		}
 	}
 	if err = eng.ClaimOrder(ctx, p.TaskID, p.RunID, approvalID, p.TaskPolicy, ap.CreatedAt); err != nil {
 		return nil, err
@@ -205,7 +247,7 @@ func (s Runtime) ExecuteApproval(ctx context.Context, approvalID string, rawArgs
 	if subErr != nil {
 		return nil, errors.Join(subErr, eng.ResolveOrder(finish, p.TaskID, p.RunID, approvalID, "failed", "Approved order execution failed: "+subErr.Error()))
 	}
-	summary := fmt.Sprintf("Approved & routed %s %s %s (%s: %s)", strings.ToUpper(plan.Strategy), strings.ToUpper(plan.Side), plan.Symbol, plan.ExecutionMode, plan.ID)
+	summary := approvedOrderSummary(&plan)
 	if err = eng.ResolveOrder(finish, p.TaskID, p.RunID, approvalID, "completed", summary); err != nil {
 		return nil, fmt.Errorf("plan %s needs reconciliation: %w", plan.ID, err)
 	}
@@ -262,6 +304,18 @@ func (s Runtime) RouteOrder(ctx context.Context, task tasks.Task, runID, nodeID 
 			return nil, "", false, errors.New("order outside task spend limit")
 		}
 	}
+	// A payload or AI result cannot arm or disable the saved timer.
+	if task.WorkflowGraph != nil {
+		for _, n := range task.WorkflowGraph.Nodes {
+			if n.ID == nodeID && n.Config["cancelAfterMinute"] == true {
+				if mode != trade.ExecutionModeLive || req.ExpectedNetwork != "testnet" || (req.Venue != "lighter" && req.Venue != "hyperliquid") || req.Strategy != trade.StrategyLimit || n.Subtype != "trade_order" {
+					return nil, "", false, errors.New("timed cancellation requires a Testnet limit order")
+				}
+				req.CancelAfterMinute = true
+				req.Leverage, req.MarginMode = 1, "isolated"
+			}
+		}
+	}
 	req.Mode = trade.ModeBot
 	req.Source = trade.SourceBot
 	req.BotID = task.ID
@@ -269,6 +323,9 @@ func (s Runtime) RouteOrder(ctx context.Context, task tasks.Task, runID, nodeID 
 	req.AccountID = id
 	if task.Imported() && mode != trade.ExecutionModePaper {
 		return nil, "", false, errors.New("imported workflows require Paper")
+	}
+	if _, err := evidenceSource(task, nodeID, req); err != nil {
+		return nil, "", false, err
 	}
 	if mode == trade.ExecutionModeLive && (task.Tainted || task.ApprovalPolicy != tasks.ApprovalAuto) {
 		ap, apErr := s.QueueOrder(ctx, task, runID, nodeID, req)
@@ -286,6 +343,17 @@ func (s Runtime) RouteOrder(ctx context.Context, task tasks.Task, runID, nodeID 
 			return nil, "", false, errors.New("missing wallet policy")
 		}
 		req.ExpectedPolicy = policy
+		if err := s.requireGrant(ctx, task); err != nil {
+			return nil, "", false, err
+		}
+	}
+	if req.CancelAfterMinute {
+		if s.CheckTestnetEntry == nil {
+			return nil, "", false, errEvidence
+		}
+		if err := s.CheckTestnetEntry(ctx, req); err != nil {
+			return nil, "", false, err
+		}
 		if err := s.requireGrant(ctx, task); err != nil {
 			return nil, "", false, err
 		}
@@ -326,6 +394,11 @@ func (s Runtime) RouteOrder(ctx context.Context, task tasks.Task, runID, nodeID 
 			return nil, "", false, err
 		}
 	}
+	if mode == trade.ExecutionModePaper && strategyTaskIdentity(task) {
+		if err := s.requireGrant(ctx, task); err != nil {
+			return nil, "", false, err
+		}
+	}
 	plan, err := ts.SubmitOrder(ctx, req)
 	if err != nil {
 		return nil, "", false, err
@@ -358,4 +431,8 @@ func (s Runtime) MacroWindow(bCtx context.Context, preMin, postMin int, impacts 
 		timing = "LIVE"
 	}
 	return true, fmt.Sprintf("%s (%s, %s) at %s", ev.Title, ev.ShortLabel, timing, time.Unix(ev.Time, 0).UTC().Format("15:04 UTC"))
+}
+
+func approvedOrderSummary(plan *trade.OrderPlan) string {
+	return fmt.Sprintf("Approved & routed %s %s %s (%s: %s)", strings.ToUpper(plan.Strategy), strings.ToUpper(plan.Side), plan.Symbol, orderDestination(plan), plan.ID)
 }

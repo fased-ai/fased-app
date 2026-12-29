@@ -142,6 +142,41 @@ describe("FasedStreamClient and CrosshairBus", () => {
     client.dispose();
   });
 
+  it("invalidates Hyperliquid risk immediately on disconnect, including queued ready events", async () => {
+    const client = new FasedStreamClient({
+      createWebSocket: (url, protocols) => new MockWebSocket(url, protocols),
+      isWails: () => false,
+      resolveWSURL: () => "ws://127.0.0.1:8080/api/v1/stream",
+    });
+    client.setCore({
+      mode: "ready",
+      request: vi.fn().mockResolvedValue({ ticket: "local" }),
+      streamGet: vi.fn(),
+    });
+    const topic = "hl_user:account:vault";
+    const seen = vi.fn(),
+      other = vi.fn();
+    client.subscribe(topic, seen);
+    client.subscribe("lighter_user:530", other);
+    await vi.advanceTimersByTimeAsync(250);
+    const socket = MockWebSocket.instances[0];
+    socket.triggerOpen();
+    socket.triggerMessage({
+      type: "event",
+      topic,
+      event: "riskSync",
+      payload: { data: "ready" },
+    });
+    socket.triggerClose();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(seen.mock.lastCall?.[0]).toMatchObject({
+      event: "riskSync",
+      payload: { data: "pending" },
+    });
+    expect(other).not.toHaveBeenCalled();
+    client.dispose();
+  });
+
   it("marks an ordered market queue overflow and refreshes once", async () => {
     const target = new EventTarget();
     vi.stubGlobal("window", target);

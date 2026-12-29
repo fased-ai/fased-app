@@ -165,7 +165,9 @@ export function useTaskComposer({
     initialTask?.approvalPolicy ?? initialDraft?.approvalPolicy ?? "semi_auto",
   );
   const [personaId, setPersonaId] = useState(
-    initialTask?.attachments?.personaId ?? initialDefaults.personaId,
+    initialTask
+      ? (initialTask.attachments?.personaId ?? "")
+      : initialDefaults.personaId,
   );
   const [personaTouched, setPersonaTouched] = useState(Boolean(initialTask));
   const [skillIds, setSkillIds] = useState<string[]>(
@@ -438,15 +440,20 @@ export function useTaskComposer({
                 return `${dex.toLowerCase()}:${(coin || "").toUpperCase()}`;
               })()
             : rawSym.toUpperCase();
+      let cluster: string | undefined;
       if (tradeTicket && tradeId !== "paper") {
         const { accounts: options } = await getTradeAccounts(core);
         setTradeAccounts(options);
-        if (unavailable || !selectedTradeAccount(options, tradeId, venue)) {
+        const selected = selectedTradeAccount(options, tradeId, venue);
+        const reviewed = selectedTradeAccount(tradeAccounts, tradeId, venue);
+        if (!reviewed || !selected || reviewed.cluster !== selected.cluster) {
           setError(t("Account unavailable. Select an account again."));
           return;
         }
+        if (tradeId.startsWith("venue:")) cluster = selected.cluster;
       }
       const executionBinding = {
+        ...(cluster ? { cluster } : {}),
         ...(tradeTicket && (tradeId.startsWith("venue:") || tradeId === "paper")
           ? { accountId: tradeId }
           : walletHandle.trim()
