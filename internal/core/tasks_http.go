@@ -59,6 +59,7 @@ func (s *Store) openTasksEngine(in serviceInputs) (*tasks.Engine, error) {
 	return tasks.NewEngine(tasks.Config{
 		DataDir:          in.dir,
 		Now:              in.now,
+		Maintenance:      &s.maintenance,
 		IsKillActive:     s.isGlobalKillActive,
 		IsMacroWindow:    wf.MacroWindow,
 		ScriptSource:     wf.ScriptSource,
@@ -799,6 +800,17 @@ func nonEmpty(v, fallback string) string {
 	return fallback
 }
 
+func writeTaskWebhookError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, tasks.ErrTaskNotFound):
+		writeError(w, 404, "target task not found")
+	case errors.Is(err, tasks.ErrWebhookInactive):
+		writeError(w, 409, err.Error())
+	default:
+		writeError(w, 400, err.Error())
+	}
+}
+
 func writeTaskReadError(w http.ResponseWriter, err error) {
 	if errors.Is(err, tasks.ErrTaskNotFound) {
 		writeError(w, 404, "task not found")
@@ -846,16 +858,14 @@ func (h *HTTPHandler) tasksAPI(w http.ResponseWriter, r *http.Request, token str
 	case "", "from-template":
 		if rel == "" && r.Method == http.MethodGet {
 			c.read(ctx, "", "")
-			return
-		}
-		if c.method(http.MethodPost) {
+		} else if c.method(http.MethodPost) {
 			c.save(ctx, "", rel == "from-template")
 		}
 	case "workflow":
 		var req tasks.WorkflowRequest
 		if c.method(http.MethodPost) && httpapi.DecodeStrictJSON(w, r, 256*1024, &req) {
 			res, err := eng.CreateWorkflow(ctx, req)
-			c.result(201, res, err)
+			writeInputResult(c.w, 201, res, err)
 		}
 	case "kill-all":
 		if !c.method(http.MethodPost) {
@@ -914,21 +924,19 @@ func (c taskHTTP) task(ctx context.Context, parts []string) {
 				ApprovalID string `json:"approvalId"`
 			}
 			if c.method(http.MethodPost) && httpapi.DecodeStrictJSON(c.w, c.r, 1024, &body) {
-				c.result(200, map[string]bool{"refreshed": true}, c.h.store.workflows().RefreshOrder(ctx, id, body.ApprovalID))
+				writeInputResult(c.w, 200, map[string]bool{"refreshed": true}, c.h.store.workflows().RefreshOrder(ctx, id, body.ApprovalID))
 			}
 		case "preapproval":
 			if c.method(http.MethodDelete) {
-				c.result(200, map[string]bool{"revoked": true}, c.eng.RevokeStart(ctx, id))
+				writeInputResult(c.w, 200, map[string]bool{"revoked": true}, c.eng.RevokeStart(ctx, id))
 			}
-		case "runs", "logs", "revisions", "lessons":
-			c.read(ctx, id, action)
-		case "edges", "graph":
-			if c.r.Method == http.MethodGet {
+		case "edges", "graph", "runs", "logs", "revisions", "lessons":
+			if (action == "edges" || action == "graph") && c.r.Method != http.MethodGet {
+				c.editGraph(ctx, id, action, "")
+			} else {
 				c.read(ctx, id, action)
-				return
 			}
-			c.editGraph(ctx, id, action, "")
-		case "activate", "pause", "stop", "run":
+		case "activate", "pause", "stop", "run", "paper", "replay":
 			if c.method(http.MethodPost) {
 				c.control(ctx, id, action)
 			}
@@ -936,11 +944,7 @@ func (c taskHTTP) task(ctx context.Context, parts []string) {
 			var rule trade.PaperExitRule
 			if c.method(http.MethodPost) && httpapi.DecodeStrictJSON(c.w, c.r, 4096, &rule) {
 				receipt, err := c.h.store.workflows().PaperExit(ctx, id, rule)
-				c.result(200, receipt, err)
-			}
-		case "paper", "replay":
-			if c.method(http.MethodPost) {
-				c.review(ctx, id, action)
+				writeInputResult(c.w, 200, receipt, err)
 			}
 		case "reflect":
 			if !c.method(http.MethodPost) {
@@ -949,7 +953,7 @@ func (c taskHTTP) task(ctx context.Context, parts []string) {
 			refCtx, cancel := context.WithTimeout(c.r.Context(), 90*time.Second)
 			defer cancel()
 			res, err := c.h.store.workflows().Reflect(refCtx, id)
-			c.result(200, res, err)
+			writeInputResult(c.w, 200, res, err)
 		default:
 			writeError(c.w, 404, "not found")
 		}
@@ -973,39 +977,33 @@ func (c taskHTTP) read(ctx context.Context, id, section string) {
 
 	var result any
 	var err error
+	list := func(items any, e error) { result, err = map[string]any{section: items}, e }
 	switch section {
 	case "":
 		if id != "" {
 			result, err = c.eng.ReadDetail(ctx, id)
-			break
-		}
-		if q.Get("view") == "permissions" {
+		} else if q.Get("view") == "permissions" {
 			result, err = c.eng.ReadPermissions(ctx, "", "")
-			break
+		} else {
+			result, err = c.eng.ReadList(ctx, tasks.TaskFilter{
+				WithProgress: true,
+				GoalDomain:   tasks.GoalDomain(q.Get("goal")),
+				Status:       tasks.TaskStatus(q.Get("status")),
+				Query:        strings.TrimSpace(q.Get("q")), Limit: limit,
+			})
 		}
-		result, err = c.eng.ReadList(ctx, tasks.TaskFilter{
-			WithProgress: true,
-			GoalDomain:   tasks.GoalDomain(q.Get("goal")),
-			Status:       tasks.TaskStatus(q.Get("status")),
-			Query:        strings.TrimSpace(q.Get("q")), Limit: limit,
-		})
 	case "libraries":
 		result, err = c.eng.ListLibraries(ctx)
 	case "pulses":
-		pulses, e := c.eng.ListRecentPulses(ctx, strings.TrimSpace(q.Get("goal")), limit)
-		result, err = map[string]any{"pulses": pulses}, e
+		list(c.eng.ListRecentPulses(ctx, strings.TrimSpace(q.Get("goal")), limit))
 	case "edges":
-		edges, e := c.eng.ListEdges(ctx, id)
-		result, err = map[string]any{"edges": edges}, e
+		list(c.eng.ListEdges(ctx, id))
 	case "runs":
-		runs, e := c.eng.ListRuns(ctx, id, limit)
-		result, err = map[string]any{"runs": runs}, e
+		list(c.eng.ListRuns(ctx, id, limit))
 	case "logs":
-		logs, e := c.eng.ListLogs(ctx, id, limit)
-		result, err = map[string]any{"logs": logs}, e
+		list(c.eng.ListLogs(ctx, id, limit))
 	case "lessons":
-		lessons, e := c.eng.ListLessons(ctx, id, 40)
-		result, err = map[string]any{"lessons": lessons}, e
+		list(c.eng.ListLessons(ctx, id, 40))
 	case "graph":
 		task, e := c.eng.GetTask(ctx, id)
 		result, err = map[string]any{"graph": task.GraphOrDefault(), "taskId": id}, e
@@ -1020,14 +1018,6 @@ func (c taskHTTP) read(ctx context.Context, id, section string) {
 		return
 	}
 	writeJSON(c.w, 200, result)
-}
-
-func (c taskHTTP) result(status int, body any, err error) {
-	if err != nil {
-		writeError(c.w, 400, err.Error())
-		return
-	}
-	writeJSON(c.w, status, body)
 }
 
 func (c taskHTTP) authorize(t tasks.Task, key string) bool {
@@ -1076,7 +1066,7 @@ func (c taskHTTP) save(ctx context.Context, id string, fromTemplate bool) {
 		status = http.StatusOK
 		task, err = c.eng.SaveEdit(ctx, task)
 	}
-	c.result(status, map[string]any{"task": task}, err)
+	writeInputResult(c.w, status, map[string]any{"task": task}, err)
 }
 
 func (c taskHTTP) reason(limit int64) (string, bool) {
@@ -1095,6 +1085,26 @@ func (c taskHTTP) control(ctx context.Context, taskID, action string) {
 	var task tasks.Task
 	var err error
 	switch action {
+	case "paper", "replay":
+		var input struct {
+			Policy string `json:"policyHash"`
+			Review string `json:"reviewId"`
+		}
+		if !httpapi.DecodeStrictJSON(c.w, c.r, 4096, &input) {
+			return
+		}
+		task, err = eng.GetTask(ctx, taskID)
+		if err != nil {
+			writeTaskReadError(c.w, err)
+			return
+		}
+		res, err := c.h.store.workflows().ReviewHubTask(ctx, eng, task, action == "replay", input.Policy, input.Review)
+		if err != nil {
+			writeError(c.w, 409, err.Error())
+			return
+		}
+		writeJSON(c.w, 200, res)
+		return
 	case "run":
 		input := tasks.RunInput{TriggerSource: "manual"}
 		var body struct {
@@ -1116,7 +1126,7 @@ func (c taskHTTP) control(ctx context.Context, taskID, action string) {
 			}
 		}
 		run, err := eng.RunTaskNow(ctx, taskID, input)
-		c.result(200, map[string]any{"run": run}, err)
+		writeInputResult(c.w, 200, map[string]any{"run": run}, err)
 		return
 	case "pause":
 		reason, ok := c.reason(16 * 1024)
@@ -1149,17 +1159,16 @@ func (c taskHTTP) control(ctx context.Context, taskID, action string) {
 				if _, ok := h.requireStepUpCtxBound(w, r, token, "task-activate", taskID, review.Policy); !ok {
 					return
 				}
-				c.result(200, map[string]bool{"approved": true}, eng.PreapproveBot(ctx, review, tokenHash(token)))
+				writeInputResult(c.w, 200, map[string]bool{"approved": true}, eng.PreapproveBot(ctx, review, tokenHash(token)))
 				return
 			}
 			task, err = eng.QuickStart(ctx, review, tokenHash(token))
 			if errors.Is(err, tasks.ErrReviewRequired) {
 				strict, e := eng.StrictConfirmation(ctx)
-				c.result(200, map[string]bool{"review": true, "strict": strict}, e)
+				writeInputResult(c.w, 200, map[string]bool{"review": true, "strict": strict}, e)
 				return
 			}
-			c.result(200, map[string]any{"task": task}, err)
-			return
+			break
 		}
 		if cur.Constraints.HasMiningLimits() {
 			if cur.Status != tasks.StatusPaused || cur.MiningLimitReached() {
@@ -1193,28 +1202,7 @@ func (c taskHTTP) control(ctx context.Context, taskID, action string) {
 		}
 		task, err = eng.ActivateReviewed(ctx, review)
 	}
-	c.result(200, map[string]any{"task": task}, err)
-}
-
-func (c taskHTTP) review(ctx context.Context, taskID, action string) {
-	var input struct {
-		Policy string `json:"policyHash"`
-		Review string `json:"reviewId"`
-	}
-	if !httpapi.DecodeStrictJSON(c.w, c.r, 4096, &input) {
-		return
-	}
-	task, err := c.eng.GetTask(ctx, taskID)
-	if err != nil {
-		writeTaskReadError(c.w, err)
-		return
-	}
-	res, err := c.h.store.workflows().ReviewHubTask(ctx, c.eng, task, action == "replay", input.Policy, input.Review)
-	if err != nil {
-		writeError(c.w, 409, err.Error())
-		return
-	}
-	writeJSON(c.w, 200, res)
+	writeInputResult(c.w, 200, map[string]any{"task": task}, err)
 }
 
 func (c taskHTTP) editGraph(ctx context.Context, id, action, edgeID string) {
@@ -1229,7 +1217,7 @@ func (c taskHTTP) editGraph(ctx context.Context, id, action, edgeID string) {
 			return
 		}
 		updated, err := c.eng.SaveWorkflowGraph(ctx, id, in.Graph, in.PolicyHash)
-		c.result(200, map[string]any{"task": updated, "graph": updated.WorkflowGraph}, err)
+		writeInputResult(c.w, 200, map[string]any{"task": updated, "graph": updated.WorkflowGraph}, err)
 	case edgeID != "":
 		if !c.method(http.MethodDelete) {
 			return
@@ -1250,7 +1238,7 @@ func (c taskHTTP) editGraph(ctx context.Context, id, action, edgeID string) {
 		}
 		in.ParentTaskID = id
 		edge, err := c.eng.AddEdge(ctx, in)
-		c.result(201, map[string]any{"edge": edge}, err)
+		writeInputResult(c.w, 201, map[string]any{"edge": edge}, err)
 	}
 }
 
@@ -1258,7 +1246,7 @@ func (c taskHTTP) revision(ctx context.Context, id, revID, action string) {
 	switch action {
 	case "reject":
 		rev, err := c.eng.RejectRevision(ctx, id, revID)
-		c.result(200, map[string]any{"revision": rev}, err)
+		writeInputResult(c.w, 200, map[string]any{"revision": rev}, err)
 	case "approve", "rollback":
 		if action == "approve" {
 			cur, err := c.eng.GetTask(ctx, id)
@@ -1271,7 +1259,7 @@ func (c taskHTTP) revision(ctx context.Context, id, revID, action string) {
 			}
 		}
 		updated, rev, err := c.eng.SelectRevision(ctx, id, revID, action == "rollback")
-		c.result(200, map[string]any{"task": updated, "revision": rev}, err)
+		writeInputResult(c.w, 200, map[string]any{"task": updated, "revision": rev}, err)
 	default:
 		writeError(c.w, 404, "not found")
 	}

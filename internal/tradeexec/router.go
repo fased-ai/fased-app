@@ -64,7 +64,7 @@ func (r Router) Execute(ctx context.Context, req trade.OrderRequest, ref float64
 		if r.CheckRisk == nil {
 			return zero, errors.New("execution risk check unavailable")
 		}
-		if err := r.CheckRisk(ctx, binding.Account, req, req.Quantity*price); err != nil {
+		if err := r.CheckRisk(ctx, binding.Account, req, req.Quantity*trade.ExecutionRiskPrice(req, price)); err != nil {
 			return zero, fmt.Errorf("%w: %v", trade.ErrRiskRejected, err)
 		}
 	}

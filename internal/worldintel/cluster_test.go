@@ -146,7 +146,7 @@ func TestDualViewClusteringAndScoring(t *testing.T) {
 		t.Fatalf("Reuters sub-brand must not self-corroborate: ftb=%v sameID=%v pubs=%d lag=%v", ftb2, st2.StoryID == st1.StoryID, st2.UniquePublishers, lag2)
 	}
 
-	ev3 := IntelEvent{ID: "e3", SourceID: bloomberg.ID, SourceName: bloomberg.Name, Category: CategoryMacro, Title: "Federal Reserve cuts interest rates by 25 bps amid cooling CPI | Bloomberg", PublishedAt: nowMs / 1000, Urgency: 0.90, Tickers: []string{"BTC"}}
+	ev3 := IntelEvent{ID: "e3", Summary: "Our survey of bank economists confirms the cut.", SourceID: bloomberg.ID, SourceName: bloomberg.Name, Category: CategoryMacro, Title: "Federal Reserve cuts interest rates by 25 bps amid cooling CPI | Bloomberg", PublishedAt: nowMs / 1000, Urgency: 0.90, Tickers: []string{"BTC"}}
 	st3, ftb3, lag3 := ring.clusterEvent(ev3, bloomberg, NoiseFlags{}, nowMs+12000)
 	if ftb3 || st3.StoryID != st1.StoryID || st3.UniquePublishers != 2 || st3.MentionCount != 3 || lag3 != 12.0 {
 		t.Fatalf("expected Bloomberg to corroborate story: %+v lag=%v", st3, lag3)
@@ -314,7 +314,7 @@ func TestServiceThreeLayerStoreConditional304CircuitBreakerAndScorecard(t *testi
 	if err != nil || len(stories) != 1 {
 		t.Fatalf("expected 1 canonical merged story, got len=%d err=%v", len(stories), err)
 	}
-	if stories[0].UniquePublishers != 2 || stories[0].MentionCount != 2 || stories[0].Lane != LaneFast {
+	if stories[0].UniquePublishers != 1 || stories[0].MentionCount != 2 || stories[0].Lane != LaneFast {
 		t.Fatalf("unexpected merged canonical story: %+v", stories[0])
 	}
 

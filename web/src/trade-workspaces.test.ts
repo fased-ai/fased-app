@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+  stopNotice,
   createTradeBot,
   getTradeAccounts,
   selectedTradeAccount,
@@ -479,6 +480,13 @@ describe("execution account selection after refresh", () => {
     await expect(submitTradeOrder({ request }, req)).resolves.toEqual({
       id: "accepted",
     });
+    const first = request.mock.calls.at(-1)?.[2].intentId;
+    expect(first).toBeTruthy();
+    request
+      .mockResolvedValueOnce({ accounts: [live] })
+      .mockResolvedValueOnce({ id: "accepted" });
+    await submitTradeOrder({ request }, req);
+    expect(request.mock.calls.at(-1)?.[2].intentId).toBe(first);
   });
 });
 
@@ -891,4 +899,39 @@ it("separates venue charges from spending approvals and Testnet", async () => {
     0,
   );
   expect(venueFeeBps({ ...lighter, network: "testnet" }, false)).toBe(0);
+});
+
+it("distinguishes an independent freeze from a completed cancellation", () => {
+  const plan = {
+    status: "cancelled",
+    symbol: "BTC",
+    stopOrderId: "22",
+    simulated: false,
+    filledQty: 0.5,
+  } as import("./trade-engine").TradeOrderPlan;
+  expect(stopNotice({ plans: [plan] })).toEqual([
+    "BTC · 0.5 filled · Check protection at venue",
+  ]);
+  expect(stopNotice({ plans: [{ ...plan, simulated: true }] })).toEqual([]);
+  const partial = { ...plan, childFills: { "7": 0.1 } };
+  expect(stopNotice({ plans: [partial] })).toEqual([
+    "BTC · 0.4 remaining · Check protection at venue",
+  ]);
+  expect(stopNotice(undefined)).toEqual([]);
+  expect(stopNotice({ killSwitchActive: false })).toEqual([]);
+  expect(
+    stopNotice({
+      killSwitchActive: true,
+      signerFreeze: "independent",
+      stop: { pending: [{ orderId: "private" }], inFlight: 2 },
+    }),
+  ).toEqual([
+    "Trading stopped",
+    "Signer frozen independently",
+    "Pending cancellations: 1",
+    "In flight: 2",
+  ]);
+  expect(
+    stopNotice({ killSwitchActive: true, signerFreeze: "unavailable" }),
+  ).toContain("Signer unavailable");
 });

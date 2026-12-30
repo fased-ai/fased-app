@@ -101,14 +101,14 @@ export function useOrderActions(
         : []),
     ];
     try {
+      const payloadReq: TradeOrderRequest =
+        isHlCustodyLive && session.activeHlVault && !req.vaultAddress
+          ? { ...req, vaultAddress: session.activeHlVault }
+          : req;
       await session.stepUp.runWithStepUp(
         stepAction,
         stepTarget,
         async (stepUpToken) => {
-          const payloadReq: TradeOrderRequest =
-            isHlCustodyLive && session.activeHlVault && !req.vaultAddress
-              ? { ...req, vaultAddress: session.activeHlVault }
-              : req;
           const strat = payloadReq.strategy || "market";
           let tempId: string | null = null;
           if (strat !== "market") {

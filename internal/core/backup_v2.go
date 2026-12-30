@@ -499,9 +499,9 @@ func (s *Store) reopenRestoreDB(ctx context.Context) error {
 
 var errRestoreBusy = errors.New("restore maintenance busy")
 
-// Stop new readers, drain admitted work and reject overlapping restore attempts.
+// Stop new readers, drain admitted work and exclude overlapping upgrades and restores.
 // The owner request exchanges its read lease only after authentication.
-func (s *Store) beginRestore(ctx context.Context, h *HTTPHandler) (func(), error) {
+func (s *Store) beginMaintenance(ctx context.Context, h *HTTPHandler) (func(), error) {
 	if !s.restorePending.CompareAndSwap(false, true) {
 		return nil, errRestoreBusy
 	}
@@ -533,7 +533,7 @@ func (s *Store) ApplyEncryptedBackupRestore(ctx context.Context, src io.Reader, 
 	if s == nil || strings.TrimSpace(s.dir) == "" {
 		return BackupRestoreResult{}, errors.New("state directory unavailable")
 	}
-	release, err := s.beginRestore(ctx, nil)
+	release, err := s.beginMaintenance(ctx, nil)
 	if err != nil {
 		return BackupRestoreResult{}, err
 	}

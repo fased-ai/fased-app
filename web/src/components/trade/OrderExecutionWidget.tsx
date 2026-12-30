@@ -286,6 +286,8 @@ export const OrderExecutionWidget = memo(function OrderExecutionWidget({
   const [paperModel, setPaperModel] = useState<"standard" | "depth">(
     "standard",
   );
+  const [delayMs, setDelayMs] = useState("");
+  const [aheadQty, setAheadQty] = useState("");
   const [depthTif, setDepthTif] = useState<"ioc" | "fok">("ioc");
   const [side, setSide] = useState<TradeSide>("buy");
   const [qty, setQty] = useState("1");
@@ -1199,6 +1201,8 @@ export const OrderExecutionWidget = memo(function OrderExecutionWidget({
     if (canSimulateDepth) {
       req.paperModel = paperModel;
       if (paperModel === "depth") {
+        req.paperDelayMs = Number(delayMs);
+        req.paperAheadQty = Number(aheadQty);
         req.venue =
           hlNetwork === "testnet"
             ? `${effectiveVenue}_testnet`
@@ -1631,11 +1635,30 @@ export const OrderExecutionWidget = memo(function OrderExecutionWidget({
               )}
             </div>
             {paperModel === "depth" && (
-              <p className="subtle">
-                {t(
-                  "One fresh snapshot per order, up to 25 levels. Immediate taker fee, no extra slippage, latency or queue. Unfilled size is cancelled.",
-                )}
-              </p>
+              <div className="wt-field-row">
+                <label>
+                  {t("Delay (ms)")}
+                  <input
+                    type="number"
+                    min="0"
+                    max="3000"
+                    value={delayMs}
+                    onChange={(e) => setDelayMs(e.target.value)}
+                    placeholder="0"
+                  />
+                </label>
+                <label>
+                  {t("Size ahead")}
+                  <input
+                    type="number"
+                    min="0"
+                    step="any"
+                    value={aheadQty}
+                    onChange={(e) => setAheadQty(e.target.value)}
+                    placeholder="0"
+                  />
+                </label>
+              </div>
             )}
           </>
         )}
@@ -3054,9 +3077,16 @@ export const OrderExecutionWidget = memo(function OrderExecutionWidget({
                         </strong>
                       </div>
                       <div className="trd-paper-summary-row">
-                        <span>{t("Free margin")}</span>
+                        <span>
+                          {t(
+                            paperAccount.deficitUsd ? "Deficit" : "Free margin",
+                          )}
+                        </span>
                         <strong className="mono">
-                          {formatCurrencyUSD(paperAccount.freeMarginUsd)}
+                          {formatCurrencyUSD(
+                            paperAccount.deficitUsd ||
+                              paperAccount.freeMarginUsd,
+                          )}
                         </strong>
                       </div>
                       <div className="trd-paper-summary-row">

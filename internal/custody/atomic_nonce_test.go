@@ -13,16 +13,17 @@ import (
 func TestHyperliquidAtomicNonceMintingConcurrentBurstAndReplayGuard(t *testing.T) {
 	ctx := context.Background()
 	fixedNow := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
-	svc, err := NewService(Config{
+	cfg := Config{
 		DataDir:     t.TempDir(),
 		FixtureMode: true,
 		FastKDF:     true,
 		Now:         func() time.Time { return fixedNow },
-	})
+	}
+	svc, err := NewService(cfg)
 	if err != nil {
 		t.Fatalf("NewService: %v", err)
 	}
-	defer svc.Close()
+	defer func() { _ = svc.Close() }()
 
 	privHex := "0x1111111111111111111111111111111111111111111111111111111111111111"
 	if _, err := svc.RegisterHyperliquidAgentKey(ctx, HyperliquidKeyRegisterRequest{
@@ -105,18 +106,33 @@ func TestHyperliquidAtomicNonceMintingConcurrentBurstAndReplayGuard(t *testing.T
 		t.Fatalf("expected order nonce=%d, got %d", baseMs+n, signedOrd.Nonce)
 	}
 
-	// 3. Explicit non-zero replay nonce must still fail closed.
-	if _, err := svc.SignHyperliquidCancel(ctx, "ven_hl_burst", venuecrypto.HyperliquidCancelIntent{
-		Network:    "testnet",
-		Asset:      "BTC",
-		AssetIndex: 0,
-		OrderID:    9999,
-		Nonce:      signedOrd.Nonce,
-		ExpiresAt:  fixedNow.Unix() + 60,
-	}, venuecrypto.HyperliquidPolicy{
-		Version: 1,
-		Network: "testnet",
-	}); err == nil {
-		t.Fatalf("expected explicit replay nonce to be rejected")
+	// The signer owns the nonce floor. Reopening it with the same clock
+	// must reject both the last signed nonce and older values.
+	if err := svc.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := NewService(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc = reopened
+	keys, err := svc.ListHyperliquidAgentKeys(ctx)
+	if err != nil || len(keys) != 1 || keys[0].LastNonce != signedOrd.Nonce {
+		t.Fatalf("lost signer nonce on restart: keys=%d, err=%v", len(keys), err)
+	}
+	for _, replay := range []uint64{signedOrd.Nonce, nonces[0]} {
+		if _, err := svc.SignHyperliquidCancel(ctx, "ven_hl_burst", venuecrypto.HyperliquidCancelIntent{
+			Network:    "testnet",
+			Asset:      "BTC",
+			AssetIndex: 0,
+			OrderID:    9999,
+			Nonce:      replay,
+			ExpiresAt:  fixedNow.Unix() + 60,
+		}, venuecrypto.HyperliquidPolicy{
+			Version: 1,
+			Network: "testnet",
+		}); err == nil {
+			t.Fatalf("accepted replay nonce %d after restart", replay)
+		}
 	}
 }

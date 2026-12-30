@@ -279,3 +279,24 @@ func TestTestnetMarginEvidence(t *testing.T) {
 		}
 	}
 }
+
+func TestBlock3UnsentNonce(t *testing.T) {
+	c, err := NewControlledClient("testnet", &mockLighterRT{nonceVal: 5})
+	if err != nil {
+		t.Fatal(err)
+	}
+	take := func(want int64) {
+		t.Helper()
+		if got, err := c.AllocateNonce(t.Context(), 530, 3); err != nil || got != want {
+			t.Fatalf("got %d want %d: %v", got, want, err)
+		}
+	}
+	release := func(n int64) { c.ReleaseUnsentNonce(530, 3, n) }
+	take(5)
+	take(6)
+	release(5)
+	take(7)
+	release(7)
+	take(7)
+	take(8)
+}

@@ -549,11 +549,7 @@ func (s *HyperliquidAdapter) ExecutePreparedHLOrder(ctx context.Context, prep *H
 			Immediate:    prep.OrderIntent.TimeInForce == "Ioc",
 		}, nil
 	}
-	cs, err := s.CustodyBackend()
-	if err != nil || cs == nil {
-		return trade.LiveExecReceipt{}, errors.New("custody signer unavailable")
-	}
-	client, err := s.ResolveHyperliquidExecClient(prep.Policy.Network)
+	cs, client, err := s.preparedExecution(prep)
 	if err != nil {
 		return trade.LiveExecReceipt{}, err
 	}
@@ -613,11 +609,7 @@ func (s *HyperliquidAdapter) DispatchPreparedHLModify(ctx context.Context, prep 
 	if prep.IsFixture {
 		return s.fixtureHLReplacements([]venuecrypto.HyperliquidModifyIntent{prep.ModifyIntent}).Statuses[0], nil
 	}
-	cs, err := s.CustodyBackend()
-	if err != nil || cs == nil {
-		return hyperliquid.ExchangeSubmissionResult{}, errors.New("custody signer unavailable")
-	}
-	client, err := s.ResolveHyperliquidExecClient(prep.Policy.Network)
+	cs, client, err := s.preparedExecution(prep)
 	if err != nil {
 		return hyperliquid.ExchangeSubmissionResult{}, err
 	}

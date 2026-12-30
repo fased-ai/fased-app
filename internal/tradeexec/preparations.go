@@ -32,6 +32,7 @@ type HyperliquidAction struct {
 	ExpiresAt            time.Time
 	OrderIntent          venuecrypto.HyperliquidOrderIntent
 	BatchOrderIntent     venuecrypto.HyperliquidBatchOrderIntent
+	BatchAddress         string `json:"-"`
 	ModifyIntent         venuecrypto.HyperliquidModifyIntent
 	BatchModifyIntent    venuecrypto.HyperliquidBatchModifyIntent
 	LeverageIntent       venuecrypto.HyperliquidUpdateLeverageIntent

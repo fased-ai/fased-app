@@ -4,6 +4,7 @@ import (
 	"context"
 	"path/filepath"
 	"strconv"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -134,12 +135,16 @@ func TestRunReceiptIncludesResultAtCommit(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := e.store.db.ExecContext(ctx, `CREATE TRIGGER guard_draft_schedule
-BEFORE UPDATE OF status, next_run_at ON tasks WHEN OLD.status = 'draft'
-BEGIN SELECT RAISE(ABORT, 'unexpected draft reschedule'); END`); err != nil {
+BEFORE UPDATE OF status, next_run_at, last_hybrid_at, error_count, last_error ON tasks WHEN OLD.status = 'draft'
+BEGIN SELECT RAISE(ABORT, 'unexpected draft control or error update'); END`); err != nil {
 		t.Fatal(err)
 	}
+	var syncMode int
+	if err := e.store.db.QueryRowContext(ctx, "PRAGMA synchronous").Scan(&syncMode); err != nil || syncMode != 2 {
+		t.Fatalf("receipt durability: synchronous=%d err=%v", syncMode, err)
+	}
 	var result TaskLog
-	e.store.SetMutationHook(func(string) {
+	e.store.SetMutationHook(func(string, bool) {
 		logs, err := e.store.ListLogs(ctx, task.ID, 2)
 		if err != nil {
 			t.Error(err)
@@ -155,6 +160,35 @@ BEGIN SELECT RAISE(ABORT, 'unexpected draft reschedule'); END`); err != nil {
 	}
 	if result.ID == 0 || result.RunID != run.ID || result.Stage != "result" || result.Message != "observed" {
 		t.Fatalf("missing result when receipt became visible: %+v", result)
+	}
+}
+
+func TestDraftReceiptDoesNotWakeScheduler(t *testing.T) {
+	ctx := context.Background()
+	e, err := NewEngine(Config{DataDir: t.TempDir(), ReadPaperExposure: flatPaperExposure(time.Now)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	task, err := e.InstantiateTemplate(ctx, "orderflow-liquidation-sentinel", Task{Status: StatusDraft, ExecMode: ExecStandalone})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e.HasActiveTasks(ctx) || e.activeCacheDirty.Load() {
+		t.Fatal("expected a clean idle scheduler")
+	}
+	seq := e.mutationSeq.Load()
+	if _, err = e.RunTaskNow(ctx, task.ID, RunInput{TriggerSource: "manual"}); err != nil {
+		t.Fatal(err)
+	}
+	if e.activeCacheDirty.Load() || e.mutationSeq.Load() != seq {
+		t.Fatal("draft receipt invalidated the schedule")
+	}
+	if err = e.store.DeleteTask(ctx, task.ID); err != nil {
+		t.Fatal(err)
+	}
+	if !e.activeCacheDirty.Load() || e.mutationSeq.Load() == seq {
+		t.Fatal("deletion must still wake the scheduler")
 	}
 }
 
@@ -1072,5 +1106,106 @@ func TestMutedObservationPreservesFailureAndScheduledNotices(t *testing.T) {
 		if err != nil || len(pending) != 1 {
 			t.Fatalf("%s lost its notice: %v", run.ID, err)
 		}
+	}
+}
+
+func TestUpdateMaintenanceFencesManualAndScheduledWork(t *testing.T) {
+	var gate sync.RWMutex
+	e, err := NewEngine(Config{DataDir: t.TempDir(), Maintenance: &gate})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	_, done, err := e.workContext(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gate.TryLock() {
+		gate.Unlock()
+		done()
+		t.Fatal("drained with manual work open")
+	}
+	done()
+	if !gate.TryLock() {
+		t.Fatal("manual work leaked the maintenance reader")
+	}
+	admitted := e.spawnTracked(func(context.Context) { t.Error("ran scheduled work during maintenance") })
+	_, finish, err := e.workContext(t.Context())
+	gate.Unlock()
+	if finish != nil {
+		finish()
+	}
+	if admitted || err == nil {
+		t.Fatal("admitted work during maintenance")
+	}
+	started := make(chan struct{})
+	release := make(chan struct{})
+	if !e.spawnTracked(func(context.Context) { close(started); <-release }) {
+		t.Fatal("did not recover after release")
+	}
+	<-started
+	held := gate.TryLock()
+	close(release)
+	if held {
+		gate.Unlock()
+		t.Fatal("drained before scheduled work returned")
+	}
+	e.wg.Wait()
+	if !gate.TryLock() {
+		t.Fatal("scheduled work leaked the maintenance reader")
+	}
+	gate.Unlock()
+}
+
+func TestReceiptCheckpointKeepsForegroundWALBounded(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+	e, err := NewEngine(Config{DataDir: dir, ReadPaperExposure: flatPaperExposure(time.Now), RoutineRunsMuted: func() bool { return true }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	task, err := e.InstantiateTemplate(ctx, "orderflow-liquidation-sentinel", Task{Status: StatusDraft, ExecMode: ExecStandalone})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = e.store.db.ExecContext(ctx, "PRAGMA wal_checkpoint(TRUNCATE)"); err != nil {
+		t.Fatal(err)
+	}
+	for range 65 {
+		if _, err = e.RunTaskNow(ctx, task.ID, RunInput{TriggerSource: "manual"}); err != nil {
+			t.Fatal(err)
+		}
+		// Simulate the idle gap between requests without sleeping.
+		e.wg.Wait()
+	}
+	var busy, pages, copied, synchronous, auto int
+	if err = e.store.db.QueryRowContext(ctx, "PRAGMA wal_checkpoint(PASSIVE)").Scan(&busy, &pages, &copied); err != nil {
+		t.Fatal(err)
+	}
+	if pages >= 100 || busy != 0 || pages != copied {
+		t.Fatalf("WAL still holds %d frames after 65 receipts, busy=%d copied=%d", pages, busy, copied)
+	}
+	if err = e.store.db.QueryRowContext(ctx, "PRAGMA synchronous").Scan(&synchronous); err != nil || synchronous != 2 {
+		t.Fatal("expected FULL synchronization", synchronous, err)
+	}
+	if err = e.store.db.QueryRowContext(ctx, "PRAGMA wal_autocheckpoint").Scan(&auto); err != nil || auto != 1000 {
+		t.Fatal("automatic checkpoint safety net changed", auto, err)
+	}
+	if err = e.Close(); err != nil {
+		t.Fatal(err)
+	}
+	st, err := NewStore(dir, time.Now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	saved, err := st.GetTask(ctx, task.ID)
+	if err != nil || saved.RunCount != 65 {
+		t.Fatal("receipt count after reopen", saved.RunCount, err)
+	}
+	var receipts, logs int
+	if err = st.db.QueryRowContext(ctx, "SELECT COUNT(*),(SELECT COUNT(*) FROM task_logs) FROM task_runs").Scan(&receipts, &logs); err != nil || receipts != 65 || logs != 130 {
+		t.Fatal("receipt history after reopen", receipts, logs, err)
 	}
 }

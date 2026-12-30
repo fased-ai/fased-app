@@ -12,7 +12,7 @@ import (
 )
 
 func TestPR5A1LiveLimitNotFilledByCandleOHLC(t *testing.T) {
-	candle := marketdata.Candle{Time: 1000, Open: 100, High: 105, Low: 90, Close: 99, Volume: 10}
+	candle := marketdata.Candle{Time: time.Now().Unix(), Open: 100, High: 105, Low: 90, Close: 99, Volume: 10}
 	svc, err := NewService(Config{
 		DataDir: t.TempDir(),
 		MarketReader: func(_ context.Context, _, _, _ string, _ int) ([]marketdata.Candle, error) {
@@ -120,7 +120,7 @@ func TestPR5A1MidFlightKillAndMultiLegCancel(t *testing.T) {
 		DataDir: t.TempDir(),
 		Now:     func() time.Time { return time.Unix(1796000000, 0) },
 		MarketReader: func(_ context.Context, _, _, _ string, _ int) ([]marketdata.Candle, error) {
-			return makeTestCandles(100, []float64{100, 100}), nil
+			return makeTestCandlesAt(time.Unix(1796000000, 0), 100, []float64{100, 100}), nil
 		},
 		LiveExecutor: func(ctx context.Context, req OrderRequest, _ float64) (LiveExecReceipt, error) {
 			if req.AgentNote == "flip-kill" {
@@ -671,5 +671,54 @@ func TestTimedLighterClientBinding(t *testing.T) {
 	got, _ = svc.store.getPlan(ctx, p.ID)
 	if got.Status != StatusCancelled {
 		t.Error(got.Status)
+	}
+}
+
+func TestSnapshotObligationsBeyondHistory(t *testing.T) {
+	ctx := t.Context()
+	cfg := Config{DataDir: t.TempDir()}
+	s, err := NewService(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.store.savePlan(ctx, OrderPlan{ID: "0", Status: StatusActive, UpdatedAt: 1, Simulated: true}); err != nil {
+		t.Fatal(err)
+	}
+	// Seed the history in bulk so this regression costs two durable writes.
+	for _, query := range []string{
+		`WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<500)
+		INSERT INTO trade_plans(id, venue, symbol, interval, side, mode, strategy, status, payload_json, created_at, updated_at)
+		SELECT printf('p%d',i),'','','','','','','cancelled',json_object('id',printf('p%d',i),'status','cancelled'),i,i+1 FROM n`,
+		`WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<101)
+		INSERT INTO trade_bots(id, kind, status, payload_json, created_at, updated_at)
+		SELECT printf('b%d',i),'','paused',json_object('id',printf('b%d',i),'status','paused'),i,i+1 FROM n`,
+	} {
+		if _, err := s.store.db.ExecContext(ctx, query); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s.Close()
+	s, err = NewService(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	snap, err := s.GetSnapshot(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snap.ActiveCount != 1 || len(snap.Plans) != 101 {
+		t.Errorf("active=%d visible=%d", snap.ActiveCount, len(snap.Plans))
+	}
+	bots, err := s.ListBots(ctx)
+	if err != nil || len(bots) != 101 {
+		t.Errorf("available strategies=%d err=%v", len(bots), err)
+	}
+	if _, err := s.CancelPlan(ctx, "0"); err != nil {
+		t.Fatal(err)
+	}
+	snap, err = s.GetSnapshot(ctx)
+	if err != nil || snap.ActiveCount != 0 || len(snap.Plans) != 100 {
+		t.Fatalf("after cancel active=%d visible=%d err=%v", snap.ActiveCount, len(snap.Plans), err)
 	}
 }

@@ -1,6 +1,6 @@
 # Installation & setup
 
-Use [GitHub Releases](https://github.com/fased-ai/fased-app/releases/latest) to check which builds are available. Prebuilt packages do not require Go, Node or Git. Use one release for the installer, package, manifest and checksums.
+Use [GitHub Releases](https://github.com/fased-ai/fased-app/releases/latest) to check which builds are available. The app runs without development tools. Independent Linux verification uses Node and the GitHub CLI on a trusted machine. Use one release for the installer, package, manifest and checksums.
 
 Mainnet custody is off by default for native transfers. The app and signer each require explicit authorization. Check both service configurations after an upgrade. Pairing a signer or selecting a wallet does not grant permission to move funds. Paper works without a signer.
 
@@ -22,7 +22,7 @@ For DEB and RPM packages, look in `/opt/fased-app`. In the AppImage, look under 
 
 ## 1. Desktop App
 
-1. Download your OS package from [GitHub Releases](https://github.com/fased-ai/fased-app/releases/latest).
+1. Download your OS package from [GitHub Releases](https://github.com/fased-ai/fased-app/releases/latest). On Linux x64, follow the [independent verification steps](updates.md#verify-a-signed-linux-x64-download-before-running-it) for your package before opening it.
 2. Match the exact filename, architecture and SHA-256 digest against the trusted release inventory and `SHA256SUMS.txt`. A checksum alone cannot identify the publisher. Check the macOS signature and notarization, Windows publisher signature or Linux build provenance as applicable. Stop if the identity is missing, the package is marked unsigned or the operating system warns that it cannot verify the publisher.
    For RPMs, compare the full fingerprint of `fased-rpm-signing-key.asc` with one obtained from an independent trusted Fased channel before trusting the key. The certificate in the download alone cannot establish publisher identity. With the verified key trusted, run `rpmkeys --checksig --verbose ./PACKAGE.rpm` using your downloaded filename. Require a valid signature from that key and successful digest checks. Stop if the fingerprint is unavailable, the signature is missing or the key is unknown. Keep system verification enabled.
 3. Launch Fased to run locally, or click **Connect to Remote** to pair with a Linux VPS.
@@ -31,25 +31,20 @@ For DEB and RPM packages, look in `/opt/fased-app`. In the AppImage, look under 
 
 ## 2. Local Terminal / CLI
 
-**macOS / Linux:**
+**Linux x64**
+
+Start with the [signed download checklist](updates.md#verify-a-signed-linux-x64-download-before-running-it). Get the source revision, release version and workflow run independently. Keep the installer, CLI archive and verification files together in a private directory. From the trusted checkout, verify them as an ordinary user.
 
 ```bash
-curl -fsSL https://github.com/fased-ai/fased-app/releases/latest/download/install.sh | bash
+node scripts/linux-trust.mjs bootstrap "$DOWNLOADS" "$SOURCE" "$VERSION" "$RUN" cli &&
+  bash "$DOWNLOADS/install.sh" --local
 ```
 
-Optional flags: `--no-open`, `--upgrade` (pass via `| bash -s -- --no-open`).
+The installer downloads the archive again and requires its pinned digest before extraction. Stop on an error or missing publisher identity. You can verify on another trusted machine and transfer the verified files over an authenticated connection. Keep them unchanged. For an existing installation, [check which engine owns updates](updates.md#update-safeguards) before using `--upgrade`. Add `--no-open` to skip opening a browser.
 
-**Windows (PowerShell):**
+**Other platforms**
 
-```powershell
-irm https://github.com/fased-ai/fased-app/releases/latest/download/install.ps1 | iex
-```
-
-Optional flags (`-NoOpen`, `-Upgrade`):
-
-```powershell
-& ([scriptblock]::Create((irm https://github.com/fased-ai/fased-app/releases/latest/download/install.ps1))) -NoOpen
-```
+Use a verified native package where available. Wait for a supported signed build if you cannot authenticate its publisher. Never pipe an unverified network response into a shell.
 
 What happens automatically:
 
@@ -76,13 +71,13 @@ Terminal installations with the `fased` command on your path also support `fased
 
 **Already running hardened Linux 0.7.6?** [Stage the corrected updater first](updates.md#hardened-linux-upgrade-from-076). The old updater can report a rollback while the rejected signer is still running. Pause automatic updates until you verify both services.
 
-SSH into your server (`ssh root@<VPS_IP>` or a `sudo` user) and run:
+For a fresh Linux x64 server, verify the CLI files as above and transfer them over authenticated SSH to a private directory. Set `DOWNLOADS` to that directory on the server. Run the verified script from an ordinary administrator account. It checks the pinned package before requesting installation privileges.
 
 ```bash
-curl -fsSL https://github.com/fased-ai/fased-app/releases/latest/download/install.sh | sudo bash -s -- --server
+bash "$DOWNLOADS/install.sh" --server --hardened --keep-public-ssh
 ```
 
-Pass `--keep-public-ssh` (`... | sudo bash -s -- --server --keep-public-ssh`) only if you want public SSH port `22` kept open.
+This keeps public SSH available. Verify private access and independent console recovery before considering changes to SSH or firewall rules.
 
 ### Tailscale & first-run steps
 

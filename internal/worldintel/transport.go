@@ -33,6 +33,7 @@ var ErrBYOKNotConfigured = errors.New("BYOK credentials not configured")
 type BYOKCredentialFunc func(provider string) (apiKey, apiSecret string, ok bool)
 
 type fetchOutcome struct {
+	RetryAfter   time.Duration
 	Body         []byte
 	ETag         string
 	LastModified string
@@ -66,17 +67,19 @@ func (r *hostBreakerRegistry) check(host string, now time.Time) error {
 	return fmt.Errorf("circuit breaker open for %s (%s remaining)", host, st.openUntil.Sub(now).Round(time.Second))
 }
 
-func (r *hostBreakerRegistry) recordSuccess(host string) {
+func (r *hostBreakerRegistry) recordSuccess(host string, now time.Time) {
 	if r == nil || host == "" {
 		return
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	delete(r.hosts, host)
+	if st := r.hosts[host]; st != nil && (now.IsZero() || !now.Before(st.openUntil)) {
+		delete(r.hosts, host)
+	}
 }
 
 func (r *hostBreakerRegistry) resetHost(host string) {
-	r.recordSuccess(strings.ToLower(strings.TrimSpace(host)))
+	r.recordSuccess(strings.ToLower(strings.TrimSpace(host)), time.Time{})
 }
 
 func (r *hostBreakerRegistry) recordFailure(host string, now time.Time, retryAfter time.Duration) {
@@ -109,10 +112,12 @@ func (r *hostBreakerRegistry) recordFailure(host string, now time.Time, retryAft
 		}
 		backoff = baseBreakerBackoff << shift
 	}
-	if backoff > maxBreakerBackoff {
+	if retryAfter <= 0 && backoff > maxBreakerBackoff {
 		backoff = maxBreakerBackoff
 	}
-	st.openUntil = now.Add(backoff)
+	if until := now.Add(backoff); until.After(st.openUntil) {
+		st.openUntil = until
+	}
 }
 
 func isASCIIWordChar(b byte) bool {
@@ -269,21 +274,17 @@ func fetchSourceConditionalWithAuth(ctx context.Context, client *http.Client, ov
 	defer resp.Body.Close()
 
 	if resp.StatusCode == http.StatusNotModified {
-		breakers.recordSuccess(host)
+		breakers.recordSuccess(host, now)
 		return fetchOutcome{
 			ETag:         resp.Header.Get("ETag"),
 			LastModified: resp.Header.Get("Last-Modified"),
 			NotModified:  true,
 		}, ErrNotModified
 	}
-	if resp.StatusCode == http.StatusTooManyRequests {
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		retryAfter := parseRetryAfterDuration(resp.Header.Get("Retry-After"), resp.Header.Get("x-rate-limit-reset"), now)
 		breakers.recordFailure(host, now, retryAfter)
-		return fetchOutcome{}, fmt.Errorf("upstream HTTP 429 from %s", src.ID)
-	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		breakers.recordFailure(host, now, 0)
-		return fetchOutcome{}, fmt.Errorf("upstream HTTP %d from %s", resp.StatusCode, src.ID)
+		return fetchOutcome{RetryAfter: retryAfter}, fmt.Errorf("upstream HTTP %d from %s", resp.StatusCode, src.ID)
 	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
 	if err != nil {
@@ -293,7 +294,7 @@ func fetchSourceConditionalWithAuth(ctx context.Context, client *http.Client, ov
 	if len(raw) > maxResponseBytes {
 		return fetchOutcome{}, errors.New("upstream response exceeded 2 MiB cap")
 	}
-	breakers.recordSuccess(host)
+	breakers.recordSuccess(host, now)
 	return fetchOutcome{
 		Body:         raw,
 		ETag:         resp.Header.Get("ETag"),
@@ -338,7 +339,7 @@ func isFixtureEndpoint(rawURL string) bool {
 func parseRetryAfterDuration(retryAfter, resetEpoch string, now time.Time) time.Duration {
 	if s := strings.TrimSpace(retryAfter); s != "" {
 		if secs, err := strconv.Atoi(s); err == nil && secs > 0 {
-			return time.Duration(secs) * time.Second
+			return min(time.Duration(secs), (1<<63-1)/time.Second) * time.Second
 		}
 		if t, err := http.ParseTime(s); err == nil && t.After(now) {
 			return t.Sub(now)

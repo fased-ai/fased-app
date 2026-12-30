@@ -2,6 +2,7 @@ package marketdata
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"sync"
 	"time"
@@ -286,6 +287,25 @@ func (w *syncWorker) loop(ctx context.Context) {
 	}
 }
 
+// A local refusal consumed no request. Wait outside the network deadline
+// and recheck once. Never replay a provider rejection or a spent quota.
+func (w *syncWorker) page(ctx context.Context, q CandleQuery) (CandleSeries, error) {
+	for attempt := 0; ; attempt++ {
+		req, cancel := context.WithTimeout(ctx, 20*time.Second)
+		series, err := w.svc.GetCandlesWithOptions(req, q)
+		cancel()
+		limit, ok := errors.AsType[*RateLimitError](err)
+		if attempt > 0 || !ok || !limit.local {
+			return series, err
+		}
+		select {
+		case <-time.After(limit.RetryAfter):
+		case <-ctx.Done():
+			return CandleSeries{}, ctx.Err()
+		}
+	}
+}
+
 func (w *syncWorker) runJob(ctx context.Context, job SyncJob) {
 	w.mu.Lock()
 	include1m := w.include1m
@@ -336,15 +356,13 @@ func (w *syncWorker) runJob(ctx context.Context, job SyncJob) {
 		firstCall = false
 
 		// 1. Ensure current tip window is cached into SQLite.
-		reqCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
-		ser, gErr := w.svc.GetCandlesWithOptions(reqCtx, CandleQuery{
+		ser, gErr := w.page(ctx, CandleQuery{
 			Venue:    job.Venue,
 			Symbol:   job.Symbol,
 			Interval: iv,
 			Options:  TransformOptions{Style: StyleStandard},
 			Limit:    barsPer,
 		})
-		cancel()
 		if gErr != nil {
 			lastErr = gErr.Error()
 			continue
@@ -364,8 +382,7 @@ func (w *syncWorker) runJob(ctx context.Context, job SyncJob) {
 					}
 				}
 				pageFrom := max(targetFrom, cursorTo-int64(barsPer)*stepSec)
-				pCtx, pCancel := context.WithTimeout(ctx, 20*time.Second)
-				pSer, pErr := w.svc.GetCandlesWithOptions(pCtx, CandleQuery{
+				pSer, pErr := w.page(ctx, CandleQuery{
 					Venue:    job.Venue,
 					Symbol:   job.Symbol,
 					Interval: iv,
@@ -374,8 +391,11 @@ func (w *syncWorker) runJob(ctx context.Context, job SyncJob) {
 					ToSec:    cursorTo,
 					Limit:    barsPer,
 				})
-				pCancel()
-				if pErr != nil || len(pSer.Candles) == 0 {
+				if pErr != nil {
+					lastErr = pErr.Error()
+					break
+				}
+				if len(pSer.Candles) == 0 {
 					break
 				}
 				jobBars += int64(len(pSer.Candles))
@@ -444,73 +464,44 @@ func (s *Service) TriggerSync(ctx context.Context, req SyncTriggerRequest) (Sync
 	if s == nil || s.syncer == nil {
 		return SyncStatus{}, 0, nil
 	}
-	if req.Include1m != nil {
-		s.syncer.setInclude1m(*req.Include1m)
+	deep := strings.EqualFold(strings.TrimSpace(req.Mode), "deep")
+	if !deep && req.DeepDays != 0 {
+		return SyncStatus{}, 0, errors.New("choose deep sync to download historical pages")
 	}
-	var jobs []SyncJob
-	switch strings.ToLower(strings.TrimSpace(req.Mode)) {
-	case "deep":
-		days := req.DeepDays
+	days, reason := 0, "manual"
+	targets := req.Targets
+	named := strings.TrimSpace(req.Venue) != "" && strings.TrimSpace(req.Symbol) != ""
+	if named && (deep || len(targets) == 0) {
+		targets = []BackfillTarget{{Venue: req.Venue, Symbol: req.Symbol}}
+	}
+	if deep {
+		if len(targets) == 0 {
+			return SyncStatus{}, 0, errors.New("choose a target for deep sync")
+		}
+		days, reason = min(req.DeepDays, 365), "deep"
 		if days <= 0 {
 			days = 30
 		}
-		if days > 365 {
-			days = 365
+	} else if len(targets) == 0 {
+		reason = "watchlist"
+		lists, err := s.ListWatchlists(ctx)
+		if err != nil {
+			return SyncStatus{}, 0, err
 		}
-		if strings.TrimSpace(req.Venue) != "" && strings.TrimSpace(req.Symbol) != "" {
-			jobs = append(jobs, SyncJob{
-				Venue:     req.Venue,
-				Symbol:    req.Symbol,
-				Intervals: req.Intervals,
-				DeepDays:  days,
-				Reason:    "deep",
-			})
-		} else {
-			for _, t := range req.Targets {
-				jobs = append(jobs, SyncJob{
-					Venue:     t.Venue,
-					Symbol:    t.Symbol,
-					Intervals: req.Intervals,
-					DeepDays:  days,
-					Reason:    "deep",
-				})
-			}
-		}
-	default:
-		if len(req.Targets) > 0 {
-			for _, t := range req.Targets {
-				jobs = append(jobs, SyncJob{
-					Venue:     t.Venue,
-					Symbol:    t.Symbol,
-					Intervals: req.Intervals,
-					DeepDays:  req.DeepDays,
-					Reason:    "manual",
-				})
-			}
-		} else if strings.TrimSpace(req.Venue) != "" && strings.TrimSpace(req.Symbol) != "" {
-			jobs = append(jobs, SyncJob{
-				Venue:     req.Venue,
-				Symbol:    req.Symbol,
-				Intervals: req.Intervals,
-				DeepDays:  req.DeepDays,
-				Reason:    "manual",
-			})
-		} else if wls, err := s.ListWatchlists(ctx); err == nil {
-			for _, wl := range wls {
-				for _, it := range wl.Items {
-					if req.Venue != "" && !strings.EqualFold(it.Venue, req.Venue) {
-						continue
-					}
-					jobs = append(jobs, SyncJob{
-						Venue:     it.Venue,
-						Symbol:    it.Symbol,
-						Intervals: req.Intervals,
-						DeepDays:  req.DeepDays,
-						Reason:    "watchlist",
-					})
+		for _, wl := range lists {
+			for _, it := range wl.Items {
+				if req.Venue == "" || strings.EqualFold(it.Venue, req.Venue) {
+					targets = append(targets, BackfillTarget{Venue: it.Venue, Symbol: it.Symbol})
 				}
 			}
 		}
+	}
+	if req.Include1m != nil {
+		s.syncer.setInclude1m(*req.Include1m)
+	}
+	jobs := make([]SyncJob, 0, len(targets))
+	for _, target := range targets {
+		jobs = append(jobs, SyncJob{Venue: target.Venue, Symbol: target.Symbol, Intervals: req.Intervals, DeepDays: days, Reason: reason})
 	}
 	added := s.syncer.enqueue(jobs)
 	return s.syncer.status(), added, nil

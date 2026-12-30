@@ -66,6 +66,8 @@ type Config struct {
 // cluster correlation, and live SSE broadcast without vendoring AGPL code.
 type Service struct {
 	sourceMu         sync.Mutex
+	polling          sync.Map
+	storyJobs        sync.Map
 	sourcesChanged   func([]SourceConfig) error
 	store            *store
 	bus              *Bus
@@ -120,6 +122,10 @@ func NewService(cfg Config) (*Service, error) {
 	ring := newStoryRing()
 	if recent, rErr := st.loadRecentStories(context.Background(), nowFn().UTC().UnixMilli()-hotRingWindowMs, maxStoriesRetained); rErr == nil && len(recent) > 0 {
 		ring.seed(recent)
+		if err := st.restoreOrigins(ring); err != nil {
+			st.close()
+			return nil, err
+		}
 	}
 	stage2 := DefaultStage2Config()
 	var persisted Stage2Config
@@ -965,6 +971,14 @@ func (s *Service) GetStory(ctx context.Context, storyID string) (CanonicalStory,
 // internal/localprovider at $0/token) -> optional cloud escalation (>= EscalateThreshold)
 // and persists the resulting Layer-3 NewsAnalysis.
 func (s *Service) TriageStory(ctx context.Context, storyID string, force bool) (NewsAnalysis, error) {
+	return s.triageStory(ctx, storyID, force, nil)
+}
+func (s *Service) triageStory(ctx context.Context, storyID string, force bool, budget *attemptBudget) (NewsAnalysis, error) {
+	done, err := s.storyJob(ctx, "analysis:"+strings.TrimSpace(storyID))
+	if err != nil {
+		return NewsAnalysis{}, err
+	}
+	defer done()
 	if err := s.ensureFixtureSeed(ctx); err != nil {
 		return NewsAnalysis{}, err
 	}
@@ -984,8 +998,16 @@ func (s *Service) TriageStory(ctx context.Context, storyID string, force bool) (
 	pass, _ := Stage1PassesFilter(story, cfg)
 
 	if cfg.Enabled && (pass || force) {
-		// 1. Prefer user's selected #data/ai provider (or workspace default when ProviderAccountRef is empty).
-		if s.aiComplete != nil && (!cfg.LocalEnabled || cfg.ProviderAccountRef != "" || cfg.Provider != "") && (!s.fixtureMode || s.localTriageWire == nil) {
+		var result NewsAnalysis
+		attempted := false
+		allow := func() bool {
+			if ctx.Err() != nil || !budget.take(s.now(), cfg.MaxAutoTriagePerHour) {
+				return false
+			}
+			attempted = true
+			return true
+		}
+		if s.aiComplete != nil && (!cfg.LocalEnabled || cfg.ProviderAccountRef != "" || cfg.Provider != "") && (!s.fixtureMode || s.localTriageWire == nil) && allow() {
 			if aiRes, aErr := s.aiComplete(ctx, AICompleteRequest{
 				AccountRef:   cfg.ProviderAccountRef,
 				Provider:     cfg.Provider,
@@ -998,51 +1020,35 @@ func (s *Service) TriageStory(ctx context.Context, storyID string, force bool) (
 					parsed.TokensIn = aiRes.InputTokens
 					parsed.TokensOut = aiRes.OutputTokens
 					parsed.CostMicroUSD = aiRes.CostMicroUSD
-					if cfg.EscalateToCloud && s.cloudTriage != nil && strings.EqualFold(parsed.Provider, "local") && parsed.Materiality >= cfg.EscalateThreshold {
-						if cloudRes, cErr := s.cloudTriage(ctx, BuildNewsThesisPrompt(story), story); cErr == nil && cloudRes.Thesis != "" {
-							cloudRes.StoryID = story.StoryID
-							if cloudRes.AnalyzedAtMs <= 0 {
-								cloudRes.AnalyzedAtMs = nowMs
-							}
-							_ = s.SaveAnalysis(ctx, cloudRes)
-							return cloudRes, nil
-						}
-					}
-					_ = s.SaveAnalysis(ctx, parsed)
-					return parsed, nil
+					result = parsed
 				}
 			}
 		}
-		// 2. Legacy/custom direct loopback LLM ($0/token via internal/localprovider) when enabled.
-		if cfg.LocalEnabled && strings.TrimSpace(cfg.LocalEndpoint) != "" && (!s.fixtureMode || s.localTriageWire != nil) {
-			if localRes, lErr := callLocalLoopbackTriage(ctx, s.localTriageWire, cfg, story, nowMs); lErr == nil {
-				if cfg.EscalateToCloud && s.cloudTriage != nil && localRes.Materiality >= cfg.EscalateThreshold {
-					if cloudRes, cErr := s.cloudTriage(ctx, BuildNewsThesisPrompt(story), story); cErr == nil && cloudRes.Thesis != "" {
-						cloudRes.StoryID = story.StoryID
-						if cloudRes.AnalyzedAtMs <= 0 {
-							cloudRes.AnalyzedAtMs = nowMs
-						}
-						_ = s.SaveAnalysis(ctx, cloudRes)
-						return cloudRes, nil
-					}
-				}
-				_ = s.SaveAnalysis(ctx, localRes)
-				return localRes, nil
+		if result.Thesis == "" && cfg.LocalEnabled && strings.TrimSpace(cfg.LocalEndpoint) != "" && (!s.fixtureMode || s.localTriageWire != nil) && allow() {
+			if local, e := callLocalLoopbackTriage(ctx, s.localTriageWire, cfg, story, nowMs); e == nil {
+				result = local
 			}
 		}
-		// 3. Direct cloud escalation if local is off and materiality/importance meets threshold (or forced).
-		if cfg.EscalateToCloud && s.cloudTriage != nil && (!s.fixtureMode || s.localTriageWire != nil) && (story.Importance >= cfg.EscalateThreshold || force) {
-			if cloudRes, cErr := s.cloudTriage(ctx, BuildNewsThesisPrompt(story), story); cErr == nil && cloudRes.Thesis != "" {
-				cloudRes.StoryID = story.StoryID
-				if cloudRes.AnalyzedAtMs <= 0 {
-					cloudRes.AnalyzedAtMs = nowMs
+		escalate := strings.EqualFold(result.Provider, "local") && result.Materiality >= cfg.EscalateThreshold
+		if result.Thesis == "" {
+			escalate = (!s.fixtureMode || s.localTriageWire != nil) && (story.Importance >= cfg.EscalateThreshold || force)
+		}
+		if escalate && cfg.EscalateToCloud && s.cloudTriage != nil && allow() {
+			if cloud, e := s.cloudTriage(ctx, BuildNewsThesisPrompt(story), story); e == nil && cloud.Thesis != "" {
+				cloud.StoryID = id
+				if cloud.AnalyzedAtMs <= 0 {
+					cloud.AnalyzedAtMs = nowMs
 				}
-				_ = s.SaveAnalysis(ctx, cloudRes)
-				return cloudRes, nil
+				result = cloud
 			}
+		}
+		if budget != nil && !attempted {
+			return NewsAnalysis{}, errors.New("no automatic triage attempt available")
+		}
+		if result.Thesis != "" {
+			return result, s.SaveAnalysis(ctx, result)
 		}
 	}
-
 	fallback := DeterministicNewsThesis(story, nowMs)
 	if err := s.SaveAnalysis(ctx, fallback); err != nil {
 		return NewsAnalysis{}, err
@@ -1238,16 +1244,16 @@ func (s *Service) Sync(ctx context.Context, sourceID string) (SyncResult, error)
 	if err := a.Validate(); err != nil {
 		return SyncResult{}, err
 	}
-	return s.syncInternal(ctx, a.SourceID, true)
+	return s.syncInternal(ctx, a.SourceID, true, false, false)
 }
 
 // SyncDue runs scheduled broad-lane synchronization, skipping any enabled source whose
 // per-source PollIntervalSec cooldown has not yet elapsed since LastSyncAt.
 func (s *Service) SyncDue(ctx context.Context) (SyncResult, error) {
-	return s.syncInternal(ctx, "", false)
+	return s.syncInternal(ctx, "", false, false, false)
 }
 
-func (s *Service) syncInternal(ctx context.Context, sourceID string, force bool) (SyncResult, error) {
+func (s *Service) syncInternal(ctx context.Context, sourceID string, force, fast, burst bool) (SyncResult, error) {
 	nowTime := s.now().UTC()
 	nowSec := nowTime.Unix()
 	nowMs := nowTime.UnixMilli()
@@ -1269,17 +1275,7 @@ func (s *Service) syncInternal(ctx context.Context, sourceID string, force bool)
 			return SyncResult{}, err
 		}
 		for _, src := range all {
-			if !src.Enabled {
-				continue
-			}
-			if !s.fixtureMode && wsSourceKinds[src.Kind] {
-				continue
-			}
-			// Scheduled SyncDue respects adaptive self-healing backoff and per-source PollIntervalSec.
-			if !force && src.NextRetryAt > nowSec {
-				continue
-			}
-			if !force && src.PollIntervalSec > 0 && src.LastSyncAt > 0 && nowSec-src.LastSyncAt < int64(src.PollIntervalSec) {
+			if !s.pollEligible(src, nowSec, force, fast, burst) {
 				continue
 			}
 			targets = append(targets, src)
@@ -1295,87 +1291,97 @@ func (s *Service) syncInternal(ctx context.Context, sourceID string, force bool)
 	}
 	var resMu sync.Mutex
 	var errs map[string]string
-	recordErr := func(src SourceConfig, err error) {
+	report := func(src SourceConfig, err error) {
 		resMu.Lock()
+		defer resMu.Unlock()
 		if errs == nil {
 			errs = map[string]string{}
 		}
 		errs[src.ID] = err.Error()
+	}
+	poll := func(id string) {
+		if _, busy := s.polling.LoadOrStore(id, struct{}{}); busy {
+			return
+		}
+		defer s.polling.Delete(id)
+		src, err := s.store.getSource(ctx, id)
+		if err != nil {
+			report(SourceConfig{ID: id}, err)
+			return
+		}
+		if !s.pollEligible(src, nowSec, force, fast, burst) {
+			return
+		}
+		srcCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		defer cancel()
+		var evCount, predCount int
+		var outcome fetchOutcome
+		if s.fixtureMode && (s.httpTransport == nil || isFixtureEndpoint(src.Endpoint)) {
+			evCount, predCount, err = s.syncFixtureSource(srcCtx, src, nowSec, nowMs)
+		} else if wsSourceKinds[src.Kind] {
+			err = fmt.Errorf("source %q uses WebSocket push transport; run PushEngine", src.ID)
+		} else {
+			client := s.publicClient
+			if src.Kind == KindSidecar && src.AllowLocalhost {
+				client = s.localClient
+			}
+			outcome, err = fetchSourceConditionalWithAuth(srcCtx, client, s.httpTransport, src, s.breakers, nowTime, s.byokCreds)
+			if errors.Is(err, ErrBYOKNotConfigured) && trimmedID == "" {
+				return
+			}
+			if errors.Is(err, ErrNotModified) {
+				err = nil
+			} else if err == nil {
+				evCount, predCount, err = s.ingestPayloadAt(srcCtx, src, outcome.Body, nowSec, nowMs)
+			}
+			if err == nil && (outcome.ETag != "" || outcome.LastModified != "") {
+				err = s.store.updateSourceValidators(srcCtx, src.ID, outcome.ETag, outcome.LastModified)
+			}
+		}
+		// A deadline on the HTTP request must not discard the retry deadline.
+		completed := s.now().UTC().Unix()
+		markCtx, done := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+		defer done()
+		if err != nil {
+			delay := max(computeAdaptiveBackoffSec(src.ConsecutiveFailures, err.Error(), id), int64(outcome.RetryAfter.Seconds()))
+			report(src, errors.Join(err, s.store.markSourceSync(markCtx, id, completed, err.Error(), completed+delay)))
+			return
+		}
+		if err = s.store.markSourceSync(markCtx, id, completed, "", 0); err != nil {
+			report(src, err)
+			return
+		}
+		resMu.Lock()
+		res.SyncedSources++
+		res.EventCount += evCount
+		res.PredictionCount += predCount
 		resMu.Unlock()
-		backoffSec := computeAdaptiveBackoffSec(src.ConsecutiveFailures, err.Error(), src.ID)
-		_ = s.store.markSourceSync(ctx, src.ID, nowSec, err.Error(), nowSec+backoffSec)
 	}
-
 	workers := syncBroadWorkers
-	if len(targets) < workers {
-		workers = len(targets)
+	if fast {
+		workers = 4
 	}
-	if workers < 1 {
-		workers = 1
-	}
-	jobs := make(chan SourceConfig, len(targets))
+	jobs := make(chan string, len(targets))
 	for _, src := range targets {
-		jobs <- src
+		jobs <- src.ID
 	}
 	close(jobs)
-
 	var wg sync.WaitGroup
-	for w := 0; w < workers; w++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for src := range jobs {
-				srcCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
-				var evCount, predCount int
-				var err error
-				if s.fixtureMode && (s.httpTransport == nil || isFixtureEndpoint(src.Endpoint)) {
-					evCount, predCount, err = s.syncFixtureSource(srcCtx, src, nowSec, nowMs)
-				} else if wsSourceKinds[src.Kind] {
-					err = fmt.Errorf("source %q uses WebSocket push transport; run PushEngine", src.ID)
-				} else {
-					client := s.publicClient
-					if src.Kind == KindSidecar && src.AllowLocalhost {
-						client = s.localClient
-					}
-					var outcome fetchOutcome
-					outcome, err = fetchSourceConditionalWithAuth(srcCtx, client, s.httpTransport, src, s.breakers, nowTime, s.byokCreds)
-					if errors.Is(err, ErrBYOKNotConfigured) && trimmedID == "" {
-						// Opt-in BYOK feed inside an enabled pack without a configured key yet: skip cleanly without tripping errors.
-						cancel()
-						continue
-					}
-					if errors.Is(err, ErrNotModified) {
-						err = nil
-						if outcome.ETag != "" || outcome.LastModified != "" {
-							_ = s.store.updateSourceValidators(srcCtx, src.ID, outcome.ETag, outcome.LastModified)
-						}
-					} else if err == nil {
-						if outcome.ETag != "" || outcome.LastModified != "" {
-							_ = s.store.updateSourceValidators(srcCtx, src.ID, outcome.ETag, outcome.LastModified)
-						}
-						evCount, predCount, err = s.ingestPayloadAt(srcCtx, src, outcome.Body, nowSec, nowMs)
-					}
-				}
-				cancel()
-				if err != nil {
-					recordErr(src, err)
-					continue
-				}
-				resMu.Lock()
-				res.SyncedSources++
-				res.EventCount += evCount
-				res.PredictionCount += predCount
-				resMu.Unlock()
-				_ = s.store.markSourceSync(ctx, src.ID, nowSec, "", 0)
+	for range min(workers, len(targets)) {
+		wg.Go(func() {
+			for id := range jobs {
+				poll(id)
 			}
-		}()
+		})
 	}
 	wg.Wait()
 
 	if len(errs) > 0 {
 		res.Errors = errs
 	}
-	if res.SyncedSources > 0 {
+	if fast && (res.EventCount > 0 || res.PredictionCount > 0) {
+		s.bus.Publish(StreamEvent{Type: "sync_complete", Lane: LaneFast, Timestamp: nowSec})
+	} else if !fast && res.SyncedSources > 0 {
 		s.bus.Publish(StreamEvent{Type: "sync_complete", Timestamp: nowSec})
 		s.maybePruneRetention(ctx)
 	}
@@ -1774,7 +1780,7 @@ func (s *Service) scoreAndStoreEventsWithSource(ctx context.Context, src SourceC
 		textSHA string
 	}
 	candidates := make([]preparedEvent, 0, len(events))
-	batchSeenIDs := make(map[string]bool, len(events))
+	var links []string
 	batchSeenSHAs := make(map[string]bool, len(events))
 	dbCheckIDs := make([]string, 0, len(events))
 	dbCheckSHAs := make([]string, 0, len(events))
@@ -1816,18 +1822,14 @@ func (s *Service) scoreAndStoreEventsWithSource(ctx context.Context, src SourceC
 		}
 		srcID := firstNonEmpty(ev.SourceID, src.ID)
 		// Fast RAM dedupe against current batch and hot storyRing BEFORE scoring or publishing.
-		if ev.ID != "" && batchSeenIDs[ev.ID] {
-			continue
-		}
-		if batchSeenSHAs[srcID+"|"+ev.BodySHA256] {
-			continue
-		}
-		if s.ring.hasSeenEvent(ev.ID, srcID, ev.BodySHA256) {
+		if batchSeenSHAs[srcID+"|"+ev.BodySHA256] || s.ring.hasSeenEvent("", srcID, ev.BodySHA256) {
 			continue
 		}
 		if ev.ID != "" {
-			batchSeenIDs[ev.ID] = true
 			dbCheckIDs = append(dbCheckIDs, ev.ID)
+		}
+		if src.Kind == KindRSS && ev.URL != "" && ev.URL != src.Endpoint {
+			links = append(links, ev.URL)
 		}
 		if ev.BodySHA256 != "" {
 			batchSeenSHAs[srcID+"|"+ev.BodySHA256] = true
@@ -1840,13 +1842,35 @@ func (s *Service) scoreAndStoreEventsWithSource(ctx context.Context, src SourceC
 	}
 
 	// Persistent SQLite dedupe check (indexed on PK + idx_news_raw_source_sha) BEFORE calling ScoreEvent.
-	existingIDs, existingSHAs := s.store.existingRawKeys(ctx, dbCheckIDs, src.ID, dbCheckSHAs)
+	published, existingSHAs, err := s.store.existingRawKeys(ctx, src.ID, dbCheckIDs, dbCheckSHAs, links)
+	if err != nil {
+		return 0, 0, err
+	}
 	pending := candidates[:0]
 	for _, cand := range candidates {
 		srcID := firstNonEmpty(cand.ev.SourceID, src.ID)
-		if (cand.ev.ID != "" && existingIDs[cand.ev.ID]) || (srcID == src.ID && cand.ev.BodySHA256 != "" && existingSHAs[cand.ev.BodySHA256]) {
+		if srcID == src.ID && existingSHAs[cand.ev.BodySHA256] {
 			s.ring.markSeenEvent(cand.ev.ID, srcID, cand.ev.BodySHA256, nowMs)
 			continue
+		}
+		// Same source key, changed body. Keep the original evidence and its
+		// publication time, but never reuse its analysis for corrected text.
+		ev := &cand.ev
+		ts, conflict := published["id"+ev.ID]
+		if !conflict && src.Kind == KindRSS && ev.URL != "" && ev.URL != src.Endpoint {
+			ts, conflict = published["url"+ev.URL]
+			if !conflict {
+				published["url"+ev.URL] = ev.PublishedAt
+			}
+		}
+		if conflict {
+			if ts > 0 {
+				ev.PublishedAt = ts
+			}
+			ev.ID = "rev_" + makeEventID(srcID, ev.ID, cand.textSHA)
+		}
+		if cand.ev.ID != "" && !conflict {
+			published["id"+cand.ev.ID] = cand.ev.PublishedAt
 		}
 		pending = append(pending, cand)
 	}
@@ -1915,7 +1939,7 @@ func (s *Service) scoreAndStoreEventsWithSource(ctx context.Context, src SourceC
 			tier:         src.Tier,
 			firstToBreak: firstToBreak,
 			lagSec:       lagSec,
-			corroborated: story.UniquePublishers >= 2,
+			corroborated: story.corroborated,
 			falseAlarm:   flags.IsJunk() || flags.IsClickbait || flags.IsFeelGood || flags.IsEphemeralLive,
 		})
 	}

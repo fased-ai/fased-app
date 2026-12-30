@@ -2,7 +2,6 @@ package core
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"io"
@@ -15,7 +14,6 @@ import (
 	"github.com/fased-ai/fased-app/internal/automation"
 	"github.com/fased-ai/fased-app/internal/httpapi"
 	"github.com/fased-ai/fased-app/internal/marketdata"
-	"github.com/fased-ai/fased-app/internal/tasks"
 	"github.com/fased-ai/fased-app/internal/telegram"
 	"github.com/fased-ai/fased-app/internal/tradeaccounts"
 	"github.com/fased-ai/fased-app/internal/tradeexec"
@@ -43,7 +41,7 @@ func (s *Store) openAutomationService(in serviceInputs) (*automation.Service, er
 			}
 			return eng.RunNoticeChannels(ctx, id)
 		},
-		MarketReader: marketdata.HistoryReader(s.marketDataService).Standard,
+		MarketReader: marketdata.HistoryReader(s.marketDataService).Trading,
 		DrawingReader: func(ctx context.Context, id string) (marketdata.ChartDrawing, bool, error) {
 			md, mErr := s.marketDataService()
 			if mErr != nil {
@@ -188,11 +186,7 @@ func (h *HTTPHandler) automationAPI(w http.ResponseWriter, r *http.Request, toke
 		return r.ContentLength == 0 || !strings.Contains(strings.ToLower(r.Header.Get("Content-Type")), "application/json") || httpapi.DecodeStrictJSON(w, r, 64*1024, dst)
 	}
 	result := func(value any, err error) {
-		if err != nil {
-			writeError(w, 400, err.Error())
-			return
-		}
-		writeJSON(w, 200, value)
+		writeInputResult(w, 200, value, err)
 	}
 	read := func(value any, err error, msg string) {
 		if err != nil {
@@ -329,11 +323,7 @@ func (h *HTTPHandler) automationAPI(w http.ResponseWriter, r *http.Request, toke
 				Source:     q.Get("source"),
 				Limit:      limit,
 			})
-			if err != nil {
-				writeError(w, 400, err.Error())
-				return
-			}
-			writeJSON(w, 200, list)
+			writeInputResult(w, 200, list, err)
 		case http.MethodPost:
 			var in automation.NotificationInput
 			if input(&in) {
@@ -344,11 +334,7 @@ func (h *HTTPHandler) automationAPI(w http.ResponseWriter, r *http.Request, toke
 				return
 			}
 			deleted, err := autoSvc.ClearNotifications(ctx, q.Get("source"))
-			if err != nil {
-				writeError(w, 400, err.Error())
-				return
-			}
-			writeJSON(w, 200, map[string]int{"deleted": deleted})
+			writeInputResult(w, 200, map[string]int{"deleted": deleted}, err)
 		default:
 			writeError(w, 405, "method not allowed")
 		}
@@ -393,11 +379,7 @@ func (h *HTTPHandler) automationAPI(w http.ResponseWriter, r *http.Request, toke
 			return
 		}
 		updated, err := autoSvc.MarkNotificationsRead(ctx, in.ID, in.All)
-		if err != nil {
-			writeError(w, 400, err.Error())
-			return
-		}
-		writeJSON(w, 200, map[string]int{"updated": updated})
+		writeInputResult(w, 200, map[string]int{"updated": updated}, err)
 
 	case rel == "notifications/test":
 		if !mutate(http.MethodPost, false) {
@@ -487,8 +469,7 @@ func (h *HTTPHandler) automationAPI(w http.ResponseWriter, r *http.Request, toke
 		writeJSON(w, 200, reply)
 
 	case rel == "stream":
-		if r.Method != http.MethodGet {
-			writeError(w, 405, "method not allowed")
+		if !httpapi.RequireMethod(w, r, http.MethodGet) {
 			return
 		}
 		h.automationStreamSSE(w, r, token, autoSvc)
@@ -499,8 +480,7 @@ func (h *HTTPHandler) automationAPI(w http.ResponseWriter, r *http.Request, toke
 }
 
 func (h *HTTPHandler) handleTradingViewWebhook(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		writeError(w, 405, "method not allowed")
+	if !httpapi.RequireMethod(w, r, http.MethodPost) {
 		return
 	}
 	if !h.allowRate(r, "tv-webhook", 60) {
@@ -535,33 +515,17 @@ func (h *HTTPHandler) handleTradingViewWebhook(w http.ResponseWriter, r *http.Re
 		return
 	}
 	run, dispatched, err := eng.DispatchWebhook(ctx, alert.TaskID, string(normJSON))
-	if alert.TaskID != "" {
-		if err != nil {
-			switch {
-			case errors.Is(err, sql.ErrNoRows):
-				writeError(w, 404, "target task not found")
-			case errors.Is(err, tasks.ErrWebhookInactive):
-				writeError(w, 409, err.Error())
-			default:
-				writeError(w, 400, err.Error())
-			}
-			return
-		}
-		writeJSON(w, 200, map[string]any{
-			"ok":     true,
-			"alert":  alert,
-			"taskId": alert.TaskID,
-			"runId":  run.ID,
-			"status": run.Status,
-		})
+	if err != nil {
+		writeTaskWebhookError(w, err)
 		return
 	}
-
-	writeJSON(w, 200, map[string]any{
-		"ok":             true,
-		"alert":          alert,
-		"dispatchedRuns": dispatched,
-	})
+	reply := map[string]any{"ok": true, "alert": alert}
+	if alert.TaskID == "" {
+		reply["dispatchedRuns"] = dispatched
+	} else {
+		reply["taskId"], reply["runId"], reply["status"] = alert.TaskID, run.ID, run.Status
+	}
+	writeJSON(w, 200, reply)
 }
 
 func (h *HTTPHandler) automationStreamSSE(w http.ResponseWriter, r *http.Request, token string, autoSvc *automation.Service) {

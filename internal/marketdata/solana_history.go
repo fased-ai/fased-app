@@ -23,7 +23,7 @@ func scaleCandlesMarketCap(bars []Candle, supply float64) []Candle {
 	return out
 }
 
-func (s *Service) solanaProviderCandidates(requested string) ([]SolanaOHLCVProvider, error) {
+func (s *Service) solanaProviderCandidates(requested string, poolFirst bool) ([]SolanaOHLCVProvider, error) {
 	req := strings.ToLower(strings.TrimSpace(requested))
 	if req != "" && req != "auto" {
 		p, ok := solanaOHLCVProviders[req]
@@ -34,11 +34,6 @@ func (s *Service) solanaProviderCandidates(requested string) ([]SolanaOHLCVProvi
 			if _, ok := s.providerKey(p.ID()); !ok {
 				return nil, fmt.Errorf("provider %q is disabled or missing API key in Usage & APIs", req)
 			}
-			if s.cfg.QuotaCheckFunc != nil {
-				if qErr := s.cfg.QuotaCheckFunc(p.ID(), "ohlcv"); qErr != nil {
-					return nil, qErr
-				}
-			}
 		}
 		return []SolanaOHLCVProvider{p}, nil
 	}
@@ -48,25 +43,26 @@ func (s *Service) solanaProviderCandidates(requested string) ([]SolanaOHLCVProvi
 		if _, enabled := s.providerKey(id); !enabled {
 			continue
 		}
-		if s.cfg.QuotaCheckFunc != nil {
-			if s.cfg.QuotaCheckFunc(id, "ohlcv") != nil {
-				continue
-			}
-		}
 		if p, ok := solanaOHLCVProviders[id]; ok {
 			out = append(out, p)
 		}
 	}
-	// Prefer keyless mint-native Jupiter charts ahead of pool-based GeckoTerminal so
-	// Ondo/xStocks/RWA/low-pool tokens never fail with 404 or DexScreener pool cliffs.
-	out = append(out, solanaOHLCVProviders["jupiter"], solanaOHLCVProviders["geckoterminal"])
-	return out, nil
+	// A selected pool takes precedence over the mint-wide chart.
+	jupiter, gecko := solanaOHLCVProviders["jupiter"], solanaOHLCVProviders["geckoterminal"]
+	if poolFirst {
+		return append(out, gecko, jupiter), nil
+	}
+	return append(out, jupiter, gecko), nil
+
 }
 
 func (s *Service) getSolanaCandles(ctx context.Context, q CandleQuery, sym, iv string, opts TransformOptions, stepSec, startSec, endSec, nowSec int64, limit int) (CandleSeries, error) {
 	mode := strings.ToLower(strings.TrimSpace(q.Mode))
 	if mode != "mcap" {
 		mode = "price"
+	}
+	if q.ToSec > 0 && mode == "mcap" {
+		return CandleSeries{}, errors.New("historical market cap requires historical supply")
 	}
 	canonicalMint, isAddr := s.resolveMarketMint(ctx, sym)
 	explicitPool := strings.TrimSpace(q.Pool)
@@ -90,18 +86,19 @@ func (s *Service) getSolanaCandles(ctx context.Context, q CandleQuery, sym, iv s
 		poolMeta.TokenSide = "base"
 	}
 	storageSym := "mint:" + canonicalMint
-	if explicitPool != "" {
-		storageSym = "pool:" + poolMeta.Address
-		if poolMeta.TokenSide == "quote" {
-			storageSym += ":quote"
-		}
-	} else if poolMeta.Address != "" && !isAddr {
+	if explicitPool != "" || (poolMeta.Address != "" && !isAddr) {
 		storageSym = "pool:" + poolMeta.Address
 		if poolMeta.TokenSide == "quote" {
 			storageSym += ":quote"
 		}
 	}
-
+	pinned := strings.ToLower(strings.TrimSpace(q.Provider))
+	if pinned != "" && pinned != "auto" {
+		if _, err := s.solanaProviderCandidates(pinned, false); err != nil {
+			return CandleSeries{}, err
+		}
+		storageSym += ":" + pinned
+	}
 	nowBucket := (nowSec / stepSec) * stepSec
 	var (
 		base        []Candle
@@ -117,203 +114,137 @@ func (s *Service) getSolanaCandles(ctx context.Context, q CandleQuery, sym, iv s
 		if q.ToSec == 0 {
 			_ = s.store.UpsertCandles(ctx, VenueSolana, storageSym, iv, base)
 		}
-		if q.ToSec == 0 && s.cache != nil {
+		if q.ToSec == 0 && s.cache != nil && storageSym == "mint:"+canonicalMint {
 			s.cache.UpsertCandles(VenueSolana, sym, iv, base)
 		}
 		source = "fixture"
 		usedProv = "fixture"
 	} else {
-		cachedSQL, _ := s.store.queryCandles(ctx, VenueSolana, storageSym, iv, startSec, endSec, q.ToSec, limit)
+		read := func() ([]Candle, error) {
+			return s.store.queryCandles(ctx, VenueSolana, storageSym, iv, startSec, endSec, q.ToSec, limit)
+		}
+		var cachedSQL []Candle
+		if !q.trading {
+			cachedSQL, _ = read()
+		}
 		isHistPage := q.ToSec > 0 && endSec < nowBucket-stepSec
 		if isHistPage && len(cachedSQL) >= max(1, (limit*4)/5) {
 			base = cachedSQL
 			source = "sqlite-cache"
 		} else {
-			providers, provErr := s.solanaProviderCandidates(q.Provider)
+			providers, provErr := s.solanaProviderCandidates(q.Provider, explicitPool != "" && pinned == "")
 			if provErr != nil {
 				return CandleSeries{}, provErr
 			}
-			// When the user explicitly selected a DEX pool, try pool-aware providers before mint-native Jupiter.
-			if explicitPool != "" && strings.TrimSpace(q.Provider) == "" {
-				reordered := make([]SolanaOHLCVProvider, 0, len(providers))
-				var jupProv SolanaOHLCVProvider
-				for _, p := range providers {
-					if p.ID() == "jupiter" {
-						jupProv = p
-						continue
-					}
-					reordered = append(reordered, p)
-				}
-				if jupProv != nil {
-					reordered = append(reordered, jupProv)
-				}
-				providers = reordered
-			}
-			provTag := providers[0].ID()
-			cacheKey := fmt.Sprintf("sol:%s:%s:%s:%d:%d:%s", storageSym, iv, provTag, endSec, limit, strings.TrimSpace(q.Provider))
+			identity := fmt.Sprintf("%s/%s/%s/%s/%s", storageSym, canonicalMint, poolMeta.Address, poolMeta.TokenSide, providers[0].ID())
 			ramTTL := 20 * time.Second
 			if providers[0].RequiresKey() {
 				ramTTL = 5 * time.Second
 			}
-			if hit, ok := s.candleCache.get(cacheKey); ok && len(hit) > 0 {
-				base = hit
-				source = provTag
-				usedProv = provTag
-			} else if len(cachedSQL) > 0 && cachedSQL[len(cachedSQL)-1].Time >= endSec-stepSec && providers[0].ID() == "geckoterminal" && s.client.checkCooldown("api.geckoterminal.com") != nil {
-				base = cachedSQL
-				source = "sqlite-cache"
-				usedProv = "geckoterminal"
-				rateLimited = true
-				warnMsg = "GeckoTerminal rate-limit cooldown active; showing cached bars"
-			} else {
-				type solFetchOut struct {
-					bars     []Candle
-					provider string
-					usedPool SolanaPoolInfo
+			out, err := s.chartPage(ctx, q, VenueSolana, identity, iv, endSec, limit, ramTTL, func(ctx context.Context) (chartPage, error) {
+				fetchLimit := limit
+				if q.ToSec == 0 && len(cachedSQL) > 0 && cachedSQL[0].Time <= startSec+stepSec && endSec > cachedSQL[len(cachedSQL)-1].Time {
+					fetchLimit = min(limit, max(10, int((endSec-cachedSQL[len(cachedSQL)-1].Time)/stepSec)+3))
 				}
-				res, err := s.flight.Do(ctx, cacheKey, func(ctx context.Context) (any, error) {
-					if hit, ok := s.candleCache.get(cacheKey); ok && len(hit) > 0 {
-						return solFetchOut{bars: hit, provider: provTag, usedPool: poolMeta}, nil
-					}
-					fetchLimit := limit
-					if !isHistPage && len(cachedSQL) > 0 && endSec > cachedSQL[len(cachedSQL)-1].Time {
-						missing := int((endSec-cachedSQL[len(cachedSQL)-1].Time)/stepSec) + 3
-						if missing < 10 {
-							missing = 10
-						}
-						if missing < fetchLimit {
-							fetchLimit = missing
-						}
-					}
-					var lastErr error
-					for _, prov := range providers {
-						key := ""
-						if prov.RequiresKey() {
-							var enabled bool
-							key, enabled = s.providerKey(prov.ID())
-							if !enabled {
-								lastErr = ErrDisabled
-								continue
-							}
-						}
-						if s.cfg.QuotaCheckFunc != nil {
-							if qErr := s.cfg.QuotaCheckFunc(prov.ID(), "ohlcv"); qErr != nil {
-								lastErr = qErr
-								continue
-							}
-						}
-						poolsToTry := []SolanaPoolInfo{poolMeta}
-						if explicitPool == "" && (prov.ID() == "geckoterminal" || prov.ID() == "coingecko_pro") && len(candidatePools) > 1 {
-							maxPools := minInt(len(candidatePools), 3)
-							poolsToTry = candidatePools[:maxPools]
-						}
-						var fetched []Candle
-						var chosenPool = poolMeta
-						var fErr error
-						for _, tryPool := range poolsToTry {
-							if (prov.ID() == "geckoterminal" || prov.ID() == "coingecko_pro") && strings.TrimSpace(tryPool.Address) == "" {
-								fErr = errors.New("solana pool address unavailable")
-								continue
-							}
-							side := tryPool.TokenSide
-							if side == "" {
-								side = "base"
-							}
-							fetchCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
-							fetched, fErr = prov.FetchOHLCV(fetchCtx, s.client, SolanaOHLCVRequest{
-								Mint:           canonicalMint,
-								Pool:           tryPool.Address,
-								ExplicitPool:   explicitPool != "",
-								HistoricalPage: q.ToSec > 0,
-								TokenSide:      side,
-								Interval:       iv,
-								StartSec:       startSec,
-								EndSec:         endSec,
-								Limit:          fetchLimit,
-							}, key)
-							cancel()
-							if fErr == nil && len(fetched) > 0 {
-								chosenPool = tryPool
-								break
-							}
-							// Only iterate multiple pools for pool-based providers.
-							if prov.ID() != "geckoterminal" && prov.ID() != "coingecko_pro" {
-								break
-							}
-						}
-						if fErr != nil || len(fetched) == 0 {
-							if fErr != nil {
-								lastErr = fErr
-							} else {
-								lastErr = fmt.Errorf("%s returned no bars", prov.ID())
-							}
+				var lastErr error
+				for _, prov := range providers {
+					key := ""
+					if prov.RequiresKey() {
+						var enabled bool
+						key, enabled = s.providerKey(prov.ID())
+						if !enabled {
+							lastErr = ErrDisabled
 							continue
 						}
-						if s.cfg.QuotaRecordFunc != nil {
-							host := "api.geckoterminal.com"
-							switch prov.ID() {
-							case "jupiter":
-								host = "datapi.jup.ag"
-							case "birdeye":
-								host = "public-api.birdeye.so"
-							case "coingecko_pro":
-								host = "pro-api.coingecko.com"
-							case "mobula":
-								host = "api.mobula.io"
-							}
-							s.cfg.QuotaRecordFunc(prov.ID(), "ohlcv", host, 1)
-						}
-						merged := fetched
-						if len(cachedSQL) > 0 {
-							byTime := make(map[int64]Candle, len(cachedSQL)+len(fetched))
-							for _, c := range cachedSQL {
-								byTime[c.Time] = c
-							}
-							for _, c := range fetched {
-								byTime[c.Time] = c
-							}
-							comb := make([]Candle, 0, len(byTime))
-							for _, c := range byTime {
-								comb = append(comb, c)
-							}
-							if san, sErr := sanitizeCandles(comb); sErr == nil {
-								merged = san
-							}
-						}
-						if q.ToSec == 0 && s.cache != nil {
-							s.cache.UpsertCandles(VenueSolana, sym, iv, merged)
-						}
-						upCtx, upCancel := context.WithTimeout(ctx, 4*time.Second)
-						if q.ToSec == 0 {
-							_ = s.store.UpsertCandles(upCtx, VenueSolana, storageSym, iv, fetched)
-						} else if s.historySpace(len(fetched)) {
-							_, _ = s.store.InsertMissingCandles(upCtx, VenueSolana, storageSym, iv, fetched)
-						}
-						upCancel()
-						if len(merged) > limit {
-							merged = merged[len(merged)-limit:]
-						}
-						s.candleCache.set(cacheKey, merged, ramTTL)
-						return solFetchOut{bars: merged, provider: prov.ID(), usedPool: chosenPool}, nil
 					}
-					return nil, lastErr
-				})
-				if ctx.Err() != nil {
-					return CandleSeries{}, ctx.Err()
-				}
-				fetchErr = err
-				if fetchErr == nil {
-					if out, ok := res.(solFetchOut); ok && len(out.bars) > 0 {
-						base = out.bars
-						source = out.provider
-						usedProv = out.provider
-						if out.usedPool.Address != "" {
-							poolMeta = out.usedPool
+					poolsToTry := []SolanaPoolInfo{poolMeta}
+					if explicitPool == "" && (prov.ID() == "geckoterminal" || prov.ID() == "coingecko_pro") && len(candidatePools) > 1 {
+						maxPools := minInt(len(candidatePools), 3)
+						poolsToTry = candidatePools[:maxPools]
+					}
+					var fetched []Candle
+					var chosenPool = poolMeta
+					var fErr error
+					for _, tryPool := range poolsToTry {
+						if (prov.ID() == "geckoterminal" || prov.ID() == "coingecko_pro") && strings.TrimSpace(tryPool.Address) == "" {
+							fErr = errors.New("solana pool address unavailable")
+							continue
+						}
+						side := tryPool.TokenSide
+						if side == "" {
+							side = "base"
+						}
+						fetchCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
+						fetched, fErr = prov.FetchOHLCV(fetchCtx, s.client, SolanaOHLCVRequest{
+							Mint:           canonicalMint,
+							Pool:           tryPool.Address,
+							ExplicitPool:   explicitPool != "",
+							HistoricalPage: q.ToSec > 0,
+							TokenSide:      side,
+							Interval:       iv,
+							StartSec:       startSec,
+							EndSec:         endSec,
+							Limit:          fetchLimit,
+						}, key)
+						cancel()
+						if fErr == nil && len(fetched) > 0 {
+							chosenPool = tryPool
+							break
+						}
+						// Only iterate multiple pools for pool-based providers.
+						if prov.ID() != "geckoterminal" && prov.ID() != "coingecko_pro" {
+							break
 						}
 					}
+					if fErr != nil || len(fetched) == 0 {
+						if fErr != nil {
+							lastErr = fErr
+						} else {
+							lastErr = fmt.Errorf("%s returned no bars", prov.ID())
+						}
+						continue
+					}
+					merged := fetched
+					if q.ToSec == 0 && len(cachedSQL) > 0 {
+						byTime := make(map[int64]Candle, len(cachedSQL)+len(fetched))
+						for _, c := range cachedSQL {
+							byTime[c.Time] = c
+						}
+						for _, c := range fetched {
+							byTime[c.Time] = c
+						}
+						comb := make([]Candle, 0, len(byTime))
+						for _, c := range byTime {
+							comb = append(comb, c)
+						}
+						if san, sErr := sanitizeCandles(comb); sErr == nil {
+							merged = san
+						}
+					}
+					if q.ToSec == 0 && s.cache != nil && storageSym == "mint:"+canonicalMint {
+						s.cache.UpsertCandles(VenueSolana, sym, iv, merged)
+					}
+					return chartPage{bars: merged, provider: prov.ID(), usedPool: chosenPool}, s.persistPage(ctx, VenueSolana, storageSym, iv, fetched, q.ToSec > 0)
 				}
+				return chartPage{}, lastErr
+			})
+			if ctx.Err() != nil {
+				return CandleSeries{}, ctx.Err()
 			}
-			if len(base) == 0 {
+			if q.trading && err != nil {
+				return CandleSeries{}, err
+			}
+			fetchErr = err
+			if err == nil && len(out.bars) > 0 {
+				base, source, usedProv, poolMeta = out.bars, out.provider, out.provider, out.usedPool
+			}
+			if q.ToSec > 0 && err == nil {
+				base, err = read()
+				if err != nil {
+					return CandleSeries{}, err
+				}
+				source = "sqlite-cache"
+			} else if !q.trading && len(base) == 0 {
 				if len(cachedSQL) == 0 {
 					cachedSQL, _ = s.store.queryCandles(ctx, VenueSolana, storageSym, iv, 0, endSec, q.ToSec, limit)
 				}
@@ -332,33 +263,16 @@ func (s *Service) getSolanaCandles(ctx context.Context, q CandleQuery, sym, iv s
 				}
 			}
 		}
-		if q.ToSec == 0 && s.cache != nil && len(base) > 0 {
-			if wsBars, _, hasWS := s.cache.GetCandles(VenueSolana, sym, iv, limit); hasWS && len(wsBars) > 0 {
-				wsTip := wsBars[len(wsBars)-1]
-				baseTip := base[len(base)-1]
-				if wsTip.Time == baseTip.Time {
-					merged := cloneCandles(base)
-					if wsTip.High > merged[len(merged)-1].High {
-						merged[len(merged)-1].High = wsTip.High
-					}
-					if wsTip.Low > 0 && wsTip.Low < merged[len(merged)-1].Low {
-						merged[len(merged)-1].Low = wsTip.Low
-					}
-					merged[len(merged)-1].Close = wsTip.Close
-					base = merged
-				} else if wsTip.Time > baseTip.Time {
-					merged := make([]Candle, len(base), len(base)+1)
-					copy(merged, base)
-					merged = append(merged, wsTip)
-					base = merged
-				}
-			}
+		if !q.trading && q.ToSec == 0 && storageSym == "mint:"+canonicalMint {
+			base = s.cache.chartTip(VenueSolana, sym, iv, base)
 		}
 	}
 
 	base = q.window(base, limit)
 	var supply, mcapUSD float64
-	if s.cfg.SolanaSupplyFunc != nil {
+	if q.ToSec > 0 || q.trading {
+		poolMeta.MarketCapUSD, poolMeta.FDVUSD, poolMeta.LiquidityUSD = 0, 0, 0
+	} else if s.cfg.SolanaSupplyFunc != nil {
 		if sp, mc, ok := s.cfg.SolanaSupplyFunc(ctx, canonicalMint); ok {
 			supply = sp
 			mcapUSD = mc
@@ -387,7 +301,7 @@ func (s *Service) getSolanaCandles(ctx context.Context, q CandleQuery, sym, iv s
 	if err != nil {
 		return CandleSeries{}, err
 	}
-	return CandleSeries{
+	series := CandleSeries{
 		Venue:            VenueSolana,
 		Symbol:           sym,
 		Interval:         iv,
@@ -405,7 +319,11 @@ func (s *Service) getSolanaCandles(ctx context.Context, q CandleQuery, sym, iv s
 		Warning:          warnMsg,
 		Fixture:          s.fixtureMode,
 		UpdatedAt:        nowSec,
-	}, nil
+	}
+	if q.ToSec == 0 {
+		series.checkTip(base, stepSec)
+	}
+	return series, nil
 }
 
 func (s *Service) providerKey(id string) (string, bool) {

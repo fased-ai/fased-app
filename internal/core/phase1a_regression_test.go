@@ -20,7 +20,9 @@ func TestFormatHyperliquidPerpPriceNoScientific(t *testing.T) {
 		szDecimals int
 		want       string
 	}{
-		{105234.5, 5, "105230"},
+		// Whole prices are exempt from the five significant digit limit.
+		{105234, 5, "105234"},
+		{105234.5, 5, "105235"},
 		{0.000051234, 0, "0.000051"},
 		{2450.12, 4, "2450.1"},
 		{0.0123456, 0, "0.012346"},

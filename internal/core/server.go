@@ -286,17 +286,16 @@ func (s *Server) startAgentTasks() {
 				svc, _ := s.Store.automationSvc.existing(s.Store, "automation", s.Store.automationService)
 				return svc
 			}
-			isActive := func() bool {
+			if !s.waitForService(ctx, func() bool {
 				return activeService() != nil || s.Store.loadedOrExistingTradeService() != nil
-			}
-
-			if !s.waitForService(ctx, isActive) {
+			}) {
 				return
 			}
 			runSweep := func(scope automation.SweepScope) {
-				if ctx.Err() != nil {
+				if ctx.Err() != nil || s.Store.restorePending.Load() || !s.Store.maintenance.TryRLock() {
 					return
 				}
+				defer s.Store.maintenance.RUnlock()
 				if svc := activeService(); svc != nil {
 					evaluateSweep(ctx, "automation evaluator", 30*time.Second, func(c context.Context) (automation.SweepResult, error) {
 						return svc.EvaluateScope(c, scope)
@@ -375,26 +374,30 @@ func (s *Server) startAgentTasks() {
 					reconcileAlertFeeds()
 				case ev, ok := <-feeds.Events:
 					u := feeds.Observe(ctx, s.Store.marketData.current.Load(), ev, ok)
-					if u.Mids != nil || u.Price > 0 {
-						if ts := s.Store.loadedOrExistingTradeService(); ts != nil {
-							tickCtx, stopTick := context.WithTimeout(ctx, 2*time.Second)
-							var tickErr error
-							if u.Mids != nil {
-								_, tickErr = ts.ProcessAllMids(tickCtx, u.Venue, u.Mids, u.AtSec)
-							} else {
-								_, tickErr = ts.ProcessTick(tickCtx, u.Venue, u.Symbol, u.Price, u.AtSec)
+					if (u.Mids != nil || u.Price > 0) && !s.Store.restorePending.Load() && s.Store.maintenance.TryRLock() {
+						func() {
+							defer s.Store.maintenance.RUnlock()
+							if ts := s.Store.loadedOrExistingTradeService(); ts != nil {
+								tickCtx, stopTick := context.WithTimeout(ctx, 2*time.Second)
+								var tickErr error
+								if u.Mids != nil {
+									_, tickErr = ts.ProcessAllMids(tickCtx, u.Venue, u.Mids, u.AtSec)
+								} else {
+									_, tickErr = ts.ProcessTick(tickCtx, u.Venue, u.Symbol, u.Price, u.AtSec)
+								}
+								stopTick()
+								reportTick("paper", tickErr, &paperHeld)
 							}
-							stopTick()
-							reportTick("paper", tickErr, &paperHeld)
-						}
-						if u.Price > 0 {
+							if u.Price <= 0 {
+								return
+							}
 							if svc := activeService(); svc != nil {
 								tickCtx, stopTick := context.WithTimeout(ctx, 2*time.Second)
 								_, tickErr := svc.EvaluateTick(tickCtx, u.Venue, u.Symbol, u.Price, time.Unix(u.AtSec, 0))
 								stopTick()
 								reportTick("automation", tickErr, &alertHeld)
 							}
-						}
+						}()
 					}
 					if u.Refresh {
 						schedule.Market.Reset()

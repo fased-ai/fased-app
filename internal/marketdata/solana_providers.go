@@ -590,15 +590,7 @@ func (s *Service) ListSolanaPoolsWithOptions(ctx context.Context, mintOrQuery st
 		if isAddr {
 			u = fmt.Sprintf("https://api.dexscreener.com/latest/dex/tokens/%s", url.PathEscape(cleaned))
 		}
-		if s.cfg.QuotaCheckFunc != nil {
-			if qErr := s.cfg.QuotaCheckFunc("dexscreener", "pools"); qErr != nil {
-				return nil, qErr
-			}
-		}
 		raw, err := s.client.get(fCtx, u)
-		if err == nil && s.cfg.QuotaRecordFunc != nil {
-			s.cfg.QuotaRecordFunc("dexscreener", "pools", "api.dexscreener.com", 1)
-		}
 		pools := make([]SolanaPoolInfo, 0, 12)
 		seen := make(map[string]bool, 12)
 		if err == nil {

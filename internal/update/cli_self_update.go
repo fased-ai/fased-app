@@ -364,6 +364,9 @@ func SelfUpdateCLI(ctx context.Context, opts CLISelfUpdateOptions) (CLISelfUpdat
 			}
 			pubKey = defKey
 		}
+		if len(pubKey) != ed25519.PublicKeySize {
+			return res, errors.New("online updates require a trusted Ed25519 manifest public key")
+		}
 		cli := opts.HTTPClient
 		if cli == nil {
 			var cliErr error
@@ -396,20 +399,14 @@ func SelfUpdateCLI(ctx context.Context, opts CLISelfUpdateOptions) (CLISelfUpdat
 		if err != nil {
 			return CLISelfUpdateResult{}, fmt.Errorf("fetch release manifest: %w", err)
 		}
-		var sigRaw []byte
-		requireSig := RequireManifestSignature()
 		sigURL := strings.TrimSpace(opts.SignatureURL)
-		if requireSig || len(pubKey) > 0 || sigURL != "" {
-			if sigURL == "" {
-				sigURL = manifestURL + ".sig"
-			}
-			sBytes, _, sErr := safeDownloadBytes(metaCtx, cli, sigURL, 1024, opts.AllowCustomHosts, opts.AllowLoopbackMirror)
-			if sErr != nil {
-				return CLISelfUpdateResult{}, fmt.Errorf("fetch manifest signature: %w", sErr)
-			}
-			sigRaw = sBytes
+		if sigURL == "" {
+			sigURL = manifestURL + ".sig"
 		}
-
+		sigRaw, _, sigErr := safeDownloadBytes(metaCtx, cli, sigURL, 1024, opts.AllowCustomHosts, opts.AllowLoopbackMirror)
+		if sigErr != nil {
+			return res, fmt.Errorf("fetch manifest signature: %w", sigErr)
+		}
 		manifest, err = ParseVerifiedDesktopManifest(rawManifest, sigRaw, pubKey)
 		if err != nil {
 			return CLISelfUpdateResult{}, err

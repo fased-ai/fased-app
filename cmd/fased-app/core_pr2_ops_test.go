@@ -132,7 +132,7 @@ func TestCorePR2DoctorCustodyDiskAndFallbackHealth(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/api/v1/health" {
 			w.WriteHeader(http.StatusOK)
-			_, _ = w.Write([]byte(`{"ok":true}`))
+			_, _ = w.Write([]byte(`{"status":"ok","version":"0.7.7","instanceId":"doctor"}`))
 			return
 		}
 		http.NotFound(w, r)
@@ -160,7 +160,7 @@ func TestCorePR2DoctorCustodyDiskAndFallbackHealth(t *testing.T) {
 	if !rep.ServerConfig {
 		t.Fatalf("expected ServerConfig=true")
 	}
-	if !rep.DaemonRunning || rep.DaemonURL != "http://"+listenAddr {
+	if !rep.DaemonRunning || rep.DaemonURL != "http://"+listenAddr || rep.Installation.RunningVersion != "0.7.7" {
 		t.Fatalf("expected fallback DaemonRunning=true at %s, got running=%v url=%q", listenAddr, rep.DaemonRunning, rep.DaemonURL)
 	}
 	if rep.DiskFreeBytes == 0 {

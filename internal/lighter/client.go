@@ -529,28 +529,6 @@ func (c *Client) ResolveMarket(ctx context.Context, symbol string) (MarketMeta, 
 	return MarketMeta{}, fmt.Errorf("Lighter market %q not found on %s", strings.TrimSpace(symbol), c.network)
 }
 
-// ResolveMarketByID resolves a numeric Lighter market_id to its MarketMeta.
-func (c *Client) ResolveMarketByID(ctx context.Context, marketID int64) (MarketMeta, error) {
-	snap, err := c.GetMarketsCached(ctx)
-	if err != nil {
-		return MarketMeta{}, err
-	}
-	if m, ok := snap.FindByID(marketID); ok {
-		return m, nil
-	}
-	c.cacheMu.RLock()
-	tooRecent := c.hasCache && c.now().Sub(c.cachedAt) < minForceRefreshAge
-	c.cacheMu.RUnlock()
-	if !tooRecent {
-		if fresh, fErr := c.refreshMarketsSingleflight(ctx); fErr == nil {
-			if m, ok := fresh.FindByID(marketID); ok {
-				return m, nil
-			}
-		}
-	}
-	return MarketMeta{}, fmt.Errorf("Lighter market_id %d not found on %s", marketID, c.network)
-}
-
 // FetchNextNonce queries GET /api/v1/nextNonce for (accountIndex, apiKeyIndex).
 func (c *Client) FetchNextNonce(ctx context.Context, accountIndex int64, apiKeyIndex uint8) (int64, error) {
 	q := url.Values{}
@@ -572,27 +550,18 @@ func nonceKey(accountIndex int64, apiKeyIndex uint8) string {
 // AllocateNonce returns the next monotonic nonce for (accountIndex, apiKeyIndex), fetching from
 // /api/v1/nextNonce on first use or after ResetNonce.
 func (c *Client) AllocateNonce(ctx context.Context, accountIndex int64, apiKeyIndex uint8) (int64, error) {
-	key := nonceKey(accountIndex, apiKeyIndex)
-	c.nonceMu.Lock()
-	cur, ok := c.nonces[key]
-	if ok && cur >= 0 {
-		c.nonces[key] = cur + 1
-		c.nonceMu.Unlock()
-		return cur, nil
-	}
-	c.nonceMu.Unlock()
+	return c.AllocateNonceRange(ctx, accountIndex, apiKeyIndex, 1)
+}
 
-	fresh, err := c.FetchNextNonce(ctx, accountIndex, apiKeyIndex)
-	if err != nil {
-		return 0, err
-	}
+// ReleaseUnsentNonce returns only the newest reservation rejected before signing.
+// Never rewind across another request or after an uncertain submission.
+func (c *Client) ReleaseUnsentNonce(account int64, key uint8, n int64) {
 	c.nonceMu.Lock()
-	if existing, exists := c.nonces[key]; exists && existing > fresh {
-		fresh = existing
+	defer c.nonceMu.Unlock()
+	k := nonceKey(account, key)
+	if next, ok := c.nonces[k]; ok && next == n+1 && n >= 0 {
+		c.nonces[k] = n
 	}
-	c.nonces[key] = fresh + 1
-	c.nonceMu.Unlock()
-	return fresh, nil
 }
 
 // AllocateNonceRange reserves count consecutive nonces for atomic batch or multi-leg submission.
@@ -619,19 +588,6 @@ func (c *Client) AllocateNonceRange(ctx context.Context, accountIndex int64, api
 		fresh = existing
 	}
 	c.nonces[key] = fresh + int64(count)
-	c.nonceMu.Unlock()
-	return fresh, nil
-}
-
-// PeekSyncedNonce refreshes from /api/v1/nextNonce and returns the current server nonce without advancing.
-func (c *Client) PeekSyncedNonce(ctx context.Context, accountIndex int64, apiKeyIndex uint8) (int64, error) {
-	fresh, err := c.FetchNextNonce(ctx, accountIndex, apiKeyIndex)
-	if err != nil {
-		return 0, err
-	}
-	key := nonceKey(accountIndex, apiKeyIndex)
-	c.nonceMu.Lock()
-	c.nonces[key] = fresh
 	c.nonceMu.Unlock()
 	return fresh, nil
 }

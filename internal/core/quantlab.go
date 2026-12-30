@@ -62,19 +62,12 @@ func (h *HTTPHandler) quantLabAPI(w http.ResponseWriter, r *http.Request, token 
 			}
 			writeJSON(w, 200, map[string]any{"scripts": items, "count": len(items)})
 		case http.MethodPut:
-			if !h.v2Mutation(w, r, token, true) {
-				return
-			}
 			var in quantlab.ScriptInput
-			if !httpapi.DecodeStrictJSON(w, r, 64*1024, &in) {
+			if !h.decodeMutation(w, r, token, true, 64*1024, &in) {
 				return
 			}
 			saved, err := svc.SaveScript(ctx, in)
-			if err != nil {
-				writeError(w, 400, err.Error())
-				return
-			}
-			writeJSON(w, 200, saved)
+			writeInputResult(w, 200, saved, err)
 		default:
 			writeError(w, 405, "method not allowed")
 		}
@@ -85,8 +78,7 @@ func (h *HTTPHandler) quantLabAPI(w http.ResponseWriter, r *http.Request, token 
 			writeError(w, 404, "unknown quantlab operation")
 			return
 		}
-		if r.Method != http.MethodGet {
-			writeError(w, 405, "method not allowed")
+		if !httpapi.RequireMethod(w, r, http.MethodGet) {
 			return
 		}
 		limit, err := queryPositiveInt(q.Get("limit"), 20, 50)
@@ -95,11 +87,7 @@ func (h *HTTPHandler) quantLabAPI(w http.ResponseWriter, r *http.Request, token 
 			return
 		}
 		versions, err := svc.ListScriptVersions(ctx, id, limit)
-		if err != nil {
-			writeError(w, 400, err.Error())
-			return
-		}
-		writeJSON(w, 200, map[string]any{"versions": versions, "count": len(versions)})
+		writeInputResult(w, 200, map[string]any{"versions": versions, "count": len(versions)}, err)
 
 	case strings.HasPrefix(rel, "scripts/") && strings.Contains(rel, "/versions/") && strings.HasSuffix(rel, "/restore"):
 		parts := strings.Split(strings.TrimPrefix(rel, "scripts/"), "/")
@@ -107,11 +95,7 @@ func (h *HTTPHandler) quantLabAPI(w http.ResponseWriter, r *http.Request, token 
 			writeError(w, 404, "unknown quantlab operation")
 			return
 		}
-		if r.Method != http.MethodPost {
-			writeError(w, 405, "method not allowed")
-			return
-		}
-		if !h.v2Mutation(w, r, token, false) {
+		if !httpapi.RequireMethod(w, r, http.MethodPost) || !h.v2Mutation(w, r, token, false) {
 			return
 		}
 		verNum, pErr := strconv.Atoi(parts[2])
@@ -131,11 +115,7 @@ func (h *HTTPHandler) quantLabAPI(w http.ResponseWriter, r *http.Request, token 
 		writeJSON(w, 200, restored)
 
 	case strings.HasPrefix(rel, "scripts/") && !strings.Contains(strings.TrimPrefix(rel, "scripts/"), "/"):
-		if r.Method != http.MethodDelete {
-			writeError(w, 405, "method not allowed")
-			return
-		}
-		if !h.v2Mutation(w, r, token, false) {
+		if !httpapi.RequireMethod(w, r, http.MethodDelete) || !h.v2Mutation(w, r, token, false) {
 			return
 		}
 		id := strings.TrimPrefix(rel, "scripts/")
@@ -162,8 +142,7 @@ func (h *HTTPHandler) quantLabAPI(w http.ResponseWriter, r *http.Request, token 
 		quantLabPost(ctx, h, w, r, token, svc.RunMonteCarlo)
 
 	case rel == "news-event-study":
-		if r.Method != http.MethodPost {
-			writeError(w, 405, "method not allowed")
+		if !httpapi.RequireMethod(w, r, http.MethodPost) {
 			return
 		}
 		var req quantlab.NewsStudyQuery
@@ -171,15 +150,10 @@ func (h *HTTPHandler) quantLabAPI(w http.ResponseWriter, r *http.Request, token 
 			return
 		}
 		rep, err := h.store.newsStudy(ctx, req)
-		if err != nil {
-			writeError(w, 400, err.Error())
-			return
-		}
-		writeJSON(w, 200, rep)
+		writeInputResult(w, 200, rep, err)
 
 	case rel == "runs":
-		if r.Method != http.MethodGet {
-			writeError(w, 405, "method not allowed")
+		if !httpapi.RequireMethod(w, r, http.MethodGet) {
 			return
 		}
 		limit, err := queryPositiveInt(q.Get("limit"), 25, 100)
@@ -195,8 +169,7 @@ func (h *HTTPHandler) quantLabAPI(w http.ResponseWriter, r *http.Request, token 
 		writeJSON(w, 200, map[string]any{"runs": runs, "count": len(runs)})
 
 	case strings.HasPrefix(rel, "runs/") && !strings.Contains(strings.TrimPrefix(rel, "runs/"), "/"):
-		if r.Method != http.MethodGet {
-			writeError(w, 405, "method not allowed")
+		if !httpapi.RequireMethod(w, r, http.MethodGet) {
 			return
 		}
 		id := strings.TrimPrefix(rel, "runs/")

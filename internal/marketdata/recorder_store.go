@@ -382,6 +382,10 @@ func (s *Store) InsertRecordedBookSnapshot(ctx context.Context, snap OrderBookSn
 	return s.InsertRecordedBookSnapshots(ctx, []OrderBookSnapshot{snap})
 }
 
+func (b OrderBookSnapshot) recorderSource() bool {
+	return b.Source == "" || b.Source == b.Venue || (b.Fixture && b.Source == "fixture")
+}
+
 // InsertRecordedBookSnapshots persists a batch of L2 snapshots grouped by UTC day in single SQLite transactions.
 func (s *Store) InsertRecordedBookSnapshots(ctx context.Context, snaps []OrderBookSnapshot) error {
 	if len(snaps) == 0 {
@@ -396,7 +400,7 @@ func (s *Store) InsertRecordedBookSnapshots(ctx context.Context, snaps []OrderBo
 			// A delayed observation cannot be visible before this recorder received it.
 			snap.AvailableAtMs = s.now().UnixMilli()
 		}
-		if snap.AvailableAtMs < snap.Time || snap.Source == "sequence-gap" {
+		if snap.AvailableAtMs < snap.Time || !snap.recorderSource() {
 			return errors.New("invalid depth observation")
 		}
 		dayKey := recorderDayKeyForUnixSec(snap.Time / 1000)
@@ -658,6 +662,9 @@ func (s *Store) QueryRecordedBookSnapshots(ctx context.Context, venue, symbol st
 			if err := rows.Scan(&snap.Time, &snap.Sequence, &snap.AvailableAtMs, &snap.Source, &snap.Quality, &snap.Fixture, &snap.MidPrice, &snap.Spread, &bids, &asks); err != nil {
 				return err
 			}
+			if !snap.recorderSource() {
+				return errors.New("recorded depth source mismatch")
+			}
 			snap.Bids = decodeOrderBookLevelsBlob(bids)
 			snap.Asks = decodeOrderBookLevelsBlob(asks)
 			out = append(out, snap)
@@ -800,15 +807,17 @@ func readRecordedRows[T any](ctx context.Context, s *Store, venues recordedVenue
 }
 
 // QueryRecordedTrades returns recorded trades ordered chronologically.
+const maxTapeRows = 20000
+
 func (s *Store) QueryRecordedTrades(ctx context.Context, venue, symbol, base string, fromMs, toMs int64, limit int) ([]RecordedTrade, error) {
-	return s.queryRecordedTrades(ctx, singleVenue(venue), symbol, base, fromMs, toMs, 0, limit)
+	return s.queryRecordedTrades(ctx, singleVenue(venue), symbol, base, fromMs, toMs, 0, min(limit, maxTapeRows))
 }
 
 func (s *Store) queryRecordedTrades(ctx context.Context, venues recordedVenues, symbol, base string, fromMs, toMs, decisionMs int64, limit int) ([]RecordedTrade, error) {
 	if limit <= 0 {
 		limit = 500
-	} else if limit > 20000 {
-		limit = 20000
+	} else if limit > maxTapeRows+1 {
+		limit = maxTapeRows + 1
 	}
 	return readRecordedRows(ctx, s, venues, symbol, base, fromMs, toMs, decisionMs, limit,
 		"rec_trades", "venue, symbol, base, ts_ms, trade_id, price, size, notional_usd, side", ",trade_id DESC",
@@ -954,13 +963,13 @@ func (s *Store) pruneRecorderPartitions(ctx context.Context, retentionDays int, 
 	return pruned, nil
 }
 
-func (s *Store) recorderGaps(ctx context.Context) ([]RecordingGap, error) {
+func (s *Store) recorderGaps(ctx context.Context, limit int) ([]RecordingGap, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	if s.closed {
 		return nil, errors.New("marketdata store closed")
 	}
-	rows, err := s.metaReaderLocked().QueryContext(ctx, `SELECT venue,symbol,stream,reason,first_sec,last_sec FROM recorder_gaps ORDER BY last_sec DESC,venue,symbol,stream,reason LIMIT 128`)
+	rows, err := s.metaReaderLocked().QueryContext(ctx, `SELECT venue,symbol,stream,reason,first_sec,last_sec FROM recorder_gaps ORDER BY last_sec DESC,venue,symbol,stream,reason LIMIT ?`, limit)
 	if err != nil {
 		return nil, err
 	}

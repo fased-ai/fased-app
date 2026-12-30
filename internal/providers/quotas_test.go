@@ -62,3 +62,45 @@ func TestQuotaBookSettlementAndFailedClose(t *testing.T) {
 	}
 	check(NewQuotaBook(dir, time.Hour))
 }
+
+func TestMarketQuotaAtomic(t *testing.T) {
+	dir := t.TempDir()
+	b := NewQuotaBook(dir, time.Hour)
+	if _, err := b.UpsertServiceQuota(t.Context(), ServiceQuotaRule{ServiceID: "hyperliquid", DailyCreditBudget: 55, EngineLimits: map[string]int64{"ohlcv": 54}}); err != nil {
+		t.Fatal(err)
+	}
+	admit := func(src string, n int64) error {
+		return b.AdmitMarket("hyperliquid", src, "api.hyperliquid-testnet.xyz", n)
+	}
+	results := make(chan error, 16)
+	for range cap(results) {
+		go func() { results <- admit("ohlcv", 28) }()
+	}
+	successes := 0
+	for range cap(results) {
+		if <-results == nil {
+			successes++
+		}
+	}
+	if successes != 1 || admit("ohlcv", 27) == nil || admit("market", 27) != nil || admit("market", 1) == nil {
+		t.Fatalf("bad admission, %d concurrent successes", successes)
+	}
+	if err := b.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if admit("market", 1) == nil {
+		t.Fatal("closed quota book admitted request")
+	}
+	b = NewQuotaBook(dir, time.Hour)
+	defer b.Close()
+	rules, err := b.ListServiceQuotas(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range rules {
+		if r.ServiceID == "hyperliquid" && r.RequestsToday == 2 && r.CreditsToday == 55 && r.BySource["ohlcv"] == 28 {
+			return
+		}
+	}
+	t.Fatal("weighted usage did not persist")
+}

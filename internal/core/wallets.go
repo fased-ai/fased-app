@@ -665,8 +665,7 @@ func (h *HTTPHandler) walletItem(w http.ResponseWriter, r *http.Request, token s
 				walletReply(w, "entry")(h.store.funds.Reconcile(ctx, svc, id, ref, h.store.loadedOrExistingTradeService))
 			}
 		case kind == "reviews" && (action == "execute" || action == "submit-signed"):
-			if r.Method != http.MethodPost {
-				writeError(w, 405, "method not allowed")
+			if !httpapi.RequireMethod(w, r, http.MethodPost) {
 				return
 			}
 			if !transferAllowed() || !h.v2Mutation(w, r, token, true) {

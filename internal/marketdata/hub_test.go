@@ -158,10 +158,7 @@ func TestFeedHubMockExchangeWebSocketsAndLazyLifecycle(t *testing.T) {
 	relBYB := svc.AcquireFeed(VenueBybit, "BTCUSDT")
 	relKRK := svc.AcquireFeed(VenueKraken, "XBTUSD")
 
-	if n := svc.ActiveFeedConnections(); n != 4 {
-		t.Fatalf("expected 4 venue WS connections (BTC+ETH shared on hyperliquid), got %d", n)
-	}
-
+	waitFeed(t, func() bool { return svc.ActiveFeedConnections() == 4 })
 	// Wait until all 4 venues report trades into FeedCache.
 	deadline := time.Now().Add(4 * time.Second)
 	for time.Now().Before(deadline) {
@@ -409,9 +406,7 @@ func TestFeedHubGenerationPreventsRunningClobberOnStopRestart(t *testing.T) {
 	defer hub.Close()
 
 	rel1 := hub.Acquire(VenueHyperliquid, "BTC")
-	if n := hub.ActiveConnections(); n != 1 {
-		t.Fatalf("expected 1 active connection after first Acquire, got %d", n)
-	}
+	waitFeed(t, func() bool { return hub.ActiveConnections() == 1 })
 	rel1()
 	// Exercise rapid stop/re-acquire across idle grace window under -race.
 	for i := 0; i < 4; i++ {
@@ -443,5 +438,236 @@ func TestFeedHubOptionsIsolation(t *testing.T) {
 	defer plain.Close()
 	if plain.emitInterval != defaultFeedEmitInterval || plain.bookEmitWindow != defaultBookEmitInterval || plain.midsFlushWindow != defaultAllMidsFlushWindow {
 		t.Fatal("live defaults changed")
+	}
+}
+
+func waitFeed(t *testing.T, check func() bool) {
+	t.Helper()
+	for until := time.Now().Add(4 * time.Second); time.Now().Before(until); time.Sleep(5 * time.Millisecond) {
+		if check() {
+			return
+		}
+	}
+	t.Fatal("feed transition timed out")
+}
+
+func TestFeedSocketHealthAndExactGap(t *testing.T) {
+	const v = VenueHyperliquidTestnet
+	var clock atomic.Int64
+	clock.Store(1800000059000)
+	var sockets, opened atomic.Int32
+	conns := make(chan *websocket.Conn, 4)
+	ws := startMockWSServer(t, func(ctx context.Context, c *websocket.Conn) {
+		opened.Add(1)
+		sockets.Add(1)
+		defer sockets.Add(-1)
+		if _, _, err := c.Read(ctx); err != nil {
+			return
+		}
+		conns <- c
+		for {
+			if _, _, e := c.Read(ctx); e != nil {
+				return
+			}
+		}
+	})
+	var candles, extras atomic.Int32
+	s, err := NewService(Config{DataDir: t.TempDir(), Now: func() time.Time { return time.UnixMilli(clock.Load()) }, FeedIdleGrace: 50 * time.Millisecond, WSEndpoints: map[string]string{v: wsURLFromHTTP(ws)}, HTTPTransport: stubRoundTripper(func(r *http.Request) (*http.Response, error) {
+		var req struct {
+			Type string
+			Req  struct{ StartTime, EndTime int64 }
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		if req.Type != "candleSnapshot" {
+			extras.Add(1)
+			return nil, errors.New("unexpected recovery request")
+		}
+		if req.Req.StartTime != 1800000000000 || req.Req.EndTime != 1800000059000 {
+			t.Errorf("wrong window %+v", req.Req)
+		}
+		candles.Add(1)
+		return pr5f2JSONResp(200, `[{"t":1800000000000,"o":"10","h":"11","l":"9","c":"10","v":"2"}]`), nil
+	})})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	h := s.hub
+	h.hlCoinFn = nil
+	status := func() string { return s.GetVenueTelemetry()[VenueHyperliquid].WSState }
+	var release []func()
+	for range 12 {
+		release = append(release, h.Acquire(v, "BTC"))
+	}
+	payload, _ := json.Marshal(s.GetVenueTelemetry()[VenueHyperliquid])
+	if !strings.Contains(string(payload), `"wsConsumers":12`) {
+		t.Errorf("missing consumer count: %s", payload)
+	}
+	conn := func() *websocket.Conn {
+		select {
+		case c := <-conns:
+			return c
+		case <-time.After(3 * time.Second):
+			t.Fatal("no upstream socket")
+		}
+		return nil
+	}
+	c := conn()
+	send := func(msg string) {
+		if err := c.Write(t.Context(), websocket.MessageText, []byte(msg)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	book := func() {
+		raw, _ := json.Marshal(map[string]any{"channel": "l2Book", "data": map[string]any{"coin": "BTC", "time": clock.Load(), "levels": [][]map[string]string{{{"px": "10", "sz": "1"}}, {{"px": "11", "sz": "1"}}}}})
+		send(string(raw))
+	}
+	send(`{"channel":"pong"}`)
+	if status() == "live" || status() == "connected" {
+		t.Errorf("heartbeat promoted socket: %s", status())
+	}
+	book()
+	waitFeed(t, func() bool { _, _, ok := s.cache.GetOrderBook(v, "BTC", 1); return ok })
+	if sockets.Load() != 1 || opened.Load() != 1 || status() != "live" {
+		t.Errorf("shared socket count %d state %s", sockets.Load(), status())
+	}
+	c.CloseNow()
+	waitFeed(t, func() bool { return sockets.Load() == 0 })
+	waitFeed(t, func() bool { return status() == "reconnecting" })
+	if status() != "reconnecting" || h.ActiveConnections() != 0 {
+		t.Errorf("after loss: %s sockets %d", status(), h.ActiveConnections())
+	}
+	if _, _, ok := s.cache.GetOrderBook(v, "BTC", 1); ok {
+		t.Error("old book survived disconnect")
+	}
+	clock.Store(1800000060100)
+	c = conn()
+	send(`{"channel":"pong"}`)
+	send(`{"channel":"l2Book","data":{"coin":"ETH","time":1800000060100,"levels":[[{"px":"10","sz":"1"}],[{"px":"11","sz":"1"}]]}}`)
+	waitFeed(t, func() bool { return s.GetVenueTelemetry()[VenueHyperliquid].WSStreams[vKey(v, "BTC")].RecoveredMs > 0 })
+	if st := status(); st == "connected" || st == "live" {
+		t.Errorf("wrong symbol or REST promoted stream: %s", st)
+	}
+	book()
+	waitFeed(t, func() bool { return candles.Load() > 0 })
+	if extras.Load() != 0 {
+		t.Errorf("unexpected REST calls %d", extras.Load())
+	}
+	waitFeed(t, func() bool { return status() == "live" })
+	clock.Add(6000)
+	send(`{"channel":"pong"}`)
+	if status() != "stale" {
+		t.Errorf("stale feed: %s", status())
+	}
+	for _, f := range release {
+		f()
+	}
+	waitFeed(t, func() bool { return sockets.Load() == 0 && status() == "idle" && h.ActiveConnections() == 0 })
+}
+
+func TestFeedSocketBufferedSequenceGap(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		deltas []binanceDepthDelta
+		want   int64
+	}{
+		{"snapshot alone", []binanceDepthDelta{{FirstID: 91, FinalID: 99}}, 0},
+		{"broken chain", []binanceDepthDelta{{FirstID: 100, FinalID: 101}, {FirstID: 104, FinalID: 105, PrevFinalID: 103}}, -1},
+		{"continuous", []binanceDepthDelta{{FirstID: 100, FinalID: 101}, {FirstID: 102, FinalID: 104, PrevFinalID: 101, EventTimeMs: 1800000000555}}, 1800000000555},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := &binanceWSAdapter{books: map[string]*binanceDiffBookState{"BTCUSDT": {book: newL2BookState(), pending: tc.deltas}}, depthFn: func(context.Context, string, string, bool) (OrderBookSnapshot, int64, error) {
+				return OrderBookSnapshot{Time: 1800000000000, Bids: []OrderBookLevel{{Price: 9, Size: 1}}, Asks: []OrderBookLevel{{Price: 10, Size: 1}}}, 100, nil
+			}}
+			var got int64
+			a.ensureSnapshotAsync("BTCUSDT", true, func(_ string, s OrderBookSnapshot) {
+				got = s.Time
+				if s.Source == "sequence-gap" {
+					got = -1
+				}
+			})
+			a.wait()
+			if got != tc.want {
+				t.Fatalf("published timestamp %d, want %d", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestFeedSocketUnrecoveredAndSameMinute(t *testing.T) {
+	const v = VenueLighterTestnet
+	now := time.Unix(1800000001, 0)
+	st := &StreamHealth{}
+	vr := &venueRunner{venue: v, ready: true, running: true, socket: true, streams: map[string]*StreamHealth{"BTC": st}}
+	var requests atomic.Int32
+	h := newFeedHub(hubOptions{now: func() time.Time { return now }, cache: newFeedCache(func() time.Time { return now }), onReconnect: func(_ context.Context, venue, sym string, from, until int64) bool {
+		requests.Add(1)
+		if venue != v || sym != "BTC" || from != 1800000000 || until != 1800000120 {
+			t.Errorf("incorrect history window %s %s %d %d", venue, sym, from, until)
+		}
+		return false
+	}})
+	defer h.Close()
+	h.venues[v] = vr
+	status := func() StreamHealth { return h.VenueWSStates()[VenueLighter].Streams[vKey(v, "BTC")] }
+	h.dropped(vr, 0)
+	vr.socket = true
+	h.subscribed(t.Context(), vr, 0)
+	if requests.Load() != 0 || status().State != "subscribed" {
+		t.Fatal("same minute required REST or promoted stream")
+	}
+	h.ingestOrderBook(v, "BTC", OrderBookSnapshot{Source: "sequence-gap"})
+	h.observe(vr, "BTC", now.UnixMilli())
+	if got := status(); got.State != "gap" || got.SequenceGaps != 1 {
+		t.Fatalf("trade hid depth gap %+v", got)
+	}
+	h.dropped(vr, 0)
+	now = now.Add(time.Minute)
+	h.dropped(vr, 0)
+	now = now.Add(time.Minute)
+	vr.socket = true
+	h.subscribed(t.Context(), vr, 0)
+	h.ingestOrderBook(v, "BTC", buildOrderBookSnapshot(v, "BTC", now.UnixMilli(), []OrderBookLevel{{Price: 1, Size: 1}}, []OrderBookLevel{{Price: 2, Size: 1}}, v))
+	h.wg.Wait()
+	if got := status(); requests.Load() != 1 || got.State != "gap" || got.MissingFrom != 1800000000 || got.LastSnapshotMs != now.UnixMilli() || got.RecoveredMs != 0 {
+		t.Fatalf("incomplete recovery %+v", got)
+	}
+}
+
+func TestFeedSocketOtherSymbolCannotAuthorizeTradeCache(t *testing.T) {
+	now := time.Now()
+	s, err := NewService(Config{DataDir: t.TempDir(), Now: func() time.Time { return now }, HTTPTransport: stubRoundTripper(func(*http.Request) (*http.Response, error) { return nil, errors.New("no REST") })})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	const v = VenueHyperliquidTestnet
+	s.hub.venues[v] = &venueRunner{venue: v, socket: true, ready: true, running: true, streams: map[string]*StreamHealth{"BTC": {fresh: true, LastEventMs: now.UnixMilli()}}}
+	for _, sym := range []string{"BTC", "ETH"} {
+		s.cache.AppendTrade(v, sym, TradeTick{Time: now.UnixMilli(), Price: 10, Size: 1})
+		trades, err := s.GetTrades(t.Context(), v, sym, 1)
+		if (err == nil && len(trades) > 0) != (sym == "BTC") {
+			t.Errorf("%s served from unrelated stream or lost live ticks, err=%v", sym, err)
+		}
+	}
+}
+
+func TestFeedSocketLighterTestnetMicrosecondBook(t *testing.T) {
+	const venue = VenueLighterTestnet
+	a := lighterWSAdapter{venue: venue, idToSym: map[int]string{4096: "BTC"}}
+	var book OrderBookSnapshot
+	recv := func(_ string, b OrderBookSnapshot) { book = b }
+	a.handleFrame([]byte(`{"channel":"order_book:4096","type":"subscribed/order_book","timestamp":1798587770176,"order_book":{"last_updated_at":1798587769732918,"nonce":10589814,"begin_nonce":0,"bids":[{"price":"10","size":"1"}],"asks":[{"price":"11","size":"1"}]}}`), nil, recv, nil)
+	if book.Time != 1798587769732 || book.Quality != "sampled" {
+		t.Errorf("snapshot %+v", book)
+	}
+	a.handleFrame([]byte(`{"channel":"order_book:4096","type":"update/order_book","timestamp":1798587770473,"order_book":{"last_updated_at":1798587770454821,"nonce":10589819,"begin_nonce":10589814,"bids":[{"price":"10","size":"2"}]}}`), nil, recv, nil)
+	if book.Time != 1798587770454 || book.Sequence != 10589819 || !book.streamObservation(venue, "BTC") {
+		t.Errorf("delta %+v", book)
+	}
+	for _, ts := range []int64{1798587770, 1798587770000, 1798587770000999} {
+		if n := normalizeLighterTimestampMs(ts, nil); n != 1798587770000 {
+			t.Errorf("timestamp %d became %d", ts, n)
+		}
 	}
 }

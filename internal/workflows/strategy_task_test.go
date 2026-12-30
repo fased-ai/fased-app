@@ -7,6 +7,7 @@ import (
 	"github.com/fased-ai/fased-app/internal/trade"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestStrategyTaskRestoreAndLateDecision(t *testing.T) {
@@ -32,7 +33,7 @@ func TestStrategyTaskRestoreAndLateDecision(t *testing.T) {
 	}
 	defer eng.Close()
 	calls := 0
-	svc, err = trade.NewService(trade.Config{DataDir: dir, StrategyTask: wf.StrategyTask,
+	svc, err = trade.NewService(trade.Config{DataDir: dir, StrategyTask: wf.StrategyTask, Now: func() time.Time { return time.Unix(1764000000+3600, 0) },
 		MarketReader: func(context.Context, string, string, string, int) ([]marketdata.Candle, error) {
 			return []marketdata.Candle{{Time: 1764000000, Open: 100, High: 101, Low: 99, Close: 100}}, nil
 		},

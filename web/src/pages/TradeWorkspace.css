@@ -11234,3 +11234,19 @@ select.trd-tif-inline {
     z-index: 120;
   }
 }
+
+.trd-stop-warning {
+  max-height: 5em;
+  overflow: auto;
+}
+
+.trd-stop-warning,
+.trd-feed-warning button {
+  background: var(--wt-surface);
+  color: var(--wt-warn);
+  font: inherit;
+  padding: 4px 12px;
+  text-align: left;
+  border: 0;
+  width: 100%;
+}

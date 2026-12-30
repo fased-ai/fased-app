@@ -2,9 +2,7 @@ package worldintel
 
 import (
 	"context"
-	"errors"
 	"strings"
-	"sync"
 	"time"
 )
 
@@ -21,127 +19,32 @@ func (s *Service) SyncFastLane(ctx context.Context, scheduledReleaseUnix []int64
 	if s == nil || s.store == nil {
 		return SyncResult{}, nil
 	}
-	nowTime := s.now().UTC()
-	nowSec := nowTime.Unix()
-	nowMs := nowTime.UnixMilli()
+	burst := len(scheduledReleaseUnix) > 0 && NextCentralBankPollInterval(s.now().UTC(), scheduledReleaseUnix) <= 10*time.Second
+	return s.syncInternal(ctx, "", false, true, burst)
+}
 
-	all, err := s.store.listSources(ctx)
-	if err != nil {
-		return SyncResult{}, err
+func (s *Service) pollEligible(src SourceConfig, now int64, force, fast, burst bool) bool {
+	if !src.Enabled || (wsSourceKinds[src.Kind] && (fast || !s.fixtureMode)) {
+		return false
 	}
-
-	inMacroBurst := false
-	if len(scheduledReleaseUnix) > 0 {
-		if NextCentralBankPollInterval(nowTime, scheduledReleaseUnix) <= 10*time.Second {
-			inMacroBurst = true
+	if force {
+		return true
+	}
+	if src.NextRetryAt > now {
+		return false
+	}
+	interval := int64(src.PollIntervalSec)
+	if fast {
+		switch {
+		case burst && centralBankSourceIDs[src.ID]:
+			interval = 3
+		case !strings.EqualFold(strings.TrimSpace(src.Lane), LaneFast):
+			return false
+		case interval <= 0:
+			interval = 30
 		}
 	}
-
-	var due []SourceConfig
-	for _, src := range all {
-		if !src.Enabled || wsSourceKinds[src.Kind] {
-			continue
-		}
-		isFast := strings.EqualFold(strings.TrimSpace(src.Lane), LaneFast)
-		isCB := centralBankSourceIDs[src.ID]
-		if !isFast && !(isCB && inMacroBurst) {
-			continue
-		}
-		minInterval := int64(src.PollIntervalSec)
-		if isCB && inMacroBurst {
-			minInterval = 3
-		} else if minInterval <= 0 {
-			minInterval = 30
-		}
-		if src.LastSyncAt > 0 && nowSec-src.LastSyncAt < minInterval {
-			continue
-		}
-		due = append(due, src)
-	}
-	if len(due) == 0 {
-		return SyncResult{SyncedAt: nowSec}, nil
-	}
-
-	res := SyncResult{SyncedAt: nowSec}
-	var mu sync.Mutex
-	var wg sync.WaitGroup
-	sem := make(chan struct{}, 4)
-
-	for _, src := range due {
-		sCopy := src
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			select {
-			case sem <- struct{}{}:
-			case <-ctx.Done():
-				return
-			}
-			defer func() { <-sem }()
-
-			srcCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
-			defer cancel()
-
-			var (
-				evCount   int
-				predCount int
-				syncErr   error
-			)
-			if s.fixtureMode && (s.httpTransport == nil || isFixtureEndpoint(sCopy.Endpoint)) {
-				evCount, predCount, syncErr = s.syncFixtureSource(srcCtx, sCopy, nowSec, nowMs)
-			} else {
-				client := s.publicClient
-				if sCopy.Kind == KindSidecar && sCopy.AllowLocalhost {
-					client = s.localClient
-				}
-				outcome, fErr := fetchSourceConditionalWithAuth(srcCtx, client, s.httpTransport, sCopy, s.breakers, nowTime, s.byokCreds)
-				if errors.Is(fErr, ErrBYOKNotConfigured) {
-					return
-				}
-				if errors.Is(fErr, ErrNotModified) {
-					if outcome.ETag != "" || outcome.LastModified != "" {
-						_ = s.store.updateSourceValidators(srcCtx, sCopy.ID, outcome.ETag, outcome.LastModified)
-					}
-					_ = s.store.markSourceSync(srcCtx, sCopy.ID, nowSec, "", 0)
-					mu.Lock()
-					res.SyncedSources++
-					mu.Unlock()
-					return
-				}
-				if fErr != nil {
-					syncErr = fErr
-				} else {
-					if outcome.ETag != "" || outcome.LastModified != "" {
-						_ = s.store.updateSourceValidators(srcCtx, sCopy.ID, outcome.ETag, outcome.LastModified)
-					}
-					evCount, predCount, syncErr = s.ingestPayloadAt(srcCtx, sCopy, outcome.Body, nowSec, nowMs)
-				}
-			}
-
-			if syncErr != nil {
-				backoffSec := computeAdaptiveBackoffSec(sCopy.ConsecutiveFailures, syncErr.Error(), sCopy.ID)
-				_ = s.store.markSourceSync(srcCtx, sCopy.ID, nowSec, syncErr.Error(), nowSec+backoffSec)
-				mu.Lock()
-				if res.Errors == nil {
-					res.Errors = map[string]string{}
-				}
-				res.Errors[sCopy.ID] = syncErr.Error()
-				mu.Unlock()
-				return
-			}
-			_ = s.store.markSourceSync(srcCtx, sCopy.ID, nowSec, "", 0)
-			mu.Lock()
-			res.SyncedSources++
-			res.EventCount += evCount
-			res.PredictionCount += predCount
-			mu.Unlock()
-		}()
-	}
-	wg.Wait()
-	if res.EventCount > 0 || res.PredictionCount > 0 {
-		s.bus.Publish(StreamEvent{Type: "sync_complete", Lane: LaneFast, Timestamp: nowSec})
-	}
-	return res, nil
+	return src.LastSyncAt <= 0 || interval <= 0 || now-src.LastSyncAt >= interval
 }
 
 func (s *Service) maybeScheduleStoryFollowups(ctx context.Context, src SourceConfig, stories []CanonicalStory, nowSec int64) {
@@ -240,39 +143,72 @@ func (s *Service) stopAutoTriageWorker() {
 	s.autoTriageWg.Wait()
 }
 
+// Each automatic consumer owns its own hourly counter. A nil budget denotes
+// a manual request. Charge provider attempts, including failures and fallbacks.
+type attemptBudget struct {
+	start time.Time
+	used  int
+}
+
+func (b *attemptBudget) take(now time.Time, limit int) bool {
+	if b == nil {
+		return true
+	}
+	if b.start.IsZero() || now.Sub(b.start) >= time.Hour {
+		b.start = now
+		b.used = 0
+	}
+	if limit <= 0 {
+		limit = 30
+	}
+	if b.used >= limit {
+		return false
+	}
+	b.used++
+	return true
+}
+
+// Serialize cache misses for the same operation only. A waiter rechecks the
+// durable result after the writer completes and can abandon its own request.
+func (s *Service) storyJob(ctx context.Context, key string) (func(), error) {
+	done := make(chan struct{})
+	for {
+		actual, busy := s.storyJobs.LoadOrStore(key, done)
+		if !busy {
+			return func() { s.storyJobs.Delete(key); close(done) }, nil
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-actual.(chan struct{}):
+		}
+	}
+}
+
 func (s *Service) runAutoTriageLoop(ctx context.Context, ch <-chan string) {
-	var (
-		windowStart = s.now().UTC()
-		hourlyCount = 0
-	)
+	var budget attemptBudget
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case storyID := <-ch:
-			now := s.now().UTC()
-			if now.Sub(windowStart) >= time.Hour {
-				windowStart = now
-				hourlyCount = 0
+		case storyID, ok := <-ch:
+			if !ok {
+				return
 			}
 			cfg := s.GetStage2Config()
-			maxPerHour := cfg.MaxAutoTriagePerHour
-			if maxPerHour <= 0 {
-				maxPerHour = 30
-			}
-			if !cfg.Enabled || !cfg.AutoTriage || hourlyCount >= maxPerHour {
+			if !cfg.Enabled || !cfg.AutoTriage {
 				continue
 			}
 			tCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
-			analysis, err := s.TriageStory(tCtx, storyID, false)
+			_, err := s.triageStory(tCtx, storyID, false, &budget)
 			cancel()
 			if err != nil {
 				continue
 			}
-			hourlyCount++
+			now := s.now().UTC()
 			if st, ok := s.ring.get(storyID, now.UnixMilli()); ok {
 				copySt := cloneCanonicalStory(st)
-				_ = analysis
+
 				s.bus.Publish(StreamEvent{
 					Type:      "analysis",
 					Lane:      copySt.Lane,

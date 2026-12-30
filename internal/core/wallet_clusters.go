@@ -32,16 +32,11 @@ func (h *HTTPHandler) handleWalletClustersAndBatchAPI(w http.ResponseWriter, r *
 	}
 
 	batchReply := func(res any, err error) {
-		if err != nil {
-			writeError(w, 400, err.Error())
-			return
-		}
-		writeJSON(w, 200, res)
+		writeInputResult(w, 200, res, err)
 	}
 	switch {
 	case rel == "clusters":
-		if r.Method != http.MethodGet {
-			writeError(w, 405, "method not allowed")
+		if !httpapi.RequireMethod(w, r, http.MethodGet) {
 			return
 		}
 		list, err := funds.ListWalletClusters(ctx)

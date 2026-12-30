@@ -39,6 +39,9 @@ export interface TradeFastLaneTelemetry {
 }
 
 export interface TradeOrderRequest {
+  intentId?: string;
+  paperDelayMs?: number;
+  paperAheadQty?: number;
   paperModel?: "standard" | "depth";
   venue: string;
   symbol: string;
@@ -152,6 +155,7 @@ export interface TradeOrderPlan {
   grouping?: string;
   quantity: number;
   filledQty: number;
+  childFills?: Record<string, number>;
   avgFillPrice?: number;
   entryPrice?: number;
   stopPrice?: number;
@@ -306,6 +310,7 @@ export interface TradePaperAccount {
   equityUsd: number;
   usedMarginUsd: number;
   freeMarginUsd: number;
+  deficitUsd?: number;
   unrealizedPnlUsd: number;
   realizedPnlUsd: number;
   totalFeesUsd: number;
@@ -412,12 +417,52 @@ export interface TradePaperFill {
   createdAt: number;
 }
 
+export function stopNotice(snapshot?: Partial<TradeSnapshot> | null): string[] {
+  if (!snapshot) return [];
+  const messages: string[] = [];
+  if (snapshot.killSwitchActive) messages.push("Trading stopped");
+  if (snapshot.signerFreeze === "independent")
+    messages.push("Signer frozen independently");
+  if (snapshot.signerFreeze === "unavailable")
+    messages.push("Signer unavailable");
+  const { pending, inFlight } = snapshot.stop ?? {};
+  if (pending?.length)
+    messages.push("Pending cancellations: " + pending.length);
+  if (inFlight) messages.push("In flight: " + inFlight);
+  for (const p of snapshot.plans ?? []) {
+    if (
+      !p.simulated &&
+      !p.reduceOnly &&
+      p.filledQty > 0 &&
+      (p.status === "cancelled" || p.status === "killed") &&
+      (p.stopOrderId || p.stopPrice || p.takeProfitLegs?.length)
+    ) {
+      const closed = Object.values(p.childFills ?? {}).reduce(
+        (a, b) => a + b,
+        0,
+      );
+      const qty =
+        closed === 0
+          ? p.filledQty + " filled"
+          : closed > p.filledQty
+            ? "Check fills"
+            : Number((p.filledQty - closed).toPrecision(12)) + " remaining";
+      if (closed === p.filledQty) continue;
+      messages.push(p.symbol + " · " + qty + " · Check protection at venue");
+    }
+  }
+  return messages;
+}
+
 export interface TradeSnapshot {
   // Local view metadata. Never infer freshness from the saved policy.
   readEpoch?: number;
   hlRiskSync?: "pending" | "ready" | "failed";
   executionProfile: string;
   simulated: boolean;
+  signerFreeze?:
+    "clear" | "independent" | "trade_stop" | "unavailable" | "not_configured";
+  stop?: { pending?: { orderId: string }[]; inFlight?: number };
   killSwitchActive: boolean;
   killReason?: string;
   policy: TradeRiskPolicy;
@@ -512,12 +557,23 @@ async function checkTradeBinding(
     throw new Error("Account unavailable. Select an account again.");
 }
 
+// Step-up and transport retries share the ticket's identity. A fresh ticket
+// can intentionally repeat identical terms. Never cache credentials.
+const ticketIds = new WeakMap<TradeOrderRequest, string>();
 export async function submitTradeOrder(
   core: CoreRequestOnly,
   req: TradeOrderRequest,
   stepUpToken?: string,
 ): Promise<TradeOrderPlan> {
   await checkTradeBinding(core, req);
+  if (
+    req.executionMode === "live" &&
+    ["hyperliquid", "lighter"].includes(req.venue)
+  ) {
+    const intentId = req.intentId ?? ticketIds.get(req) ?? crypto.randomUUID();
+    ticketIds.set(req, intentId);
+    req = { ...req, intentId };
+  }
   return core.request<TradeOrderPlan>(
     "trade/orders",
     "POST",

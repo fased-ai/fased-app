@@ -200,11 +200,19 @@ func (s *Sessions) Valid(ctx context.Context, db *sql.DB, hash string, now int64
 		}
 		return false
 	}
-	a.expires = now + int64(Lifetime(minutes)/time.Second)
-	if _, err = tx.ExecContext(ctx, "UPDATE sessions SET expires=? WHERE token_hash=?", a.expires, hash); err != nil {
-		return false
+	// Concurrent cache misses queue on the same SQLite writer. Reuse only
+	// the exact deadline and activity already committed by an earlier request.
+	deadline := now + int64(Lifetime(minutes)/time.Second)
+	if a.expires != deadline || a.seen != now {
+		if _, err = tx.ExecContext(ctx, "UPDATE sessions SET expires=? WHERE token_hash=?", deadline, hash); err != nil {
+			return false
+		}
+		if _, err = tx.ExecContext(ctx, `INSERT INTO session_activity(token_hash,last_seen_at) VALUES(?,?)
+ ON CONFLICT(token_hash) DO UPDATE SET last_seen_at=excluded.last_seen_at`, hash, now); err != nil {
+			return false
+		}
 	}
-	if _, err = tx.ExecContext(ctx, "INSERT OR REPLACE INTO session_activity(token_hash,last_seen_at) VALUES(?,?)", hash, now); err != nil || tx.Commit() != nil {
+	if tx.Commit() != nil {
 		return false
 	}
 	return s.Remember(hash, minutes, now, rev)

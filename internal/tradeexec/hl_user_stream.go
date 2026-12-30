@@ -503,11 +503,11 @@ func (s *HyperliquidAdapter) HandleBoundHLNotifications(evt hyperliquid.UserStre
 				return err
 			}
 			lossErr = ReconcileHLFills(ctx, ts, binding, payload.Fills, nil)
-			if !payload.IsSnapshot {
-				if err := recordHLLosses(ctx, ts, binding, user, payload.Fills, nil); err != nil {
-					lossErr = errors.Join(lossErr, err)
-					s.NotifyLossGap(ctx, venue, binding.AccountID, err)
-				}
+			// Snapshots restore risk through the same idempotent ledger. Only
+			// user-facing alerts and auto-sync are suppressed for historical fills.
+			if err := recordHLLosses(ctx, ts, binding, user, payload.Fills, nil); err != nil {
+				lossErr = errors.Join(lossErr, err)
+				s.NotifyLossGap(ctx, venue, binding.AccountID, err)
 			}
 		}
 		if payload.IsSnapshot {

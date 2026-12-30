@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -420,7 +421,7 @@ func TestReplayDepthNoCacheFallbackOnGap(t *testing.T) {
 	defer s.Close()
 	const venue = VenueLighter
 	first := OrderBookSnapshot{Venue: venue, Symbol: "BTC", Source: venue, Time: time.Now().UnixMilli()}
-	s.bookCache.set("book:lighter:BTC:25", first, time.Minute)
+	s.cache.SetOrderBook(venue, "BTC", first)
 	if _, e := s.GetOrderBook(t.Context(), venue, "BTC", 25); e != nil {
 		t.Fatal("fixture cache miss", e)
 	}
@@ -429,7 +430,7 @@ func TestReplayDepthNoCacheFallbackOnGap(t *testing.T) {
 		t.Fatal("pre-gap book returned from REST cache")
 	}
 	epoch := uint64(0)
-	if s.cache.setBook(venue, "BTC", first, &epoch) {
+	if s.cache.setBook(venue, "BTC", first, &epoch, 25) {
 		t.Fatal("in-flight response revived invalid depth")
 	}
 	first.Time++
@@ -1091,4 +1092,113 @@ func TestRecorderDiskBudgetReplayLease(t *testing.T) {
 	check(2)
 	st.releasePartitionDB(held)
 	check(1)
+}
+
+func TestTradingOutageKeepsChartHistoryOnly(t *testing.T) {
+	const now = 1800000000
+	for _, age := range []int64{960, 60} {
+		t.Run(fmt.Sprint(age), func(t *testing.T) {
+			s, err := NewService(Config{DataDir: t.TempDir(), Now: func() time.Time { return time.Unix(now, 0) }, HTTPTransport: stubRoundTripper(func(req *http.Request) (*http.Response, error) {
+				return &http.Response{StatusCode: 503, Header: http.Header{}, Body: http.NoBody, Request: req}, nil
+			})})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer s.Close()
+			ctx := t.Context()
+			var rows []Candle
+			for ts := int64(now - 7200); ts <= now-age; ts += 60 {
+				rows = append(rows, Candle{Time: ts, Open: 101, High: 102, Low: 100, Close: 101})
+			}
+			if err = s.store.UpsertCandles(ctx, VenueHyperliquid, "BTC", "1m", rows); err != nil {
+				t.Fatal(err)
+			}
+			page, err := s.GetCandles(ctx, VenueHyperliquid, "BTC", "1m", TransformOptions{}, 120)
+			if err != nil || len(page.Candles) != len(rows) {
+				t.Fatalf("history lost %d %v", len(page.Candles), err)
+			}
+			reader := HistoryReader(func() (*Service, error) { return s, nil })
+			if _, e := reader.Trading(ctx, VenueHyperliquid, "BTC", "1m", 120); e == nil {
+				t.Fatal("offline chart reached trading")
+			}
+			if page.Source != "sqlite" || page.Warning == "" || page.UpdatedAt != now-age {
+				t.Errorf("outage reported as %q warning=%q update=%d", page.Source, page.Warning, page.UpdatedAt)
+			}
+		})
+	}
+}
+
+func TestTradingCurrentWindowCannotBorrowCachedGap(t *testing.T) {
+	const now = 1800000000
+	var gap bool
+	s, err := NewService(Config{DataDir: t.TempDir(), Now: func() time.Time { return time.Unix(now, 0) }, HTTPTransport: stubRoundTripper(func(req *http.Request) (*http.Response, error) {
+		var rows []string
+		for i := 3; i > 0; i-- {
+			if gap && i == 2 {
+				continue
+			}
+			rows = append(rows, fmt.Sprintf(`{"t":%d,"o":"100","h":"105","l":"99","c":"101","v":"2"}`, (now-i*60)*1000))
+		}
+		return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader("[" + strings.Join(rows, ",") + "]")), Request: req}, nil
+	})})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctx := t.Context()
+	reader := HistoryReader(func() (*Service, error) { return s, nil })
+	read := func() ([]Candle, error) { return reader.Trading(ctx, VenueHyperliquid, "BTC", "1m", 3) }
+	if bars, e := read(); e != nil || len(bars) != 3 || bars[2].Close != 101 {
+		t.Fatalf("healthy: %v %v", bars, e)
+	}
+	gap = true
+	s.candleCache.deletePrefix("candles:")
+	if _, e := read(); e == nil {
+		t.Fatal("ring or persisted history hid provider gap")
+	}
+	if _, e := read(); e == nil {
+		t.Fatal("cached provider gap admitted")
+	}
+	gap = false
+	s.candleCache.deletePrefix("candles:")
+	if bars, e := read(); e != nil || len(bars) != 3 {
+		t.Fatalf("recovery: %v %v", bars, e)
+	}
+}
+
+func TestExecutionBookHyperliquidREST(t *testing.T) {
+	const v = VenueHyperliquidTestnet
+	now := time.Unix(1800000000, 0)
+	for _, tc := range []struct {
+		name    string
+		age     int64
+		ask     int
+		allowed bool
+	}{
+		{"current", 0, 101, true}, {"stale", 60000, 101, false}, {"future", -1, 101, false}, {"crossed", 0, 99, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, err := NewService(Config{DataDir: t.TempDir(), Now: func() time.Time { return now }, HTTPTransport: stubRoundTripper(func(r *http.Request) (*http.Response, error) {
+				if r.URL.Host != "api.hyperliquid-testnet.xyz" {
+					return nil, fmt.Errorf("wrong network")
+				}
+				return pr5f2JSONResp(200, fmt.Sprintf(`{"coin":"BTC","time":%d,"levels":[[{"px":"100","sz":"1"},{"px":"98","sz":"1"}],[{"px":"%d","sz":"2"},{"px":"102","sz":"3"}]]}`, now.UnixMilli()-tc.age, tc.ask)), nil
+			})})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer s.Close()
+			s.hlCatalogCache.set(hlCatalogCacheKey(v), []Instrument{{Venue: v, Symbol: "BTC", CoinID: "BTC", LotSize: .001, SzDecimals: 3}}, time.Minute)
+			for range 2 {
+				b, err := s.GetOrderBook(t.Context(), v, "BTC", 1)
+				if err != nil || len(b.Bids) != 1 || len(b.Asks) != 1 {
+					t.Errorf("requested one level, got %d/%d: %v", len(b.Bids), len(b.Asks), err)
+				}
+			}
+			top := LoadedFeed(func() *Service { return s })
+			if _, _, ok := top.Top(t.Context(), v, "BTC"); ok != tc.allowed {
+				t.Errorf("execution eligibility %v", ok)
+			}
+		})
+	}
 }

@@ -276,13 +276,7 @@ func (s *Service) GetHyperliquidIntel(ctx context.Context, window string) (Hyper
 	}
 
 	cacheKey := "hl-intel:" + w
-	if hit, ok := s.hlIntelCache.get(cacheKey); ok {
-		return hit, nil
-	}
-	res, err := s.flight.Do(ctx, cacheKey, func(ctx context.Context) (any, error) {
-		if hit, ok := s.hlIntelCache.get(cacheKey); ok {
-			return hit, nil
-		}
+	return s.hlIntelCache.load(ctx, s.flight, cacheKey, func(ctx context.Context) (HyperliquidIntelSnapshot, error) {
 		fallback := false
 		cohorts, cErr := s.GetCohorts(ctx, w)
 		if cErr != nil {
@@ -316,11 +310,6 @@ func (s *Service) GetHyperliquidIntel(ctx context.Context, window string) (Hyper
 		s.hlIntelCache.set(cacheKey, snap, 120*time.Second)
 		return snap, nil
 	})
-	if err != nil {
-		return HyperliquidIntelSnapshot{}, err
-	}
-	snap, _ := res.(HyperliquidIntelSnapshot)
-	return snap, nil
 }
 
 func (c *upstreamClient) fetchHyperliquidVaults(ctx context.Context) ([]HyperliquidVaultEntry, error) {
@@ -417,13 +406,7 @@ func (s *Service) GetDeFiLlamaIntel(ctx context.Context) (DeFiLlamaIntelSnapshot
 		snap.Fixture = true
 		return snap, nil
 	}
-	if hit, ok := s.defiLlamaCache.get("defillama"); ok {
-		return hit, nil
-	}
-	res, err := s.flight.Do(ctx, "defillama", func(ctx context.Context) (any, error) {
-		if hit, ok := s.defiLlamaCache.get("defillama"); ok {
-			return hit, nil
-		}
+	return s.defiLlamaCache.load(ctx, s.flight, "defillama", func(ctx context.Context) (DeFiLlamaIntelSnapshot, error) {
 		fetchCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
 		snap, fErr := s.client.fetchDeFiLlamaIntel(fetchCtx, s.now().UTC().Unix())
@@ -437,11 +420,6 @@ func (s *Service) GetDeFiLlamaIntel(ctx context.Context) (DeFiLlamaIntelSnapshot
 		s.defiLlamaCache.set("defillama", snap, 600*time.Second)
 		return snap, nil
 	})
-	if err != nil {
-		return DeFiLlamaIntelSnapshot{}, err
-	}
-	snap, _ := res.(DeFiLlamaIntelSnapshot)
-	return snap, nil
 }
 
 func (c *upstreamClient) fetchDeFiLlamaIntel(ctx context.Context, nowSec int64) (DeFiLlamaIntelSnapshot, error) {
@@ -813,13 +791,7 @@ func (s *Service) GetEconomicCalendar(ctx context.Context, days int) (EconomicCa
 		}, nil
 	}
 	cacheKey := fmt.Sprintf("cal:%d", days)
-	if hit, ok := s.calendarCache.get(cacheKey); ok {
-		return hit, nil
-	}
-	res, err := s.flight.Do(ctx, cacheKey, func(ctx context.Context) (any, error) {
-		if hit, ok := s.calendarCache.get(cacheKey); ok {
-			return hit, nil
-		}
+	return s.calendarCache.load(ctx, s.flight, cacheKey, func(ctx context.Context) (EconomicCalendarSnapshot, error) {
 		fetchCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
 		curNow := s.now().UTC()
@@ -845,11 +817,6 @@ func (s *Service) GetEconomicCalendar(ctx context.Context, days int) (EconomicCa
 		s.calendarCache.set(cacheKey, snap, 15*time.Minute)
 		return snap, nil
 	})
-	if err != nil {
-		return EconomicCalendarSnapshot{}, err
-	}
-	snap, _ := res.(EconomicCalendarSnapshot)
-	return snap, nil
 }
 
 type forexFactoryEvent struct {

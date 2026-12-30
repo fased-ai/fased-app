@@ -44,11 +44,11 @@ func (s *Store) tradeService() (*trade.Service, error) {
 			DataDir:            in.dir,
 			FixtureMode:        s.providerFixture,
 			Now:                in.now,
-			MarketReader:       history.Standard,
+			MarketReader:       history.Trading,
 			DepthReader:        history.Depth,
 			BookReader:         live.Top,
 			FastLaneReader:     s.hl.HyperliquidFastLaneTelemetry,
-			FundingRateReader:  live.FundingBPS,
+			PaperInstrument:    live.PaperInstrument,
 			ExternalKillActive: s.isExternalKillActiveForTrade,
 			PauseTrading: func(ctx context.Context, reason string) error {
 				eng, err := s.existingTasksEngine()
@@ -183,7 +183,14 @@ func (s *Store) changeGlobalStop(ctx context.Context, active bool, reason, actor
 			ids, e = s.syncTasksKill(ctx, active, reason, actor)
 			return e
 		}},
-		trade.StopControl{Name: "signer", Apply: func() error { return tradeexec.SyncTradeFreeze(ctx, s.stopSigner, active, reason) }},
+		trade.StopControl{Name: "signer", AfterCancel: true, Apply: func() error {
+			if !active {
+				return tradeexec.SyncTradeFreeze(ctx, s.stopSigner, false, reason)
+			}
+			freezeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
+			return tradeexec.SyncTradeFreeze(freezeCtx, s.stopSigner, true, reason)
+		}},
 		trade.StopControl{Name: "automation", CheckResume: func() error {
 			auto, err := s.automationService()
 			if err != nil {
@@ -222,10 +229,17 @@ type tradeHTTP struct {
 
 func (h *HTTPHandler) tradeAPI(w http.ResponseWriter, r *http.Request, token string) {
 	rel := strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/v1/trade/"), "/")
-	// Background snapshots must not consume the allowance for trade controls.
+	// Keep stop available even during a burst of scoped cancellations.
+	parts := strings.Split(rel, "/")
+	cancelOrder := len(parts) == 3 && parts[0] == "orders" && parts[1] != "" && parts[2] == "cancel"
 	bucket := "trade"
-	if r.Method == http.MethodGet && (rel == "accounts" || rel == "state") {
+	switch {
+	case r.Method == http.MethodGet && (rel == "accounts" || rel == "state"):
 		bucket = "trade-snapshots"
+	case r.Method == http.MethodPost && rel == "kill":
+		bucket = "trade-stop"
+	case r.Method == http.MethodPost && cancelOrder:
+		bucket = "trade-cancel"
 	}
 	if !h.allowRate(r, bucket, 180) {
 		writeError(w, 429, ErrRateLimited.Error())
@@ -279,11 +293,10 @@ func (h *HTTPHandler) tradeAPI(w http.ResponseWriter, r *http.Request, token str
 	case "jupiter/quote":
 		h.handleJupiterQuoteAPI(w, r, token, "")
 	default:
-		parts := strings.Split(rel, "/")
 		switch {
 		case len(parts) == 2 && parts[0] == "orders":
 			c.modify(ctx, parts[1])
-		case len(parts) == 3 && parts[0] == "orders" && parts[1] != "" && parts[2] == "cancel":
+		case cancelOrder:
 			c.cancel(ctx, parts[1])
 		case parts[0] == "bots" && (len(parts) == 2 || len(parts) == 3) && parts[1] != "":
 			c.bot(ctx, parts[1:])
@@ -333,11 +346,7 @@ func (c tradeHTTP) decode(dst any) bool {
 }
 
 func (c tradeHTTP) result(value any, err error) {
-	if err != nil {
-		writeError(c.w, 400, err.Error())
-		return
-	}
-	writeJSON(c.w, 200, value)
+	writeInputResult(c.w, 200, value, err)
 }
 
 func (c tradeHTTP) report(value any, err error) {
@@ -745,8 +754,8 @@ func (h *HTTPHandler) reviewVenueOrder(w http.ResponseWriter, r *http.Request, t
 	ctx = marketdata.WithTradeMarketVenue(ctx, market)
 	presented := h.presentedStepUpDigest(r, token, action, rec.ID)
 	owner := h.hasAnyOwnerAuth(ctx)
-	review, err := h.store.execution.ReviewStrategy(ctx, rec, norm, tradeexec.ManualOrder{Session: tokenHash(token), Account: rec.ID, Key: route.ReviewKey, PrepareID: norm.PrepareID, Presented: presented, Owner: owner}, route.Prepare, func() (float64, float64, float64) {
-		return marketdata.LoadedFeed(h.store.marketData.current.Load).ReviewQuote(ctx, marketdata.HistoryReader(h.store.marketDataService), norm.Venue, norm.Symbol, norm.Interval, norm.EntryPrice)
+	review, err := h.store.execution.ReviewStrategy(ctx, rec, norm, tradeexec.ManualOrder{Session: tokenHash(token), Account: rec.ID, Key: route.ReviewKey, PrepareID: norm.PrepareID, Presented: presented, Owner: owner}, route.Prepare, func() (float64, float64, bool) {
+		return marketdata.HistoryReader(h.store.marketDataService).Top(ctx, norm.Venue, norm.Symbol)
 	})
 	if err != nil {
 		writeVenueError(w, err)

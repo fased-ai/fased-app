@@ -129,6 +129,7 @@ type symbolBuffer struct {
 	lastTradeWriteMs int64
 	book             *OrderBookSnapshot
 	bookUpdatedMs    int64
+	bookDepth        int // Requested REST coverage. Stream snapshots are independent of request limits.
 	bookGeneration   uint64
 	candles          map[string]*ringBuf[Candle]
 	candlesUpdatedMs map[string]int64
@@ -590,7 +591,7 @@ func (fc *FeedCache) TradesInRange(venue, symbol string, startMs, endMs int64) [
 // SetOrderBook stores an immutable L2 snapshot in the symbol shard with zero slice cloning.
 // Producers must treat Bids/Asks as immutable after calling SetOrderBook.
 func (fc *FeedCache) SetOrderBook(venue, symbol string, snap OrderBookSnapshot) {
-	fc.setBook(venue, symbol, snap, nil)
+	fc.setBook(venue, symbol, snap, nil, 0)
 }
 
 func (fc *FeedCache) bookEpoch(venue, symbol string) uint64 {
@@ -604,7 +605,7 @@ func (fc *FeedCache) bookEpoch(venue, symbol string) uint64 {
 }
 
 // A gap invalidates cached REST responses and any read started before it.
-func (fc *FeedCache) setBook(venue, symbol string, snap OrderBookSnapshot, expected *uint64) bool {
+func (fc *FeedCache) setBook(venue, symbol string, snap OrderBookSnapshot, expected *uint64, depth int) bool {
 	sb := fc.shard(venue, symbol, true)
 	nowMs := fc.now().UTC().UnixMilli()
 	// Cap slice capacities to their lengths so downstream append cannot alias shared backing arrays.
@@ -619,6 +620,11 @@ func (fc *FeedCache) setBook(venue, symbol string, snap OrderBookSnapshot, expec
 	if snap.Source == "sequence-gap" {
 		sb.bookGeneration++
 	}
+	if expected != nil && sb.book != nil && sb.book.Source != "sequence-gap" && sb.book.Time > stored.Time && sb.book.Time <= nowMs {
+		sb.mu.Unlock()
+		return false
+	}
+	sb.bookDepth = depth
 	sb.book = &stored
 	sb.bookUpdatedMs = nowMs
 	sb.mu.Unlock()
@@ -634,10 +640,13 @@ func (fc *FeedCache) GetOrderBook(venue, symbol string, limit int) (OrderBookSna
 	}
 	sb.mu.RLock()
 	defer sb.mu.RUnlock()
-	if sb.book == nil || sb.book.Source == "sequence-gap" {
+	if sb.book == nil || sb.book.Source == "sequence-gap" || sb.bookDepth > 0 && (limit > sb.bookDepth || sb.book.Quality == "incomplete") {
 		return OrderBookSnapshot{}, 0, false
 	}
-	snap := *sb.book
+	return sb.book.limited(limit), sb.bookUpdatedMs, true
+}
+
+func (snap OrderBookSnapshot) limited(limit int) OrderBookSnapshot {
 	if limit > 0 {
 		if len(snap.Bids) > limit {
 			snap.Bids = snap.Bids[:limit:limit]
@@ -646,7 +655,7 @@ func (fc *FeedCache) GetOrderBook(venue, symbol string, limit int) (OrderBookSna
 			snap.Asks = snap.Asks[:limit:limit]
 		}
 	}
-	return snap, sb.bookUpdatedMs, true
+	return snap
 }
 
 // UpsertCandles merges REST/historical bars with any live WS-rolled tip bars without subscribing to live updates.

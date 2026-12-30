@@ -537,15 +537,17 @@ func TestMarketTradeReaderScopes(t *testing.T) {
 	if _, err = open.Standard(ctx, VenueLighter, "BTC", "1m", 4); !errors.Is(err, ErrDisabled) {
 		t.Errorf("disabled history: %v", err)
 	}
-	if rate, ok := loaded.FundingBPS(ctx, VenueHyperliquid, "BTC-PERP"); !ok || rate != 1 {
-		t.Errorf("funding %v %v", rate, ok)
+	if rate := loaded.PaperInstrument(ctx, VenueHyperliquid, "BTC-PERP").Funding8hRate * 10000; rate != 1 {
+		t.Errorf("funding %v", rate)
 	}
 	if _, _, ok := loaded.Top(ctx, VenueHyperliquid, "BTC"); !ok {
 		t.Error("missing top")
 	}
-	unloaded := LoadedFeed(func() *Service { return nil })
-	if _, _, mark := unloaded.ReviewQuote(ctx, open, VenueHyperliquid, "BTC", "1m", 0); mark <= 0 {
-		t.Error("missing history fallback")
+	if _, _, ok := open.Top(ctx, VenueHyperliquid, "BTC"); !ok {
+		t.Error("review did not load top")
+	}
+	if _, _, ok := LoadedFeed(func() *Service { return nil }).Top(ctx, VenueHyperliquid, "BTC"); ok {
+		t.Error("missing book accepted")
 	}
 }
 
@@ -936,5 +938,38 @@ func BenchmarkChartSubscriptions(b *testing.B) {
 			b.Fatal(err)
 		}
 		view.Close()
+	}
+}
+
+func TestBlock3VenueTerms(t *testing.T) {
+	hl, e := parseHyperliquidMetaAndAssetCtxsForVenue(VenueHyperliquidTestnet, []byte(`[{"universe":[{"name":"BTC","maxLeverage":20,"marginTableId":56}],"marginTables":[[56,{"marginTiers":[{"lowerBound":"0","maxLeverage":20},{"lowerBound":"500","maxLeverage":10}]}]]},[{"oraclePx":"95","markPx":"100","funding":"0"}]]`), 1800000000)
+	if e != nil || len(hl) != 1 {
+		t.Fatal(e)
+	}
+	lt, _, e := ParseLighterOrderBookDetailsForVenue([]byte(`{"order_book_details":[{"symbol":"BTC","status":"active","market_id":1,"mark_price":"101","last_trade_price":"90","maintenance_margin_fraction":120,"funding_rate":"-0.0002"}]}`), VenueLighterTestnet, 1800000000)
+	if e != nil || len(lt) != 1 {
+		t.Fatal(e)
+	}
+	if lt[0].MarkPrice != 101 || lt[0].FundingRate != -.0002 {
+		t.Errorf("Lighter mark=%v rate=%v", lt[0].MarkPrice, lt[0].FundingRate)
+	}
+	for i, m := range []Instrument{hl[0], lt[0]} {
+		b, _ := json.Marshal(m)
+		var v struct {
+			Maintenance  []struct{ From, Rate float64 }
+			FundingKnown bool
+		}
+		if e := json.Unmarshal(b, &v); e != nil || !v.FundingKnown || len(v.Maintenance) != 2-i || v.Maintenance[0].Rate != []float64{.025, .012}[i] {
+			t.Errorf("venue %v incomplete %v", i, v)
+		}
+	}
+}
+
+func TestBlock3LiveFunding(t *testing.T) {
+	s := &Service{lighterLiveStats: map[string]map[string]LighterMarketStats{VenueLighter: {"BTC": {MarkPrice: 101, FundingKnown: true, FundingRate: 0, UpdatedAtSec: 20}}}}
+	inst := Instrument{Symbol: "BTC", MarkPrice: 100, FundingRate: .1, FundingKnown: true, Funding8hRate: .8, UpdatedAt: 10}
+	get := func() Instrument { return s.applyLighterLiveStatsOverlay(VenueLighter, []Instrument{inst})[0] }
+	if p := get(); !p.FundingKnown || p.FundingRate != 0 || p.Funding8hRate != 0 {
+		t.Fatal("old rate persisted")
 	}
 }
