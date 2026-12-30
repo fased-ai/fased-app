@@ -448,3 +448,54 @@ func TestBlock3SingleTargetEntry(t *testing.T) {
 		t.Fatalf("replay %s order=%q delivered=%d avg=%v volume=%v err=%v", got.Status, got.VenueOrderID, delivered, got.AvgFillPrice, got.ReceiptVolume, err)
 	}
 }
+
+func TestBlock3ProtectedReceiptDirection(t *testing.T) {
+	ctx := t.Context()
+	s, err := NewService(reservationConfig(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	p := stopTestPlan()
+	p.Strategy, p.Venue, p.Side, p.Quantity, p.VenueAccountIndex = StrategyLimit, "lighter", SideBuy, 1, 530
+	p.VenueOrderIDs = []string{"1", "2", "3"}
+	p.StopOrderID = "2"
+	p.TakeProfitLegs = []TakeProfitLeg{{Price: 110, SizePct: 100, VenueOrderID: "3"}}
+	if err := s.store.savePlan(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"2", "3", "1"} {
+		reduce := id == "1"
+		side := SideSell
+		if reduce {
+			side = SideBuy
+		}
+		r := VenueReceipt{Ref: p.VenueOrderRef(id), Side: side, Quantity: 1, Filled: 1, Status: StatusFilled, ReduceOnly: &reduce}
+		if s.ReconcileVenueReceipt(ctx, r) != 0 {
+			t.Errorf("leg %s accepted conflicting reduce-only flag", id)
+		}
+		if id != "1" {
+			reduce = true
+			r.Side = SideBuy
+			if s.ReconcileVenueReceipt(ctx, r) != 0 {
+				t.Errorf("exit %s accepted the opening side", id)
+			}
+		}
+	}
+	got, err := s.store.getPlan(ctx, p.ID)
+	if err != nil || got.Status != StatusActive || got.FilledQty != 0 {
+		t.Fatal("conflicting receipts changed plan", err)
+	}
+	reduce := false
+	if s.ReconcileVenueReceipt(ctx, VenueReceipt{Ref: p.VenueOrderRef("1"), Side: SideBuy, Quantity: 1, Filled: 1, Status: StatusFilled, ReduceOnly: &reduce}) != 1 {
+		t.Fatal("valid protected entry refused")
+	}
+	p.ID = "second"
+	if err := s.store.savePlan(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	reduce = true
+	if s.ReconcileVenueReceipt(ctx, VenueReceipt{Ref: p.VenueOrderRef("2"), Side: SideSell, Quantity: 1, Status: StatusCancelled, ReduceOnly: &reduce}) != 1 {
+		t.Fatal("valid protective cancellation refused")
+	}
+}
