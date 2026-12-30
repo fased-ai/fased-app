@@ -123,30 +123,14 @@ func (s *store) getBot(ctx context.Context, id string) (TradeBot, error) {
 	return b, nil
 }
 
-func (s *store) listBots(ctx context.Context, status string, limit int) ([]TradeBot, error) {
-	if limit == 0 || limit > 200 {
-		limit = 100
-	}
+func (s *store) listBots(ctx context.Context) ([]TradeBot, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	if s.closed || s.readerDB() == nil {
 		return nil, errors.New("trade store closed")
 	}
-	var (
-		rows *sql.Rows
-		err  error
-	)
-	if strings.TrimSpace(status) != "" {
-		rows, err = s.readerDB().QueryContext(ctx,
-			`SELECT payload_json FROM trade_bots WHERE status = ? ORDER BY updated_at DESC, id ASC LIMIT ?`,
-			strings.TrimSpace(status), limit,
-		)
-	} else {
-		rows, err = s.readerDB().QueryContext(ctx,
-			`SELECT payload_json FROM trade_bots ORDER BY updated_at DESC, id ASC LIMIT ?`,
-			limit,
-		)
-	}
+	// Saved strategies are definitions, not a page of execution history.
+	rows, err := s.readerDB().QueryContext(ctx, `SELECT payload_json FROM trade_bots ORDER BY updated_at DESC, id ASC`)
 	if err != nil {
 		return nil, err
 	}
@@ -159,7 +143,7 @@ func (s *store) listBots(ctx context.Context, status string, limit int) ([]Trade
 		}
 		var b TradeBot
 		if uErr := json.Unmarshal([]byte(raw), &b); uErr != nil {
-			continue
+			return nil, fmt.Errorf("decode strategy: %w", uErr)
 		}
 		out = append(out, b)
 	}
@@ -274,7 +258,7 @@ func (s *Service) CreateBot(ctx context.Context, raw CreateBotRequest) (TradeBot
 // RestoreStrategies imports saved definitions as inactive Tasks. Clear old
 // deployment flags before consulting any account, including an unavailable one.
 func (s *Service) RestoreStrategies(ctx context.Context) error {
-	rows, err := s.store.listBots(ctx, "", -1)
+	rows, err := s.store.listBots(ctx)
 	if err != nil {
 		return err
 	}
@@ -299,7 +283,7 @@ func (s *Service) RestoreStrategies(ctx context.Context) error {
 
 // ListBots returns persisted trading bots ordered by latest update.
 func (s *Service) ListBots(ctx context.Context) ([]TradeBot, error) {
-	bots, err := s.store.listBots(ctx, "", 100)
+	bots, err := s.store.listBots(ctx)
 	if err != nil {
 		return nil, err
 	}

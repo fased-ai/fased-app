@@ -893,3 +893,33 @@ func TestBlock3GapJournalRestart(t *testing.T) {
 		}
 	}
 }
+
+func TestTradeEmergencyCapacity(t *testing.T) {
+	s := fixtureStore(t)
+	s.providerFixture = true
+	now := time.Now().UTC().Truncate(time.Hour)
+	s.now = func() time.Time { return now }
+	ts, token, csrf := startV2HTTPTestServer(t, s)
+	post := func(path, body string, want int) []byte {
+		t.Helper()
+		r := stage4Req(ts.Config.Handler, http.MethodPost, ts.URL, "/api/v1/trade/"+path, body, token, ts.URL, csrf)
+		if r.Code != want {
+			t.Fatalf("%s: got %d, want %d", path, r.Code, want)
+		}
+		return r.Body.Bytes()
+	}
+	var plan trade.OrderPlan
+	if err := json.Unmarshal(post("orders", `{"venue":"binance","symbol":"BTCUSDT","mode":"bot","strategy":"dca","side":"buy","quantity":0.02,"slices":4,"intervalSeconds":60}`, 200), &plan); err != nil || plan.ID == "" {
+		t.Fatal("missing fixture plan", err)
+	}
+	for range 179 {
+		post("state", "{}", 405)
+	}
+	post("orders", "{}", 429)
+	post("orders/"+plan.ID+"/cancel", "{}", 200)
+	for range 179 {
+		post("orders/missing/cancel", "{}", 404)
+	}
+	post("orders/missing/cancel", "{}", 429)
+	post("kill", `{"active":true,"reason":"test stop"}`, 200)
+}

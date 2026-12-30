@@ -603,10 +603,15 @@ func (s *store) queryPlans(ctx context.Context, status string, limit int) ([]Ord
 			strings.TrimSpace(status), limit,
 		)
 	} else {
-		rows, err = s.readerDB().QueryContext(ctx,
-			`SELECT payload_json FROM trade_plans ORDER BY updated_at DESC, id ASC LIMIT ?`,
-			limit,
-		)
+		// One read snapshot, with the limit applied only to inactive history.
+		rows, err = s.readerDB().QueryContext(ctx, `
+			SELECT payload_json FROM (
+				SELECT id, updated_at, payload_json FROM trade_plans WHERE status = ?1
+				UNION ALL SELECT * FROM (
+					SELECT id, updated_at, payload_json FROM trade_plans WHERE status != ?1
+					ORDER BY updated_at DESC, id ASC LIMIT ?2
+				)
+			) ORDER BY updated_at DESC, id ASC`, StatusActive, limit)
 	}
 	if err != nil {
 		return nil, err
@@ -620,10 +625,7 @@ func (s *store) queryPlans(ctx context.Context, status string, limit int) ([]Ord
 		}
 		var p OrderPlan
 		if uErr := json.Unmarshal([]byte(raw), &p); uErr != nil {
-			if limit < 0 {
-				return nil, fmt.Errorf("decode active plan: %w", uErr)
-			}
-			continue
+			return nil, fmt.Errorf("decode trade plan: %w", uErr)
 		}
 		out = append(out, p)
 	}

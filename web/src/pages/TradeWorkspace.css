@@ -11242,7 +11242,7 @@ select.trd-tif-inline {
 
 .trd-stop-warning,
 .trd-feed-warning button {
-  background: var(--wt-panel);
+  background: var(--wt-surface);
   color: var(--wt-warn);
   font: inherit;
   padding: 4px 12px;

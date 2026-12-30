@@ -46,6 +46,9 @@ Receive	Получить	Recibir	接收	수령	Al
 Received	Получено	Recibido	已收到	수령 완료	Alındı
 Reconcile	Проверить статус	Verificar estado	核对状态	상태 확인	Mutabakat yap
 Signature	Подпись	Firma	签名	서명	İmza
+Check feed	Проверить поток	Verificar datos	检查行情	시세 확인	Veri akışını kontrol et
+Delay (ms)	Задержка (мс)	Retardo (ms)	延迟（毫秒）	지연 시간(ms)	Gecikme (ms)
+Size ahead	Объём в очереди впереди	Volumen por delante	前方排队量	앞선 주문 수량	Öndeki emir miktarı
 Slippage	Проскальзывание	Deslizamiento	滑点	슬리피지	Kayma
 Swap	Обмен	Intercambiar	兑换	스왑	Takas
 atomic units	минимальных единиц	unidades mínimas	最小单位	최소 단위	atomik birim

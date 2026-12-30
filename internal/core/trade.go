@@ -229,10 +229,17 @@ type tradeHTTP struct {
 
 func (h *HTTPHandler) tradeAPI(w http.ResponseWriter, r *http.Request, token string) {
 	rel := strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/v1/trade/"), "/")
-	// Background snapshots must not consume the allowance for trade controls.
+	// Keep stop available even during a burst of scoped cancellations.
+	parts := strings.Split(rel, "/")
+	cancelOrder := len(parts) == 3 && parts[0] == "orders" && parts[1] != "" && parts[2] == "cancel"
 	bucket := "trade"
-	if r.Method == http.MethodGet && (rel == "accounts" || rel == "state") {
+	switch {
+	case r.Method == http.MethodGet && (rel == "accounts" || rel == "state"):
 		bucket = "trade-snapshots"
+	case r.Method == http.MethodPost && rel == "kill":
+		bucket = "trade-stop"
+	case r.Method == http.MethodPost && cancelOrder:
+		bucket = "trade-cancel"
 	}
 	if !h.allowRate(r, bucket, 180) {
 		writeError(w, 429, ErrRateLimited.Error())
@@ -286,11 +293,10 @@ func (h *HTTPHandler) tradeAPI(w http.ResponseWriter, r *http.Request, token str
 	case "jupiter/quote":
 		h.handleJupiterQuoteAPI(w, r, token, "")
 	default:
-		parts := strings.Split(rel, "/")
 		switch {
 		case len(parts) == 2 && parts[0] == "orders":
 			c.modify(ctx, parts[1])
-		case len(parts) == 3 && parts[0] == "orders" && parts[1] != "" && parts[2] == "cancel":
+		case cancelOrder:
 			c.cancel(ctx, parts[1])
 		case parts[0] == "bots" && (len(parts) == 2 || len(parts) == 3) && parts[1] != "":
 			c.bot(ctx, parts[1:])
