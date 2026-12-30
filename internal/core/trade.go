@@ -44,7 +44,7 @@ func (s *Store) tradeService() (*trade.Service, error) {
 			DataDir:            in.dir,
 			FixtureMode:        s.providerFixture,
 			Now:                in.now,
-			MarketReader:       history.Standard,
+			MarketReader:       history.Trading,
 			DepthReader:        history.Depth,
 			BookReader:         live.Top,
 			FastLaneReader:     s.hl.HyperliquidFastLaneTelemetry,
@@ -333,11 +333,7 @@ func (c tradeHTTP) decode(dst any) bool {
 }
 
 func (c tradeHTTP) result(value any, err error) {
-	if err != nil {
-		writeError(c.w, 400, err.Error())
-		return
-	}
-	writeJSON(c.w, 200, value)
+	writeInputResult(c.w, 200, value, err)
 }
 
 func (c tradeHTTP) report(value any, err error) {
@@ -745,8 +741,8 @@ func (h *HTTPHandler) reviewVenueOrder(w http.ResponseWriter, r *http.Request, t
 	ctx = marketdata.WithTradeMarketVenue(ctx, market)
 	presented := h.presentedStepUpDigest(r, token, action, rec.ID)
 	owner := h.hasAnyOwnerAuth(ctx)
-	review, err := h.store.execution.ReviewStrategy(ctx, rec, norm, tradeexec.ManualOrder{Session: tokenHash(token), Account: rec.ID, Key: route.ReviewKey, PrepareID: norm.PrepareID, Presented: presented, Owner: owner}, route.Prepare, func() (float64, float64, float64) {
-		return marketdata.LoadedFeed(h.store.marketData.current.Load).ReviewQuote(ctx, marketdata.HistoryReader(h.store.marketDataService), norm.Venue, norm.Symbol, norm.Interval, norm.EntryPrice)
+	review, err := h.store.execution.ReviewStrategy(ctx, rec, norm, tradeexec.ManualOrder{Session: tokenHash(token), Account: rec.ID, Key: route.ReviewKey, PrepareID: norm.PrepareID, Presented: presented, Owner: owner}, route.Prepare, func() (float64, float64, bool) {
+		return marketdata.HistoryReader(h.store.marketDataService).Top(ctx, norm.Venue, norm.Symbol)
 	})
 	if err != nil {
 		writeVenueError(w, err)

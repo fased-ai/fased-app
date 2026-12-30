@@ -100,11 +100,7 @@ func (h *HTTPHandler) handleServiceQuotasAPI(w http.ResponseWriter, r *http.Requ
 			return
 		}
 		saved, err := h.store.Quotas.UpsertServiceQuota(ctx, in)
-		if err != nil {
-			writeError(w, 400, err.Error())
-			return
-		}
-		writeJSON(w, 200, map[string]any{"quota": saved})
+		writeInputResult(w, 200, map[string]any{"quota": saved}, err)
 	default:
 		writeError(w, 405, "method not allowed")
 	}

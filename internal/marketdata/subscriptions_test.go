@@ -543,9 +543,11 @@ func TestMarketTradeReaderScopes(t *testing.T) {
 	if _, _, ok := loaded.Top(ctx, VenueHyperliquid, "BTC"); !ok {
 		t.Error("missing top")
 	}
-	unloaded := LoadedFeed(func() *Service { return nil })
-	if _, _, mark := unloaded.ReviewQuote(ctx, open, VenueHyperliquid, "BTC", "1m", 0); mark <= 0 {
-		t.Error("missing history fallback")
+	if _, _, ok := open.Top(ctx, VenueHyperliquid, "BTC"); !ok {
+		t.Error("review did not load top")
+	}
+	if _, _, ok := LoadedFeed(func() *Service { return nil }).Top(ctx, VenueHyperliquid, "BTC"); ok {
+		t.Error("missing book accepted")
 	}
 }
 

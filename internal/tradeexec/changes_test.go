@@ -969,3 +969,19 @@ func TestTimedLighterOrderIdentity(t *testing.T) {
 		}
 	}
 }
+
+func TestChaseReviewRequiresBook(t *testing.T) {
+	for _, quote := range [][2]float64{{0, 0}, {101, 100}, {100, 101}} {
+		called := false
+		_, err := (&VenueServices{}).ReviewStrategy(t.Context(), tradeaccounts.VenueAccountPublic{}, trade.OrderRequest{Strategy: trade.StrategyChaseLimit, Side: trade.SideBuy, EntryPrice: 99}, ManualOrder{}, func(_ context.Context, m ManualOrder) (OrderReview, error) {
+			called = true
+			if m.Terms.Price != 100 {
+				t.Errorf("price %v", m.Terms.Price)
+			}
+			return OrderReview{}, nil
+		}, func() (float64, float64, bool) { return quote[0], quote[1], quote[0] != 0 })
+		if valid := quote[0] == 100; called != valid || (err == nil) != valid {
+			t.Errorf("quote %v called %v error %v", quote, called, err)
+		}
+	}
+}

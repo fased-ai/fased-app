@@ -3,9 +3,11 @@ package marketdata
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"net/url"
@@ -141,17 +143,18 @@ func interleavePublicIPs(addrs []net.IPAddr) []net.IPAddr {
 	return out
 }
 
-// RateLimitError indicates an upstream HTTP 429 rate-limit backoff window is active.
+// RateLimitError reports a provider cooldown or local capacity limit.
 type RateLimitError struct {
 	Host       string
 	RetryAfter time.Duration
+	local      bool
 }
 
 func (e *RateLimitError) Error() string {
 	if e == nil {
 		return "upstream rate limited"
 	}
-	secs := int(e.RetryAfter.Seconds())
+	secs := int(math.Ceil(e.RetryAfter.Seconds()))
 	if secs < 1 {
 		secs = 1
 	}
@@ -165,6 +168,8 @@ type upstreamClient struct {
 	poolFlight    *callGroup
 	cooldownMu    sync.Mutex
 	cooldownUntil map[string]time.Time
+	charges       map[string][]time.Time
+	admit         func(string, string, string, int64) error
 	lighterMu     sync.RWMutex
 	lighterIDs    map[string]map[string]int
 	lighterAt     map[string]time.Time
@@ -190,11 +195,11 @@ func newUpstreamClient(override http.RoundTripper) *upstreamClient {
 		},
 		poolCache:     newTTLCache[string](256, nil),
 		poolFlight:    newCallGroup(),
-		cooldownUntil: make(map[string]time.Time),
-		lighterIDs:    make(map[string]map[string]int),
-		lighterAt:     make(map[string]time.Time),
-		telemetry:     newVenueTelemetryStore(time.Now),
-		now:           time.Now,
+		cooldownUntil: make(map[string]time.Time), charges: map[string][]time.Time{},
+		lighterIDs: make(map[string]map[string]int),
+		lighterAt:  make(map[string]time.Time),
+		telemetry:  newVenueTelemetryStore(time.Now),
+		now:        time.Now,
 	}
 }
 
@@ -207,7 +212,7 @@ func (c *upstreamClient) activeCooldownsByPlugin() map[string]int {
 	c.cooldownMu.Lock()
 	defer c.cooldownMu.Unlock()
 	for host, until := range c.cooldownUntil {
-		rem := int(until.Sub(now).Seconds())
+		rem := int(math.Ceil(until.Sub(now).Seconds()))
 		if rem <= 0 {
 			continue
 		}
@@ -219,6 +224,34 @@ func (c *upstreamClient) activeCooldownsByPlugin() map[string]int {
 	return out
 }
 
+// Show the busiest rolling window, never add unrelated networks together.
+func (c *upstreamClient) minuteUsage(out map[string]VenueTelemetry) {
+	c.cooldownMu.Lock()
+	defer c.cooldownMu.Unlock()
+	now := c.nowTime()
+	for key, entries := range c.charges {
+		host, _, endpoint := strings.Cut(key, "/")
+		id, _, _, limit := marketCost(&url.URL{Host: host}, nil)
+		if endpoint {
+			limit = lighterRecentLimit
+		}
+		item, ok := out[id]
+		if !ok || limit == 0 {
+			continue
+		}
+		used := 0
+		for _, expiry := range entries {
+			if expiry.After(now) {
+				used++
+			}
+		}
+		if item.MinuteLimit == 0 || used*item.MinuteLimit > item.MinuteUsed*limit {
+			item.MinuteUsed, item.MinuteLimit = used, limit
+			out[id] = item
+		}
+	}
+}
+
 func (c *upstreamClient) nowTime() time.Time {
 	if c != nil && c.now != nil {
 		return c.now()
@@ -226,63 +259,231 @@ func (c *upstreamClient) nowTime() time.Time {
 	return time.Now()
 }
 
-func (c *upstreamClient) checkCooldown(host string) error {
-	if c == nil || host == "" {
-		return nil
+// Binance spot mirrors serve the same API. A 429 is not permission
+// to try the other hostname. Keep separate networks independent.
+func marketBucket(host string) string {
+	if host == "data-api.binance.vision" {
+		return "api.binance.com"
 	}
-	c.cooldownMu.Lock()
-	until, ok := c.cooldownUntil[host]
-	c.cooldownMu.Unlock()
-	if !ok {
-		return nil
-	}
-	rem := until.Sub(c.nowTime())
-	if rem <= 0 {
-		c.cooldownMu.Lock()
-		delete(c.cooldownUntil, host)
-		c.cooldownMu.Unlock()
-		return nil
-	}
-	return &RateLimitError{Host: host, RetryAfter: rem}
+	return host
 }
 
 func parseRetryAfterHeader(raw string, now time.Time) time.Duration {
 	clean := strings.TrimSpace(raw)
-	if clean == "" {
-		return 30 * time.Second
-	}
-	if secs, err := strconv.Atoi(clean); err == nil {
-		d := time.Duration(secs) * time.Second
-		if d < 5*time.Second {
-			return 5 * time.Second
+	if n, err := strconv.ParseUint(clean, 10, 64); err == nil || errors.Is(err, strconv.ErrRange) {
+		if n > math.MaxInt64/uint64(time.Second) {
+			return time.Duration(math.MaxInt64)
 		}
-		if d > 120*time.Second {
-			return 120 * time.Second
-		}
-		return d
+		return max(5*time.Second, time.Duration(n)*time.Second)
 	}
 	if t, err := http.ParseTime(clean); err == nil {
-		d := t.Sub(now)
-		if d < 5*time.Second {
-			return 5 * time.Second
-		}
-		if d > 120*time.Second {
-			return 120 * time.Second
-		}
-		return d
+		return max(5*time.Second, t.Sub(now))
 	}
 	return 30 * time.Second
 }
 
-func (c *upstreamClient) recordRateLimit(host, retryAfterHeader string) *RateLimitError {
+func (c *upstreamClient) recordRateLimit(host, header string) *RateLimitError {
+	c.cooldownMu.Lock()
+	defer c.cooldownMu.Unlock()
 	now := c.nowTime()
-	d := parseRetryAfterHeader(retryAfterHeader, now)
-	if c != nil && host != "" {
-		c.cooldownMu.Lock()
-		c.cooldownUntil[host] = now.Add(d)
-		c.cooldownMu.Unlock()
-	}
+	key := marketBucket(host)
+	d := max(parseRetryAfterHeader(header, now), c.cooldownUntil[key].Sub(now))
+	c.cooldownUntil[key] = now.Add(d)
 	return &RateLimitError{Host: host, RetryAfter: d}
+}
+
+func (c *upstreamClient) checkCooldown(host string) error {
+	c.cooldownMu.Lock()
+	defer c.cooldownMu.Unlock()
+	return c.blocked(marketBucket(host), c.nowTime())
+}
+func (c *upstreamClient) blocked(host string, now time.Time) error {
+	if d := c.cooldownUntil[host].Sub(now); d > 0 {
+		return &RateLimitError{Host: host, RetryAfter: d}
+	}
+	return nil
+}
+
+type etfRequest struct{}
+type displayRead struct{}
+
+// Standard requests are also subject to the tighter Advanced endpoint limit.
+const lighterRecentLimit = 24000 / 600
+
+// Leave one maximum candle request and book read above the display ceiling.
+// The management allowance is already excluded from the market data limit.
+func displayLimit(id string, capacity int) int {
+	switch id {
+	case VenueHyperliquid:
+		return capacity - (20 + 5000/60) - 2
+	case VenueLighter:
+		return capacity - 2
+	}
+	return capacity
+}
+
+// Price public requests before dispatch. Reserve by requested range even
+// for failed or short responses. These units are not an exchange invoice.
+func marketCost(u *url.URL, body []byte) (id, source string, weight, capacity int) {
+	host := u.Hostname()
+	id, source, weight = hostToPluginID(host), "market", 1
+	switch id {
+	case VenueHyperliquid:
+		// Leave a cancellation and two state checks outside the data budget.
+		capacity, weight = 1200-5, 20
+		var info struct {
+			Type string
+			Req  struct {
+				StartTime, EndTime int64
+				Interval           string
+			}
+		}
+		_ = json.Unmarshal(body, &info)
+		switch info.Type {
+		case "l2Book", "allMids", "clearinghouseState", "orderStatus", "spotClearinghouseState", "exchangeStatus":
+			weight = 2
+		case "userRole":
+			weight = 60
+		case "recentTrades", "fundingHistory":
+			source, weight = "trades", 20+2000/20
+		case "candleSnapshot":
+			source = "ohlcv"
+			r := info.Req
+			step, err := IntervalSeconds(r.Interval)
+			rows := int64(5000)
+			if err == nil && step > 0 && r.StartTime > 0 && r.EndTime >= r.StartTime {
+				rows = min(rows, (r.EndTime-r.StartTime)/(1000*step)+1)
+			}
+			weight += int(rows / 60)
+		}
+	case VenueLighter, VenueLighterTestnet:
+		capacity = 60 - 3 // Public reads only. Reserve a cancellation and two state reads.
+		if strings.HasSuffix(u.Path, "/candles") {
+			source = "ohlcv"
+		}
+	case VenueBinance:
+		capacity = 1200
+		limit, _ := strconv.Atoi(u.Query().Get("limit"))
+		futures := host == "fapi.binance.com"
+		switch {
+		case strings.HasSuffix(u.Path, "/klines"):
+			source, weight = "ohlcv", 2
+			if futures {
+				switch {
+				case limit > 1000:
+					weight = 10
+				case limit >= 500 || limit == 0:
+					weight = 5
+				case limit < 100:
+					weight = 1
+				}
+			}
+		case strings.HasSuffix(u.Path, "/depth"):
+			weight = 5
+			if limit > 100 {
+				weight = 25
+			}
+			if futures && limit <= 50 {
+				weight = 2
+			}
+		case strings.HasSuffix(u.Path, "/trades"):
+			source, weight = "trades", 25
+			if futures {
+				weight = 5
+			}
+		case strings.HasSuffix(u.Path, "/ticker/24hr") && u.Query().Get("symbol") == "":
+			weight = 80
+			if futures {
+				weight = 40
+			}
+		case strings.HasSuffix(u.Path, "/premiumIndex") && u.Query().Get("symbol") == "":
+			weight = 10
+		}
+	case "solana":
+		if host == "datapi.jup.ag" {
+			id, source = "jupiter", "ohlcv"
+		} else {
+			id, capacity, source = "geckoterminal", 10, "dex_pools"
+			if strings.Contains(u.Path, "/ohlcv/") {
+				source = "ohlcv"
+			} else if strings.HasSuffix(u.Path, "/trades") {
+				source = "trades"
+			}
+		}
+	case "dexscreener":
+		source = "pools"
+	case "birdeye", "mobula", "coingecko_pro":
+		source = "ohlcv"
+	case "cftc_cot", "us_treasury", "etf_flows", "btc_onchain":
+		source = "intel"
+	case "www.bitstamp.net":
+		id = "bitstamp"
+	case "api.gemini.com":
+		id = "gemini_market"
+	}
+	return
+}
+
+var errMarketQuota = errors.New("API quota")
+
+func retryBlocked(err error) bool {
+	_, limited := errors.AsType[*RateLimitError](err)
+	return errors.Is(err, errMarketQuota) || limited
+}
+
+func (c *upstreamClient) admitRequest(ctx context.Context, u *url.URL, body []byte) (int, error) {
+	id, source, cost, capacity := marketCost(u, body)
+	if id == "yahoo" && ctx.Value(etfRequest{}) == true {
+		id, source = "etf_flows", "intel"
+	}
+	key := marketBucket(u.Hostname())
+	c.cooldownMu.Lock()
+	defer c.cooldownMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	now := c.nowTime()
+	if err := c.blocked(key, now); err != nil {
+		return 0, err
+	}
+	if ctx.Value(displayRead{}) == true {
+		capacity = displayLimit(id, capacity)
+	}
+	windows := [2]int{capacity}
+	if id == VenueLighter && u.Path == "/api/v1/recentTrades" {
+		windows[1] = lighterRecentLimit
+	}
+	keys := [2]string{key, key + "/recentTrades"}
+	for i, limit := range windows {
+		if limit == 0 {
+			continue
+		}
+		entries := c.charges[keys[i]]
+		for len(entries) > 0 && !entries[0].After(now) {
+			entries = entries[1:]
+		}
+		c.charges[keys[i]] = entries
+		if cost > limit {
+			return 0, errMarketQuota
+		}
+		if excess := len(entries) + cost - limit; excess > 0 {
+			return 0, &RateLimitError{Host: key, local: true, RetryAfter: entries[excess-1].Sub(now)}
+		}
+	}
+	if c.admit != nil {
+		if err := c.admit(id, source, u.Hostname(), int64(cost)); err != nil {
+			return 0, fmt.Errorf("%s %w: %w", id, errMarketQuota, err)
+		}
+	}
+	for i, limit := range windows {
+		if limit == 0 {
+			continue
+		}
+		for range cost {
+			c.charges[keys[i]] = append(c.charges[keys[i]], now.Add(time.Minute))
+		}
+	}
+	return cost, nil
 }
 
 func validateUpstreamWSURL(rawURL string) (*url.URL, error) {
@@ -333,9 +534,7 @@ func (c *upstreamClient) openRequest(ctx context.Context, method, rawURL string,
 		return nil, "", err
 	}
 	host := strings.ToLower(u.Hostname())
-	if rlErr := c.checkCooldown(host); rlErr != nil {
-		return nil, "", rlErr
-	}
+
 	var reader io.Reader
 	if len(body) > 0 {
 		reader = bytes.NewReader(body)
@@ -359,52 +558,41 @@ func (c *upstreamClient) openRequest(ctx context.Context, method, rawURL string,
 		}
 	}
 
+	weight, err := c.admitRequest(ctx, u, body)
+	if err != nil {
+		return nil, "", err
+	}
 	start := c.nowTime()
 	resp, err := c.http.Do(req)
 	lat := c.nowTime().Sub(start)
 	if err != nil {
-		c.telemetry.record(host, 0, lat, err, false)
+		c.telemetry.record(host, weight, 0, lat, err, false)
 		return nil, "", err
 	}
 	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
 		resp.Body.Close()
 		redirErr := errors.New("upstream redirect blocked by security policy")
-		c.telemetry.record(host, resp.StatusCode, lat, redirErr, false)
+		c.telemetry.record(host, weight, resp.StatusCode, lat, redirErr, false)
 		return nil, "", redirErr
 	}
-	if resp.StatusCode == http.StatusTooManyRequests {
+	if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == 418 || resp.StatusCode == 503 && resp.Header.Get("Retry-After") != "" {
 		ra := resp.Header.Get("Retry-After")
 		resp.Body.Close()
 		rlErr := c.recordRateLimit(host, ra)
-		c.telemetry.record(host, resp.StatusCode, lat, rlErr, true)
+		c.telemetry.record(host, weight, resp.StatusCode, lat, rlErr, true)
 		return nil, "", rlErr
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		c.telemetry.record(host, resp.StatusCode, lat, fmt.Errorf("upstream %s returned HTTP %d", host, resp.StatusCode), false)
+		c.telemetry.record(host, weight, resp.StatusCode, lat, fmt.Errorf("upstream %s returned HTTP %d", host, resp.StatusCode), false)
 	} else {
-		c.telemetry.record(host, resp.StatusCode, lat, nil, false)
+		c.telemetry.record(host, weight, resp.StatusCode, lat, nil, false)
 	}
 	return resp, host, nil
 }
 
 func (c *upstreamClient) doRequest(ctx context.Context, method, rawURL string, body []byte, contentType string, headers map[string]string) ([]byte, error) {
-	resp, host, err := c.openRequest(ctx, method, rawURL, body, contentType, headers)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-
-	payload, readErr := io.ReadAll(io.LimitReader(resp.Body, maxUpstreamBodyBytes+1))
-	if readErr != nil {
-		return nil, readErr
-	}
-	if len(payload) > maxUpstreamBodyBytes {
-		return nil, fmt.Errorf("upstream response exceeded %d bytes", maxUpstreamBodyBytes)
-	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("upstream %s returned HTTP %d", host, resp.StatusCode)
-	}
-	return payload, nil
+	raw, _, err := c.readResponse(ctx, method, rawURL, body, contentType, headers, 0)
+	return raw, err
 }
 
 // streamGet enforces SSRF, TLS 1.2+, redirect, status, and bounded read
@@ -446,7 +634,10 @@ func (c *upstreamClient) postJSON(ctx context.Context, rawURL string, body []byt
 }
 
 func (c *upstreamClient) postJSONAllowStatus(ctx context.Context, rawURL string, body []byte, allowStatus int) ([]byte, int, error) {
-	resp, host, err := c.openRequest(ctx, http.MethodPost, rawURL, body, "application/json", nil)
+	return c.readResponse(ctx, http.MethodPost, rawURL, body, "application/json", nil, allowStatus)
+}
+func (c *upstreamClient) readResponse(ctx context.Context, method, rawURL string, body []byte, contentType string, headers map[string]string, allowStatus int) ([]byte, int, error) {
+	resp, host, err := c.openRequest(ctx, method, rawURL, body, contentType, headers)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -459,7 +650,7 @@ func (c *upstreamClient) postJSONAllowStatus(ctx context.Context, rawURL string,
 	if len(payload) > maxUpstreamBodyBytes {
 		return nil, resp.StatusCode, fmt.Errorf("upstream response exceeded %d bytes", maxUpstreamBodyBytes)
 	}
-	if resp.StatusCode == allowStatus {
+	if allowStatus == -1 || resp.StatusCode == allowStatus {
 		return payload, resp.StatusCode, nil
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {

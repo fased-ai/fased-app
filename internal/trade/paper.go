@@ -1424,6 +1424,21 @@ func (s *Service) ProcessAllMids(ctx context.Context, venue string, mids map[str
 // after stepping plans so positions opened on this tick are included.
 func (s *Service) evaluatePaperTicks(ctx context.Context, normVenue string, tsSec int64, lookupMid func(string) (float64, bool), markTicks []paperMarkTick) (int, error) {
 	s.paperTickSlowPath.Add(1)
+	// Resolve live quotes before locking Paper state. A newly arrived plan waits for the next tick.
+	var chase map[string]float64
+	if idx, err := s.ensurePaperWatchLoaded(ctx); err == nil {
+		for _, item := range idx.plans {
+			p := item.plan
+			if p.Strategy == StrategyChaseLimit && paperVenueMatches(p.Venue, p.MarketVenue, normVenue) {
+				if _, ok := lookupMid(p.Symbol); ok {
+					if chase == nil {
+						chase = make(map[string]float64)
+					}
+					chase[p.ID] = s.planChasePrice(ctx, p)
+				}
+			}
+		}
+	}
 	s.opMu.Lock()
 	s.flushDirtyPaperMarksLocked(ctx)
 	if halted, _, kErr := s.isKillHalted(ctx); kErr != nil || halted {
@@ -1454,7 +1469,7 @@ func (s *Service) evaluatePaperTicks(ctx context.Context, normVenue string, tsSe
 			continue
 		}
 		candle := marketdata.Candle{Time: tsSec, Open: px, High: px, Low: px, Close: px}
-		next, changed, lossDelta, _, _, alert, closes, fills := s.stepPaperPlanLocked(ctx, cur, []marketdata.Candle{candle}, tsSec)
+		next, changed, lossDelta, _, _, alert, closes, fills := s.stepPaperPlanLocked(ctx, cur, []marketdata.Candle{candle}, tsSec, chase[cur.ID])
 		if !changed {
 			continue
 		}
@@ -1505,6 +1520,15 @@ func (s *Service) evaluatePaperTicks(ctx context.Context, normVenue string, tsSe
 	return updates, nil
 }
 
+func (s *Service) freshPaperMark(ctx context.Context, pos PaperPosition) float64 {
+	for _, iv := range []string{"1m", "15m", "1h"} {
+		if bars, err := s.readCandles(ctx, pos.Venue, pos.Symbol, iv, 4); err == nil && len(bars) > 0 {
+			return bars[len(bars)-1].Close
+		}
+	}
+	return 0
+}
+
 // MarkPaperPositions updates mark-to-market prices, accrues funding, and evaluates SL/TP & liquidations for all open paper positions.
 func (s *Service) MarkPaperPositions(ctx context.Context) (int, error) {
 	if s == nil || s.store == nil {
@@ -1528,15 +1552,8 @@ func (s *Service) MarkPaperPositions(ctx context.Context) (int, error) {
 				continue
 			}
 			seen[key] = true
-			if s.cfg.MarketReader != nil {
-				for _, iv := range []string{"1m", "15m", "1h"} {
-					if c, cErr := s.readCandles(ctx, p.Venue, p.Symbol, iv, 4); cErr == nil && len(c) > 0 {
-						if isFinitePositive(c[len(c)-1].Close) {
-							markTicks = append(markTicks, paperMarkTick{venue: p.Venue, symbol: p.Symbol, price: c[len(c)-1].Close})
-							break
-						}
-					}
-				}
+			if price := s.freshPaperMark(ctx, p); price > 0 {
+				markTicks = append(markTicks, paperMarkTick{venue: p.Venue, symbol: p.Symbol, price: price})
 			}
 			if s.cfg.FundingRateReader != nil && !isSpotPaperMarket(p.Venue, p.Symbol) {
 				if rBps, ok := s.cfg.FundingRateReader(ctx, p.Venue, p.Symbol); ok {
@@ -1583,6 +1600,10 @@ func (s *Service) findOpenPaperPositionLocked(ctx context.Context, idOrSymbol st
 
 // ClosePaperPosition closes all or part of an open paper position at current mark price.
 func (s *Service) ClosePaperPosition(ctx context.Context, idOrSymbol string, partialQty float64) (PaperPosition, error) {
+	return s.closePaperPosition(ctx, idOrSymbol, partialQty, "manual_close")
+}
+
+func (s *Service) closePaperPosition(ctx context.Context, idOrSymbol string, partialQty float64, note string) (PaperPosition, error) {
 	if s == nil || s.store == nil {
 		return PaperPosition{}, errors.New("trade service unavailable")
 	}
@@ -1597,14 +1618,9 @@ func (s *Service) ClosePaperPosition(ctx context.Context, idOrSymbol string, par
 		return PaperPosition{}, fmt.Errorf("open paper position %q not found", idOrSymbol)
 	}
 
-	mark := pos.MarkPrice
-	if s.cfg.MarketReader != nil {
-		for _, iv := range []string{"1m", "15m", "1h"} {
-			if c, cErr := s.readCandles(ctx, pos.Venue, pos.Symbol, iv, 4); cErr == nil && len(c) > 0 && isFinitePositive(c[len(c)-1].Close) {
-				mark = c[len(c)-1].Close
-				break
-			}
-		}
+	mark := s.freshPaperMark(ctx, pos)
+	if mark <= 0 {
+		mark = pos.MarkPrice
 	}
 	if mark <= 0 {
 		mark = pos.EntryPrice
@@ -1635,7 +1651,7 @@ func (s *Service) ClosePaperPosition(ctx context.Context, idOrSymbol string, par
 		RefPrice:   mark,
 		IsMaker:    false,
 		ReduceOnly: true,
-		Note:       "manual_close",
+		Note:       note,
 		NowSec:     nowSec,
 	})
 	if fErr != nil {
@@ -1686,17 +1702,9 @@ func (s *Service) ReversePaperPosition(ctx context.Context, idOrSymbol string) (
 		return PaperPosition{}, fmt.Errorf("%w: cannot reverse spot holding %s into a short position", ErrRiskRejected, pos.Symbol)
 	}
 
-	mark := pos.MarkPrice
-	if s.cfg.MarketReader != nil {
-		for _, iv := range []string{"1m", "15m", "1h"} {
-			if c, cErr := s.readCandles(ctx, pos.Venue, pos.Symbol, iv, 4); cErr == nil && len(c) > 0 && isFinitePositive(c[len(c)-1].Close) {
-				mark = c[len(c)-1].Close
-				break
-			}
-		}
-	}
+	mark := s.freshPaperMark(ctx, pos)
 	if mark <= 0 {
-		mark = pos.EntryPrice
+		return PaperPosition{}, errors.New("fresh market price required to reverse a position")
 	}
 
 	nowSec := s.now().UTC().Unix()
@@ -2036,44 +2044,38 @@ func computeTrailPctStop(side string, watermarkPx, pct float64) float64 {
 	return watermarkPx * (1 + frac)
 }
 
-// ComputeChaseLimitPrice computes the resting post-only maker price offset from BBO (or mark)
-// bounded by optional maxPrice (ceiling for buys, floor for sells).
-func ComputeChaseLimitPrice(side string, bestBid, bestAsk, fallbackMark, offsetBps, maxPrice float64) float64 {
-	return computeChaseLimitPrice(side, bestBid, bestAsk, fallbackMark, offsetBps, maxPrice)
-}
-
-func computeChaseLimitPrice(side string, bestBid, bestAsk, fallbackMark, offsetBps, maxPrice float64) float64 {
-	if offsetBps < 0 || math.IsNaN(offsetBps) || math.IsInf(offsetBps, 0) {
-		offsetBps = 0
+// ComputeChaseLimitPrice requires both sides of a verified book, even for a capped order.
+func ComputeChaseLimitPrice(side string, bid, ask, offsetBps, capPrice float64) float64 {
+	if !isFinitePositive(bid) || !isFinitePositive(ask) || bid >= ask || !(offsetBps >= 0 && offsetBps <= 200) {
+		return 0
 	}
-	frac := offsetBps / 10_000.0
-	var px float64
-	if strings.EqualFold(strings.TrimSpace(side), SideSell) {
-		base := bestAsk
-		if base <= 0 {
-			base = fallbackMark
-		}
-		if base <= 0 {
-			return 0
-		}
-		px = base * (1.0 + frac)
-		if maxPrice > 0 && px < maxPrice {
-			px = maxPrice
-		}
-	} else {
-		base := bestBid
-		if base <= 0 {
-			base = fallbackMark
-		}
-		if base <= 0 {
-			return 0
-		}
-		px = math.Max(1e-12, base*(1.0-frac))
-		if maxPrice > 0 && px > maxPrice {
-			px = maxPrice
-		}
+	frac := offsetBps / 10000
+	if side == SideSell {
+		return max(ask*(1+frac), capPrice)
+	}
+	px := bid * (1 - frac)
+	if capPrice > 0 {
+		return min(px, capPrice)
 	}
 	return px
+}
+
+func (s *Service) chasePrice(ctx context.Context, venue, symbol, side string, offset, capPrice float64) float64 {
+	if s.cfg.BookReader == nil {
+		return 0
+	}
+	bid, ask, ok := s.cfg.BookReader(ctx, venue, symbol)
+	if !ok || ctx.Err() != nil {
+		return 0
+	}
+	return ComputeChaseLimitPrice(side, bid, ask, offset, capPrice)
+}
+
+func (s *Service) planChasePrice(ctx context.Context, p OrderPlan) float64 {
+	if p.Strategy != StrategyChaseLimit {
+		return 0
+	}
+	return s.chasePrice(ctx, firstNonEmpty(p.MarketVenue, p.Venue), p.Symbol, p.Side, p.ChaseOffsetBps, p.ChaseMaxPrice)
 }
 
 func (s *Service) commitPaperPlanOnSubmitLocked(ctx context.Context, plan *OrderPlan, candles []marketdata.Candle, markPrice, refPrice float64, atr float64, nowSec int64) (paperFillResult, error) {
@@ -2213,17 +2215,7 @@ func (s *Service) commitPaperPlanOnSubmitLocked(ctx context.Context, plan *Order
 		}
 
 	case StrategyChaseLimit:
-		var bid, ask float64
-		if s.cfg.BookReader != nil {
-			readVenue := strings.TrimSpace(plan.MarketVenue)
-			if readVenue == "" {
-				readVenue = plan.Venue
-			}
-			if b, a, ok := s.cfg.BookReader(ctx, readVenue, plan.Symbol); ok {
-				bid, ask = b, a
-			}
-		}
-		plan.EntryPrice = computeChaseLimitPrice(plan.Side, bid, ask, markPrice, plan.ChaseOffsetBps, plan.ChaseMaxPrice)
+		plan.EntryPrice = refPrice
 		plan.TimeInForce = "alo"
 		plan.Status = StatusActive
 
@@ -2390,7 +2382,7 @@ func (s *Service) commitPaperPlanOnSubmitLocked(ctx context.Context, plan *Order
 	return totalRes, nil
 }
 
-func (s *Service) stepPaperPlanLocked(ctx context.Context, p OrderPlan, candles []marketdata.Candle, nowSec int64) (OrderPlan, bool, float64, bool, bool, *TradeNotification, []paperCloseEvent, []PaperFill) {
+func (s *Service) stepPaperPlanLocked(ctx context.Context, p OrderPlan, candles []marketdata.Candle, nowSec int64, chasePx float64) (OrderPlan, bool, float64, bool, bool, *TradeNotification, []paperCloseEvent, []PaperFill) {
 	if nowSec < max(p.CreatedAt, p.UpdatedAt) {
 		return p, false, 0, false, false, nil, nil, nil
 	}
@@ -2491,6 +2483,9 @@ func (s *Service) stepPaperPlanLocked(ctx context.Context, p OrderPlan, candles 
 		}
 
 	case StrategyChaseLimit:
+		if !isFinitePositive(chasePx) {
+			break
+		}
 		if (p.Side == SideBuy && latest.Low <= p.EntryPrice) || (p.Side == SideSell && latest.High >= p.EntryPrice) {
 			res, ok := fillPaperWithExtras(p.Side, p.Quantity, p.EntryPrice, true, p.ReduceOnly, p.StopPrice, p.TargetPrice, p.TakeProfitLegs, p.BreakevenOnTP1, p.TrailPercent, "chase_limit")
 			if !ok {
@@ -2527,7 +2522,7 @@ func (s *Service) stepPaperPlanLocked(ctx context.Context, p OrderPlan, candles 
 				Body:     fmt.Sprintf("%.6g @ %.4f (maker, %d reprices)", res.FilledQty, res.FillPrice, p.ChaseReprices),
 			}
 		} else {
-			nextPx := computeChaseLimitPrice(p.Side, 0, 0, latest.Close, p.ChaseOffsetBps, p.ChaseMaxPrice)
+			nextPx := chasePx
 			if nextPx > 0 && (p.EntryPrice <= 0 || math.Abs(nextPx-p.EntryPrice)/p.EntryPrice >= 0.0001) {
 				p.EntryPrice = nextPx
 				p.ChaseReprices++

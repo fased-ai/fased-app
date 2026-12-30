@@ -1,3 +1,10 @@
+import { useMarketHealth, streamWarning } from "../data-plugins";
+import {
+  effectiveHyperliquidStreamVenue,
+  pluginIdForMarketVenue,
+  venueDisplayName,
+} from "../market-data";
+import type { TradeModel } from "./trade/useTradeWorkspace";
 import { TradeToolbar } from "./trade/TradeToolbar";
 import { TradeDialogs } from "./trade/TradeDialogs";
 import "./TradeWorkspace.css";
@@ -56,6 +63,7 @@ export function TradeWorkspace() {
         handleToggleWatchlist={handleToggleWatchlist}
         isActiveWatchlisted={isActiveWatchlisted}
       />
+      <FeedWarning model={model} />
       <div className="trd-body">
         <TradePanes model={model} />{" "}
       </div>
@@ -67,5 +75,46 @@ export function TradeWorkspace() {
         tradeAccountData={tradeAccountData}
       />
     </section>
+  );
+}
+
+function FeedWarning({
+  model: { session, chartTiles },
+}: {
+  model: TradeModel;
+}) {
+  const tile = chartTiles.activeTile;
+  const venue = effectiveHyperliquidStreamVenue(
+    tile?.venue ?? "",
+    tile?.venue === "lighter" ? session.lighterNetwork : session.hlNetwork,
+  );
+  const id = pluginIdForMarketVenue(venue);
+  const health = useMarketHealth(
+    session.core,
+    id === "hyperliquid" || id === "lighter",
+  );
+  if (!tile) return null;
+  const warning = streamWarning(health?.[id], venue, tile.symbol);
+  if (!warning) return null;
+  const [status, age] = warning.split(" · ");
+  return (
+    <div role="status" className="trd-feed-warning">
+      <button
+        type="button"
+        onClick={() => session.navigate("data/exchanges?venue=" + id)}
+      >
+        {[
+          tile.symbol,
+          venueDisplayName(id),
+          venue.endsWith("_testnet") && "Testnet",
+          session.t(status),
+          age,
+        ]
+          .filter(Boolean)
+          .join(" · ")}
+        {" · "}
+        <u>{session.t("Check feed")}</u>
+      </button>
+    </div>
   );
 }

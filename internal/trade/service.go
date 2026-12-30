@@ -226,7 +226,7 @@ func (s *Service) readCandles(ctx context.Context, venue, symbol, interval strin
 		return nil, err
 	}
 	bars, err := marketdata.ForwardCandles(rows, interval, asOf, s.now().Unix(), limit)
-	if err == nil && len(rows) > 0 && len(bars) == 0 {
+	if err == nil && len(bars) == 0 {
 		return nil, errors.New("no observation available at decision time")
 	}
 	return bars, err
@@ -510,6 +510,11 @@ func (s *Service) submitOrder(ctx context.Context, rawReq OrderRequest, reviewed
 		scope, err = s.bindAccount(ctx, req)
 		if err == nil && s.cfg.BindAccount != nil && req.ExecutionMode == ExecutionModeLive {
 			req.ExpectedNetwork, req.ExpectedPolicy = scope.Network, scope.PolicyID
+			market := marketdata.EffectiveVenue(req.Venue, scope.Network)
+			if req.MarketVenue != "" && req.MarketVenue != market {
+				return OrderPlan{}, errors.New("market and execution network mismatch")
+			}
+			req.MarketVenue = market
 		}
 	}
 	if err != nil {
@@ -519,29 +524,34 @@ func (s *Service) submitOrder(ctx context.Context, rawReq OrderRequest, reviewed
 	var candles []marketdata.Candle
 	var markPrice float64
 	var depth *paperDepth
+	venue := firstNonEmpty(req.MarketVenue, req.Venue)
+	dataFailure := func(err error) error {
+		return fmt.Errorf("%s · %s · %w. Order blocked. Check Data Health in Exchanges.", req.Symbol, venue, err)
+	}
 	if req.PaperModel == "depth" {
 		depth, err = s.paperBook(ctx, req)
 		if err != nil {
-			return OrderPlan{}, err
+			return OrderPlan{}, dataFailure(err)
 		}
 		markPrice = (depth.book.Bids[0].Price + depth.book.Asks[0].Price) / 2
 	} else if s.cfg.MarketReader != nil {
-		readVenue := strings.TrimSpace(req.MarketVenue)
-		if readVenue == "" {
-			readVenue = req.Venue
+		candles, err = s.readCandles(ctx, venue, req.Symbol, req.Interval, 64)
+		if err != nil && !(req.ReduceOnly && req.ExecutionMode == ExecutionModeLive && req.EntryPrice > 0 && req.Strategy == StrategyLimit) {
+			return OrderPlan{}, dataFailure(err)
 		}
-		c, cErr := s.readCandles(ctx, readVenue, req.Symbol, req.Interval, 64)
-		if cErr != nil && (req.EntryPrice == 0 || req.Strategy == StrategyTrailingATR || req.Strategy == StrategyMarket || req.ExecutionMode == ExecutionModeLive) {
-			return OrderPlan{}, cErr
-		}
-		if cErr == nil && len(c) > 0 {
-			candles = c
-			markPrice = c[len(c)-1].Close
+		if len(candles) > 0 {
+			markPrice = candles[len(candles)-1].Close
 		}
 	} else if req.Strategy == StrategyTrailingATR {
 		return OrderPlan{}, errors.New("market reader required for trailing_atr strategy")
 	}
 
+	if req.Strategy == StrategyChaseLimit {
+		req.EntryPrice = s.chasePrice(ctx, firstNonEmpty(req.MarketVenue, req.Venue), req.Symbol, req.Side, req.ChaseOffsetBps, req.ChaseMaxPrice)
+		if !isFinitePositive(req.EntryPrice) {
+			return OrderPlan{}, errors.New("Chase Limit requires a current, valid order book")
+		}
+	}
 	refPrice := req.EntryPrice
 	if refPrice <= 0 {
 		refPrice = markPrice
@@ -777,20 +787,7 @@ func (s *Service) prepareSubmitOrderLocked(ctx context.Context, pre submitOrderP
 			if !strings.EqualFold(req.Venue, marketdata.VenueHyperliquid) && !strings.EqualFold(req.Venue, marketdata.VenueLighter) {
 				return OrderPlan{}, OrderRequest{}, 0, false, fmt.Errorf("strategy %q is currently available in Paper mode and live Hyperliquid/Lighter only", req.Strategy)
 			}
-			var bid, ask float64
-			if s.cfg.BookReader != nil {
-				readVenue := strings.TrimSpace(req.MarketVenue)
-				if readVenue == "" {
-					readVenue = req.Venue
-				}
-				if b, a, ok := s.cfg.BookReader(ctx, readVenue, req.Symbol); ok {
-					bid, ask = b, a
-				}
-			}
-			chasePx := computeChaseLimitPrice(req.Side, bid, ask, pre.markPrice, req.ChaseOffsetBps, req.ChaseMaxPrice)
-			if !isFinitePositive(chasePx) {
-				chasePx = pre.refPrice
-			}
+			chasePx := pre.refPrice
 			plan.EntryPrice = chasePx
 			plan.TimeInForce = "alo"
 			execReq := req
@@ -958,10 +955,7 @@ func (s *Service) fetchCandlesMap(ctx context.Context, plans []OrderPlan) map[tr
 		if p.ExchangeManaged {
 			continue
 		}
-		feedVenue := strings.TrimSpace(p.MarketVenue)
-		if feedVenue == "" {
-			feedVenue = p.Venue
-		}
+		feedVenue := firstNonEmpty(p.MarketVenue, p.Venue)
 		k := tradeFeedKey{feedVenue, p.Symbol, p.Interval}
 		if _, ok := cache[k]; ok {
 			continue
@@ -1041,16 +1035,14 @@ func (s *Service) EvaluateActive(ctx context.Context) (EvaluateSummary, error) {
 			continue
 		}
 		sum.Evaluated++
-		feedVenue := strings.TrimSpace(orig.MarketVenue)
-		if feedVenue == "" {
-			feedVenue = orig.Venue
-		}
+		feedVenue := firstNonEmpty(orig.MarketVenue, orig.Venue)
 		candles := candleCache[tradeFeedKey{feedVenue, orig.Symbol, orig.Interval}]
 		if len(candles) == 0 {
 			continue
 		}
 
 		if orig.Simulated {
+			chasePx := s.planChasePrice(ctx, orig)
 			s.opMu.Lock()
 			cur, gErr := s.store.getPlan(ctx, orig.ID)
 			killedNow := s.IsKillSwitchActive(ctx)
@@ -1058,7 +1050,7 @@ func (s *Service) EvaluateActive(ctx context.Context) (EvaluateSummary, error) {
 				s.opMu.Unlock()
 				continue
 			}
-			p, changed, lossDelta, completed, triggered, alert, closes, fills := s.stepPaperPlanLocked(ctx, cur, candles, nowSec)
+			p, changed, lossDelta, completed, triggered, alert, closes, fills := s.stepPaperPlanLocked(ctx, cur, candles, nowSec, chasePx)
 			if !changed {
 				s.opMu.Unlock()
 				continue
@@ -1253,17 +1245,7 @@ func (s *Service) stepPlanUnlocked(ctx context.Context, p OrderPlan, candles []m
 		if nowSec-p.LastEvaluatedAt < 3 {
 			break
 		}
-		var bid, ask float64
-		if s.cfg.BookReader != nil {
-			readVenue := strings.TrimSpace(p.MarketVenue)
-			if readVenue == "" {
-				readVenue = p.Venue
-			}
-			if b, a, ok := s.cfg.BookReader(ctx, readVenue, p.Symbol); ok {
-				bid, ask = b, a
-			}
-		}
-		targetPx := computeChaseLimitPrice(p.Side, bid, ask, latest.Close, p.ChaseOffsetBps, p.ChaseMaxPrice)
+		targetPx := s.planChasePrice(ctx, p)
 		if !isFinitePositive(targetPx) {
 			break
 		}
@@ -2667,23 +2649,10 @@ func (s *Service) FlattenAllPaperPositions(ctx context.Context, reason string) (
 		if pos.Quantity <= 0 {
 			continue
 		}
-		closeSide := "sell"
-		if strings.EqualFold(pos.Side, "sell") || strings.EqualFold(pos.Side, "short") {
-			closeSide = "buy"
+		_, sErr := marketdata.NormalizeVenue(pos.Venue)
+		if sErr == nil {
+			_, sErr = s.closePaperPosition(ctx, pos.ID, 0, reason)
 		}
-		_, sErr := s.SubmitOrder(ctx, OrderRequest{
-			Venue:         pos.Venue,
-			Symbol:        pos.Symbol,
-			Interval:      "1m",
-			ExecutionMode: ExecutionModePaper,
-			Strategy:      StrategyMarket,
-			Side:          closeSide,
-			Quantity:      pos.Quantity,
-			ReduceOnly:    true,
-			Mode:          ModeBot,
-			Source:        SourceBot,
-			AgentNote:     reason,
-		})
 		if sErr == nil {
 			closed++
 		} else if first == nil {
@@ -2852,11 +2821,7 @@ func (s *Service) ActivePaperFeedTargets(ctx context.Context) ([][2]string, erro
 		if !pl.Simulated {
 			continue
 		}
-		v := strings.TrimSpace(pl.MarketVenue)
-		if v == "" {
-			v = pl.Venue
-		}
-		add(v, pl.Symbol)
+		add(firstNonEmpty(pl.MarketVenue, pl.Venue), pl.Symbol)
 	}
 	return out, nil
 }

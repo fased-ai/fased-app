@@ -392,38 +392,6 @@ func (s *Service) DeleteBot(ctx context.Context, id string) (bool, error) {
 	return s.store.deleteBot(ctx, id)
 }
 
-// RecordExternalPlan records an already-executed plan (for example, an approved Desk paper fill)
-// into trade.sqlite so #trade displays a single unified book of orders & positions.
-func (s *Service) RecordExternalPlan(ctx context.Context, plan OrderPlan) (OrderPlan, error) {
-	if strings.TrimSpace(plan.ID) == "" {
-		id, err := newPlanID()
-		if err != nil {
-			return OrderPlan{}, err
-		}
-		plan.ID = id
-	}
-	nowSec := s.now().UTC().Unix()
-	if plan.CreatedAt == 0 {
-		plan.CreatedAt = nowSec
-	}
-	if plan.UpdatedAt == 0 {
-		plan.UpdatedAt = nowSec
-	}
-	if plan.AccountID == "" {
-		plan.AccountID = ExecutionModePaper
-	}
-	if plan.ExecutionMode == "" {
-		plan.ExecutionMode = ExecutionModePaper
-	}
-	if plan.Source == "" {
-		plan.Source = SourceDesk
-	}
-	if err := s.store.savePlan(ctx, plan); err != nil {
-		return OrderPlan{}, err
-	}
-	return plan, nil
-}
-
 // Strategy reads one saved definition. A legacy running flag never grants execution.
 func (s *Service) Strategy(ctx context.Context, id string) (TradeBot, error) {
 	return s.store.getBot(ctx, id)

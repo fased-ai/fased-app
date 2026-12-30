@@ -443,6 +443,7 @@ func TestPR5C1WSAdaptersSnapshotGatesLiqsAndGapHeal(t *testing.T) {
 	// 2. End-to-end Service with mock Binance WS (forceOrder + depth@100ms + reconnect gap heal) & mock HTTP REST.
 	var klineHits atomic.Int32
 	var wsConns atomic.Int32
+	var advance atomic.Bool
 	var depthHits atomic.Int32
 	allowDropC1 := make(chan struct{})
 
@@ -457,7 +458,7 @@ func TestPR5C1WSAdaptersSnapshotGatesLiqsAndGapHeal(t *testing.T) {
 			}), nil
 		case strings.Contains(r.URL.Path, "klines"):
 			klineHits.Add(1)
-			tBar := now.Add(-2 * time.Minute).Truncate(time.Minute).UnixMilli()
+			tBar := now.Truncate(time.Minute).UnixMilli()
 			return jsonHTTPResp(http.StatusOK, [][]any{{
 				tBar, "90000", "90050", "89980", "90030", "12.5", tBar + 59999, "1125000", 10, "7.5", "675000",
 			}}), nil
@@ -501,8 +502,13 @@ func TestPR5C1WSAdaptersSnapshotGatesLiqsAndGapHeal(t *testing.T) {
 	})
 
 	svc, err := NewService(Config{
-		DataDir:       t.TempDir(),
-		Now:           func() time.Time { return now },
+		DataDir: t.TempDir(),
+		Now: func() time.Time {
+			if advance.Load() {
+				return now.Add(time.Minute)
+			}
+			return now
+		},
 		HTTPTransport: httpTransport,
 		WSEndpoints: map[string]string{
 			VenueBinance: wsURLFromHTTP(bnSrv),
@@ -557,6 +563,8 @@ func TestPR5C1WSAdaptersSnapshotGatesLiqsAndGapHeal(t *testing.T) {
 
 	// Trigger disconnect on cNum==1 and verify reconnect gap healing (wsConns >= 2, klineHits >= 1).
 	close(allowDropC1)
+	waitFeed(t, func() bool { return svc.GetVenueTelemetry()[VenueBinance].WSState == "reconnecting" })
+	advance.Store(true)
 	deadline2 := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline2) {
 		if wsConns.Load() >= 2 && klineHits.Load() >= 1 {

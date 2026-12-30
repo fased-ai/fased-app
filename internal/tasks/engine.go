@@ -84,6 +84,7 @@ type ExposureReader func(context.Context, string) (PaperExposure, error)
 
 // Config configures an authoritative Universal Task Engine instance.
 type Config struct {
+	Maintenance    *sync.RWMutex
 	ModelAccess    func(string, string) permissions.ModelAccess
 	ResearchTarget ResearchTarget
 
@@ -103,6 +104,7 @@ type Config struct {
 
 // Engine schedules, executes, chains, and monitors tasks across all Fased domains.
 type Engine struct {
+	maintenance       *sync.RWMutex
 	modelAccess       func(string, string) permissions.ModelAccess
 	attachedMS        atomic.Int64
 	store             *Store
@@ -128,11 +130,12 @@ type Engine struct {
 	lastEmit   map[string]time.Time
 	reflecting map[string]bool
 
-	activeCacheMu    sync.Mutex
-	activeCacheDirty atomic.Bool
-	activeCount      atomic.Int32
-	activeEventCount atomic.Int32
-	mutationSeq      atomic.Uint64
+	activeCacheMu           sync.Mutex
+	activeCacheDirty        atomic.Bool
+	activeCount             atomic.Int32
+	activeEventCount        atomic.Int32
+	mutationSeq             atomic.Uint64
+	receiptsSinceCheckpoint atomic.Uint64
 
 	lifecycleMu sync.Mutex
 	closed      bool
@@ -164,11 +167,18 @@ func (e *Engine) stoppedLocked() bool { return e.stopped || e.loopCtx != nil && 
 func (e *Engine) beginWork() (context.Context, bool) {
 	e.loopMu.Lock()
 	defer e.loopMu.Unlock()
-	if e.stoppedLocked() {
+	if e.stoppedLocked() || e.maintenance != nil && !e.maintenance.TryRLock() {
 		return nil, false
 	}
 	e.wg.Add(1)
 	return e.baseCtx, true
+}
+
+func (e *Engine) finishWork() {
+	if e.maintenance != nil {
+		e.maintenance.RUnlock()
+	}
+	e.wg.Done()
 }
 
 func (e *Engine) spawnTracked(fn func(context.Context)) bool {
@@ -177,7 +187,7 @@ func (e *Engine) spawnTracked(fn func(context.Context)) bool {
 		return false
 	}
 	go func() {
-		defer e.wg.Done()
+		defer e.finishWork()
 		fn(parent)
 	}()
 	return true
@@ -212,6 +222,7 @@ func NewEngine(cfg Config) (*Engine, error) {
 		aiGovernor:        cfg.AIGovernor,
 		notifyHook:        cfg.NotifyHook,
 		reflectHook:       cfg.ReflectHook,
+		maintenance:       cfg.Maintenance,
 		isKillActive:      cfg.IsKillActive,
 		isMacroWindow:     cfg.IsMacroWindow,
 		readPaperExposure: cfg.ReadPaperExposure,
@@ -224,7 +235,10 @@ func NewEngine(cfg Config) (*Engine, error) {
 		wakeCh:            make(chan struct{}, 1),
 	}
 	eng.activeCacheDirty.Store(true)
-	store.SetMutationHook(func(deletedTaskID string) {
+	store.SetMutationHook(func(deletedTaskID string, draftReceipt bool) {
+		if draftReceipt {
+			return
+		}
 		eng.mutationSeq.Add(1)
 		eng.activeCacheDirty.Store(true)
 		eng.signalWake()
@@ -913,7 +927,7 @@ func (e *Engine) workContext(ctx context.Context) (context.Context, func(), erro
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	detach := context.AfterFunc(parent, cancel)
-	return ctx, func() { detach(); cancel(); e.wg.Done() }, nil
+	return ctx, func() { detach(); cancel(); e.finishWork() }, nil
 }
 
 // Admission and approval claims use the same exposure and cost limits.
@@ -1427,6 +1441,7 @@ func (e *Engine) RunTaskNow(ctx context.Context, id string, input RunInput) (Tas
 		run.Error = "run outcome could not be committed, reconcile before retry"
 		return run, fmt.Errorf("%s: %w", run.Error, recErr)
 	}
+	e.checkpointReceipts()
 	if out.RecommendPause && t.Constraints.StopOnReversal {
 		updatedTask, _ = e.Pause(context.Background(), t.ID, out.PauseReason)
 	}

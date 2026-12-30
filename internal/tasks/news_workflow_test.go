@@ -79,3 +79,32 @@ func TestParseRunRejectionRoundTrip(t *testing.T) {
 		t.Fatalf("expected nil rejection when absent")
 	}
 }
+
+func TestNewsOrdersNeedReviewedMarket(t *testing.T) {
+	task := Task{GoalDomain: GoalTrading, WorkflowGraph: &WorkflowGraph{Nodes: []WorkflowNode{
+		{Kind: NodeKindTrigger, Subtype: SubtypeNewsEvent},
+		{Kind: NodeKindAction, Subtype: "trade_order", Config: map[string]any{"side": "buy"}},
+	}}}
+	if task.validateExecutionTarget() == nil {
+		t.Error("unbound news action accepted")
+	}
+	task.ExecutionBinding = ExecutionBinding{Venue: "lighter", Symbol: "ETH"}
+	if err := task.validateExecutionTarget(); err != nil {
+		t.Fatal(err)
+	}
+	act := &task.WorkflowGraph.Nodes[1]
+	act.Config["symbol"] = "BTC"
+	if task.validateExecutionTarget() == nil {
+		t.Error("order conflicted with approved ETH")
+	}
+	delete(act.Config, "symbol")
+	task.ExecutionBinding = ExecutionBinding{}
+	act.Config["venue"] = "lighter"
+	act.Config["symbol"] = "ETH"
+	if task.ValidateOrderTarget(*act, map[string]any{"venue": "lighter", "symbol": "BTC"}) == nil {
+		t.Error("payload rewrote approved market")
+	}
+	if err := task.validateExecutionTarget(); err != nil {
+		t.Fatal(err)
+	}
+}

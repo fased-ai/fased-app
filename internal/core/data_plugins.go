@@ -206,11 +206,7 @@ func (h *HTTPHandler) walletProviderSettings(w http.ResponseWriter, r *http.Requ
 		}
 		if httpapi.DecodeStrictJSON(w, r, 4*1024, &in) {
 			cfg, err := feeds.SaveJupiterConfig(in.APIKey)
-			if err != nil {
-				writeError(w, 400, err.Error())
-				return
-			}
-			writeJSON(w, 200, cfg)
+			writeInputResult(w, 200, cfg, err)
 		}
 	case rel == "rpc/helius-usage":
 		if r.Method == http.MethodPut {

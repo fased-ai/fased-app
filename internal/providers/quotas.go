@@ -193,7 +193,7 @@ func (s *QuotaBook) ReserveSolana(source, host string, cost int64) (int64, int64
 	if err != nil {
 		return 0, 0, nil, fmt.Errorf("mining quota unavailable: %w", err)
 	}
-	dec := s.decision(list, "helius", source, source, now)
+	dec := s.decision(list, "helius", source, source, now, 1)
 	if !dec.Allowed {
 		return 0, 0, nil, errors.New("mining RPC quota: " + dec.Reason)
 	}
@@ -290,6 +290,14 @@ func DefaultServiceQuotas(now time.Time) []ServiceQuotaRule {
 		{ServiceID: "fmp", Category: "data_api", Label: "Financial Modeling Prep", Unit: "requests"},
 		{ServiceID: "twelvedata", Category: "data_api", Label: "Twelve Data Markets", Unit: "requests"},
 		{ServiceID: "massive", Category: "data_api", Label: "Massive (Polygon.io)", Unit: "requests"},
+	}
+	// Keep user-set daily caps separate from provider transport limits.
+	for _, id := range []string{"hyperliquid", "lighter", "binance", "bybit", "okx", "kraken", "coinbase", "deribit", "alpaca", "yahoo", "fred", "sec_edgar", "forexfactory", "gateio", "bitstamp", "gemini_market"} {
+		unit := "requests"
+		if id == "hyperliquid" || id == "binance" {
+			unit = "weight"
+		}
+		rules = append(rules, ServiceQuotaRule{ServiceID: id, Label: strings.ToUpper(id[:1]) + id[1:], Category: "data_api", Unit: unit, FreePublic: true})
 	}
 	for _, p := range definitions {
 		if !slices.ContainsFunc(rules, func(r ServiceQuotaRule) bool { return r.ServiceID == p.ID }) {
@@ -522,10 +530,10 @@ func (s *QuotaBook) CheckServiceQuotaForSource(_ context.Context, serviceID, sou
 	if err != nil {
 		return ServiceQuotaDecision{FailClosed: true, Reason: "service quota unavailable"}, err
 	}
-	return s.decision(list, sid, src, bucket, now), nil
+	return s.decision(list, sid, src, bucket, now, 1), nil
 }
 
-func (s *QuotaBook) decision(list []ServiceQuotaRule, sid, src, bucket string, now time.Time) ServiceQuotaDecision {
+func (s *QuotaBook) decision(list []ServiceQuotaRule, sid, src, bucket string, now time.Time, cost int64) ServiceQuotaDecision {
 	i := slices.IndexFunc(list, func(r ServiceQuotaRule) bool { return r.ServiceID == sid })
 	if i < 0 {
 		return ServiceQuotaDecision{Allowed: true}
@@ -549,7 +557,7 @@ func (s *QuotaBook) decision(list []ServiceQuotaRule, sid, src, bucket string, n
 		if bucket == "wallets" {
 			used += r.BySource["balance"]
 		}
-		if cap > 0 && used >= cap {
+		if cap > 0 && cap-used < cost {
 			return deny(true, "%s %s engine reached daily cap (%d / %d credits)", r.Label, bucket, used, cap)
 		}
 	}
@@ -559,7 +567,7 @@ func (s *QuotaBook) decision(list []ServiceQuotaRule, sid, src, bucket string, n
 	if r.MaxMonthlyUSD > 0 && r.SpentMonthUSD >= r.MaxMonthlyUSD {
 		return deny(true, "%s reached monthly USD cap ($%.2f / $%.2f)", r.Label, r.SpentMonthUSD, r.MaxMonthlyUSD)
 	}
-	if r.DailyCreditBudget > 0 && r.CreditsToday >= r.DailyCreditBudget {
+	if r.DailyCreditBudget > 0 && r.DailyCreditBudget-r.CreditsToday < cost {
 		return deny(true, "%s reached daily credit budget (%d / %d)", r.Label, r.CreditsToday, r.DailyCreditBudget)
 	}
 	if r.MaxRequestsPerMin > 0 {
@@ -568,6 +576,26 @@ func (s *QuotaBook) decision(list []ServiceQuotaRule, sid, src, bucket string, n
 		}
 	}
 	return ServiceQuotaDecision{Allowed: true, FailClosed: r.FailClosed, Warning80Pct: r.Warning80Pct}
+}
+
+// AdmitMarket checks and charges the complete attempt atomically before I/O.
+// A failed response consumes the same request slot as a successful one.
+func (s *QuotaBook) AdmitMarket(id, source, host string, cost int64) error {
+	if s == nil || cost <= 0 {
+		return errors.New("market quota unavailable")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := time.Now().UTC()
+	list, err := s.loadLocked(now)
+	if err != nil {
+		return fmt.Errorf("market quota unavailable: %w", err)
+	}
+	if d := s.decision(list, id, source, engineQuotaBucketForSource(source), now, cost); !d.Allowed {
+		return errors.New(d.Reason)
+	}
+	_, err = s.recordUsageLocked(id, source, RPCHostLabel(host), 0, cost, now, 1, 0)
+	return err
 }
 
 // RecordServiceUsage increments daily/monthly USD spend, request count, and API credit consumption.

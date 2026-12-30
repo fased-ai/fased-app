@@ -37,6 +37,7 @@ var errSelfUpdateUnavailable = errors.New("in-app self-update is unavailable")
 // SelfUpdateConfig configures verified in-place binary updates and background
 // automatic updates on the running core Server.
 type SelfUpdateConfig struct {
+	SeparateSigner         bool // An independent service must be updated by its coordinator.
 	ExecutablePath         string
 	TargetDir              string
 	DataDir                string
@@ -93,6 +94,7 @@ type SelfUpdateStatusView struct {
 // SelfUpdateController coordinates single-flight signed self-updates and the
 // maintenance-window automatic updater loop.
 type SelfUpdateController struct {
+	handler      *HTTPHandler
 	store        *Store
 	releaseCache *desktopReleaseCache
 	runCtx       context.Context
@@ -172,6 +174,8 @@ func newSelfUpdateController(store *Store, releaseCache *desktopReleaseCache, ru
 	switch {
 	case len(cfg.ManifestPubKey) != ed25519.PublicKeySize:
 		reason = "Unsigned development build; install an official signed release to enable in-app updates."
+	case cfg.SeparateSigner && !externalMode:
+		reason = "The signer is managed separately. Update Core and signer together through the installation owner."
 	case externalMode:
 		if probeDirWritable(filepath.Dir(strings.TrimSpace(cfg.ExternalTriggerPath))) != nil {
 			reason = "Update trigger directory is read-only; run fased update self with elevated privileges."
@@ -206,35 +210,41 @@ func newSelfUpdateController(store *Store, releaseCache *desktopReleaseCache, ru
 	return ctrl
 }
 
-// VerifiedPendingUpdate binds startup cleanup and rollback to the same retained binaries.
-func VerifiedPendingUpdate(record, dir, version string) (string, map[string]string, error) {
-	var pending struct {
-		Target   string            `json:"targetVersion"`
-		Previous string            `json:"previousVersion"`
-		Pair     map[string]string `json:"previousMiningPair"`
-	}
+type PendingUpdate struct {
+	Target     string            `json:"targetVersion"`
+	Previous   string            `json:"previousVersion"`
+	Pair       map[string]string `json:"previousMiningPair"`
+	InstanceID string            `json:"instanceId"`
+	Protected  bool              `json:"protectedSigner"`
+}
 
+// VerifiedPendingUpdate binds startup cleanup and rollback to the same retained binaries.
+func VerifiedPendingUpdate(record, dir, version string) (PendingUpdate, error) {
+	var pending PendingUpdate
 	raw, err := ReadPrivateFile(record)
 	if err != nil || json.Unmarshal(raw, &pending) != nil || pending.Target != version || strings.TrimSpace(pending.Previous) == "" {
-		return "", nil, errors.New("rollback requires a pending update for this version")
+		return PendingUpdate{}, errors.New("rollback requires a pending update for this version")
 	}
 	pair, err := update.PreviousMiningPair(dir, runtime.GOOS)
 	if err != nil || !maps.Equal(pair, pending.Pair) {
-		return "", nil, errors.New("rollback binaries do not match the pending update")
+		return PendingUpdate{}, errors.New("rollback binaries do not match the pending update")
 	}
-	return pending.Previous, pair, nil
+	return pending, nil
 }
 
 func (c *SelfUpdateController) confirmPendingUpdateStartup() {
-	if c.targetDir == "" || strings.TrimSpace(c.cfg.DataDir) == "" || (c.store != nil && c.store.miningStartupIssue.Load() != nil) {
+	if c.targetDir == "" || strings.TrimSpace(c.cfg.DataDir) == "" {
 		return
 	}
 	record := filepath.Join(strings.TrimSpace(c.cfg.DataDir), "update-pending.json")
-	_, pair, err := VerifiedPendingUpdate(record, c.targetDir, c.cfg.CurrentVersion)
-	if err != nil || os.Remove(record) != nil {
+	pending, err := VerifiedPendingUpdate(record, c.targetDir, c.cfg.CurrentVersion)
+	if err != nil || pending.InstanceID != "" && (c.store == nil || c.store.instanceID != pending.InstanceID) {
 		return
 	}
-	for name := range pair {
+	if ready, protected := c.restartSafety(); !ready || pending.Protected && !protected || os.Remove(record) != nil {
+		return
+	}
+	for name := range pending.Pair {
 		_ = os.Remove(filepath.Join(c.targetDir, name+".prev"))
 	}
 }
@@ -351,16 +361,6 @@ func (c *SelfUpdateController) fillAutoUpdateFlag(ctx context.Context, out *Self
 	}
 }
 
-func (c *SelfUpdateController) canRestartSafely() bool {
-	if c.store != nil && c.store.HasInFlightMiningExecution() {
-		return false
-	}
-	if c.cfg.CanRestartSafely != nil && !c.cfg.CanRestartSafely() {
-		return false
-	}
-	return true
-}
-
 // StartApply launches a single-flight verified self-update asynchronously and
 // returns immediately so HTTP handlers do not exceed Server.WriteTimeout.
 func (c *SelfUpdateController) StartApply(ctx context.Context) (SelfUpdateStatusView, error) {
@@ -419,6 +419,12 @@ func (c *SelfUpdateController) runApply(ctx context.Context) (SelfUpdateStatusVi
 
 	dataDir := strings.TrimSpace(c.cfg.DataDir)
 	record := filepath.Join(dataDir, "update-pending.json")
+	var instanceID string
+	if c.store != nil {
+		instanceID = c.store.instanceID
+	}
+	var requireProtected bool
+	var release func()
 	opts := update.CLISelfUpdateOptions{
 		ReleaseHistory:   GuardReleaseHistory,
 		CurrentVersion:   c.cfg.CurrentVersion,
@@ -429,23 +435,9 @@ func (c *SelfUpdateController) runApply(ctx context.Context) (SelfUpdateStatusVi
 		AllowCustomHosts: c.cfg.AllowCustomHosts,
 		KeepPrevBackup:   dataDir != "",
 		BeforeSwap: func(ctx context.Context) (bool, error) {
-			if c.store != nil {
-				if c.store.HasInFlightMiningExecution() {
-					return false, errors.New("mining transaction in flight, deferring update")
-				}
-				if c.store.hasCustodyState() {
-					svc, err := c.store.custodyBackend()
-					if err != nil || svc == nil {
-						return false, errors.New("cannot verify signer before update")
-					}
-					sec, err := svc.SecurityStatus(ctx)
-					if err != nil || sec.PendingTransactions {
-						return false, errors.New("signer unavailable or pending transactions, deferring update")
-					}
-				}
-
-			}
-			return false, nil
+			var err error
+			release, requireProtected, err = c.drainForUpdate(ctx)
+			return false, err
 		},
 		VerifyNew:    c.cfg.VerifyNew,
 		DataDir:      c.cfg.DataDir,
@@ -458,6 +450,7 @@ func (c *SelfUpdateController) runApply(ctx context.Context) (SelfUpdateStatusVi
 					return err
 				}
 				if err = WritePrivateJSON(record, map[string]any{
+					"instanceId": instanceID, "protectedSigner": requireProtected,
 					"previousMiningPair":     pair,
 					"previousMiningContract": miningcompat.Current(),
 					"previousVersion":        c.cfg.CurrentVersion,
@@ -467,15 +460,14 @@ func (c *SelfUpdateController) runApply(ctx context.Context) (SelfUpdateStatusVi
 					return err
 				}
 			}
-			if c.cfg.AfterSwap != nil {
-				if err := c.cfg.AfterSwap(ctx, version, digests); err != nil {
-					if dataDir != "" {
-						return errors.Join(err, os.Remove(record))
-					}
-					return err
-				}
+			if c.cfg.AfterSwap == nil {
+				return nil
 			}
-			return nil
+			err := c.cfg.AfterSwap(ctx, version, digests)
+			if err != nil && dataDir != "" {
+				return errors.Join(err, os.Remove(record))
+			}
+			return err
 		},
 	}
 	res, err := update.SelfUpdateCLI(applyCtx, opts)
@@ -508,19 +500,9 @@ func (c *SelfUpdateController) runApply(ctx context.Context) (SelfUpdateStatusVi
 		c.store.RecordSecurityAudit(c.runCtx, "updates.self_apply.failed", "self-update", "/api/v1/updates/apply", "error", providers.SanitizeDiagValue(err.Error(), 120))
 	}
 	if out.Restarting && c.cfg.OnRestart != nil {
-		go func() {
-			defer recoverBackgroundPanic("self-update-restart")
-			timer := time.NewTimer(c.cfg.RestartDelay)
-			defer timer.Stop()
-			select {
-			case <-c.runCtx.Done():
-				return
-			case <-timer.C:
-				if c.runCtx.Err() == nil {
-					c.cfg.OnRestart(c.exePath)
-				}
-			}
-		}()
+		go c.restartAfterDrain(release, requireProtected)
+	} else if release != nil {
+		release()
 	}
 
 	c.fillAutoUpdateFlag(c.runCtx, &out)
@@ -529,47 +511,42 @@ func (c *SelfUpdateController) runApply(ctx context.Context) (SelfUpdateStatusVi
 
 func (c *SelfUpdateController) runAutoUpdateLoop(ctx context.Context) {
 	externalMode := strings.TrimSpace(c.cfg.ExternalTriggerPath) != ""
-	if externalMode {
-		if syncErr := c.SyncPolicy(ctx); syncErr != nil {
-			warnBackground("failed to sync external update policy", syncErr)
+	syncPolicy := func() {
+		if err := c.SyncPolicy(ctx); err != nil {
+			warnBackground("failed to sync external update policy", err)
 		}
 	}
-	wait := c.cfg.AutoInitialDelay
-	for {
-		timer := time.NewTimer(wait)
+	if externalMode {
+		syncPolicy()
+	}
+	timer := time.NewTimer(c.cfg.AutoInitialDelay)
+	defer timer.Stop()
+	wait := c.cfg.AutoCheckInterval
+	for ; ; timer.Reset(wait) {
 		select {
 		case <-ctx.Done():
-			timer.Stop()
 			return
 		case <-timer.C:
 		}
-
 		wait = c.cfg.AutoCheckInterval
 		if !c.CanApply() || c.store == nil {
 			continue
 		}
 		if externalMode {
-			if syncErr := c.SyncPolicy(ctx); syncErr != nil {
-				warnBackground("failed to sync external update policy", syncErr)
-			}
+			syncPolicy()
 			continue
 		}
 		prefs, err := c.store.UpdatePreferences(ctx)
-		if err != nil {
-			continue
-		}
-		if prefs.Policy.Mode != "automatic" || prefs.Policy.Pin != nil {
+		if err != nil || prefs.Policy.Mode != "automatic" || prefs.Policy.Pin != nil {
 			continue
 		}
 		if prefs.Window != "open" && prefs.Window != "unrestricted" {
 			// Check the local maintenance window clock frequently (zero network calls)
 			// so a 6h check interval never skips over a narrow 1-2h maintenance window.
-			if c.cfg.AutoWindowPollInterval > 0 && c.cfg.AutoWindowPollInterval < wait {
-				wait = c.cfg.AutoWindowPollInterval
-			}
+			wait = min(c.cfg.AutoWindowPollInterval, wait)
 			continue
 		}
-		if !c.canRestartSafely() {
+		if ready, _ := c.restartSafety(); !ready {
 			wait = c.cfg.AutoErrorBackoff
 			continue
 		}
@@ -608,6 +585,7 @@ func (s *Server) ConfigureSelfUpdate(cfg SelfUpdateConfig) {
 	}
 
 	ctrl := newSelfUpdateController(s.Store, &h.desktopRelease, s.serverCtx, cfg)
+	ctrl.handler = h
 	h.selfUpdate.Store(ctrl)
 	if s.agentFixture || !ctrl.CanApply() || os.Getenv("FASED_DISABLE_UPDATE_CHECK") == "1" {
 		return

@@ -12,7 +12,7 @@ import (
 )
 
 func TestPR5A1LiveLimitNotFilledByCandleOHLC(t *testing.T) {
-	candle := marketdata.Candle{Time: 1000, Open: 100, High: 105, Low: 90, Close: 99, Volume: 10}
+	candle := marketdata.Candle{Time: time.Now().Unix(), Open: 100, High: 105, Low: 90, Close: 99, Volume: 10}
 	svc, err := NewService(Config{
 		DataDir: t.TempDir(),
 		MarketReader: func(_ context.Context, _, _, _ string, _ int) ([]marketdata.Candle, error) {
@@ -120,7 +120,7 @@ func TestPR5A1MidFlightKillAndMultiLegCancel(t *testing.T) {
 		DataDir: t.TempDir(),
 		Now:     func() time.Time { return time.Unix(1796000000, 0) },
 		MarketReader: func(_ context.Context, _, _, _ string, _ int) ([]marketdata.Candle, error) {
-			return makeTestCandles(100, []float64{100, 100}), nil
+			return makeTestCandlesAt(time.Unix(1796000000, 0), 100, []float64{100, 100}), nil
 		},
 		LiveExecutor: func(ctx context.Context, req OrderRequest, _ float64) (LiveExecReceipt, error) {
 			if req.AgentNote == "flip-kill" {

@@ -1553,3 +1553,12 @@ func SuspendRestoredBots(ctx context.Context, tx *sql.Tx) error {
 	}
 	return sqliteutil.ExecIfPresent(ctx, tx, "trade_kill", `INSERT INTO trade_kill(id,active,reason,updated_at) VALUES(1,1,'Review restored orders before resuming',unixepoch()) ON CONFLICT(id) DO UPDATE SET active=1,reason=excluded.reason,updated_at=excluded.updated_at WHERE trade_kill.active=0`)
 }
+
+// RestartReady includes durable reservations even before Trade has opened.
+func (s *Service) RestartReady(ctx context.Context, dir string) bool {
+	if s != nil && s.liveInFlight.Load() != 0 {
+		return false
+	}
+	return sqliteutil.NoRows(ctx, filepath.Join(dir, tradeDirName, tradeDBName), `SELECT EXISTS(SELECT 1 FROM trade_reservations)
+ OR EXISTS(SELECT 1 FROM trade_plans WHERE status IN ('active','triggered') OR json_extract(payload_json,'$.stopOpen')=1)`)
+}

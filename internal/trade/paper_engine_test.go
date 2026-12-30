@@ -23,7 +23,7 @@ func TestPR5B1UnifiedPaperAccountLifecycleAndPersistence(t *testing.T) {
 			DataDir: dir,
 			Now:     func() time.Time { return now },
 			MarketReader: func(_ context.Context, _, _, _ string, _ int) ([]marketdata.Candle, error) {
-				return makeTestCandles(markBTC, []float64{markBTC, markBTC}), nil
+				return makeTestCandlesAt(now, markBTC, []float64{markBTC, markBTC}), nil
 			},
 			OnPaperPositionClosed: func(_ context.Context, pos PaperPosition, _ float64, reason string) error {
 				mu.Lock()
@@ -180,7 +180,7 @@ func TestPR5B1IsolatedAndCrossLiquidations(t *testing.T) {
 		DataDir: t.TempDir(),
 		Now:     func() time.Time { return now },
 		MarketReader: func(_ context.Context, _, _, _ string, _ int) ([]marketdata.Candle, error) {
-			return makeTestCandles(1000, []float64{1000, 1000}), nil
+			return makeTestCandlesAt(now, 1000, []float64{1000, 1000}), nil
 		},
 		OnTradeNotification: func(_ context.Context, n TradeNotification) {
 			mu.Lock()
@@ -237,7 +237,7 @@ func TestPR5B1IsolatedAndCrossLiquidations(t *testing.T) {
 		t.Fatalf("reset: %v", err)
 	}
 	svc.cfg.MarketReader = func(_ context.Context, _, _, _ string, _ int) ([]marketdata.Candle, error) {
-		return makeTestCandles(100, []float64{100, 100}), nil
+		return makeTestCandlesAt(now, 100, []float64{100, 100}), nil
 	}
 	if _, err := svc.SubmitOrder(t.Context(), OrderRequest{
 		Venue:      marketdata.VenueBinance,
@@ -273,9 +273,9 @@ func TestPR5B1FundingAccrualAndSpotExemption(t *testing.T) {
 		Now:     func() time.Time { return now },
 		MarketReader: func(_ context.Context, venue, symbol, _ string, _ int) ([]marketdata.Candle, error) {
 			if venue == marketdata.VenueSolana {
-				return makeTestCandles(10, []float64{10, 10}), nil
+				return makeTestCandlesAt(now, 10, []float64{10, 10}), nil
 			}
-			return makeTestCandles(1000, []float64{1000, 1000}), nil
+			return makeTestCandlesAt(now, 1000, []float64{1000, 1000}), nil
 		},
 	})
 	if err != nil {
@@ -328,7 +328,7 @@ func TestPR5B1PaperTIFSemanticsAndNewStrategies(t *testing.T) {
 		DataDir: t.TempDir(),
 		Now:     func() time.Time { return now },
 		MarketReader: func(_ context.Context, _, _, _ string, _ int) ([]marketdata.Candle, error) {
-			return makeTestCandles(mark, []float64{mark, mark}), nil
+			return makeTestCandlesAt(now, mark, []float64{mark, mark}), nil
 		},
 	})
 	if err != nil {
@@ -445,7 +445,7 @@ func TestPR5B1MultiVenuePaperAndLiveFailClosed(t *testing.T) {
 		DataDir: t.TempDir(),
 		Now:     func() time.Time { return now },
 		MarketReader: func(_ context.Context, _, _, _ string, _ int) ([]marketdata.Candle, error) {
-			return makeTestCandles(100, []float64{100, 100}), nil
+			return makeTestCandlesAt(now, 100, []float64{100, 100}), nil
 		},
 		LiveExecutor: func(_ context.Context, _ OrderRequest, _ float64) (LiveExecReceipt, error) {
 			return LiveExecReceipt{VenueOrderID: "should-not-run"}, nil

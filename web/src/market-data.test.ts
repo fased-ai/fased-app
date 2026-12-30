@@ -406,3 +406,22 @@ describe("3.10 shared chart recorder", () => {
     expect((await fetchRecorderStatus(client)).config.symbols).toEqual([eth]);
   });
 });
+
+it("shares concurrent pool reads only within one client and invalidates on provider changes", async () => {
+  const { fetchSolanaPools, clearInstrumentsCache } =
+    await import("./market-data");
+  let calls = 0;
+  const make = () => ({
+    mode: "ready",
+    streamGet: async () => {},
+    request: async <T>() => ({ pools: [{ address: String(++calls) }] }) as T,
+  });
+  const a = make(),
+    b = make();
+  const read = (c: typeof a) => fetchSolanaPools(c, "sameMint");
+  const values = await Promise.all([read(a), read(a)]);
+  expect(values[0]).toEqual(values[1]);
+  expect((await read(b))[0].address).toBe("2");
+  clearInstrumentsCache();
+  expect((await read(a))[0].address).toBe("3");
+});

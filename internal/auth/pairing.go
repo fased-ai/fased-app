@@ -10,7 +10,7 @@ import (
 )
 
 const (
-	DefaultPairingLifetime = 10 * time.Minute
+	DefaultPairingLifetime = 3 * time.Minute
 	MaxPairingLifetime     = 30 * time.Minute
 	maxPendingPairingCodes = 8
 )

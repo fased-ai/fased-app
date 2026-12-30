@@ -39,16 +39,7 @@ func (s *Store) openMarketDataService(in serviceInputs) (*marketdata.Service, er
 		HTTPTransport:    s.marketDataTransport,
 		EnabledProviders: providers,
 		ProviderKeyFunc:  s.feeds.EnabledPluginKey,
-		QuotaCheckFunc: func(serviceID, source string) error {
-			dec, qErr := s.Quotas.CheckServiceQuotaForSource(context.Background(), serviceID, source)
-			if qErr == nil && !dec.Allowed && (dec.FailClosed || strings.Contains(strings.ToLower(dec.Reason), "paused")) {
-				return fmt.Errorf("%s API quota exceeded: %s", serviceID, dec.Reason)
-			}
-			return nil
-		},
-		QuotaRecordFunc: func(serviceID, source, host string, count int) {
-			s.Quotas.RecordServiceUsageWithSourceAndHost(context.Background(), serviceID, source, host, 0, int64(count))
-		},
+		AdmitAttempt:     s.Quotas.AdmitMarket,
 		SolanaMintResolverFunc: func(ctx context.Context, rawSymbol string) (string, bool) {
 			eng, tErr := s.solTokens()
 			if tErr != nil || eng == nil {
@@ -139,11 +130,7 @@ func (h *HTTPHandler) marketDataAPI(w http.ResponseWriter, r *http.Request, toke
 		return r.Body == nil || r.ContentLength == 0 || httpapi.DecodeStrictJSON(w, r, limit, dst)
 	}
 	respond := func(value any, err error) {
-		if err != nil {
-			writeError(w, 400, err.Error())
-			return
-		}
-		writeJSON(w, 200, value)
+		writeInputResult(w, 200, value, err)
 	}
 
 	switch {
@@ -217,10 +204,7 @@ func (h *HTTPHandler) marketDataAPI(w http.ResponseWriter, r *http.Request, toke
 		}
 
 	case rel == "storage/series":
-		if !httpapi.RequireMethod(w, r, http.MethodDelete) {
-			return
-		}
-		if !h.v2Mutation(w, r, token, false) {
+		if !httpapi.RequireMethod(w, r, http.MethodDelete) || !h.v2Mutation(w, r, token, false) {
 			return
 		}
 		deleted, dErr := svc.DeleteStoredSeries(ctx, q.Get("venue"), q.Get("symbol"), q.Get("interval"))
@@ -329,11 +313,7 @@ func (h *HTTPHandler) marketDataAPI(w http.ResponseWriter, r *http.Request, toke
 	case rel == "drawings":
 		if r.Method == http.MethodGet {
 			items, err := svc.ListDrawings(ctx, q.Get("venue"), q.Get("symbol"), q.Get("interval"))
-			if err != nil {
-				writeError(w, 400, err.Error())
-				return
-			}
-			writeJSON(w, 200, map[string]any{"drawings": items, "count": len(items)})
+			writeInputResult(w, 200, map[string]any{"drawings": items, "count": len(items)}, err)
 			return
 		}
 		var drawing marketdata.ChartDrawing

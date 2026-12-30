@@ -83,7 +83,7 @@ type OrderBatch struct {
 }
 
 // FirstLeg sizes the exact leg presented for review. Only chase orders read the book.
-func FirstLeg(norm trade.OrderRequest, book func() (bid, ask, mark float64)) (OrderTerms, *OrderBatch) {
+func FirstLeg(norm trade.OrderRequest, book func() (bid, ask float64, ok bool)) (OrderTerms, *OrderBatch) {
 	prepQty := norm.Quantity
 	prepStrategy := norm.Strategy
 	prepTIF := norm.TimeInForce
@@ -107,9 +107,11 @@ func FirstLeg(norm trade.OrderRequest, book func() (bid, ask, mark float64)) (Or
 	} else if norm.Strategy == trade.StrategyChaseLimit {
 		prepStrategy = trade.StrategyLimit
 		prepTIF = "alo"
-		bid, ask, markFallback := book()
-		if chasePx := trade.ComputeChaseLimitPrice(norm.Side, bid, ask, markFallback, norm.ChaseOffsetBps, norm.ChaseMaxPrice); chasePx > 0 {
-			prepPrice = chasePx
+		prepPrice = 0
+		if book != nil {
+			if bid, ask, ok := book(); ok {
+				prepPrice = trade.ComputeChaseLimitPrice(norm.Side, bid, ask, norm.ChaseOffsetBps, norm.ChaseMaxPrice)
+			}
 		}
 	} else if norm.Strategy == trade.StrategyTrailingATR || (norm.Strategy == trade.StrategyBracket && norm.EntryPrice == 0) {
 		prepStrategy = trade.StrategyMarket

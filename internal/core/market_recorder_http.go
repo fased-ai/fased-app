@@ -120,7 +120,12 @@ func writeMarketPointsFormatted(w http.ResponseWriter, format string, resp marke
 		w.WriteHeader(http.StatusOK)
 		enc := json.NewEncoder(w)
 		for _, pt := range resp.Points {
-			if err := enc.Encode(pt); err != nil {
+			if err := enc.Encode(struct {
+				marketdata.MarketPoint
+				Source  string `json:"source"`
+				Quality string `json:"quality"`
+				Fixture bool   `json:"fixture"`
+			}{pt, resp.Source, resp.Quality, resp.Fixture}); err != nil {
 				return
 			}
 		}
@@ -129,8 +134,9 @@ func writeMarketPointsFormatted(w http.ResponseWriter, format string, resp marke
 		w.Header().Set("Content-Disposition", fmt.Sprintf("inline; filename=\"fased-%s.csv\"", resp.Dataset))
 		w.WriteHeader(http.StatusOK)
 		cw := csv.NewWriter(w)
-		_ = cw.Write([]string{"time", "dataset", "venue", "symbol", "price", "value", "secondary", "side"})
+		_ = cw.Write([]string{"time", "dataset", "venue", "symbol", "price", "value", "secondary", "side", "source", "quality", "fixture", "meta"})
 		for _, pt := range resp.Points {
+			meta, _ := json.Marshal(pt.Meta)
 			_ = cw.Write([]string{
 				strconv.FormatInt(pt.Time, 10),
 				pt.Dataset,
@@ -139,7 +145,7 @@ func writeMarketPointsFormatted(w http.ResponseWriter, format string, resp marke
 				strconv.FormatFloat(pt.Price, 'f', -1, 64),
 				strconv.FormatFloat(pt.Value, 'f', -1, 64),
 				strconv.FormatFloat(pt.Secondary, 'f', -1, 64),
-				pt.Side,
+				pt.Side, resp.Source, resp.Quality, strconv.FormatBool(resp.Fixture), string(meta),
 			})
 		}
 		cw.Flush()

@@ -451,3 +451,25 @@ func ExecIfPresent(ctx context.Context, tx *sql.Tx, table, query string) error {
 	_, err := tx.ExecContext(ctx, query)
 	return err
 }
+
+// NoRows checks an owner-supplied EXISTS query without starting a cold engine.
+// Only a never-created database is idle by default. Failed reads defer restart.
+func NoRows(ctx context.Context, path, query string) bool {
+	db := LookupRegisteredDB(path)
+	if db == nil {
+		info, err := os.Lstat(path)
+		if errors.Is(err, os.ErrNotExist) {
+			return true
+		}
+		if err != nil || !info.Mode().IsRegular() {
+			return false
+		}
+		db, err = Open(path, OpenOptions{ReadOnly: true})
+		if err != nil {
+			return false
+		}
+		defer db.Close()
+	}
+	var busy bool
+	return db.QueryRowContext(ctx, query).Scan(&busy) == nil && !busy
+}

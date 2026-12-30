@@ -464,68 +464,6 @@ func TestPreviewOrderMarginModeAndOnlyIsolated(t *testing.T) {
 	}
 }
 
-func TestOrderStorePersistenceAndMonotonicNonce(t *testing.T) {
-	dir := t.TempDir()
-	store, err := OpenOrderStore(dir)
-	if err != nil {
-		t.Fatalf("OpenOrderStore: %v", err)
-	}
-	ctx := t.Context()
-	rec := OrderRecord{
-		ID:              "hl-1001",
-		OrderID:         7001,
-		ClientOrderID:   "0xABCDEF0123456789ABCDEF0123456789",
-		Asset:           "ETH",
-		IsBuy:           true,
-		IsCross:         true,
-		LimitPrice:      "3200.5",
-		Size:            "0.5",
-		Leverage:        5,
-		ReduceOnly:      false,
-		TimeInForce:     "Gtc",
-		State:           "resting",
-		Nonce:           180,
-		SignerAddress:   "0x2c7536E3605D9C16a7a3D7b1898e529396a65c23",
-		ConnectionID:    "0x01",
-		TypedDataDigest: "0x02",
-		SignatureHex:    "0x03",
-		UpdatedAt:       1700000000,
-	}
-	if err := store.UpsertOrder(ctx, rec); err != nil {
-		t.Fatalf("UpsertOrder: %v", err)
-	}
-	if err := store.SaveLastNonce(ctx, 200); err != nil {
-		t.Fatalf("SaveLastNonce(200): %v", err)
-	}
-	// Regression nonce must be ignored monotonically.
-	if err := store.SaveLastNonce(ctx, 150); err != nil {
-		t.Fatalf("SaveLastNonce(150): %v", err)
-	}
-	if err := store.Close(); err != nil {
-		t.Fatalf("Close: %v", err)
-	}
-	if err := store.Close(); err != nil {
-		t.Fatalf("second Close: %v", err)
-	}
-
-	reopened, err := OpenOrderStore(dir)
-	if err != nil {
-		t.Fatalf("reopen OrderStore: %v", err)
-	}
-	defer func() { _ = reopened.Close() }()
-
-	orders, lastNonce, err := reopened.LoadState(ctx, 64)
-	if err != nil {
-		t.Fatalf("LoadState: %v", err)
-	}
-	if lastNonce != 200 {
-		t.Fatalf("expected monotonic lastNonce 200, got %d", lastNonce)
-	}
-	if len(orders) != 1 || orders[0].ID != rec.ID || orders[0].ClientOrderID != strings.ToLower(rec.ClientOrderID) || !orders[0].IsCross || orders[0].OrderID != 7001 {
-		t.Fatalf("unexpected persisted orders after reopen: %+v", orders)
-	}
-}
-
 func TestParseExchangeStatusesTopLevelStringError(t *testing.T) {
 	t.Parallel()
 	res, err := parseExchangeStatuses([]byte(`{"status":"err","response":"User or API Wallet 0x123 does not exist."}`), "order")

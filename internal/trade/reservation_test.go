@@ -16,8 +16,14 @@ func reservationConfig(t *testing.T) Config {
 		return AccountScope{Network: "testnet", PolicyID: "permitted"}, nil
 	},
 		MarketReader: func(context.Context, string, string, string, int) ([]marketdata.Candle, error) {
-			return makeFlatCandles(20, 100, 99, 101), nil
+			return makeFlatCandles(time.Now(), 20, 100, 99, 101), nil
 		}}
+}
+func reservationClock(cfg *Config, now func() time.Time) {
+	cfg.Now = now
+	cfg.MarketReader = func(context.Context, string, string, string, int) ([]marketdata.Candle, error) {
+		return []marketdata.Candle{{Time: now().Unix(), Open: 100, High: 101, Low: 99, Close: 100}}, nil
+	}
 }
 func reservationOrder() OrderRequest {
 	return OrderRequest{Venue: "hyperliquid", Symbol: "BTC", AccountID: "venue:one", ExecutionMode: "live", Mode: ModeManual, Side: SideBuy, Quantity: 1, Strategy: StrategyLimit, EntryPrice: 100, StoryID: "news", ClusterKey: "cluster"}
@@ -269,7 +275,7 @@ func TestReservationLegNoBlindReplay(t *testing.T) {
 	for _, unknown := range []bool{false, true} {
 		cfg := reservationConfig(t)
 		now := time.Unix(1750000000, 0)
-		cfg.Now = func() time.Time { return now }
+		reservationClock(&cfg, func() time.Time { return now })
 		calls := 0
 		cfg.LiveExecutor = func(context.Context, OrderRequest, float64) (LiveExecReceipt, error) {
 			calls++

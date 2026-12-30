@@ -31,13 +31,13 @@ type Store struct {
 	mu               sync.RWMutex
 	db               *sql.DB
 	now              func() time.Time
-	onMutate         func(deletedTaskID string)
+	onMutate         func(deletedTaskID string, draftReceipt bool)
 	routineRunsMuted func() bool
 }
 
 // SetMutationHook registers an optional callback invoked after task mutations
 // commit (outside Store.mu). deletedTaskID is populated on DeleteTask.
-func (s *Store) SetMutationHook(fn func(deletedTaskID string)) {
+func (s *Store) SetMutationHook(fn func(deletedTaskID string, draftReceipt bool)) {
 	if s == nil {
 		return
 	}
@@ -47,10 +47,14 @@ func (s *Store) SetMutationHook(fn func(deletedTaskID string)) {
 }
 
 func (s *Store) finishMutation(mutated bool, deletedTaskID string) {
+	s.finishChange(mutated, deletedTaskID, false)
+}
+
+func (s *Store) finishChange(mutated bool, deletedTaskID string, draftReceipt bool) {
 	hook := s.onMutate
 	s.mu.Unlock()
 	if mutated && hook != nil {
-		hook(deletedTaskID)
+		hook(deletedTaskID, draftReceipt)
 	}
 }
 
@@ -1109,8 +1113,9 @@ func (s *Store) RecordRun(ctx context.Context, run TaskRun, updatedHybridAt int6
 func (s *Store) recordRun(ctx context.Context, run TaskRun, updatedHybridAt int64, admitted bool, original *Task, logs ...*TaskLog) (Task, error) {
 	s.mu.Lock()
 	mutated := false
-	defer func() { s.finishMutation(mutated, "") }()
 	t, err := s.getTaskLocked(ctx, run.TaskID)
+	// Use the locked row, not a potentially stale pre-run snapshot.
+	defer func() { s.finishChange(mutated, "", t.Status == StatusDraft) }()
 	if err != nil {
 		return Task{}, err
 	}
@@ -1190,6 +1195,7 @@ INSERT INTO task_runs (
 		mutated = true
 		return t, errRunReplaced
 	}
+	previousErrors, previousMessage := t.ErrorCount, t.LastError
 	t.RunCount++
 	t.LastRunAt = run.FinishedAt
 	if t.LastRunAt == 0 {
@@ -1230,8 +1236,16 @@ INSERT INTO task_runs (
 	}
 	t.UpdatedAt = s.now().Unix()
 	// Naming unchanged schedule columns still dirties the scheduler index in SQLite.
-	update := "UPDATE tasks SET last_run_at=?, last_hybrid_at=?, run_count=?, error_count=?, last_error=?, updated_at=?"
-	args := []any{t.LastRunAt, t.LastHybridAt, t.RunCount, t.ErrorCount, t.LastError, t.UpdatedAt}
+	update := "UPDATE tasks SET last_run_at=?, run_count=?, updated_at=?"
+	args := []any{t.LastRunAt, t.RunCount, t.UpdatedAt}
+	if updatedHybridAt > 0 {
+		update += ", last_hybrid_at=?"
+		args = append(args, updatedHybridAt)
+	}
+	if t.ErrorCount != previousErrors || t.LastError != previousMessage {
+		update += ", error_count=?, last_error=?"
+		args = append(args, t.ErrorCount, t.LastError)
+	}
 	if t.Status != previousStatus || t.NextRunAt != previousNext {
 		update += ", status=?, next_run_at=?"
 		args = append(args, string(t.Status), t.NextRunAt)
@@ -1251,12 +1265,14 @@ INSERT INTO task_runs (
 	// Keep result telemetry visible with its receipt. A missing log must
 	// never discard the outcome of an operation that already ran.
 	if !discarded && len(logs) != 0 {
+		var newest int64
 		for _, entry := range logs {
 			if entry != nil {
 				*entry, _ = s.insertLog(ctx, tx, *entry)
+				newest = max(newest, entry.ID)
 			}
 		}
-		pruneLogs(ctx, tx, run.TaskID)
+		pruneLogs(ctx, tx, run.TaskID, newest)
 	}
 	if err = tx.Commit(); err != nil {
 		return Task{}, err
@@ -1266,6 +1282,18 @@ INSERT INTO task_runs (
 		return t, errRunReplaced
 	}
 	return t, nil
+}
+
+// A typical receipt adds 7–10 frames. Try a passive checkpoint around
+// half the default 1000-frame threshold, after FULL commit. The counter
+// permits only one tracked attempt. SQLite still handles busy or missed runs.
+func (e *Engine) checkpointReceipts() {
+	if e.receiptsSinceCheckpoint.Add(1) == 64 && !e.spawnTracked(func(ctx context.Context) {
+		defer e.receiptsSinceCheckpoint.Store(0)
+		_ = sqliteutil.Maintain(ctx, e.store.db, "", sqliteutil.MaintainOptions{})
+	}) {
+		e.receiptsSinceCheckpoint.Store(0)
+	}
 }
 
 // Pending notices use the existing per-task identity table. Never infer
@@ -1673,7 +1701,7 @@ func (s *Store) AppendLog(ctx context.Context, entry TaskLog) (TaskLog, error) {
 	defer s.mu.Unlock()
 	saved, err := s.insertLog(ctx, s.db, entry)
 	if err == nil {
-		pruneLogs(ctx, s.db, entry.TaskID)
+		pruneLogs(ctx, s.db, entry.TaskID, saved.ID)
 	}
 	return saved, err
 }
@@ -1697,7 +1725,11 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
 }
 
 // Use the per-task index once per batch. No cutoff row means nothing to prune.
-func pruneLogs(ctx context.Context, db taskWriter, taskID string) {
+func pruneLogs(ctx context.Context, db taskWriter, taskID string, newest int64) {
+	// The global AUTOINCREMENT id bounds every individual task's log count.
+	if newest > 0 && newest <= maxLogsPerTask {
+		return
+	}
 	_, _ = db.ExecContext(ctx, `
 DELETE FROM task_logs WHERE task_id=? AND id <= (
  SELECT id FROM task_logs WHERE task_id=? ORDER BY id DESC LIMIT 1 OFFSET ?
@@ -2017,4 +2049,17 @@ func (e *Engine) ReplacePendingReview(ctx context.Context, t Task, run, oldID, n
 		return ErrReviewRequired
 	}
 	return nil
+}
+
+// RestartReady checks execution and unresolved admissions, not dormant schedules.
+func (e *Engine) RestartReady(ctx context.Context, dir string) bool {
+	if e != nil {
+		e.runMu.Lock()
+		busy := len(e.inFlight) > 0 || len(e.researchBusy) > 0
+		e.runMu.Unlock()
+		if busy {
+			return false
+		}
+	}
+	return sqliteutil.NoRows(ctx, filepath.Join(dir, "tasks", "tasks.sqlite"), `SELECT EXISTS(SELECT 1 FROM task_runs WHERE status IN ('uncertain','running'))`)
 }

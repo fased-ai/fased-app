@@ -9,6 +9,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -812,15 +813,20 @@ func TestSelfUpdateStartupConfirmsOnlyMatchingBackup(t *testing.T) {
 	record := filepath.Join(data, "update-pending.json")
 	old := []byte("old")
 	for _, tc := range []struct {
-		version, digest string
-		remove          bool
+		version, digest, instance string
+		protected                 bool
+		remove                    bool
 	}{
-		{"0.7.8", sha256HexBytes(old), false}, {"0.7.7", sha256HexBytes([]byte("other")), false}, {"0.7.7", sha256HexBytes(old), true},
+		{"0.7.8", sha256HexBytes(old), "", false, false},
+		{"0.7.7", sha256HexBytes([]byte("other")), "", false, false},
+		{"0.7.7", sha256HexBytes(old), "foreign", false, false},
+		{"0.7.7", sha256HexBytes(old), "", true, false},
+		{"0.7.7", sha256HexBytes(old), "", false, true},
 	} {
 		if err := os.WriteFile(exe+".prev", old, 0700); err != nil {
 			t.Fatal(err)
 		}
-		if err := WritePrivateJSON(record, map[string]any{"targetVersion": tc.version, "previousVersion": "0.7.6", "previousMiningPair": map[string]string{name: tc.digest}}); err != nil {
+		if err := WritePrivateJSON(record, map[string]any{"instanceId": tc.instance, "protectedSigner": tc.protected, "targetVersion": tc.version, "previousVersion": "0.7.6", "previousMiningPair": map[string]string{name: tc.digest}}); err != nil {
 			t.Fatal(err)
 		}
 		newSelfUpdateController(nil, nil, t.Context(), SelfUpdateConfig{ExecutablePath: exe, TargetDir: dir, DataDir: data, CurrentVersion: "0.7.7"})
@@ -1363,5 +1369,98 @@ func TestReleaseHistoryRetryAndLock(t *testing.T) {
 	}
 	if _, err := GuardReleaseHistory(dir, offer, sha, false); err == nil {
 		t.Fatal("malformed history accepted")
+	}
+}
+
+func TestCoreReviewActiveWork(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	s, err := OpenStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctrl := &SelfUpdateController{store: s}
+	if ready, _ := ctrl.restartSafety(); !ready {
+		t.Fatal("empty store blocked")
+	}
+	s.restorePending.Store(true)
+	if ready, _ := ctrl.restartSafety(); ready {
+		t.Error("restore admitted")
+	}
+	s.restorePending.Store(false)
+	for _, name := range []string{"trade", "tasks"} {
+		sub := filepath.Join(dir, name)
+		if err := os.MkdirAll(sub, 0700); err != nil {
+			t.Fatal(err)
+		}
+		p := filepath.Join(sub, name+".sqlite")
+		if err := os.WriteFile(p, []byte("unreadable work state"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if ready, _ := ctrl.restartSafety(); ready {
+			t.Error("unknown work admitted", name)
+		}
+		if err := os.Remove(p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, schema := range map[string]string{
+		"trade": `CREATE TABLE trade_reservations(id); CREATE TABLE trade_plans(status,payload_json); INSERT INTO trade_reservations VALUES(1)`,
+		"tasks": `CREATE TABLE task_runs(status); INSERT INTO task_runs VALUES ('uncertain')`,
+	} {
+		db, err := sql.Open("sqlite", filepath.Join(dir, name, name+".sqlite"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = db.Exec(schema); err != nil {
+			t.Fatal(err)
+		}
+		if ready, _ := ctrl.restartSafety(); ready {
+			t.Fatal("unresolved work admitted", name)
+		}
+		var stages []string
+		clear := "DELETE FROM trade_plans"
+		if name == "trade" {
+			stages = []string{
+				`DELETE FROM trade_reservations; INSERT INTO trade_plans VALUES('active','{}')`,
+				`UPDATE trade_plans SET status='triggered'`,
+				`UPDATE trade_plans SET status='killed',payload_json='{"stopOpen":true}'`,
+			}
+		} else {
+			stages = []string{`UPDATE task_runs SET status='running'`}
+			clear = "UPDATE task_runs SET status='completed'"
+		}
+		for _, stage := range stages {
+			if _, err := db.Exec(stage); err != nil {
+				t.Fatal(err)
+			}
+			if ready, _ := ctrl.restartSafety(); ready {
+				t.Fatal("restart with active work", stage)
+			}
+		}
+		if _, err = db.Exec(clear); err != nil {
+			t.Fatal(err)
+		}
+		db.Close()
+		if ready, _ := ctrl.restartSafety(); !ready {
+			t.Fatal("reconciled work blocked", name)
+		}
+	}
+}
+
+func TestSelfUpdateSeparateSignerRequiresCoordinator(t *testing.T) {
+	dir := t.TempDir()
+	cfg := SelfUpdateConfig{TargetDir: dir, DataDir: dir, ManifestPubKey: make(ed25519.PublicKey, ed25519.PublicKeySize), SeparateSigner: true}
+	c := newSelfUpdateController(nil, nil, t.Context(), cfg)
+	if c.CanApply() {
+		t.Fatal("Core can swap a separately managed signer installation")
+	}
+	cfg.ExternalTriggerPath = filepath.Join(dir, "update-request.json")
+	cfg.ExternalStatusPath = filepath.Join(dir, "update-status.json")
+	if !newSelfUpdateController(nil, nil, t.Context(), cfg).CanApply() {
+		t.Fatal("managed update coordinator unavailable")
 	}
 }

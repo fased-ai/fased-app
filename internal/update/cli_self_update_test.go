@@ -571,3 +571,21 @@ func TestResolveLatestDesktopManifestURLCanonicalAndLegacyFallback(t *testing.T)
 		t.Fatalf("ParseDesktopManifest failed on legacy fallback: m=%+v err=%v", m, pErr)
 	}
 }
+
+func TestOnlineUpdateRequiresPinBeforeDownload(t *testing.T) {
+	old := ManifestPubKeyHex
+	ManifestPubKeyHex = ""
+	defer func() { ManifestPubKeyHex = old }()
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Error("contacted mirror without a trusted publisher")
+		w.WriteHeader(http.StatusBadRequest)
+	}))
+	defer srv.Close()
+	_, err := SelfUpdateCLI(t.Context(), CLISelfUpdateOptions{
+		CurrentVersion: "0.7.7", ManifestURL: srv.URL + "/desktop-release-manifest.json",
+		HTTPClient: srv.Client(), AllowCustomHosts: true, TargetDir: t.TempDir(),
+	})
+	if err == nil || !strings.Contains(err.Error(), "manifest public key") {
+		t.Fatalf("publisher guard: %v", err)
+	}
+}

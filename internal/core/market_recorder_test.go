@@ -245,3 +245,16 @@ func TestStepBMarketRecorderPointsLLMsMCPAndWorkflow(t *testing.T) {
 		t.Fatalf("expected orderflow metrics in ResultJSON, got %s", out.ResultJSON)
 	}
 }
+
+func TestReplayIntegrityExports(t *testing.T) {
+	resp := marketdata.MarketPointsResponse{Dataset: "orderbook", Source: "recorder-sqlite", Quality: "partial", Points: []marketdata.MarketPoint{{Dataset: "orderbook", Venue: "binance", Symbol: "BTC", Time: 101, Meta: map[string]any{"source": "binance", "quality": "sampled", "availableAtMs": 101345}}}}
+	for _, format := range []string{"csv", "ndjson"} {
+		w := httptest.NewRecorder()
+		writeMarketPointsFormatted(w, format, resp)
+		for _, key := range []string{"recorder-sqlite", "partial", "binance", "sampled", "101345"} {
+			if !strings.Contains(w.Body.String(), key) {
+				t.Errorf("%s lost %s", format, key)
+			}
+		}
+	}
+}

@@ -32,7 +32,8 @@ func TestPR5G2HyperliquidSpotAliasBusAndCache(t *testing.T) {
 		venue:       VenueHyperliquid,
 		refs:        map[string]int{"@107": 1},
 		coinAliases: map[string]map[string]int{"@107": {"HYPE/USDC": 1}},
-		subscribed:  map[string]bool{"@107": true},
+		streams:     map[string]*StreamHealth{"@107": {}},
+		socket:      true,
 		running:     true,
 		pokeCh:      make(chan struct{}, 1),
 	}

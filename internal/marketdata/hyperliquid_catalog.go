@@ -347,17 +347,7 @@ func (s *Service) listHyperliquidInstrumentsForVenue(ctx context.Context, venue 
 	}
 	cacheKey := hlCatalogCacheKey(venue)
 	infoURL := hlInfoURLForVenue(venue)
-	if s.hlCatalogCache != nil {
-		if hit, ok := s.hlCatalogCache.get(cacheKey); ok && len(hit) > 0 {
-			return hit, nil
-		}
-	}
-	res, err := s.flight.Do(ctx, cacheKey, func(ctx context.Context) (any, error) {
-		if s.hlCatalogCache != nil {
-			if hit, ok := s.hlCatalogCache.get(cacheKey); ok && len(hit) > 0 {
-				return hit, nil
-			}
-		}
+	return s.hlCatalogCache.load(ctx, s.flight, cacheKey, func(ctx context.Context) ([]Instrument, error) {
 		fCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
 		rawPerp, pErr := s.client.postJSON(fCtx, infoURL, []byte(`{"type":"metaAndAssetCtxs"}`))
@@ -431,16 +421,9 @@ func (s *Service) listHyperliquidInstrumentsForVenue(ctx context.Context, venue 
 		sort.SliceStable(combined, func(i, j int) bool {
 			return combined[i].Volume24hUSD > combined[j].Volume24hUSD
 		})
-		if s.hlCatalogCache != nil {
-			s.hlCatalogCache.set(cacheKey, combined, hlCatalogTTL)
-		}
+		s.hlCatalogCache.set(cacheKey, combined, hlCatalogTTL)
 		return combined, nil
 	})
-	if err != nil {
-		return nil, err
-	}
-	items, _ := res.([]Instrument)
-	return items, nil
 }
 
 func matchHyperliquidInstrumentCoin(items []Instrument, clean string) (string, bool) {

@@ -660,6 +660,8 @@ func (c *upstreamClient) resolveLighterMarketIDForVenue(ctx context.Context, ven
 	return 0, fmt.Errorf("lighter market %q not found on %s", sym, canonVenue)
 }
 
+func lighterOrderLimit(levels int) int { return min(250, max(50, levels*4)) }
+
 func ParseLighterOrderBookForVenue(raw []byte, venue, symbol string, limit int, nowMs int64) (OrderBookSnapshot, error) {
 	canonVenue := lighterCanonicalVenue(venue)
 	if limit <= 0 || limit > 100 {
@@ -681,6 +683,10 @@ func ParseLighterOrderBookForVenue(raw []byte, venue, symbol string, limit int, 
 	if err := json.Unmarshal(raw, &doc); err != nil {
 		return OrderBookSnapshot{}, fmt.Errorf("decode lighter orderBookOrders: %w", err)
 	}
+	if doc.Code != 0 && doc.Code != 200 {
+		return OrderBookSnapshot{}, fmt.Errorf("lighter orderBookOrders status %d", doc.Code)
+	}
+	incomplete := false
 	agg := func(rows []struct {
 		Price               string `json:"price"`
 		RemainingBaseAmount string `json:"remaining_base_amount"`
@@ -698,6 +704,11 @@ func ParseLighterOrderBookForVenue(raw []byte, venue, symbol string, limit int, 
 				continue
 			}
 			byPx[px] += sz
+		}
+		// A full order page proves the last requested aggregate only
+		// when we saw a worse price beyond it, before truncating.
+		if len(rows) >= lighterOrderLimit(limit) && len(byPx) <= limit {
+			incomplete = true
 		}
 		out := make([]OrderBookLevel, 0, len(byPx))
 		for px, sz := range byPx {
@@ -724,7 +735,11 @@ func ParseLighterOrderBookForVenue(raw []byte, venue, symbol string, limit int, 
 	if len(bids) == 0 && len(asks) == 0 {
 		return OrderBookSnapshot{}, errors.New("lighter orderBookOrders returned empty book")
 	}
-	return buildOrderBookSnapshot(canonVenue, symbol, nowMs, bids, asks, canonVenue), nil
+	book := buildOrderBookSnapshot(canonVenue, symbol, nowMs, bids, asks, canonVenue)
+	if incomplete {
+		book.Quality = "incomplete"
+	}
+	return book, nil
 }
 
 // ParseLighterTrades decodes Lighter /api/v1/recentTrades responses into ascending TradeTicks.
@@ -782,13 +797,7 @@ func (c *upstreamClient) fetchLighterOrderBookForVenue(ctx context.Context, venu
 	if err != nil {
 		return OrderBookSnapshot{}, err
 	}
-	orderLimit := limit * 4
-	if orderLimit < 50 {
-		orderLimit = 50
-	}
-	if orderLimit > 250 {
-		orderLimit = 250
-	}
+	orderLimit := lighterOrderLimit(limit)
 	u := fmt.Sprintf("%s/api/v1/orderBookOrders?market_id=%d&limit=%d", lighterBaseURLForVenue(canonVenue), marketID, orderLimit)
 	raw, err := c.get(ctx, u)
 	if err != nil {

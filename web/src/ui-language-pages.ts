@@ -330,7 +330,7 @@ Data location	Расположение данных	Ubicación de datos	数据�
 Check signer status in Settings → System. A locked signer cannot sign.	Проверьте состояние подписанта в Настройки → Система. Заблокированный подписант не может подписывать.	Comprueba el firmante en Ajustes → Sistema. Un firmante bloqueado no puede firmar.	在设置 → 系统中检查签名器状态。锁定时无法签名。	설정 → 시스템에서 서명기 상태를 확인하세요. 잠긴 서명기는 서명할 수 없습니다.	Ayarlar → Sistem bölümünde imzalayıcıyı kontrol edin. Kilitliyken imzalayamaz.
 Trust only personal devices. A new browser on an enrolled Tailscale device can reconnect. Manage access in Settings → Security → Devices.	Доверяйте только личным устройствам. Новый браузер на зарегистрированном устройстве Tailscale может подключиться снова. Управление доступом в Настройки → Безопасность → Устройства.	Confía solo en dispositivos personales. Un navegador nuevo en un dispositivo Tailscale registrado puede reconectarse. Gestiona el acceso en Ajustes → Seguridad → Dispositivos.	仅信任个人设备。已注册的 Tailscale 设备上的新浏览器可以重新连接。在设置 → 安全 → 设备中管理访问。	개인 기기만 신뢰하세요. 등록된 Tailscale 기기의 새 브라우저는 다시 연결할 수 있습니다. 설정 → 보안 → 기기에서 접근을 관리하세요.	Yalnız kişisel cihazlara güvenin. Kayıtlı Tailscale cihazında yeni tarayıcı tekrar bağlanabilir. Erişimi Ayarlar → Güvenlik → Cihazlar bölümünden yönetin.
 Private one-time link. Only open it on your own device. It hides after one minute. Hiding does not revoke it.	Личная одноразовая ссылка. Открывайте только на своём устройстве. Через минуту ссылка скроется, но останется действительной.	Enlace privado de un solo uso. Ábrelo solo en tu dispositivo. Se oculta al minuto sin revocarse.	私密一次性链接。仅在自己的设备上打开。一分钟后隐藏，隐藏不会撤销链接。	개인 일회용 링크입니다. 본인 기기에서만 여세요. 1분 후 숨겨지지만 취소되지는 않습니다.	Özel tek kullanımlık bağlantıyı yalnız kendi cihazınızda açın. Bir dakika sonra gizlenir. Gizlemek iptal etmez.
-Valid for 10 minutes.	Действует 10 минут.	Válido durante 10 minutos.	有效期为 10 分钟。	10분간 유효합니다.	10 dakika geçerli.
+Valid for 3 minutes.	Действует 3 минуты.	Válido durante 3 minutos.	有效期为 3 分钟。	3분간 유효합니다.	3 dakika geçerli.
 Valid for 15 minutes.	Действует 15 минут.	Válido durante 15 minutos.	有效期为 15 分钟。	15분간 유효합니다.	15 dakika geçerli.
 Select and copy the link manually.	Выделите и скопируйте ссылку вручную.	Selecciona y copia el enlace manualmente.	请手动选择并复制链接。	링크를 직접 선택하고 복사하세요.	Bağlantıyı elle seçip kopyalayın.
 Hide link	Скрыть ссылку	Ocultar enlace	隐藏链接	링크 숨기기	Bağlantıyı gizle
@@ -3663,8 +3663,13 @@ Upload History	Загрузить историю	Subir historial	上传历史	�
 Restore Defaults	Сбросить по умолч.	Restaurar valores	恢复默认	기본값 복원	Varsayılanları Yükle
 Default feeds restored	Потоки по умолчанию восстановлены	Fuentes predeterminadas restauradas	已恢复默认数据源	기본 피드가 복원되었습니다	Varsayılan akışlar geri yüklendi
 Could not restore defaults	Не удалось восстановить потоки	No se pudieron restaurar los valores	无法恢复默认设置	기본값을 복원할 수 없습니다	Varsayılanlar geri yüklenemedi
-Live Fetch & Storage Metrics	Метрики загрузки и хранилища	Métricas de descarga y almacenamiento	实时拉取与存储指标	실시간 수집 및 저장소 지표	Canlı Veri ve Depolama Metrikleri
-Errors / 429	Ошибки / 429	Errores / 429	错误 / 429	오류 / 429	Hata / 429
+Data Health	Состояние данных	Estado de datos	数据状态	데이터 상태	Veri Durumu
+Oldest event	Возраст событий	Evento más antiguo	最早事件	가장 오래된 이벤트	En eski olay
+Weight	Вес	Peso	权重	가중치	Ağırlık
+Gaps	Пропуски	Huecos	缺口	누락	Boşluklar
+Reconnects	Переподключения	Reconexiones	重连	재연결	Yeniden bağlantı
+Cooldown	Пауза	Espera	冷却	대기	Bekleme
+Errors / Limits	Ошибки / лимиты	Errores / límites	错误 / 限流	오류 / 제한	Hata / Sınır
 Avg Latency	Ср. задержка	Latencia prom.	平均延迟	평균 지연시간	Ort. Gecikme
 Repair Gaps	Восстановить пропуски	Reparar huecos	修复缺口	누락 복구	Boşlukları Onar
 Coverage (UTC)	Охват (UTC)	Cobertura (UTC)	时间范围 (UTC)	범위 (UTC)	Kapsam (UTC)

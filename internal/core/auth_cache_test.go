@@ -237,3 +237,58 @@ func TestD5RefreshRollback(t *testing.T) {
 		t.Fatal("renewal retry failed", err)
 	}
 }
+
+func TestSessionConcurrentRefreshWritesOneDeadline(t *testing.T) {
+	s := fixtureStore(t)
+	ctx := t.Context()
+	now := time.Now()
+	s.now = func() time.Time { return now }
+	token, err := s.NewSession(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.db.Exec(`CREATE TABLE renewals(expires INTEGER);
+CREATE TRIGGER count_renewal AFTER UPDATE OF expires ON sessions
+BEGIN INSERT INTO renewals VALUES(NEW.expires); END`); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(time.Minute)
+	// Hold the single connection until every concurrent request has missed
+	// the same cache entry. No timing assumptions about SQLite writes.
+	conn, err := s.db.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	start := s.db.Stats().WaitCount
+	done := make(chan bool, 5)
+	for range cap(done) {
+		go func() { done <- s.Session(ctx, token) }()
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for s.db.Stats().WaitCount-start < int64(cap(done)) {
+		if time.Now().After(deadline) {
+			t.Fatal("requests did not queue for refresh")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if err = conn.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for range cap(done) {
+		if !<-done {
+			t.Fatal("refresh denied")
+		}
+	}
+	var n int
+	var expires, seen int64
+	if err = s.db.QueryRow("SELECT (SELECT COUNT(*) FROM renewals),expires,last_seen_at FROM sessions JOIN session_activity USING(token_hash) WHERE token_hash=?", tokenHash(token)).Scan(&n, &expires, &seen); err != nil {
+		t.Fatal(err)
+	}
+	if n != 1 || expires != now.Add(SessionLifetime).Unix() || seen != now.Unix() {
+		t.Fatalf("refresh committed %d deadlines, expires=%d seen=%d", n, expires, seen)
+	}
+	if err = s.endSession(ctx, token, signOut); err != nil || s.Session(ctx, token) {
+		t.Fatal("session survived revocation", err)
+	}
+}

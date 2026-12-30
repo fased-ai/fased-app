@@ -45,7 +45,7 @@ func TestAsyncSliceAcrossRestart(t *testing.T) {
 func TestAsyncOvernightVenueUsage(t *testing.T) {
 	cfg := reservationConfig(t)
 	now := time.Date(2026, 12, 17, 23, 59, 59, 0, time.UTC)
-	cfg.Now = func() time.Time { return now }
+	reservationClock(&cfg, func() time.Time { return now })
 	cfg.LiveExecutor = func(context.Context, OrderRequest, float64) (LiveExecReceipt, error) {
 		now = now.Add(2 * time.Second)
 		return LiveExecReceipt{VenueOrderID: "24", ExecutionNetwork: "testnet", Immediate: true, FilledPrice: 100}, nil
@@ -203,7 +203,7 @@ func TestAsyncPartialAcrossMidnight(t *testing.T) {
 	ctx := t.Context()
 	cfg := reservationConfig(t)
 	now := time.Date(2026, 12, 17, 23, 59, 59, 0, time.UTC)
-	cfg.Now = func() time.Time { return now }
+	reservationClock(&cfg, func() time.Time { return now })
 	cfg.LiveExecutor = func(context.Context, OrderRequest, float64) (LiveExecReceipt, error) {
 		return LiveExecReceipt{VenueOrderID: "77", ExecutionNetwork: "testnet", PartialQty: .25, FilledPrice: 100}, nil
 	}
@@ -242,7 +242,7 @@ func TestAsyncRecoverDispatchedSlice(t *testing.T) {
 	ctx := t.Context()
 	cfg := reservationConfig(t)
 	now := time.Unix(1750000000, 0)
-	cfg.Now = func() time.Time { return now }
+	reservationClock(&cfg, func() time.Time { return now })
 	calls := 0
 	cfg.LiveExecutor = func(ctx context.Context, q OrderRequest, _ float64) (LiveExecReceipt, error) {
 		calls++
@@ -537,7 +537,7 @@ func TestFinancialBoundarySliceFill(t *testing.T) {
 	ctx := t.Context()
 	cfg := reservationConfig(t)
 	now := time.Unix(1750000000, 0)
-	cfg.Now = func() time.Time { return now }
+	reservationClock(&cfg, func() time.Time { return now })
 	calls, verified := 0, 0
 	cfg.LiveExecutor = func(context.Context, OrderRequest, float64) (LiveExecReceipt, error) {
 		calls++
@@ -599,7 +599,7 @@ func TestFinancialBoundaryLateSlicesAfterRestart(t *testing.T) {
 	ctx := t.Context()
 	cfg := reservationConfig(t)
 	now := time.Unix(1750000000, 0)
-	cfg.Now = func() time.Time { return now }
+	reservationClock(&cfg, func() time.Time { return now })
 	calls := 0
 	cfg.LiveExecutor = func(context.Context, OrderRequest, float64) (LiveExecReceipt, error) {
 		calls++

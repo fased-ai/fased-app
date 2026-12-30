@@ -220,6 +220,7 @@ type TransformOptions struct {
 // CandleQuery parameterizes extended candle queries including pagination, Solana pool selection,
 // market-cap scaling, and OHLCV provider override.
 type CandleQuery struct {
+	trading  bool
 	Venue    string
 	Symbol   string
 	Interval string
@@ -460,6 +461,9 @@ func NormalizeSymbol(raw string) (string, error) {
 
 // NormalizeInterval validates and canonicalizes a bar interval.
 func NormalizeInterval(raw string) (string, error) {
+	if strings.HasSuffix(strings.TrimSpace(raw), "M") {
+		return "", fmt.Errorf("unsupported calendar-month interval %q", raw)
+	}
 	iv := strings.ToLower(strings.TrimSpace(raw))
 	if iv == "" {
 		return "1h", nil

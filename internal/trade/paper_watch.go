@@ -162,16 +162,7 @@ func paperPlanNeedsTickEval(p OrderPlan, price float64) bool {
 	case StrategyLimit:
 		return (p.Side == SideBuy && price <= p.EntryPrice) || (p.Side == SideSell && price >= p.EntryPrice)
 	case StrategyChaseLimit:
-		if (p.Side == SideBuy && price <= p.EntryPrice) || (p.Side == SideSell && price >= p.EntryPrice) {
-			return true
-		}
-		target := computeChaseLimitPrice(p.Side, 0, 0, price, p.ChaseOffsetBps, p.ChaseMaxPrice)
-		if p.EntryPrice <= 0 {
-			return true
-		}
-		return math.Abs(target-p.EntryPrice)/p.EntryPrice >= 0.0001
-	case StrategyIceberg:
-		return (p.Side == SideBuy && price <= p.EntryPrice) || (p.Side == SideSell && price >= p.EntryPrice)
+		return true // Only a verified book can determine whether a reprice is due.
 	case StrategyStopMarket:
 		if p.TPSL == "tp" {
 			return (p.Side == SideBuy && price <= p.TriggerPrice) || (p.Side == SideSell && price >= p.TriggerPrice)

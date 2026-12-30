@@ -742,7 +742,7 @@ func (s Runtime) RunGraph(ctx context.Context, task tasks.Task, input tasks.RunI
 				st.condPassed = false
 				break
 			}
-			if err := node.ValidateOrderTarget(effectiveCfg, task.ExecutionBinding); err != nil {
+			if err := task.ValidateOrderTarget(node, effectiveCfg); err != nil {
 				finalOut.Status = "failed"
 				finalOut.ActionTaken = "invalid_order_target"
 				return finalOut, err

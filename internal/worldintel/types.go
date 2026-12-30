@@ -252,6 +252,7 @@ type RawNewsItem struct {
 
 // CanonicalStory represents a layer-2 deduplicated, corroborated story cluster.
 type CanonicalStory struct {
+	corroborated      bool     // This ingestion added an independent source.
 	StoryID           string   `json:"storyId"`
 	Title             string   `json:"title"`
 	Summary           string   `json:"summary,omitempty"`

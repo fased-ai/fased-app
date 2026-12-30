@@ -54,6 +54,7 @@ WHEN (SELECT phase FROM update_pause WHERE id=1)='paused' BEGIN SELECT RAISE(ABO
 type Store struct {
 	maintenance     sync.RWMutex
 	restorePending  atomic.Bool
+	updateHeld      atomic.Bool
 	pauseForRestore func() func()
 
 	stage4Mu    sync.RWMutex

@@ -2102,7 +2102,7 @@ import { livePriceStore } from "./live-price-store";
 const SHORT_TTL_CACHE_MAX = 96;
 // One current display request per client and route. Consumers can leave
 // independently. The last departure cancels work even during a rapid remount.
-export function createMarketReads() {
+export function createMarketReads(maxEntries = SHORT_TTL_CACHE_MAX) {
   type Entry = {
     controller: AbortController;
     pending: Promise<unknown>;
@@ -2150,10 +2150,10 @@ export function createMarketReads() {
             active.delete(controller);
             if (entries.get(key) !== current) return;
             if (!current.expires) entries.delete(key);
-            if (entries.size > SHORT_TTL_CACHE_MAX) {
+            if (entries.size > maxEntries) {
               for (const [k, v] of entries) {
                 if (v.expires) entries.delete(k);
-                if (entries.size <= SHORT_TTL_CACHE_MAX) break;
+                if (entries.size <= maxEntries) break;
               }
             }
           }),
@@ -2195,6 +2195,7 @@ function readMarketSnapshot<T>(
   route: string,
   ttl: number,
   signal?: AbortSignal,
+  force?: boolean,
 ) {
   return cachedShortTTL(
     client,
@@ -2202,12 +2203,14 @@ function readMarketSnapshot<T>(
     ttl,
     (shared) => client.request<T>(route, "GET", undefined, shared),
     signal,
+    force,
   );
 }
 export { clearShortTTLCaches };
 const catalogs = createMarketReads();
 export function clearInstrumentsCache() {
   catalogs.invalidate();
+  pools.invalidate();
   clearShortTTLCaches();
 }
 
@@ -2332,12 +2335,7 @@ export async function fetchInstruments(
   );
 }
 
-const SOLANA_POOLS_CACHE_TTL_MS = 5 * 60_000;
-const SOLANA_POOLS_CACHE_MAX = 64;
-const solanaPoolsCache = new Map<
-  string,
-  { pools: SolanaPoolInfo[]; fetchedAt: number }
->();
+const pools = createMarketReads(64);
 
 export async function fetchSolanaPools(
   client: MarketRequestClient,
@@ -2347,27 +2345,25 @@ export async function fetchSolanaPools(
 ): Promise<SolanaPoolInfo[]> {
   const clean = mint.trim();
   if (client.mode !== "ready" || !clean) return [];
-  if (!opts?.force) {
-    const cached = solanaPoolsCache.get(clean);
-    if (cached && Date.now() - cached.fetchedAt < SOLANA_POOLS_CACHE_TTL_MS) {
-      return cached.pools;
-    }
-  }
   const q = new URLSearchParams({ mint: clean });
   if (opts?.force) q.set("fresh", "1");
-  const res = await client.request<{ pools?: SolanaPoolInfo[] }>(
-    `market/solana/pools?${q.toString()}`,
-    "GET",
-    undefined,
+  return pools.load(
+    client,
+    clean,
+    300_000,
+    async (shared) =>
+      (
+        await client.request<{ pools?: SolanaPoolInfo[] }>(
+          "market/solana/pools?" + q,
+          "GET",
+          undefined,
+          shared,
+        )
+      ).pools ?? [],
     signal,
+    opts?.force,
+    (items) => items.length > 0,
   );
-  const pools = res.pools ?? [];
-  if (solanaPoolsCache.size >= SOLANA_POOLS_CACHE_MAX) {
-    const oldest = solanaPoolsCache.keys().next().value;
-    if (oldest !== undefined) solanaPoolsCache.delete(oldest);
-  }
-  solanaPoolsCache.set(clean, { pools, fetchedAt: Date.now() });
-  return pools;
 }
 
 export async function fetchSolanaSwapMarkers(
@@ -2595,12 +2591,10 @@ export async function fetchOrderBook(
   const q = new URLSearchParams({ venue, symbol, limit: String(limit) });
   if (opts?.network === "testnet") q.set("network", "testnet");
   const route = `market/orderbook?${q.toString()}`;
-  return cachedShortTTL(
+  return readMarketSnapshot<OrderBookSnapshot>(
     client,
     route,
     2500,
-    (sharedSignal) =>
-      client.request<OrderBookSnapshot>(route, "GET", undefined, sharedSignal),
     signal,
     opts?.force,
   );
@@ -2619,21 +2613,16 @@ export async function fetchTrades(
   if (opts?.network === "testnet") q.set("network", "testnet");
   if (opts?.pool?.trim()) q.set("pool", opts.pool.trim());
   const route = `market/trades?${q.toString()}`;
-  return cachedShortTTL(
-    client,
-    route,
-    3000,
-    async (sharedSignal) => {
-      const res = await client.request<{ trades: TradeTick[] }>(
+  return (
+    (
+      await readMarketSnapshot<{ trades: TradeTick[] }>(
+        client,
         route,
-        "GET",
-        undefined,
-        sharedSignal,
-      );
-      return res.trades ?? [];
-    },
-    signal,
-    opts?.force,
+        3000,
+        signal,
+        opts?.force,
+      )
+    )?.trades ?? []
   );
 }
 
@@ -2680,12 +2669,10 @@ export async function fetchFootprint(
     q.set("network", "testnet");
   }
   const route = `market/footprint?${q.toString()}`;
-  return cachedShortTTL(
+  return readMarketSnapshot<FootprintSeries>(
     client,
     route,
     6000,
-    (sharedSignal) =>
-      client.request<FootprintSeries>(route, "GET", undefined, sharedSignal),
     signal,
     opts?.force,
   );
@@ -3380,12 +3367,10 @@ export async function fetchOrderbookHeatmap(
   if (opts?.network === "testnet") q.set("network", "testnet");
   if (opts?.to !== undefined) q.set("to", String(opts.to));
   const route = `market/heatmap?${q.toString()}`;
-  return cachedShortTTL(
+  return readMarketSnapshot<OrderbookHeatmap>(
     client,
     route,
     6000,
-    (sharedSignal) =>
-      client.request<OrderbookHeatmap>(route, "GET", undefined, sharedSignal),
     signal,
     opts?.force,
   );
@@ -3428,12 +3413,10 @@ export async function fetchTPOProfile(
   });
   if (opts?.network === "testnet") q.set("network", "testnet");
   const route = `market/tpo?${q.toString()}`;
-  return cachedShortTTL(
+  return readMarketSnapshot<TPOSessionProfile>(
     client,
     route,
     20_000,
-    (sharedSignal) =>
-      client.request<TPOSessionProfile>(route, "GET", undefined, sharedSignal),
     signal,
     opts?.force,
   );
@@ -3451,20 +3434,15 @@ export async function fetchLiquidations(
   const qs = new URLSearchParams({ base: cleanBase, limit: String(limit) });
   if (venue) qs.set("venue", venue);
   const route = `market/liquidations?${qs.toString()}`;
-  return cachedShortTTL(
-    client,
-    route,
-    10_000,
-    async (sharedSignal) => {
-      const res = await client.request<{ liquidations?: LiquidationEvent[] }>(
+  return (
+    (
+      await readMarketSnapshot<{ liquidations?: LiquidationEvent[] }>(
+        client,
         route,
-        "GET",
-        undefined,
-        sharedSignal,
-      );
-      return res.liquidations ?? [];
-    },
-    signal,
+        10_000,
+        signal,
+      )
+    )?.liquidations ?? []
   );
 }
 
@@ -3646,20 +3624,15 @@ export async function fetchMultiChainDEXPools(
   const qs = new URLSearchParams({ chain: chain.trim() || "base" });
   if (q.trim()) qs.set("q", q.trim());
   const route = `market/dex/pools?${qs.toString()}`;
-  return cachedShortTTL(
-    client,
-    route,
-    60_000,
-    async (sharedSignal) => {
-      const res = await client.request<{ pools?: MultiChainDEXPool[] }>(
+  return (
+    (
+      await readMarketSnapshot<{ pools?: MultiChainDEXPool[] }>(
+        client,
         route,
-        "GET",
-        undefined,
-        sharedSignal,
-      );
-      return res?.pools ?? [];
-    },
-    signal,
+        60_000,
+        signal,
+      )
+    )?.pools ?? []
   );
 }
 

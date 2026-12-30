@@ -18,16 +18,19 @@ const (
 )
 
 type venueRunner struct {
-	venue       string
-	refs        map[string]int
-	coinAliases map[string]map[string]int
-	allMidsRefs int
-	subscribed  map[string]bool
-	running     bool
-	runSeq      uint64
-	cancel      context.CancelFunc
-	pokeCh      chan struct{}
-	idleTimer   *time.Timer
+	venue         string
+	refs          map[string]int
+	coinAliases   map[string]map[string]int
+	allMidsRefs   int
+	streams       map[string]*StreamHealth
+	socket, ready bool
+	retries       int
+	messageMs     int64
+	running       bool
+	runSeq        uint64
+	cancel        context.CancelFunc
+	pokeCh        chan struct{}
+	idleTimer     *time.Timer
 }
 
 type pendingBookEmit struct {
@@ -35,7 +38,6 @@ type pendingBookEmit struct {
 	canonSym string
 	snap     OrderBookSnapshot
 	build    func() OrderBookSnapshot
-	dirty    bool
 	lastEmit time.Time
 	timer    *time.Timer
 }
@@ -83,7 +85,7 @@ type hubOptions struct {
 	lighterMarketIDFn func(context.Context, string, string) (int, error)
 	onLighterStats    func(string, string, LighterMarketStats)
 	depthSnapshotFn   func(context.Context, string, string, bool) (OrderBookSnapshot, int64, error)
-	onReconnect       func(context.Context, string, []string, time.Time)
+	onReconnect       func(context.Context, string, string, int64, int64) bool
 }
 
 func newFeedHub(opts hubOptions) *FeedHub {
@@ -170,130 +172,106 @@ func (h *FeedHub) acquire(ctx context.Context, venue, symbol string) func() {
 		}
 	}
 
+	return h.retain(v, canon, displaySym)
+}
+
+// Empty symbol denotes the venue-wide mids subscription.
+func (h *FeedHub) retain(v, canon, alias string) func() {
 	h.mu.Lock()
+	defer h.mu.Unlock()
 	if h.closed {
-		h.mu.Unlock()
 		return func() {}
 	}
-	vr, ok := h.venues[v]
-	if !ok {
-		vr = &venueRunner{
-			venue:       v,
-			refs:        make(map[string]int),
-			coinAliases: make(map[string]map[string]int),
-			subscribed:  make(map[string]bool),
-			pokeCh:      make(chan struct{}, 1),
-		}
+	vr := h.venues[v]
+	if vr == nil {
+		vr = &venueRunner{venue: v, refs: make(map[string]int), coinAliases: make(map[string]map[string]int), streams: make(map[string]*StreamHealth), pokeCh: make(chan struct{}, 1)}
 		h.venues[v] = vr
-	}
-	if vr.coinAliases == nil {
-		vr.coinAliases = make(map[string]map[string]int)
 	}
 	if vr.idleTimer != nil {
 		vr.idleTimer.Stop()
 		vr.idleTimer = nil
 	}
-	prevRefs := vr.refs[canon]
-	vr.refs[canon] = prevRefs + 1
-	if vr.coinAliases[canon] == nil {
-		vr.coinAliases[canon] = make(map[string]int)
+	if canon == "" {
+		vr.allMidsRefs++
+	} else {
+		vr.refs[canon]++
+		if vr.coinAliases[canon] == nil {
+			vr.coinAliases[canon] = make(map[string]int)
+		}
+		vr.coinAliases[canon][alias]++
 	}
-	vr.coinAliases[canon][displaySym]++
+	if vr.streams[canon] == nil {
+		vr.streams[canon] = &StreamHealth{}
+		if vr.running {
+			vr.poke()
+		}
+	}
 	if !vr.running {
 		ctx, cancel := context.WithCancel(h.rootCtx)
-		vr.cancel = cancel
-		vr.running = true
+		vr.cancel, vr.running = cancel, true
 		vr.runSeq++
 		seq := vr.runSeq
 		h.wg.Add(1)
-		go func(runner *venueRunner, runCtx context.Context, runSeq uint64) {
-			defer h.wg.Done()
-			h.runVenueLoop(runCtx, runner, runSeq)
-		}(vr, ctx, seq)
-	} else if prevRefs == 0 {
-		vr.poke()
+		go func() { defer h.wg.Done(); h.runVenueLoop(ctx, vr, seq) }()
 	}
-	h.mu.Unlock()
-
-	var once sync.Once
-	return func() {
-		once.Do(func() {
-			h.release(v, canon, displaySym)
-		})
-	}
+	return sync.OnceFunc(func() { h.release(vr, canon, alias) })
 }
 
-func (h *FeedHub) release(venue, canon, displaySym string) {
+func (h *FeedHub) forgetBook(key string) {
+	delete(h.lastEmit, key)
+	if pb := h.bookPending[key]; pb != nil && pb.timer != nil {
+		pb.timer.Stop()
+	}
+	delete(h.bookPending, key)
+}
+
+func (h *FeedHub) release(vr *venueRunner, canon, alias string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.closed {
 		return
 	}
-	vr, ok := h.venues[venue]
-	if !ok {
-		return
-	}
-	if aliases := vr.coinAliases[canon]; aliases != nil {
-		if cnt := aliases[displaySym]; cnt <= 1 {
-			delete(aliases, displaySym)
-		} else {
-			aliases[displaySym] = cnt - 1
+	if canon == "" {
+		vr.allMidsRefs--
+		if vr.allMidsRefs > 0 {
+			return
 		}
-		if len(aliases) == 0 {
-			delete(vr.coinAliases, canon)
-		}
-	}
-	cur := vr.refs[canon]
-	if cur <= 1 {
-		delete(vr.refs, canon)
-		canonKey := vKey(venue, canon)
-		delete(h.lastEmit, canonKey)
-		if pb, exists := h.bookPending[canonKey]; exists {
-			if pb.timer != nil {
-				pb.timer.Stop()
-				pb.timer = nil
-			}
-			delete(h.bookPending, canonKey)
-		}
-		if displaySym != "" && displaySym != canon {
-			dispKey := vKey(venue, displaySym)
-			delete(h.lastEmit, dispKey)
-			if pb, exists := h.bookPending[dispKey]; exists {
-				if pb.timer != nil {
-					pb.timer.Stop()
-					pb.timer = nil
-				}
-				delete(h.bookPending, dispKey)
-			}
-		}
-		vr.poke()
 	} else {
-		vr.refs[canon] = cur - 1
+		names := vr.coinAliases[canon]
+		names[alias]--
+		if names[alias] == 0 {
+			delete(names, alias)
+			h.forgetBook(vKey(vr.venue, alias))
+		}
+		vr.refs[canon]--
+		if vr.refs[canon] > 0 {
+			return
+		}
+		delete(vr.coinAliases, canon)
+		delete(vr.refs, canon)
+		h.forgetBook(vKey(vr.venue, canon))
 	}
-	if len(vr.refs) == 0 && vr.allMidsRefs == 0 && vr.running && vr.idleTimer == nil {
-		vr.idleTimer = time.AfterFunc(h.idleGrace, func() {
-			h.stopIdleVenue(venue)
-		})
+	delete(vr.streams, canon)
+	vr.poke()
+	if len(vr.streams) == 0 && vr.running && vr.idleTimer == nil {
+		vr.idleTimer = time.AfterFunc(h.idleGrace, func() { h.stopIdleVenue(vr.venue) })
 	}
 }
 
-func (h *FeedHub) resolveEmitSymbols(venue, canonSym string) []string {
+func (h *FeedHub) resolveEmitSymbols(venue, sym string) []string {
 	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.targets(venue, sym)
+}
+func (h *FeedHub) targets(venue, sym string) []string {
 	vr := h.venues[venue]
-	if vr == nil || len(vr.coinAliases) == 0 {
-		h.mu.Unlock()
-		return []string{canonSym}
+	if vr == nil || len(vr.coinAliases[sym]) == 0 {
+		return []string{sym}
 	}
-	aliases := vr.coinAliases[canonSym]
-	if len(aliases) == 0 {
-		h.mu.Unlock()
-		return []string{canonSym}
+	out := make([]string, 0, len(vr.coinAliases[sym]))
+	for alias := range vr.coinAliases[sym] {
+		out = append(out, alias)
 	}
-	out := make([]string, 0, len(aliases))
-	for sym := range aliases {
-		out = append(out, sym)
-	}
-	h.mu.Unlock()
 	sort.Strings(out)
 	return out
 }
@@ -308,72 +286,7 @@ func (h *FeedHub) AcquireAllMids(venue string) func() {
 	if err != nil || (v != VenueHyperliquid && v != VenueHyperliquidTestnet && v != VenueLighter && v != VenueLighterTestnet && v != VenueBinance) {
 		return func() {}
 	}
-	h.mu.Lock()
-	if h.closed {
-		h.mu.Unlock()
-		return func() {}
-	}
-	vr, ok := h.venues[v]
-	if !ok {
-		vr = &venueRunner{
-			venue:      v,
-			refs:       make(map[string]int),
-			subscribed: make(map[string]bool),
-			pokeCh:     make(chan struct{}, 1),
-		}
-		h.venues[v] = vr
-	}
-	if vr.idleTimer != nil {
-		vr.idleTimer.Stop()
-		vr.idleTimer = nil
-	}
-	prev := vr.allMidsRefs
-	vr.allMidsRefs = prev + 1
-	if !vr.running {
-		ctx, cancel := context.WithCancel(h.rootCtx)
-		vr.cancel = cancel
-		vr.running = true
-		vr.runSeq++
-		seq := vr.runSeq
-		h.wg.Add(1)
-		go func(runner *venueRunner, runCtx context.Context, runSeq uint64) {
-			defer h.wg.Done()
-			h.runVenueLoop(runCtx, runner, runSeq)
-		}(vr, ctx, seq)
-	} else if prev == 0 {
-		vr.poke()
-	}
-	h.mu.Unlock()
-
-	var once sync.Once
-	return func() {
-		once.Do(func() {
-			h.releaseAllMids(v)
-		})
-	}
-}
-
-func (h *FeedHub) releaseAllMids(venue string) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if h.closed {
-		return
-	}
-	vr, ok := h.venues[venue]
-	if !ok {
-		return
-	}
-	if vr.allMidsRefs <= 1 {
-		vr.allMidsRefs = 0
-		vr.poke()
-	} else {
-		vr.allMidsRefs--
-	}
-	if len(vr.refs) == 0 && vr.allMidsRefs == 0 && vr.running && vr.idleTimer == nil {
-		vr.idleTimer = time.AfterFunc(h.idleGrace, func() {
-			h.stopIdleVenue(venue)
-		})
-	}
+	return h.retain(v, "", "")
 }
 
 func (h *FeedHub) wantsAllMids(vr *venueRunner) bool {
@@ -393,6 +306,7 @@ func (h *FeedHub) stopIdleVenue(venue string) {
 		return
 	}
 	vr.idleTimer = nil
+	vr.socket, vr.ready, vr.retries, vr.messageMs = false, false, 0, 0
 	vr.running = false
 	cancel := vr.cancel
 	vr.cancel = nil
@@ -402,7 +316,30 @@ func (h *FeedHub) stopIdleVenue(venue string) {
 	}
 }
 
-// ActiveConnections returns the count of active venue WS worker goroutines (useful for diagnostics/tests).
+// A socket for another network or symbol says nothing about this tape.
+func (h *FeedHub) live(venue, sym string, now int64) bool {
+	if h == nil {
+		return false
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	vr := h.venues[venue]
+	if vr == nil {
+		return false
+	}
+	name := venueQuerySymbol(venue, sym)
+	if st := vr.streams[name]; st != nil {
+		return vr.status(*st, now) == "live"
+	}
+	for canon, aliases := range vr.coinAliases {
+		if aliases[name] > 0 {
+			return vr.status(*vr.streams[canon], now) == "live"
+		}
+	}
+	return false
+}
+
+// ActiveConnections returns the count of established upstream WebSockets.
 func (h *FeedHub) ActiveConnections() int {
 	if h == nil {
 		return 0
@@ -411,7 +348,7 @@ func (h *FeedHub) ActiveConnections() int {
 	defer h.mu.Unlock()
 	n := 0
 	for _, vr := range h.venues {
-		if vr.running {
+		if vr.socket {
 			n++
 		}
 	}
@@ -426,31 +363,34 @@ func (h *FeedHub) VenueWSStates() map[string]VenueWSState {
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	for venue, vr := range h.venues {
-		if vr == nil {
-			continue
+	now := h.now().UnixMilli()
+	for v, vr := range h.venues {
+		id, _ := RecorderVenue(v, "")
+		ws := out[id]
+		if ws.State == "" {
+			ws.State = "idle"
+			ws.Streams = make(map[string]StreamHealth)
 		}
-		pluginID := strings.ToLower(strings.TrimSpace(venue))
-		switch pluginID {
-		case VenueHyperliquidTestnet:
-			pluginID = VenueHyperliquid
-		case VenueLighterTestnet:
-			pluginID = VenueLighter
+		ws.SymbolCount += len(vr.refs)
+		ws.Consumers += vr.allMidsRefs
+		for _, n := range vr.refs {
+			ws.Consumers += n
 		}
-		symCount := len(vr.refs)
-		state := "idle"
-		if vr.running {
-			state = "connected"
-		} else if symCount > 0 || vr.allMidsRefs > 0 {
-			state = "disconnected"
+		ws.Reconnects += vr.retries
+		ws.AllMids = ws.AllMids || vr.allMidsRefs > 0
+		if vr.socket {
+			ws.Sockets++
 		}
-		cur := out[pluginID]
-		if state == "connected" || cur.State == "" {
-			cur.State = state
+		for sym, health := range vr.streams {
+			item := *health
+			item.State = vr.status(item, now)
+			item.LastMessageMs, item.Reconnects = vr.messageMs, vr.retries
+			ws.Streams[vKey(v, sym)] = item
+			if severity[item.State] > severity[ws.State] {
+				ws.State = item.State
+			}
 		}
-		cur.SymbolCount += symCount
-		cur.AllMids = cur.AllMids || vr.allMidsRefs > 0
-		out[pluginID] = cur
+		out[id] = ws
 	}
 	return out
 }
@@ -474,7 +414,7 @@ func (h *FeedHub) Close() {
 		if vr.cancel != nil {
 			vr.cancel()
 		}
-		vr.running = false
+		vr.running, vr.socket = false, false
 	}
 	for k, pb := range h.bookPending {
 		if pb.timer != nil {
@@ -598,205 +538,144 @@ func (h *FeedHub) ingestTradeForSymbol(venue, canonSym string, t TradeTick) {
 	}
 }
 
-func (h *FeedHub) ingestOrderBookLazy(venue, canonSym string, build func() OrderBookSnapshot) {
-	if h.cache == nil || build == nil {
-		return
-	}
-	if h.bookEmitWindow <= 0 {
-		h.ingestOrderBook(venue, canonSym, build())
-		return
-	}
-	now := h.now()
-	key := vKey(venue, canonSym)
+func (h *FeedHub) observe(vr *venueRunner, sym string, ts int64) {
 	h.mu.Lock()
-	if h.closed {
-		h.mu.Unlock()
-		return
-	}
-	pb, ok := h.bookPending[key]
-	if !ok {
-		pb = &pendingBookEmit{venue: venue, canonSym: canonSym}
-		h.bookPending[key] = pb
-	}
-	if pb.lastEmit.IsZero() || now.Sub(pb.lastEmit) >= h.bookEmitWindow {
-		pb.lastEmit = now
-		pb.dirty = false
-		pb.build = nil
-		if pb.timer != nil {
-			pb.timer.Stop()
-			pb.timer = nil
-		}
-		h.mu.Unlock()
-		snap := build()
-		targets := h.resolveEmitSymbols(venue, canonSym)
-		tsMs := now.UTC().UnixMilli()
-		for _, targetSym := range targets {
-			s := snap
-			s.Symbol = targetSym
-			h.cache.SetOrderBook(venue, targetSym, s)
-			if h.bus != nil {
-				h.bus.Publish(Event{
-					Type:      "orderbook",
-					Venue:     venue,
-					Symbol:    targetSym,
-					Timestamp: tsMs,
-					Payload:   s,
-				})
-			}
-		}
-		return
-	}
-	pb.build = build
-	pb.dirty = true
-	if pb.timer == nil {
-		wait := h.bookEmitWindow - now.Sub(pb.lastEmit)
-		if wait < 5*time.Millisecond {
-			wait = 5 * time.Millisecond
-		}
-		pb.timer = time.AfterFunc(wait, func() {
-			h.flushPendingBook(key)
-		})
-	}
-	h.mu.Unlock()
-}
-
-func (h *FeedHub) ingestOrderBook(venue, canonSym string, snap OrderBookSnapshot) {
-	if h.cache == nil {
-		return
-	}
-	targets := h.resolveEmitSymbols(venue, canonSym)
-	for _, targetSym := range targets {
-		s := snap
-		s.Symbol = targetSym
-		h.ingestOrderBookForSymbol(venue, targetSym, s)
+	defer h.mu.Unlock()
+	if st := vr.streams[sym]; st != nil && vr.socket {
+		st.observe(ts, h.now().UnixMilli())
 	}
 }
 
-func (h *FeedHub) ingestOrderBookForSymbol(venue, canonSym string, snap OrderBookSnapshot) {
-	if snap.Source == "sequence-gap" {
-		h.mu.Lock()
-		key := vKey(venue, canonSym)
-		if pb := h.bookPending[key]; pb != nil && pb.timer != nil {
-			pb.timer.Stop()
+func (st *StreamHealth) observe(ts, now int64) bool {
+	if ts <= 0 {
+		return false
+	}
+	st.DriftMs = now - ts
+	if ts > now || ts < st.LastEventMs || now-ts > defaultWSFreshnessWindow.Milliseconds() {
+		return false
+	}
+	st.LastEventMs, st.fresh = ts, true
+	return true
+}
+
+// Under h.mu invalidate the pending emitter and REST generation together.
+func (h *FeedHub) clearDepth(vr *venueRunner, sym string, now int64) {
+	h.forgetBook(vKey(vr.venue, sym))
+	for _, alias := range h.targets(vr.venue, sym) {
+		snap := OrderBookSnapshot{Venue: vr.venue, Symbol: alias, Time: now, Source: "sequence-gap"}
+		if h.cache != nil {
+			h.cache.SetOrderBook(vr.venue, alias, snap)
 		}
-		delete(h.bookPending, key)
-		h.mu.Unlock()
-		h.cache.SetOrderBook(venue, canonSym, snap)
 		if h.bus != nil {
-			h.bus.Publish(Event{Type: "orderbook", Venue: venue, Symbol: canonSym, Timestamp: snap.Time, Gap: true, Payload: snap})
+			h.bus.Publish(Event{Type: "orderbook", Venue: vr.venue, Symbol: alias, Gap: true, Timestamp: now, Payload: snap})
 		}
-		return
 	}
-	h.cache.SetOrderBook(venue, canonSym, snap)
-	if h.bus == nil {
-		return
+}
+
+func (h *FeedHub) ingestOrderBookLazy(venue, sym string, build func() OrderBookSnapshot) {
+	if build != nil {
+		h.queueBook(venue, sym, OrderBookSnapshot{}, build)
 	}
-	if h.bookEmitWindow <= 0 {
-		h.bus.Publish(Event{
-			Type:      "orderbook",
-			Venue:     venue,
-			Symbol:    canonSym,
-			Timestamp: h.now().UTC().UnixMilli(),
-			Payload:   snap,
-		})
+}
+func (h *FeedHub) ingestOrderBook(venue, sym string, snap OrderBookSnapshot) {
+	h.queueBook(venue, sym, snap, nil)
+}
+
+// Eager books update the cache immediately. Lazy adapters build only on emit.
+func (h *FeedHub) queueBook(venue, sym string, snap OrderBookSnapshot, build func() OrderBookSnapshot) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	vr := h.venues[venue]
+	if h.closed || h.cache == nil || vr != nil && (!vr.socket || vr.streams[sym] == nil) {
 		return
 	}
 	now := h.now()
-	key := vKey(venue, canonSym)
-	h.mu.Lock()
-	if h.closed {
-		h.mu.Unlock()
+	if snap.Source == "sequence-gap" {
+		if vr != nil {
+			st := vr.streams[sym]
+			st.SequenceGaps++
+			st.gap = true
+		} else {
+			vr = &venueRunner{venue: venue}
+		}
+		h.clearDepth(vr, sym, now.UnixMilli())
 		return
 	}
-	pb, ok := h.bookPending[key]
-	if !ok {
-		pb = &pendingBookEmit{venue: venue, canonSym: canonSym}
+	key := vKey(venue, sym)
+	pb := h.bookPending[key]
+	if pb == nil {
+		pb = &pendingBookEmit{venue: venue, canonSym: sym}
 		h.bookPending[key] = pb
 	}
-	if pb.lastEmit.IsZero() || now.Sub(pb.lastEmit) >= h.bookEmitWindow {
-		pb.lastEmit = now
-		pb.dirty = false
-		if pb.timer != nil {
-			pb.timer.Stop()
-			pb.timer = nil
+	pb.snap, pb.build = snap, build
+	if wait := h.bookEmitWindow - now.Sub(pb.lastEmit); wait > 0 && !pb.lastEmit.IsZero() {
+		if build == nil {
+			h.deliverBook(pb, false)
 		}
-		h.mu.Unlock()
-		h.bus.Publish(Event{
-			Type:      "orderbook",
-			Venue:     venue,
-			Symbol:    canonSym,
-			Timestamp: now.UTC().UnixMilli(),
-			Payload:   snap,
-		})
+		if pb.timer == nil {
+			pb.timer = time.AfterFunc(max(wait, 5*time.Millisecond), func() {
+				h.mu.Lock()
+				defer h.mu.Unlock()
+				if h.bookPending[key] == pb && !h.closed {
+					pb.timer = nil
+					h.deliverBook(pb, true)
+				}
+			})
+		}
 		return
 	}
-	pb.snap = snap
-	pb.dirty = true
-	if pb.timer == nil {
-		wait := h.bookEmitWindow - now.Sub(pb.lastEmit)
-		if wait < 5*time.Millisecond {
-			wait = 5 * time.Millisecond
-		}
-		pb.timer = time.AfterFunc(wait, func() {
-			h.flushPendingBook(key)
-		})
+	if pb.timer != nil {
+		pb.timer.Stop()
+		pb.timer = nil
+		pb = &pendingBookEmit{venue: venue, canonSym: sym, snap: snap, build: build}
+		h.bookPending[key] = pb
 	}
-	h.mu.Unlock()
+	h.deliverBook(pb, true)
 }
 
-func (h *FeedHub) flushPendingBook(key string) {
-	h.mu.Lock()
-	if h.closed {
-		h.mu.Unlock()
-		return
+func (s OrderBookSnapshot) streamObservation(venue, sym string) bool {
+	if s.Venue != venue || s.Source != venue || s.Symbol != sym || s.Fixture || len(s.Bids) == 0 || len(s.Asks) == 0 || s.Bids[0].Price >= s.Asks[0].Price {
+		return false
 	}
-	pb, ok := h.bookPending[key]
-	if !ok || !pb.dirty {
-		if ok {
-			pb.timer = nil
+	if !(s.Quality == "sampled" && s.Sequence == 0 || s.Quality == "sequence-verified" && s.Sequence > 0) {
+		return false
+	}
+	for i, side := range [][]OrderBookLevel{s.Bids, s.Asks} {
+		for j, level := range side {
+			if !isFinitePositive(level.Price) || !isFinitePositive(level.Size) || j > 0 && (i == 0 && level.Price >= side[j-1].Price || i == 1 && level.Price <= side[j-1].Price) {
+				return false
+			}
 		}
-		h.mu.Unlock()
-		return
 	}
+	return true
+}
+
+func (h *FeedHub) deliverBook(pb *pendingBookEmit, publish bool) {
+	now := h.now()
 	snap := pb.snap
-	build := pb.build
-	venue := pb.venue
-	canonSym := pb.canonSym
-	pb.dirty = false
-	pb.build = nil
-	pb.timer = nil
-	pb.lastEmit = h.now()
-	h.mu.Unlock()
-	if build != nil {
-		snap = build()
-		targets := h.resolveEmitSymbols(venue, canonSym)
-		tsMs := h.now().UTC().UnixMilli()
-		for _, targetSym := range targets {
-			s := snap
-			s.Symbol = targetSym
-			if h.cache != nil {
-				h.cache.SetOrderBook(venue, targetSym, s)
-			}
-			if h.bus != nil {
-				h.bus.Publish(Event{
-					Type:      "orderbook",
-					Venue:     venue,
-					Symbol:    targetSym,
-					Timestamp: tsMs,
-					Payload:   s,
-				})
-			}
-		}
-		return
+	if publish {
+		pb.lastEmit = now
 	}
-	if h.bus != nil {
-		h.bus.Publish(Event{
-			Type:      "orderbook",
-			Venue:     venue,
-			Symbol:    canonSym,
-			Timestamp: h.now().UTC().UnixMilli(),
-			Payload:   snap,
-		})
+	if pb.build != nil {
+		snap = pb.build()
+		pb.build = nil
+	}
+	venue, sym := pb.venue, pb.canonSym
+	if vr := h.venues[venue]; vr != nil {
+		st := vr.streams[sym]
+		if st == nil || !vr.socket {
+			return
+		}
+		if snap.streamObservation(venue, sym) && st.observe(snap.Time, now.UnixMilli()) {
+			st.LastSnapshotMs, st.gap = snap.Time, false
+		}
+	}
+	for _, alias := range h.targets(venue, sym) {
+		snap.Symbol = alias
+		h.cache.SetOrderBook(venue, alias, snap)
+		if publish && h.bus != nil {
+			h.bus.Publish(Event{Type: "orderbook", Venue: venue, Symbol: alias, Timestamp: now.UnixMilli(), Payload: snap})
+		}
 	}
 }
 

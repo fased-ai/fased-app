@@ -172,11 +172,7 @@ func (h *HTTPHandler) handleVenueAccountsAPI(w http.ResponseWriter, r *http.Requ
 			review, err = h.store.funds.PrepareHyperliquidBridgeDeposit(ctx, req)
 			response = map[string]any{"review": review}
 		}
-		if err != nil {
-			writeError(w, 400, err.Error())
-			return
-		}
-		writeJSON(w, 200, response)
+		writeInputResult(w, 200, response, err)
 	case hasAccount && op == "balance":
 		if r.Method != http.MethodGet && r.Method != http.MethodPost {
 			writeError(w, 405, "method not allowed")
@@ -184,11 +180,7 @@ func (h *HTTPHandler) handleVenueAccountsAPI(w http.ResponseWriter, r *http.Requ
 		}
 		vaultAddr := strings.TrimSpace(r.URL.Query().Get("vaultAddress"))
 		acct, err := tradeexec.ReadBalance(ctx, &h.store.hl, &h.store.lt, id, vaultAddr)
-		if err != nil {
-			writeError(w, 400, err.Error())
-			return
-		}
-		writeJSON(w, 200, map[string]any{"account": acct})
+		writeInputResult(w, 200, map[string]any{"account": acct}, err)
 	case hasAccount && op == "test":
 		if !h.walletMethod(w, r, token, http.MethodPost, false) {
 			return

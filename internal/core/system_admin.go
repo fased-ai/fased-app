@@ -430,7 +430,7 @@ func (h *HTTPHandler) handleSystemRestore(w http.ResponseWriter, r *http.Request
 		writeJSON(w, http.StatusOK, res)
 		return
 	}
-	release, err := h.store.beginRestore(ctx, h)
+	release, err := h.store.beginMaintenance(ctx, h)
 	if err != nil {
 		writeError(w, http.StatusConflict, "restore maintenance busy")
 		return

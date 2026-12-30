@@ -93,7 +93,7 @@ func TestPRS3AL2BookCapDeferredSortAndUnsubscribeCleanup(t *testing.T) {
 	}
 
 	// 2. Verify adapter unsubscribe cleans up a.books map entries.
-	bybit := &bybitWSAdapter{books: map[string]*l2BookState{"BTCUSDT": b}}
+	bybit := &bybitWSAdapter{streamBooks: streamBooks{books: map[string]*l2BookState{"BTCUSDT": b}}}
 	bybit.unsubscribePayloads([]string{"BTCUSDT"})
 	bybit.mu.Lock()
 	remaining := len(bybit.books)

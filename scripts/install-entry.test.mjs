@@ -450,9 +450,27 @@ test("Local setup distinguishes this computer, owner password and reopening", ()
   for (const entry of [unixTemplate, windowsTemplate]) {
     assert.match(entry, /this computer only/i);
     assert.match(entry, /confirm your Owner Password/i);
-    assert.match(entry, /fased open/);
-    assert.match(entry, /fased service restart/);
+    if (entry === unixTemplate) {
+      assert.match(entry, /%q open.*"\$app_root\/fased-app"/);
+      assert.match(entry, /%q service restart.*"\$app_root\/fased-app"/);
+    } else {
+      assert.match(entry, /fased open/);
+      assert.match(entry, /fased service restart/);
+    }
     assert.doesNotMatch(entry, /signed auto-updates/);
     assert.match(entry, /at least 6 characters/i);
   }
+});
+
+test("verification precedes setup and launchers are never trusted by name", () => {
+  const guide = readFileSync(
+    new URL("../docs/install.md", import.meta.url),
+    "utf8",
+  );
+  assert.doesNotMatch(
+    guide + unixTemplate,
+    /install\.sh\s*\|\s*(sudo )?bash|install\.ps1.*\|\s*iex/,
+  );
+  assert.match(guide, /linux-trust\.mjs bootstrap .* cli/);
+  assert.match(unixTemplate, /command -v fased[^-]/);
 });

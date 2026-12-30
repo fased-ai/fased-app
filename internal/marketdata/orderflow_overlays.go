@@ -1057,10 +1057,12 @@ func (s *Service) QueryMarketPoints(ctx context.Context, q MarketPointsQuery) (M
 		var series CandleSeries
 		var err error
 		if historical {
-			step, e := IntervalSeconds(interval)
-			if e != nil {
-				return res, e
+			res.Interval, err = NormalizeInterval(interval)
+			if err != nil {
+				return res, err
 			}
+			interval = res.Interval
+			step := validIntervals[interval]
 			series = CandleSeries{Venue: v, Symbol: sym, Source: "sqlite", Fixture: s.fixtureMode}
 			if q.To > step {
 				series.Candles, err = s.store.queryCandles(ctx, v, sym, interval, q.From, q.To-step, q.To, limit)
@@ -1304,10 +1306,19 @@ func (s *Service) QueryMarketPoints(ctx context.Context, q MarketPointsQuery) (M
 			if res.Source != "missing-depth" {
 				res.Source = "missing-coverage"
 			}
-		case ds == "orderbook":
-			res.Quality = "sampled"
-		case res.Quality == "":
+		case ds != "candles":
+			stream := map[string]string{"trades": "trade", "orderbook": "depth", "funding": "derivatives", "oi": "derivatives", "liquidations": "liquidation"}[ds]
+			gaps, err := s.recordingGaps(ctx, -1)
+			if err != nil {
+				return MarketPointsResponse{}, err
+			}
 			res.Quality = "recorded"
+			if ds == "orderbook" {
+				res.Quality = "sampled"
+			}
+			if gaps.overlaps(venue, symbol, stream, q.From, q.To) {
+				res.Quality = "partial"
+			}
 		}
 	}
 	res.Count = len(res.Points)

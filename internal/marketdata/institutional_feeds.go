@@ -102,17 +102,7 @@ func (s *Service) ListMultiChainDEXPools(ctx context.Context, rawChain, query st
 		}, nil
 	}
 	cacheKey := fmt.Sprintf("dexpools:%s:%s", chain, strings.ToLower(q))
-	if s.dexPoolCache != nil {
-		if hit, ok := s.dexPoolCache.get(cacheKey); ok && len(hit) > 0 {
-			return hit, nil
-		}
-	}
-	val, err := s.flight.Do(ctx, cacheKey, func(ctx context.Context) (any, error) {
-		if s.cfg.QuotaCheckFunc != nil {
-			if qErr := s.cfg.QuotaCheckFunc("geckoterminal", "dex_pools"); qErr != nil {
-				return nil, qErr
-			}
-		}
+	return s.dexPoolCache.load(ctx, s.flight, cacheKey, func(ctx context.Context) ([]MultiChainDEXPool, error) {
 		fCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
 		u := fmt.Sprintf("https://api.geckoterminal.com/api/v2/networks/%s/trending_pools?page=1", url.PathEscape(chain))
@@ -124,23 +114,15 @@ func (s *Service) ListMultiChainDEXPools(ctx context.Context, rawChain, query st
 		if gErr != nil {
 			return nil, gErr
 		}
-		if s.cfg.QuotaRecordFunc != nil {
-			s.cfg.QuotaRecordFunc("geckoterminal", "dex_pools", "api.geckoterminal.com", 1)
-		}
 		pools, pErr := ParseGeckoTerminalPoolList(raw, chain)
 		if pErr != nil {
 			return nil, pErr
 		}
-		if s.dexPoolCache != nil && len(pools) > 0 {
+		if len(pools) > 0 {
 			s.dexPoolCache.set(cacheKey, pools, multiChainDEXPoolTTL)
 		}
 		return pools, nil
 	})
-	if err != nil {
-		return nil, err
-	}
-	out, _ := val.([]MultiChainDEXPool)
-	return out, nil
 }
 
 // ParseGeckoTerminalPoolList decodes GeckoTerminal trending_pools / search/pools / tokens/{mint}/pools JSON responses.
@@ -358,17 +340,7 @@ func (s *Service) GetCFTCCOT(ctx context.Context) (CFTCCOTSnapshot, error) {
 			UpdatedAt: nowSec,
 		}, nil
 	}
-	if s.cotCache != nil {
-		if hit, ok := s.cotCache.get("cftc:cot"); ok {
-			return hit, nil
-		}
-	}
-	val, err := s.flight.Do(ctx, "cftc:cot", func(ctx context.Context) (any, error) {
-		if s.cfg.QuotaCheckFunc != nil {
-			if qErr := s.cfg.QuotaCheckFunc("cftc_cot", "intel"); qErr != nil {
-				return nil, qErr
-			}
-		}
+	return s.cotCache.load(ctx, s.flight, "cftc:cot", func(ctx context.Context) (CFTCCOTSnapshot, error) {
 		fCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
 		defer cancel()
 		var tffRaw, legRaw []byte
@@ -387,30 +359,20 @@ func (s *Service) GetCFTCCOT(ctx context.Context) (CFTCCOTSnapshot, error) {
 		}()
 		wg.Wait()
 		if tffErr != nil && legErr != nil {
-			return nil, tffErr
-		}
-		if s.cfg.QuotaRecordFunc != nil {
-			s.cfg.QuotaRecordFunc("cftc_cot", "intel", "publicreporting.cftc.gov", 2)
+			return CFTCCOTSnapshot{}, tffErr
 		}
 		contracts := ParseCFTCSocrataRows(tffRaw, legRaw)
 		if len(contracts) == 0 {
-			return nil, errors.New("cftc cot returned no tracked contracts")
+			return CFTCCOTSnapshot{}, errors.New("cftc cot returned no tracked contracts")
 		}
 		snap := CFTCCOTSnapshot{
 			Contracts: contracts,
 			Source:    "cftc",
 			UpdatedAt: nowSec,
 		}
-		if s.cotCache != nil {
-			s.cotCache.set("cftc:cot", snap, cftcCOTCacheTTL)
-		}
+		s.cotCache.set("cftc:cot", snap, cftcCOTCacheTTL)
 		return snap, nil
 	})
-	if err != nil {
-		return CFTCCOTSnapshot{}, err
-	}
-	snap, _ := val.(CFTCCOTSnapshot)
-	return snap, nil
 }
 
 // ---------------------------------------------------------------------------
@@ -540,17 +502,7 @@ func (s *Service) GetTreasuryYieldCurve(ctx context.Context, days int) (Treasury
 		}, nil
 	}
 	cacheKey := fmt.Sprintf("treasury:yields:%d", days)
-	if s.treasuryCache != nil {
-		if hit, ok := s.treasuryCache.get(cacheKey); ok {
-			return hit, nil
-		}
-	}
-	val, err := s.flight.Do(ctx, cacheKey, func(ctx context.Context) (any, error) {
-		if s.cfg.QuotaCheckFunc != nil {
-			if qErr := s.cfg.QuotaCheckFunc("us_treasury", "intel"); qErr != nil {
-				return nil, qErr
-			}
-		}
+	return s.treasuryCache.load(ctx, s.flight, cacheKey, func(ctx context.Context) (TreasuryYieldCurveSnapshot, error) {
 		fCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
 		defer cancel()
 		year := now.Year()
@@ -581,10 +533,7 @@ func (s *Service) GetTreasuryYieldCurve(ctx context.Context, days int) (Treasury
 			}
 		}
 		if yErr != nil && len(pts) == 0 {
-			return nil, yErr
-		}
-		if s.cfg.QuotaRecordFunc != nil {
-			s.cfg.QuotaRecordFunc("us_treasury", "intel", "home.treasury.gov", 1)
+			return TreasuryYieldCurveSnapshot{}, yErr
 		}
 		if len(pts) > days {
 			pts = pts[len(pts)-days:]
@@ -598,16 +547,9 @@ func (s *Service) GetTreasuryYieldCurve(ctx context.Context, days int) (Treasury
 			Source:        "us_treasury",
 			UpdatedAt:     nowSec,
 		}
-		if s.treasuryCache != nil {
-			s.treasuryCache.set(cacheKey, snap, treasuryYieldCacheTTL)
-		}
+		s.treasuryCache.set(cacheKey, snap, treasuryYieldCacheTTL)
 		return snap, nil
 	})
-	if err != nil {
-		return TreasuryYieldCurveSnapshot{}, err
-	}
-	snap, _ := val.(TreasuryYieldCurveSnapshot)
-	return snap, nil
 }
 
 // ---------------------------------------------------------------------------
@@ -823,17 +765,7 @@ func (s *Service) GetSpotETFFlows(ctx context.Context) (SpotETFFlowsSnapshot, er
 			Source: "fixture", Fixture: true, UpdatedAt: nowSec,
 		}, nil
 	}
-	if s.etfFlowCache != nil {
-		if hit, ok := s.etfFlowCache.get("etf:flows"); ok {
-			return hit, nil
-		}
-	}
-	val, err := s.flight.Do(ctx, "etf:flows", func(ctx context.Context) (any, error) {
-		if s.cfg.QuotaCheckFunc != nil {
-			if qErr := s.cfg.QuotaCheckFunc("etf_flows", "intel"); qErr != nil {
-				return nil, qErr
-			}
-		}
+	return s.etfFlowCache.load(ctx, s.flight, "etf:flows", func(ctx context.Context) (SpotETFFlowsSnapshot, error) {
 		fCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
 		defer cancel()
 		var btcSeries, ethSeries *SpotETFFlowSeries
@@ -865,26 +797,19 @@ func (s *Service) GetSpotETFFlows(ctx context.Context) (SpotETFFlowsSnapshot, er
 			// without fabricating creation/redemption flow numbers.
 			tickers := s.fetchYahooSpotETFQuotes(fCtx)
 			if len(tickers) > 0 {
-				if s.cfg.QuotaRecordFunc != nil {
-					s.cfg.QuotaRecordFunc("etf_flows", "intel", "query1.finance.yahoo.com", len(tickers))
-				}
 				snap := SpotETFFlowsSnapshot{
 					Tickers:   tickers,
 					Source:    "yahoo_etf_activity",
 					UpdatedAt: nowSec,
 				}
-				if s.etfFlowCache != nil {
-					s.etfFlowCache.set("etf:flows", snap, spotETFFlowCacheTTL)
-				}
+				s.etfFlowCache.set("etf:flows", snap, spotETFFlowCacheTTL)
 				return snap, nil
 			}
 			if btcErr != nil {
-				return nil, btcErr
+				return SpotETFFlowsSnapshot{}, btcErr
 			}
-			return nil, ethErr
-		}
-		if s.cfg.QuotaRecordFunc != nil {
-			s.cfg.QuotaRecordFunc("etf_flows", "intel", "farside.co.uk", 2)
+
+			return SpotETFFlowsSnapshot{}, ethErr
 		}
 		snap := SpotETFFlowsSnapshot{
 			BTC:       btcSeries,
@@ -892,19 +817,13 @@ func (s *Service) GetSpotETFFlows(ctx context.Context) (SpotETFFlowsSnapshot, er
 			Source:    "farside",
 			UpdatedAt: nowSec,
 		}
-		if s.etfFlowCache != nil {
-			s.etfFlowCache.set("etf:flows", snap, spotETFFlowCacheTTL)
-		}
+		s.etfFlowCache.set("etf:flows", snap, spotETFFlowCacheTTL)
 		return snap, nil
 	})
-	if err != nil {
-		return SpotETFFlowsSnapshot{}, err
-	}
-	snap, _ := val.(SpotETFFlowsSnapshot)
-	return snap, nil
 }
 
 func (s *Service) fetchYahooSpotETFQuotes(ctx context.Context) []SpotETFTickerQuote {
+	ctx = context.WithValue(ctx, etfRequest{}, true)
 	type target struct {
 		sym   string
 		asset string
@@ -1043,17 +962,7 @@ func (s *Service) GetBTCOnchainStats(ctx context.Context) (BTCOnchainStatsSnapsh
 			MinersRevenueUSD: 21_800_000, Source: "fixture", Fixture: true, UpdatedAt: nowSec,
 		}, nil
 	}
-	if s.btcOnchainCache != nil {
-		if hit, ok := s.btcOnchainCache.get("btc:onchain"); ok {
-			return hit, nil
-		}
-	}
-	val, err := s.flight.Do(ctx, "btc:onchain", func(ctx context.Context) (any, error) {
-		if s.cfg.QuotaCheckFunc != nil {
-			if qErr := s.cfg.QuotaCheckFunc("btc_onchain", "intel"); qErr != nil {
-				return nil, qErr
-			}
-		}
+	return s.btcOnchainCache.load(ctx, s.flight, "btc:onchain", func(ctx context.Context) (BTCOnchainStatsSnapshot, error) {
 		fCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
 		var (
@@ -1078,10 +987,7 @@ func (s *Service) GetBTCOnchainStats(ctx context.Context) (BTCOnchainStatsSnapsh
 		wg.Wait()
 
 		if len(feesRaw) == 0 && len(bcRaw) == 0 {
-			return nil, errors.New("btc onchain sources unavailable")
-		}
-		if s.cfg.QuotaRecordFunc != nil {
-			s.cfg.QuotaRecordFunc("btc_onchain", "intel", "mempool.space", 1)
+			return BTCOnchainStatsSnapshot{}, errors.New("btc onchain sources unavailable")
 		}
 		snap := BTCOnchainStatsSnapshot{
 			Source:    "mempool+blockchain",
@@ -1160,14 +1066,7 @@ func (s *Service) GetBTCOnchainStats(ctx context.Context) (BTCOnchainStatsSnapsh
 				}
 			}
 		}
-		if s.btcOnchainCache != nil {
-			s.btcOnchainCache.set("btc:onchain", snap, btcOnchainCacheTTL)
-		}
+		s.btcOnchainCache.set("btc:onchain", snap, btcOnchainCacheTTL)
 		return snap, nil
 	})
-	if err != nil {
-		return BTCOnchainStatsSnapshot{}, err
-	}
-	snap, _ := val.(BTCOnchainStatsSnapshot)
-	return snap, nil
 }

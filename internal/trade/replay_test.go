@@ -3,6 +3,7 @@ package trade
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -187,5 +188,92 @@ func TestReplayForwardPaperCausality(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestTradingFreshnessBeforeDispatch(t *testing.T) {
+	const now = 1800000000
+	bar := func(age int64) marketdata.Candle {
+		return marketdata.Candle{Time: now - age, Open: 101, High: 102, Low: 100, Close: 101}
+	}
+	for _, tc := range []struct {
+		name string
+		rows []marketdata.Candle
+	}{
+		{"outage", []marketdata.Candle{bar(960)}},
+		{"gap", []marketdata.Candle{bar(180), bar(60)}},
+		{"future", []marketdata.Candle{bar(-60)}},
+		{"unknown", []marketdata.Candle{bar(now)}},
+		{"empty", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			var evals, dispatch int
+			s, err := NewService(Config{DataDir: t.TempDir(), Now: func() time.Time { return time.Unix(now, 0) },
+				MarketReader: func(context.Context, string, string, string, int) ([]marketdata.Candle, error) { return tc.rows, nil },
+				ScriptEvaluator: func(context.Context, TradeBot, []marketdata.Candle) (string, string, string, error) {
+					evals++
+					return "buy", "buy", "", nil
+				},
+				LiveExecutor: func(context.Context, OrderRequest, float64) (LiveExecReceipt, error) {
+					dispatch++
+					return LiveExecReceipt{}, context.Canceled
+				},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer s.Close()
+			_, _, _, _, err = s.StrategySignal(ctx, TradeBot{Venue: "hyperliquid", Symbol: "BTC", Interval: "1m"}, "testnet")
+			if evals != 0 || err == nil && len(tc.rows) > 0 {
+				t.Errorf("invalid history reached strategy: %d %v", evals, err)
+			}
+			req := OrderRequest{Venue: "hyperliquid", Symbol: "BTC", Interval: "1m", AccountID: "paper", ExecutionMode: "paper", Strategy: StrategyMarket, Side: SideBuy, Quantity: .1, EntryPrice: 101}
+			if _, e := s.SubmitOrder(ctx, req); e == nil {
+				t.Error("invalid price accepted for Paper")
+			} else if !strings.Contains(e.Error(), "BTC") || !strings.Contains(e.Error(), "hyperliquid") || !strings.Contains(e.Error(), "Data Health") {
+				t.Errorf("no recovery action: %v", e)
+			}
+			req.AccountID, req.ExecutionMode = "venue:hl_1", "live"
+			if _, e := s.SubmitOrder(ctx, req); e == nil || dispatch != 0 {
+				t.Errorf("invalid price reached executor: %d %v", dispatch, e)
+			}
+		})
+	}
+}
+
+func TestTradingOutageKeepsExits(t *testing.T) {
+	ctx := t.Context()
+	now := time.Unix(1800000000, 0)
+	var outage bool
+	s, err := NewService(Config{DataDir: t.TempDir(), Now: func() time.Time { return now },
+		MarketReader: func(context.Context, string, string, string, int) ([]marketdata.Candle, error) {
+			if outage {
+				return nil, context.DeadlineExceeded
+			}
+			return []marketdata.Candle{{Time: now.Unix(), Open: 101, High: 102, Low: 100, Close: 101}}, nil
+		}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	r := OrderRequest{Venue: "hyperliquid", Symbol: "BTC", Interval: "1m", AccountID: "paper", ExecutionMode: "paper", Strategy: StrategyMarket, Side: SideBuy, Quantity: .1}
+	if _, err = s.SubmitOrder(ctx, r); err != nil {
+		t.Fatal(err)
+	}
+	r.Strategy, r.EntryPrice = StrategyLimit, 50
+	p, err := s.SubmitOrder(ctx, r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	outage = true
+	if _, err = s.CancelPlan(ctx, p.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.ReversePaperPosition(ctx, "BTC"); err == nil {
+		t.Fatal("outage opened a reverse position")
+	}
+	if n, e := s.FlattenAllPaperPositions(ctx, "outage"); n != 1 || e != nil {
+		t.Fatalf("flatten: %d %v", n, e)
 	}
 }

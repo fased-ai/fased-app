@@ -613,7 +613,8 @@ func (b ExecutionBinding) OrderAccount() string {
 
 // ValidateOrderTarget checks action configuration both at import and after
 // edge payload mapping. Market data nodes may use independent public feeds.
-func (n WorkflowNode) ValidateOrderTarget(config map[string]any, binding ExecutionBinding) error {
+func (t Task) ValidateOrderTarget(n WorkflowNode, config map[string]any) error {
+	binding := t.ExecutionBinding
 	if n.Kind != NodeKindAction {
 		return nil
 	}
@@ -643,6 +644,9 @@ func (n WorkflowNode) ValidateOrderTarget(config map[string]any, binding Executi
 			}
 			return nil
 		}
+		if err := t.validateNewsMarket(n, config); err != nil {
+			return err
+		}
 		id := binding.OrderAccount()
 		expected := "live"
 		if id == "paper" {
@@ -665,7 +669,7 @@ func (t Task) validateExecutionTarget() error {
 	}
 	if t.WorkflowGraph != nil {
 		for _, n := range t.WorkflowGraph.Nodes {
-			if err := n.ValidateOrderTarget(n.Config, t.ExecutionBinding); err != nil {
+			if err := t.ValidateOrderTarget(n, n.Config); err != nil {
 				return err
 			}
 		}

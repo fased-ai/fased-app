@@ -201,7 +201,7 @@ func TestK1DrawdownResetProjection(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
 			cfg := reservationConfig(t)
-			cfg.Now = func() time.Time { return time.Unix(1700000000, 0) }
+			reservationClock(&cfg, func() time.Time { return time.Unix(1700000000, 0) })
 			s, err := NewService(cfg)
 			if err != nil {
 				t.Fatal(err)
@@ -248,7 +248,7 @@ func TestK1DrawdownResetBoundaries(t *testing.T) {
 	ctx := t.Context()
 	cfg := reservationConfig(t)
 	now := time.Unix(1700000000, 0).UTC()
-	cfg.Now = func() time.Time { return now }
+	reservationClock(&cfg, func() time.Time { return now })
 	pauses := 0
 	cfg.PauseTrading = func(context.Context, string) error { pauses++; return nil }
 	s, err := NewService(cfg)

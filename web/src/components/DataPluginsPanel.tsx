@@ -1,3 +1,5 @@
+import { fetchRecorderStatus } from "./trade/useChartRecording";
+import type { RecorderStatus } from "../market-data";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useCore } from "../core";
 import { useUI } from "../ui-preferences";
@@ -21,12 +23,15 @@ import {
   addCustomDataPlugin,
   deleteCustomDataPlugin,
   fetchDataPlugins,
+  feedVenue,
+  formatWsStateLabel,
+  useMarketHealth,
   notifyDataPluginsChanged,
   testDataPlugin,
   updateDataPlugin,
   type DataPluginPatch,
   type DataPluginView,
-  type DataPluginsSummary,
+  healthMetrics,
   type PluginCategory,
 } from "../data-plugins";
 import {
@@ -94,40 +99,10 @@ const MACRO_QUOTA_IDS = [
 ];
 
 function normalizeSubTab(raw?: string): DataHubSubTab {
-  switch (raw) {
-    case "exchanges":
-    case "quotas":
-      return "exchanges";
-    case "solana":
-      return "solana";
-    case "macro":
-      return "macro";
-    case "storage":
-    case "custom":
-      return "storage";
-    default:
-      return "exchanges";
-  }
-}
-
-function formatWsStateLabel(
-  wsState: string | undefined,
-  enabled: boolean,
-  t: (k: string) => string,
-): string {
-  if (!enabled) return t("Off");
-  switch (wsState) {
-    case "live":
-      return "Live WS";
-    case "connecting":
-      return t("Connecting");
-    case "reconnecting":
-      return t("Reconnecting");
-    case "error":
-      return t("Error");
-    default:
-      return "REST";
-  }
+  if (raw === "custom") return "storage";
+  return raw === "solana" || raw === "macro" || raw === "storage"
+    ? raw
+    : "exchanges";
 }
 
 export function DataPluginsPanel({
@@ -149,21 +124,12 @@ export function DataPluginsPanel({
   const core = useCore();
   const { pushNotification } = useWorkspace();
 
-  const [internalSubTab, setInternalSubTab] = useState<DataHubSubTab>(() =>
-    normalizeSubTab(controlledSubTab ?? initialSubTab),
-  );
-  const subTab: DataHubSubTab = controlledSubTab ?? internalSubTab;
-  const setSubTab = setInternalSubTab;
+  const defaultTab = controlledSubTab ?? normalizeSubTab(initialSubTab);
+  const [internalSubTab, setSubTab] = useState(defaultTab);
+  const subTab = controlledSubTab ?? internalSubTab;
   const [plugins, setPlugins] = useState<DataPluginView[]>([]);
   const [storageInventory, setStorageInventory] =
     useState<StorageInventory | null>(null);
-  const [summary, setSummary] = useState<DataPluginsSummary>({
-    activeTotal: 0,
-    activeExchanges: 0,
-    activeNews: 0,
-    activePredictions: 0,
-    activeRpcs: 0,
-  });
   const [selectedId, setSelectedId] = useState<string>("");
   const [busy, setBusy] = useState(false);
   const setError = useCallback(
@@ -214,14 +180,12 @@ export function DataPluginsPanel({
   });
 
   useEffect(() => {
-    if (controlledSubTab) {
-      setInternalSubTab(controlledSubTab);
-    } else {
-      setInternalSubTab(normalizeSubTab(initialSubTab));
-    }
-    setSelectedId("");
+    setSubTab(defaultTab);
+    setSelectedId(
+      defaultTab === "exchanges" ? feedVenue(window.location.hash) : "",
+    );
     setAddingCustom(false);
-  }, [controlledSubTab, initialSubTab]);
+  }, [defaultTab]);
 
   const load = useCallback(async () => {
     if (core.mode !== "ready") return;
@@ -233,7 +197,6 @@ export function DataPluginsPanel({
       ]);
       setPlugins(res.plugins ?? []);
       setStorageInventory(inv);
-      if (res.summary) setSummary(res.summary);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Failed to load plugins");
     }
@@ -243,7 +206,7 @@ export function DataPluginsPanel({
     void load();
   }, [load]);
 
-  const tabPlugins = useMemo(() => {
+  const groups = useMemo(() => {
     const isOnChain = (p: DataPluginView) =>
       p.id === "solana" ||
       p.kind === "solana_ohlcv" ||
@@ -256,28 +219,40 @@ export function DataPluginsPanel({
       p.kind === "macro_institutional" ||
       p.id === "fred" ||
       p.id === "sec_edgar";
-    if (subTab === "exchanges") {
-      const venues = plugins.filter(
-        (p) =>
-          p.category === "exchanges" &&
-          !isOnChain(p) &&
-          !isMacroInstitutional(p) &&
-          p.id !== "custom",
-      );
-      const priority = (p: DataPluginView) =>
-        p.id === "hyperliquid" ? 0 : p.id === "lighter" ? 1 : 2;
-      return venues.sort((a, b) => priority(a) - priority(b));
-    }
-    if (subTab === "macro") {
-      return plugins.filter(isMacroInstitutional);
-    }
-    if (subTab === "solana") {
-      return plugins.filter(isOnChain);
-    }
-    return [];
-  }, [plugins, subTab]);
+    const venues = plugins.filter(
+      (p) =>
+        p.category === "exchanges" &&
+        !isOnChain(p) &&
+        !isMacroInstitutional(p) &&
+        p.id !== "custom",
+    );
+    const priority = (p: DataPluginView) =>
+      p.id === "hyperliquid" ? 0 : p.id === "lighter" ? 1 : 2;
+    return {
+      exchanges: venues.sort((a, b) => priority(a) - priority(b)),
+      macro: plugins.filter(isMacroInstitutional),
+      solana: plugins.filter(isOnChain),
+      storage: [],
+    };
+  }, [plugins]);
+  const tabPlugins = groups[subTab];
 
   const exchanges = subTab === "exchanges";
+  const health = useMarketHealth(core, exchanges);
+  const [recording, setRecording] = useState<RecorderStatus>();
+  useEffect(() => {
+    if (!exchanges || core.mode !== "ready") return;
+    let active = true;
+    setRecording(undefined);
+    void fetchRecorderStatus(core)
+      .then((value) => {
+        if (active) setRecording(value);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [exchanges, core.mode, core.request]);
   function exchangeStatus(p: DataPluginView) {
     return (
       [p.dataFeedEnabled && t("Feed"), p.tradingEnabled && t("Trading")]
@@ -305,32 +280,6 @@ export function DataPluginsPanel({
     () => new Set(plugins.filter((p) => p.hasApiKey).map((p) => p.id)),
     [plugins],
   );
-
-  const tabCounts = useMemo(() => {
-    const isSol = (p: DataPluginView) =>
-      p.id === "solana" ||
-      p.kind === "solana_ohlcv" ||
-      p.kind === "solana_security" ||
-      p.kind === "multichain_dex" ||
-      p.kind === "onchain_data";
-    const isMacro = (p: DataPluginView) =>
-      p.category === "news" ||
-      p.category === "predictions" ||
-      p.kind === "macro_institutional" ||
-      p.id === "fred" ||
-      p.id === "sec_edgar";
-    const isExchange = (p: DataPluginView) =>
-      p.category === "exchanges" &&
-      !isSol(p) &&
-      !isMacro(p) &&
-      p.id !== "custom";
-    return {
-      exchanges: plugins.filter((p) => p.enabled && isExchange(p)).length,
-      solana: plugins.filter((p) => p.enabled && isSol(p)).length,
-      macro: plugins.filter((p) => p.enabled && isMacro(p)).length,
-      storage: storageInventory?.totalSeries ?? 0,
-    };
-  }, [plugins, storageInventory?.totalSeries, summary]);
 
   async function onToggle(
     id: string,
@@ -537,7 +486,10 @@ export function DataPluginsPanel({
           {!hideSubTabs ? (
             <div className="appearance-segmented" role="tablist">
               {SUB_TABS.map((item) => {
-                const count = tabCounts[item.id];
+                const count =
+                  item.id === "storage"
+                    ? (storageInventory?.totalSeries ?? 0)
+                    : groups[item.id].filter((p) => p.enabled).length;
                 return (
                   <button
                     key={item.id}
@@ -853,22 +805,24 @@ export function DataPluginsPanel({
                   </div>
 
                   {(() => {
-                    const tel = activePlugin.telemetry;
+                    const tel =
+                      exchanges && health !== undefined
+                        ? health?.[activePlugin.id]
+                        : activePlugin.telemetry;
                     const vStore = storageByVenue.get(activePlugin.id);
                     const isStorageVenue = MARKET_STORAGE_VENUES.has(
                       activePlugin.id,
                     );
-                    if (!tel && !vStore && !isStorageVenue) return null;
+                    if (!exchanges && !tel && !vStore && !isStorageVenue)
+                      return null;
                     const errText = tel?.geoBlocked
                       ? t("Geo-blocked from this region (HTTP 451)")
-                      : (tel?.rateLimitsToday ?? 0) > 0 &&
-                          (tel?.cooldownSec ?? 0) > 0
-                        ? t("Rate-limited (HTTP 429) — backing off")
-                        : tel?.lastError || activePlugin.lastError || "";
-                    const avgMs =
-                      (tel?.avgLatencyMs ?? 0) > 0
-                        ? tel?.avgLatencyMs
-                        : (activePlugin.lastLatencyMs ?? 0);
+                      : tel?.cooldownSec
+                        ? ""
+                        : tel
+                          ? tel.lastError
+                          : activePlugin.lastError;
+                    const metrics = healthMetrics(tel);
                     return (
                       <div
                         className="data-telemetry-card"
@@ -877,44 +831,75 @@ export function DataPluginsPanel({
                         <div className="data-telemetry-head">
                           <span className="nws-api-name-row">
                             <Activity size={13} aria-hidden="true" />
-                            <strong>{t("Live Fetch & Storage Metrics")}</strong>
+                            <strong>{t("Data Health")}</strong>
                           </span>
                           <span className="mono subtle">
                             {formatWsStateLabel(
-                              tel?.wsState,
-                              activePlugin.enabled,
+                              tel?.wsState ||
+                                (tel?.lastSuccessAt ? "idle" : undefined),
+                              exchanges
+                                ? activePlugin.dataFeedEnabled
+                                : activePlugin.enabled,
                               t,
                             )}
                           </span>
                         </div>
                         <div className="data-telemetry-grid">
-                          <div className="data-telemetry-cell">
-                            <span className="subtle">{t("Requests")}</span>
-                            <strong className="mono">
-                              {(tel?.requestsToday ?? 0).toLocaleString()}
-                            </strong>
-                          </div>
-                          <div className="data-telemetry-cell">
-                            <span className="subtle">{t("Errors / 429")}</span>
-                            <strong className="mono">
-                              {`${tel?.errorsToday ?? 0} / ${tel?.rateLimitsToday ?? 0}`}
-                            </strong>
-                          </div>
-                          <div className="data-telemetry-cell">
-                            <span className="subtle">{t("Avg Latency")}</span>
-                            <strong className="mono">
-                              {avgMs && avgMs > 0 ? `${avgMs}ms` : "—"}
-                            </strong>
-                          </div>
-                          <div className="data-telemetry-cell">
-                            <span className="subtle">{t("Stored Bars")}</span>
-                            <strong className="mono">
-                              {vStore
-                                ? `${vStore.totalBars.toLocaleString()} (${vStore.seriesCount})`
-                                : "0"}
-                            </strong>
-                          </div>
+                          {Object.entries(metrics).map(([label, value]) => (
+                            <div className="data-telemetry-cell" key={label}>
+                              <span className="subtle">{t(label)}</span>
+                              <strong className="mono">
+                                {value.toLocaleString()}
+                              </strong>
+                            </div>
+                          ))}
                         </div>
+                        {exchanges && recording && (
+                          <div className="mono subtle">
+                            {t("Recording")} ·{" "}
+                            {recording.running
+                              ? t("On")
+                              : recording.enabled
+                                ? t("Paused")
+                                : t("Off")}{" "}
+                            · {(recording.diskUsageBytes / 1048576).toFixed(1)}{" "}
+                            / {recording.config.maxDiskMb} MiB
+                          </div>
+                        )}
+                        {tel?.wsStreams &&
+                          Object.entries(tel.wsStreams)
+                            .filter(
+                              ([, s]) => s.state === "gap" || s.missingFrom,
+                            )
+                            .map(([key, s]) => (
+                              <div key={key} className="data-telemetry-alert">
+                                {key} · {t("Data gap")}
+                                {s.missingFrom
+                                  ? " · " +
+                                    new Date(
+                                      s.missingFrom * 1000,
+                                    ).toLocaleString()
+                                  : ""}
+                              </div>
+                            ))}
+                        {isStorageVenue && (
+                          <span className="mono subtle">
+                            {t("Stored Bars")} ·{" "}
+                            {storageInventory
+                              ? (vStore?.totalBars ?? 0).toLocaleString()
+                              : "—"}
+                            {vStore?.firstTime && vStore.lastTime
+                              ? " · " +
+                                new Date(
+                                  vStore.firstTime * 1000,
+                                ).toLocaleDateString() +
+                                " – " +
+                                new Date(
+                                  vStore.lastTime * 1000,
+                                ).toLocaleDateString()
+                              : ""}
+                          </span>
+                        )}
                         {errText && (
                           <div className="data-telemetry-alert" role="status">
                             <AlertTriangle size={12} aria-hidden="true" />

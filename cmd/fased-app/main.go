@@ -11,7 +11,6 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"runtime"
@@ -544,12 +543,12 @@ func serveInstalledRuntimeWithStage4(installationRoot, dir, listen, publicOrigin
 	server.StartBackground()
 	restartCh := make(chan string, 1)
 	if !fixture && !qa8.Enabled {
-		configureServerSelfUpdate(server, dir, restartCh)
+		configureServerSelfUpdate(server, dir, restartCh, strings.TrimSpace(custodySocket) != "")
 	}
 	return serveStartedWithRestart(server, restartCh, cleanupSigner, out)
 }
 
-func configureServerSelfUpdate(server *core.Server, dataDir string, restartCh chan<- string) {
+func configureServerSelfUpdate(server *core.Server, dataDir string, restartCh chan<- string, separateSigner bool) {
 	exePath, err := os.Executable()
 	if err != nil {
 		return
@@ -584,6 +583,7 @@ func configureServerSelfUpdate(server *core.Server, dataDir string, restartCh ch
 		}
 	}
 	server.ConfigureSelfUpdate(core.SelfUpdateConfig{
+		SeparateSigner:      separateSigner,
 		ExecutablePath:      exePath,
 		TargetDir:           targetDir,
 		DataDir:             resolvedData,
@@ -604,11 +604,6 @@ func configureServerSelfUpdate(server *core.Server, dataDir string, restartCh ch
 				}
 			}
 			syncSiblingLibexecBinCopy(exePath, targetDir)
-			if runtime.GOOS == "linux" && os.Geteuid() != 0 {
-				uCtx, uCancel := context.WithTimeout(context.Background(), 5*time.Second)
-				_ = exec.CommandContext(uCtx, "systemctl", "--user", "try-restart", "fased-signer.service", "fased-server-signer.service").Run()
-				uCancel()
-			}
 			return nil
 		},
 		OnRestart: func(nextExe string) {

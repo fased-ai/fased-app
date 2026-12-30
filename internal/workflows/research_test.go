@@ -204,13 +204,27 @@ func TestPaperSignalRejectsIncompleteEvidence(t *testing.T) {
 	// storage order need not be the execution order.
 	task.WorkflowGraph.Nodes = append(task.WorkflowGraph.Nodes, tasks.WorkflowNode{
 		ID: "bars", Kind: tasks.NodeKindCondition, Subtype: "fasedscript",
-		Config: map[string]any{"scriptId": "vwap", "symbol": "BTC"},
+		Config: map[string]any{"scriptId": "vwap", "symbol": "BTC", "venue": "hyperliquid"},
 	})
 	task.Attachments.ScriptDigests = map[string]string{"vwap": "pinned", "other": "unrelated"}
 	run.ResultJSON = strings.Replace(original, `"source":"wire","id":"1","observedAt":995,"unit":"urgency_fraction","value":0.8`, `"source":"FasedScript","id":"vwap","observedAt":995,"unit":"closed_bars","value":119`, 1)
 	if s, err := paperSignal(task, run, 1050); err != nil || s.Symbol != "BTC" || s.Citations[0].ID != "vwap" {
 		t.Fatal("script evidence", err)
 	}
+	cfg := task.WorkflowGraph.Nodes[len(task.WorkflowGraph.Nodes)-1].Config
+	delete(cfg, "symbol")
+	cfg["venue"] = "lighter_testnet"
+	runUnbound := run
+	runUnbound.ResultJSON = strings.Replace(run.ResultJSON, `"value":119`, `"value":119,"entry":"long"`, 1)
+	if _, err := paperSignal(task, runUnbound, 1050); err == nil {
+		t.Error("accepted implicit BTC market")
+	}
+	cfg["symbol"] = "BTC"
+	delete(cfg, "venue")
+	if _, err := paperSignal(task, run, 1050); err == nil {
+		t.Error("accepted implicit venue")
+	}
+	cfg["venue"] = "hyperliquid"
 	for _, change := range [][2]string{{"vwap", "other"}, {"FasedScript", "wire"}} {
 		bad := run
 		bad.ResultJSON = strings.Replace(run.ResultJSON, change[0], change[1], 1)

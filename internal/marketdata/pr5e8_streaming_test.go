@@ -152,6 +152,8 @@ func TestPR5E8HyperliquidAllMidsWSAndTrailingL2Coalescer(t *testing.T) {
 	// Verify leading + trailing L2 coalescer delivers final delta even during rapid burst.
 	bookCh, unsubBook := svc.Subscribe(Filter{Type: "orderbook", Venue: VenueHyperliquid, Symbol: "BTC"})
 	defer unsubBook()
+	releaseBTC := svc.AcquireFeed(VenueHyperliquid, "BTC")
+	defer releaseBTC()
 	svc.hub.bookEmitWindow = 40 * time.Millisecond
 	svc.hub.ingestOrderBook(VenueHyperliquid, "BTC", OrderBookSnapshot{Venue: VenueHyperliquid, Symbol: "BTC", MidPrice: 96000})
 	svc.hub.ingestOrderBook(VenueHyperliquid, "BTC", OrderBookSnapshot{Venue: VenueHyperliquid, Symbol: "BTC", MidPrice: 96005})
