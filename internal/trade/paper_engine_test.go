@@ -2,8 +2,10 @@ package trade
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"math"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -217,6 +219,7 @@ func TestPR5B1IsolatedAndCrossLiquidations(t *testing.T) {
 		Strategy:   StrategyMarket,
 		Side:       SideBuy,
 		Quantity:   5,
+		StopPrice:  980, // A gap through the stop and maintenance margin cannot fill at 980.
 		Leverage:   10,
 		MarginMode: "isolated",
 	}); err != nil {
@@ -229,7 +232,20 @@ func TestPR5B1IsolatedAndCrossLiquidations(t *testing.T) {
 	}
 	snap, _ := svc.GetSnapshot(t.Context())
 	if snap.PaperAccount.OpenPositionsCount != 0 || snap.PaperPositions[0].Status != "liquidated" {
-		t.Fatalf("expected isolated liquidation, got %+v", snap.PaperPositions)
+		t.Errorf("expected isolated liquidation, got %+v", snap.PaperPositions)
+	}
+
+	// A gap that stays outside liquidation fills at the first observed mark.
+	if _, err := svc.SubmitOrder(t.Context(), OrderRequest{Venue: marketdata.VenueHyperliquid, Symbol: "ETH", Strategy: StrategyMarket, Side: SideBuy, Quantity: 1, StopPrice: 980, Leverage: 5, MarginMode: "isolated"}); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(time.Minute)
+	if _, err := svc.ProcessTick(t.Context(), marketdata.VenueHyperliquid, "ETH", 970, now.Unix()); err != nil {
+		t.Fatal(err)
+	}
+	gap, err := svc.GetSnapshot(t.Context())
+	if err != nil || len(gap.PaperFills) == 0 || gap.PaperFills[0].Price != 970 {
+		t.Errorf("stop gap fills = %+v, err=%v", gap.PaperFills, err)
 	}
 
 	// Reset and test Cross liquidation: Short 8 SOL @ $100 with 10x cross on $200 capital ($800 notional, $40 MM).
@@ -245,6 +261,7 @@ func TestPR5B1IsolatedAndCrossLiquidations(t *testing.T) {
 		Strategy:   StrategyMarket,
 		Side:       SideSell,
 		Quantity:   8,
+		StopPrice:  110,
 		Leverage:   10,
 		MarginMode: "cross",
 	}); err != nil {
@@ -256,7 +273,7 @@ func TestPR5B1IsolatedAndCrossLiquidations(t *testing.T) {
 		t.Fatalf("ProcessTick cross liq: %v", err)
 	}
 	snap2, _ := svc.GetSnapshot(t.Context())
-	if snap2.PaperAccount.OpenPositionsCount != 0 {
+	if snap2.PaperAccount.OpenPositionsCount != 0 || len(snap2.PaperPositions) != 1 || snap2.PaperPositions[0].Status != "liquidated" {
 		t.Fatalf("expected cross liquidation to clear open positions, got %d", snap2.PaperAccount.OpenPositionsCount)
 	}
 	mu.Lock()
@@ -307,12 +324,34 @@ func TestPR5B1FundingAccrualAndSpotExemption(t *testing.T) {
 	}
 
 	now = now.Add(4 * time.Hour)
+	ctx := t.Context()
+	if _, err := svc.store.db.Exec("CREATE TRIGGER unavailable BEFORE INSERT ON paper_funding BEGIN SELECT RAISE(ABORT,'unavailable'); END"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = svc.MarkPaperPositions(ctx); err == nil {
+		t.Error("missing payment receipt went unnoticed")
+	}
+	before, err := svc.GetSnapshot(ctx)
+	if err != nil || before.PaperAccount.TotalFundingUSD != 0 {
+		t.Fatalf("charged without receipt %v %v", before.PaperAccount.TotalFundingUSD, err)
+	}
+	if _, err = svc.store.db.Exec("DROP TRIGGER unavailable"); err != nil {
+		t.Fatal(err)
+	}
+
 	if _, err := svc.MarkPaperPositions(t.Context()); err != nil {
 		t.Fatalf("MarkPaperPositions: %v", err)
 	}
 	snap, _ := svc.GetSnapshot(t.Context())
 	if math.Abs(snap.PaperAccount.TotalFundingUSD-(-5.0)) > 1e-4 {
 		t.Fatalf("expected -$5.00 funding accrued on $10k long over 4h @ 10bps/8h, got %.6f", snap.PaperAccount.TotalFundingUSD)
+	}
+	if _, err = svc.MarkPaperPositions(ctx); err != nil {
+		t.Fatal(err)
+	}
+	payments, err := svc.ListPaperFunding(ctx, 20)
+	if err != nil || len(payments) != 1 || payments[0].PaymentUSD != -5 {
+		t.Fatal("payment replay", payments, err)
 	}
 	for _, p := range snap.PaperPositions {
 		if p.Venue == marketdata.VenueSolana && p.FundingUSD != 0 {
@@ -378,6 +417,9 @@ func TestPR5B1PaperTIFSemanticsAndNewStrategies(t *testing.T) {
 	now = now.Add(time.Minute)
 	_, _ = svc.ProcessTick(t.Context(), marketdata.VenueHyperliquid, "SOL", 106, now.Unix())
 	smGot, _ := svc.store.getPlan(t.Context(), sm.ID)
+	if smGot.AvgFillPrice < 106 {
+		t.Errorf("gap buy filled at %v below first executable tick", smGot.AvgFillPrice)
+	}
 	slArmed, _ := svc.store.getPlan(t.Context(), sl.ID)
 	if smGot.Status != StatusTriggered || !slArmed.StopTriggered || slArmed.Status != StatusActive {
 		t.Fatalf("expected stop_market triggered and stop_limit armed, got sm=%s sl=(trig=%v,%s)", smGot.Status, slArmed.StopTriggered, slArmed.Status)
@@ -738,5 +780,163 @@ func TestPaperSmallPartialReconciliation(t *testing.T) {
 	after, err := svc.PaperStatement(ctx)
 	if err != nil || len(after.Rows) != 0 || after.Opening != 20000 {
 		t.Fatal(after, err)
+	}
+}
+
+func TestBlock3PaperDeficit(t *testing.T) {
+	cfg := reservationConfig(t)
+	cfg.BindAccount = nil
+	now := time.Now()
+	reservationClock(&cfg, func() time.Time { return now })
+	ctx := t.Context()
+	s, e := NewService(cfg)
+	if e != nil {
+		t.Fatal(e)
+	}
+	zero, capUSD := 0., 200.
+	if _, e = s.UpdatePaperAccount(ctx, PaperAccountUpdate{InitialCapitalUSD: &capUSD, MakerFeeBps: &zero, TakerFeeBps: &zero, SlippageBps: &zero}); e != nil {
+		t.Fatal(e)
+	}
+	q := OrderRequest{Venue: "binance", Symbol: "SOLUSDT", Strategy: StrategyMarket, Side: SideSell, Quantity: 8, Leverage: 10, MarginMode: "cross"}
+	if _, e = s.SubmitOrder(ctx, q); e != nil {
+		t.Fatal(e)
+	}
+	now = now.Add(time.Minute)
+	if _, e = s.ProcessTick(ctx, q.Venue, q.Symbol, 160, now.Unix()); e != nil {
+		t.Fatal(e)
+	}
+	s.Close()
+	s, e = NewService(cfg)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer s.Close()
+	snap, e := s.GetSnapshot(ctx)
+	if e != nil {
+		t.Fatal(e)
+	}
+	a := snap.PaperAccount
+	data, _ := json.Marshal(a)
+	var d struct{ DeficitUSD float64 }
+	if json.Unmarshal(data, &d) != nil || a.EquityUSD != -280 || a.FreeMarginUSD != 0 || d.DeficitUSD != 280 {
+		t.Errorf("equity %v free %v deficit %v", a.EquityUSD, a.FreeMarginUSD, d)
+	}
+	if _, e = s.SubmitOrder(ctx, q); e == nil {
+		t.Error("opened with deficit")
+	}
+}
+
+func TestBlock3HourlyFunding(t *testing.T) {
+	now := time.Date(2026, 12, 10, 11, 59, 30, 0, time.UTC)
+	cfg := reservationConfig(t)
+	cfg.BindAccount = nil
+	reservationClock(&cfg, func() time.Time { return now })
+	ctx := t.Context()
+	s, e := NewService(cfg)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer func() { s.Close() }()
+	zero, rate := 0., 8.
+	_, e = s.UpdatePaperAccount(ctx, PaperAccountUpdate{FundingRate8hBps: &rate, TakerFeeBps: &zero, SlippageBps: &zero})
+	if e != nil {
+		t.Fatal(e)
+	}
+	q := OrderRequest{Venue: "hyperliquid", Symbol: "BTC", Side: SideBuy, Strategy: StrategyMarket, Quantity: 10, Leverage: 5}
+	if _, e = s.SubmitOrder(ctx, q); e != nil {
+		t.Fatal(e)
+	}
+	mark := func(want float64) {
+		t.Helper()
+		if _, e = s.MarkPaperPositions(ctx); e != nil {
+			t.Fatal(e)
+		}
+		snap, e := s.GetSnapshot(ctx)
+		if e != nil || snap.PaperAccount.TotalFundingUSD != want {
+			t.Errorf("funding %v want %v err=%v", snap.PaperAccount.TotalFundingUSD, want, e)
+		}
+	}
+	now = now.Add(30 * time.Second)
+	mark(-.1)
+	s.Close()
+	s, e = NewService(cfg)
+	if e != nil {
+		t.Fatal(e)
+	}
+	now = now.Add(30 * time.Minute)
+	mark(-.1)
+}
+
+func TestBlock3VenueMarginAndFunding(t *testing.T) {
+	for _, venue := range []string{"hyperliquid_testnet", "lighter_testnet"} {
+		t.Run(venue, func(t *testing.T) {
+			ctx := t.Context()
+			now := time.Date(2026, 10, 1, 11, 59, 30, 0, time.UTC)
+			cfg := reservationConfig(t)
+			cfg.BindAccount = nil
+			reservationClock(&cfg, func() time.Time { return now })
+			bands := []marketdata.MarginBand{{From: 0, Rate: .025}, {From: 500, Rate: .05}}
+			mm, fee := 37.5, -.095
+			if venue == "lighter_testnet" {
+				bands = []marketdata.MarginBand{{Rate: .012}}
+				mm, fee = 12, .1
+			}
+			rate := .0001
+			if fee > 0 {
+				rate = -.0001
+			}
+			cfg.PaperInstrument = func(_ context.Context, v, sym string) marketdata.Instrument {
+				if v != venue || sym != "BTC" {
+					t.Fatalf("crossed venue: %s %s", v, sym)
+				}
+				return marketdata.Instrument{Venue: v, Symbol: sym, MarkPrice: 100, OraclePrice: 95, Maintenance: bands, FundingKnown: true, FundingRate: rate, UpdatedAt: now.Unix()}
+			}
+			s, e := NewService(cfg)
+			if e != nil {
+				t.Fatal(e)
+			}
+			defer func() { s.Close() }()
+			q := OrderRequest{Venue: venue, Symbol: "BTC", Side: SideBuy, Strategy: StrategyMarket, Quantity: 10, Leverage: 5, MarginMode: "isolated"}
+			if _, e = s.SubmitOrder(ctx, q); e != nil {
+				t.Fatal(e)
+			}
+			now = now.Add(time.Minute)
+			if _, e = s.MarkPaperPositions(ctx); e != nil {
+				t.Fatal(e)
+			}
+			snap, e := s.GetSnapshot(ctx)
+			if e != nil || len(snap.PaperPositions) != 1 {
+				t.Fatal(e)
+			}
+			p := snap.PaperPositions[0]
+			if p.MaintenanceMarginUSD != mm || p.FundingUSD != fee {
+				t.Fatalf("margin %v funding %v", p.MaintenanceMarginUSD, p.FundingUSD)
+			}
+			if math.Abs(p.IsolatedMarginUSD+p.Quantity*(p.LiquidationPrice-p.EntryPrice)-p.maintenanceAt(p.LiquidationPrice)) > .00001 {
+				t.Fatal("liquidation not at maintenance")
+			}
+			s.Close()
+			cfg.PaperInstrument = nil
+			s, e = NewService(cfg)
+			if e != nil {
+				t.Fatal(e)
+			}
+			now = now.Add(time.Second)
+			if _, e = s.ProcessTick(ctx, venue, "BTC", 110, now.Unix()); e != nil {
+				t.Fatal(e)
+			}
+			snap, e = s.GetSnapshot(ctx)
+			if e != nil || snap.PaperPositions[0].MaintenanceMarginUSD != p.maintenanceAt(110) {
+				t.Errorf("stale maintenance %v %v", snap.PaperPositions[0].MaintenanceMarginUSD, e)
+			}
+			rev, e := s.ReversePaperPosition(ctx, p.ID)
+			if e != nil || rev.Side != SideSell || rev.MaintenanceMarginUSD != mm || !slices.Equal(rev.Maintenance, bands) {
+				t.Fatalf("reverse margin %v %v", rev.MaintenanceMarginUSD, e)
+			}
+			if math.Abs(rev.IsolatedMarginUSD+rev.Quantity*(rev.EntryPrice-rev.LiquidationPrice)-rev.maintenanceAt(rev.LiquidationPrice)) > .00001 {
+				t.Error("short liquidation not at maintenance")
+			}
+
+		})
 	}
 }

@@ -20,25 +20,37 @@ type reservationContext struct{}
 
 // dispatchBinding is local to one outbound request. It holds no credentials.
 type dispatchBinding struct {
-	store *store
-	plan  OrderPlan
-	key   string
+	store     *store
+	plan      OrderPlan
+	key, side string
+	quantity  float64
+	reduce    bool
 }
 
-func (s *Service) dispatchContext(ctx context.Context, p OrderPlan, key string) context.Context {
-	return context.WithValue(ctx, reservationContext{}, dispatchBinding{s.store, p, key})
+func (s *Service) dispatchContext(ctx context.Context, p OrderPlan, key, side string, qty float64, reduce bool) context.Context {
+	return context.WithValue(ctx, reservationContext{}, dispatchBinding{s.store, p, key, side, qty, reduce})
 }
 
 // BindSubmission saves the final client reference before signer I/O. Native
 // commands have already stored this identity in their batch reservation.
 func BindSubmission(ctx context.Context, n NativeOrder) error {
 	b, ok := ctx.Value(reservationContext{}).(dispatchBinding)
-	if !ok || n.ClientID == "" || n.ClientID == "0" {
+	if !ok {
 		return nil
 	}
 	p, q := b.plan, n.Request
-	if p.AccountID != q.AccountID || p.ExecutionNetwork != q.ExpectedNetwork || p.Venue != q.Venue {
+	expected := p.VenueOrderRef("").normalized()
+	prepared := VenueOrderRef{Venue: q.Venue, Symbol: q.Symbol, VaultAddress: q.VaultAddress}.normalized()
+	if p.AccountID != q.AccountID || p.ExecutionNetwork != q.ExpectedNetwork || p.Venue != q.Venue || expected.Symbol != prepared.Symbol ||
+		expected.VaultAddress != "" && expected.VaultAddress != prepared.VaultAddress || p.VenueAccountIndex > 0 && n.AccountIndex != p.VenueAccountIndex ||
+		q.Side != b.side || q.Quantity != b.quantity || q.ReduceOnly != b.reduce {
 		return ErrRiskRejected
+	}
+	if !q.ReduceOnly && p.ReservedPrice > 0 && (!isFiniteNonNeg(n.RiskPrice) || max(q.EntryPrice, n.RiskPrice) > p.ReservedPrice) {
+		return fmt.Errorf("%w: prepared price exceeds reservation", ErrRiskRejected)
+	}
+	if n.ClientID == "" || n.ClientID == "0" {
+		return nil
 	}
 	p.ClientOrderID = n.ClientID
 	p.VenueAccountIndex = n.AccountIndex
@@ -184,6 +196,11 @@ func (st *store) reserveAll(ctx context.Context, batch []reservation) error {
 			if !isFinitePositive(r.amount) {
 				return ErrRiskRejected
 			}
+			if p.IntentID != "" && (r.kind == "plan" || r.kind == "reduce") {
+				if err := claimIdentity(ctx, tx, p, "manual:"+p.IntentID); err != nil {
+					return err
+				}
+			}
 			if p.ClientOrderID != "" && (r.kind == "plan" || r.kind == "reduce") {
 				if err := claimClientID(ctx, tx, p); err != nil {
 					return err
@@ -227,6 +244,10 @@ func (st *store) reserveAll(ctx context.Context, batch []reservation) error {
 
 func (st *store) release(ctx context.Context, id string) error {
 	return st.riskWrite(ctx, func(tx *sql.Tx) error {
+		// Only a definite refusal releases the manual intent for another review.
+		if _, err := tx.ExecContext(ctx, "DELETE FROM trade_client_ids WHERE (account,network,client) IN (SELECT account,network,'manual:'||json_extract(NULLIF(attempt,''),'$.intentId') FROM trade_reservations WHERE id=? AND receipt='' AND kind IN ('plan','reduce'))", id); err != nil {
+			return err
+		}
 		_, err := tx.ExecContext(ctx, "DELETE FROM trade_reservations WHERE id=? AND receipt=''", id)
 		return err
 	})
@@ -397,6 +418,9 @@ func (s *Service) orderRiskLocked(ctx context.Context, pre submitOrderPreflight,
 	usage := pol.usage(req.Venue, pre.scope.Network, paper)
 	if !req.ReduceOnly {
 		if !paper {
+			if s.staleMargin(pol, req.Venue, pre.scope.Network) {
+				return RiskPolicy{}, OrderRequest{}, fmt.Errorf("%w: fresh portfolio valuation required", ErrRiskRejected)
+			}
 			// Check the original exposure at the risk price before any sizing adjustment.
 			if !permitsExposure(ctx, pre.notional, !halted, req.TaskMaxUSD, pre.scope.MaxOrderUSD) {
 				return RiskPolicy{}, OrderRequest{}, fmt.Errorf("%w: order exceeds reviewed wallet or task limit", ErrRiskRejected)
@@ -456,7 +480,12 @@ func (s *Service) prepareSubmitOrder(ctx context.Context, pre submitOrderPreflig
 	if err != nil || !live {
 		return p, r, ref, live, err
 	}
-	amount := p.Quantity * pre.riskPrice
+	p.IntentID = pre.req.IntentID
+	if p.IntentID != "" && (len(p.IntentID) < 8 || len(p.IntentID) > 96 || strings.TrimSpace(p.IntentID) != p.IntentID) {
+		return OrderPlan{}, r, ref, false, ErrRiskRejected
+	}
+	p.ReservedPrice = pre.riskPrice
+	amount := p.Quantity * p.ReservedPrice
 	if err := s.checkAccountUsage(ctx, p, pre.scope, amount); err != nil {
 		return OrderPlan{}, r, ref, false, err
 	}
@@ -471,12 +500,47 @@ func (s *Service) prepareSubmitOrder(ctx context.Context, pre submitOrderPreflig
 	return p, r, ref, true, nil
 }
 
+// ExecutionRiskPrice bounds the USD reservation and the router check
+// before either venue applies its marketable buy allowance.
+func ExecutionRiskPrice(q OrderRequest, ref float64) float64 {
+	if q.Venue != "hyperliquid" && q.Venue != "lighter" {
+		return ref
+	}
+	if q.Strategy == StrategyStopMarket || q.TriggerIsMarket {
+		ref = max(ref, q.StopPrice, q.TriggerPrice)
+	} else {
+		switch q.Strategy {
+		case StrategyMarket, StrategyDCA, StrategyTWAP, StrategyTrailingATR:
+		case StrategyBracket:
+			if q.EntryPrice > 0 {
+				return ref
+			}
+		default:
+			return ref
+		}
+	}
+	if q.Side == SideBuy {
+		return MarketLimit(ref, q.Side, MarketSlippageBPS)
+	}
+	return ref
+}
+
+const MarketSlippageBPS = 150
+
+func MarketLimit(price float64, side string, bps int) float64 {
+	if side == SideSell {
+		bps = -bps
+	}
+	return price * float64(10000+bps) / 10000
+}
+
 // VenueUsage reads the complete day, independent of display pagination.
 func (s *Service) VenueUsage(ctx context.Context, account, network string) (float64, float64, error) {
 	s.opMu.Lock()
 	defer s.opMu.Unlock()
 	return s.venueUsageLocked(ctx, account, network)
 }
+
 func (s *Service) venueUsageLocked(ctx context.Context, account, network string) (float64, float64, error) {
 	st := s.store
 	st.mu.RLock()
@@ -485,50 +549,10 @@ func (s *Service) venueUsageLocked(ctx context.Context, account, network string)
 		return 0, 0, errors.New("trade store closed")
 	}
 	since := s.now().UTC().Truncate(24 * time.Hour).Unix()
-	rows, err := st.readerDB().QueryContext(ctx, "SELECT payload_json FROM trade_plans WHERE created_at>=? OR updated_at>=?", since, since)
-	if err != nil {
-		return 0, 0, err
-	}
-	defer rows.Close()
-	var volume, loss float64
-	for rows.Next() {
-		var raw string
-		if err := rows.Scan(&raw); err != nil {
-			return 0, 0, err
-		}
-		var p OrderPlan
-		if err := json.Unmarshal([]byte(raw), &p); err != nil {
-			return 0, 0, err
-		}
-		if p.Simulated || !strings.EqualFold(p.AccountID, account) || (p.ExecutionNetwork != "" && p.ExecutionNetwork != network) {
-			continue
-		}
-		volume += p.accountVolume(since)
-		if p.SubmittedAt != 0 && p.SubmittedAt < since || p.SubmittedAt == 0 && p.CreatedAt < since {
-			continue
-		}
-		if p.RealizedPnLUSD < 0 {
-			loss -= p.RealizedPnLUSD
-		}
-	}
-	if err = rows.Err(); err != nil {
-		return 0, 0, err
-	}
 	binding, _ := ctx.Value(reservationContext{}).(dispatchBinding)
-	own := binding.key
-	var pending float64
-	err = st.readerDB().QueryRowContext(ctx, "SELECT COALESCE(SUM(amount),0) FROM trade_reservations WHERE account=? AND network=? AND kind IN ('plan','reduce','amend') AND id<>?", account, network, own).Scan(&pending)
-	if err != nil {
-		return 0, 0, err
-	}
-	// Legacy plan totals can overlap the same realized fills. Keep that
-	// floor, never add it to authenticated execution receipts.
-	var lossE8 int64
-	err = st.readerDB().QueryRowContext(ctx, `SELECT COALESCE(SUM(r.loss_e8),0)
- FROM trade_loss_accounts a JOIN trade_loss_receipts r USING(venue,network,account)
- WHERE r.cleared=0 AND a.local_account=? AND a.network=? AND r.occurred_ms>=? AND r.occurred_ms<?`,
-		account, network, since*1000, (since+86400)*1000).Scan(&lossE8)
-	return volume + pending, max(loss, float64(lossE8)/1e8), err
+	var volume, loss float64
+	err := st.readerDB().QueryRowContext(ctx, venueUsageSQL, account, network, since, binding.key).Scan(&volume, &loss)
+	return volume / 1e8, loss / 1e8, err
 }
 
 // An error accompanied by evidence of an effect is never a clean refusal.
@@ -536,7 +560,7 @@ func (st *store) failedDispatch(ctx context.Context, id string, err error, effec
 	if errors.Is(err, ErrExecutionUncertain) {
 		return err
 	}
-	if effect {
+	if effect || interruptedDispatch(err) {
 		return errors.Join(ErrExecutionUncertain, err)
 	}
 	if release := st.release(ctx, id); release != nil {
@@ -625,13 +649,23 @@ type legAttempt struct {
 	unresolved error
 }
 
-func (a *legAttempt) dispatch(ctx context.Context, s *Service, p OrderPlan, send func() (LiveExecReceipt, error)) (LiveExecReceipt, error) {
+func (a *legAttempt) dispatch(ctx context.Context, s *Service, p OrderPlan, reduce bool, send func() (LiveExecReceipt, error)) (LiveExecReceipt, error) {
 	var zero LiveExecReceipt
 	id := "leg:" + p.ID
 	s.opMu.Lock()
 	halted, _, err := s.isKillHalted(ctx)
 	if err == nil && halted {
 		err = ErrKillSwitchActive
+	}
+	if err == nil && !reduce {
+		err = s.checkLossCoverage(ctx, p)
+	}
+	if err == nil && !reduce {
+		var pol RiskPolicy
+		pol, err = s.refreshPolicyDay(ctx)
+		if err == nil && (s.staleMargin(pol, p.Venue, p.ExecutionNetwork) || pol.DrawdownBreakerEnabled && pol.DrawdownTripped) {
+			err = ErrRiskRejected
+		}
 	}
 	if err == nil {
 		err = s.store.riskWrite(ctx, func(tx *sql.Tx) error {
@@ -726,7 +760,31 @@ func (st *store) outstanding(ctx context.Context) (int64, error) {
 	return n, err
 }
 
+// Provisional close fees cannot authorize another increase. Only a complete
+// receipt for the exact same fill resolves its pending entry.
+func (s *Service) checkLossCoverage(ctx context.Context, p OrderPlan) error {
+	if p.ReduceOnly || (p.Venue != "hyperliquid" && p.Venue != "lighter") {
+		return nil
+	}
+	st := s.store
+	st.mu.RLock()
+	defer st.mu.RUnlock()
+	if st.closed {
+		return errors.New("trade store closed")
+	}
+	var pending bool
+	err := st.readerDB().QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM trade_loss_accounts a JOIN trade_daily r USING(venue,network,account)
+ WHERE r.source='loss_receipts' AND a.local_account=? AND a.network=? AND a.venue=? AND r.pending>0 AND r.day=?)`, p.AccountID, p.ExecutionNetwork, p.Venue, s.now().UTC().Truncate(24*time.Hour).Unix()).Scan(&pending)
+	if pending {
+		return ErrLossReconciliation
+	}
+	return err
+}
+
 func (s *Service) checkAccountUsage(ctx context.Context, p OrderPlan, scope AccountScope, amount float64) error {
+	if err := s.checkLossCoverage(ctx, p); err != nil {
+		return err
+	}
 	if !p.ReduceOnly && (scope.MaxDailyVolumeUSD > 0 || scope.MaxDailyLossUSD > 0) {
 		vol, loss, err := s.venueUsageLocked(ctx, p.AccountID, p.ExecutionNetwork)
 		if err != nil {

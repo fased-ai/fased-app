@@ -550,27 +550,18 @@ func nonceKey(accountIndex int64, apiKeyIndex uint8) string {
 // AllocateNonce returns the next monotonic nonce for (accountIndex, apiKeyIndex), fetching from
 // /api/v1/nextNonce on first use or after ResetNonce.
 func (c *Client) AllocateNonce(ctx context.Context, accountIndex int64, apiKeyIndex uint8) (int64, error) {
-	key := nonceKey(accountIndex, apiKeyIndex)
-	c.nonceMu.Lock()
-	cur, ok := c.nonces[key]
-	if ok && cur >= 0 {
-		c.nonces[key] = cur + 1
-		c.nonceMu.Unlock()
-		return cur, nil
-	}
-	c.nonceMu.Unlock()
+	return c.AllocateNonceRange(ctx, accountIndex, apiKeyIndex, 1)
+}
 
-	fresh, err := c.FetchNextNonce(ctx, accountIndex, apiKeyIndex)
-	if err != nil {
-		return 0, err
-	}
+// ReleaseUnsentNonce returns only the newest reservation rejected before signing.
+// Never rewind across another request or after an uncertain submission.
+func (c *Client) ReleaseUnsentNonce(account int64, key uint8, n int64) {
 	c.nonceMu.Lock()
-	if existing, exists := c.nonces[key]; exists && existing > fresh {
-		fresh = existing
+	defer c.nonceMu.Unlock()
+	k := nonceKey(account, key)
+	if next, ok := c.nonces[k]; ok && next == n+1 && n >= 0 {
+		c.nonces[k] = n
 	}
-	c.nonces[key] = fresh + 1
-	c.nonceMu.Unlock()
-	return fresh, nil
 }
 
 // AllocateNonceRange reserves count consecutive nonces for atomic batch or multi-leg submission.

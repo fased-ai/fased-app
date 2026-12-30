@@ -95,18 +95,48 @@ func parseHyperliquidHip3MetaAndAssetCtxsForVenue(venue, dex string, dexIndex in
 	return parseHyperliquidPerpUniverseAndCtxsForVenue(venue, raw, nowSec, strings.TrimSpace(dex), dexIndex)
 }
 
+// A table ID is local to the returned universe, including Testnet and HIP-3.
+func marginTables(rows [][2]json.RawMessage) map[int][]MarginBand {
+	out := map[int][]MarginBand{}
+	for _, row := range rows {
+		var id int
+		var table struct {
+			MarginTiers []struct {
+				LowerBound  string
+				MaxLeverage int
+			}
+		}
+		if json.Unmarshal(row[0], &id) != nil || json.Unmarshal(row[1], &table) != nil {
+			continue
+		}
+		var bands []MarginBand
+		for i, t := range table.MarginTiers {
+			from, ok := parseSignedFloatStrict(t.LowerBound)
+			if !ok || t.MaxLeverage < 1 || i == 0 && from != 0 || i > 0 && (from <= bands[i-1].From || t.MaxLeverage > table.MarginTiers[i-1].MaxLeverage) {
+				bands = nil
+				break
+			}
+			bands = append(bands, MarginBand{from, .5 / float64(t.MaxLeverage)})
+		}
+		out[id] = bands
+	}
+	return out
+}
+
 func parseHyperliquidPerpUniverseAndCtxsForVenue(venue string, raw []byte, nowSec int64, dex string, dexIndex int) ([]Instrument, error) {
 	var tuple [2]json.RawMessage
 	if err := json.Unmarshal(raw, &tuple); err != nil {
 		return nil, err
 	}
 	var meta struct {
-		Universe []struct {
-			Name         string `json:"name"`
-			SzDecimals   int    `json:"szDecimals"`
-			MaxLeverage  int    `json:"maxLeverage"`
-			OnlyIsolated bool   `json:"onlyIsolated"`
-			IsDelisted   bool   `json:"isDelisted"`
+		MarginTables [][2]json.RawMessage
+		Universe     []struct {
+			MarginTableID int
+			Name          string `json:"name"`
+			SzDecimals    int    `json:"szDecimals"`
+			MaxLeverage   int    `json:"maxLeverage"`
+			OnlyIsolated  bool   `json:"onlyIsolated"`
+			IsDelisted    bool   `json:"isDelisted"`
 		} `json:"universe"`
 	}
 	if err := json.Unmarshal(tuple[0], &meta); err != nil {
@@ -124,6 +154,7 @@ func parseHyperliquidPerpUniverseAndCtxsForVenue(venue string, raw []byte, nowSe
 	if len(tuple[1]) > 0 {
 		_ = json.Unmarshal(tuple[1], &ctxs)
 	}
+	tables := marginTables(meta.MarginTables)
 	isHip3 := dex != "" && dexIndex > 0
 	out := make([]Instrument, 0, len(meta.Universe))
 	for i, u := range meta.Universe {
@@ -143,6 +174,11 @@ func parseHyperliquidPerpUniverseAndCtxsForVenue(venue string, raw []byte, nowSe
 				base = rawName
 			}
 		}
+		bands, listed := tables[u.MarginTableID]
+		if !listed && u.MaxLeverage > 0 {
+			bands = []MarginBand{{Rate: .5 / float64(u.MaxLeverage)}}
+		}
+		var known bool
 		var markPx, oraclePx, prevPx, dayVol, funding, oiBase, chgPct float64
 		if i < len(ctxs) {
 			c := ctxs[i]
@@ -153,7 +189,7 @@ func parseHyperliquidPerpUniverseAndCtxsForVenue(venue string, raw []byte, nowSe
 			oraclePx, _ = parseFloatStrict(c.OraclePx)
 			prevPx, _ = parseFloatStrict(c.PrevDayPx)
 			dayVol, _ = parseFloatStrict(c.DayNtlVlm)
-			funding, _ = parseSignedFloatStrict(c.Funding)
+			funding, known = parseSignedFloatStrict(c.Funding)
 			oiBase, _ = parseFloatStrict(c.OpenInterest)
 			if prevPx > 0 && markPx > 0 {
 				chgPct = ((markPx - prevPx) / prevPx) * 100.0
@@ -174,20 +210,20 @@ func parseHyperliquidPerpUniverseAndCtxsForVenue(venue string, raw []byte, nowSe
 		}
 		strict := !isHip3 || strings.EqualFold(dex, "xyz")
 		out = append(out, Instrument{
-			Venue:           venue,
-			Symbol:          coinID,
-			CoinID:          coinID,
-			Base:            base,
-			Quote:           "USDC",
-			AssetClass:      assetClass,
-			LotSize:         lotSize,
-			MaxLeverage:     float64(u.MaxLeverage),
-			MarkPrice:       markPx,
-			OraclePrice:     oraclePx,
-			PrevDayPrice:    prevPx,
-			Change24hPct:    chgPct,
-			Volume24hUSD:    dayVol,
-			FundingRate:     funding,
+			Venue:        venue,
+			Symbol:       coinID,
+			CoinID:       coinID,
+			Base:         base,
+			Quote:        "USDC",
+			AssetClass:   assetClass,
+			LotSize:      lotSize,
+			MaxLeverage:  float64(u.MaxLeverage),
+			MarkPrice:    markPx,
+			OraclePrice:  oraclePx,
+			PrevDayPrice: prevPx,
+			Change24hPct: chgPct,
+			Volume24hUSD: dayVol,
+			Maintenance:  bands, FundingKnown: known, FundingRate: funding,
 			Funding8hRate:   funding * 8,
 			OpenInterestUSD: oiBase * markPx,
 			SzDecimals:      u.SzDecimals,

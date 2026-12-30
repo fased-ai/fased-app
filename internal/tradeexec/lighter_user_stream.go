@@ -325,8 +325,8 @@ func (s *LighterAdapter) HandleLighterUserStreamNotifications(accountID string, 
 		}
 	}
 	if evt.IsSnapshot {
-		// Recover fills missed while disconnected without replaying notifications.
-		if evt.Kind == "trades" && evt.AccountIndex > 0 && strings.TrimSpace(accountID) != "" && s.SyncJournal != nil {
+		// Reconnect may supply only the account snapshot. Coalesce both by account.
+		if (evt.Kind == "account" || evt.Kind == "trades") && evt.AccountIndex > 0 && s.SyncJournal != nil {
 			s.ScheduleLighterJournalAutoSync(accountID)
 		}
 		return lossErr

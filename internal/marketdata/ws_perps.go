@@ -642,9 +642,9 @@ func (a *lighterWSAdapter) handleFrame(
 					oiUSD = oiBase * ref
 				}
 			}
-			funding, okF := parseFloatStrict(item.CurrentFundingRate)
+			funding, okF := parseSignedFloatStrict(item.CurrentFundingRate)
 			if !okF {
-				funding, _ = parseFloatStrict(item.FundingRate)
+				funding, okF = parseSignedFloatStrict(item.FundingRate)
 			}
 
 			normSym := normalizeLighterSymbol(item.Symbol)
@@ -669,8 +669,8 @@ func (a *lighterWSAdapter) handleFrame(
 				Change24hPct:    chg24h,
 				Volume24hUSD:    vol24h,
 				OpenInterestUSD: oiUSD,
-				FundingRate:     funding,
-				UpdatedAtSec:    tsMs / 1000,
+				FundingKnown:    okF, FundingRate: funding,
+				UpdatedAtSec: tsMs / 1000,
 			}
 			if a.onMarketStats != nil {
 				a.onMarketStats(primarySym, stats)

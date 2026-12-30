@@ -2,8 +2,14 @@ package trade
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"io"
+	"os"
+	"os/exec"
+	"slices"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -192,7 +198,7 @@ func TestReservationReceiptEvidence(t *testing.T) {
 }
 
 func TestReservationDisposition(t *testing.T) {
-	for _, attempt := range []error{ErrReviewRequired, ErrExecutionUncertain, ErrRiskRejected} {
+	for _, attempt := range []error{ErrReviewRequired, ErrExecutionUncertain, ErrRiskRejected, context.DeadlineExceeded} {
 		t.Run(attempt.Error(), func(t *testing.T) {
 			cfg := reservationConfig(t)
 			calls := 0
@@ -220,7 +226,7 @@ func TestReservationDisposition(t *testing.T) {
 			}
 			defer s.Close()
 			_, err = s.SubmitOrder(ctx, reservationOrder())
-			if attempt == ErrExecutionUncertain {
+			if attempt == ErrExecutionUncertain || attempt == context.DeadlineExceeded {
 				if !errors.Is(err, ErrExecutionUncertain) || calls != 1 {
 					t.Fatalf("uncertain replay: %d %v", calls, err)
 				}
@@ -515,5 +521,586 @@ func TestFinancialBoundaryReceiptIdentityRestart(t *testing.T) {
 	q.AccountID = "venue:two"
 	if _, e = s.SubmitOrder(ctx, q); e != nil {
 		t.Fatal("other account:", e)
+	}
+}
+
+func TestBlock3ReserveWorstPrice(t *testing.T) {
+	for _, venue := range []string{"hyperliquid", "lighter"} {
+		t.Run(venue, func(t *testing.T) {
+			cfg := reservationConfig(t)
+			calls := 0
+			cfg.LiveExecutor = func(context.Context, OrderRequest, float64) (LiveExecReceipt, error) {
+				calls++
+				return LiveExecReceipt{}, ErrReviewRequired
+			}
+			s, e := NewService(cfg)
+			if e != nil {
+				t.Fatal(e)
+			}
+			defer s.Close()
+			p := DefaultRiskPolicy()
+			p.MaxOrderNotionalUSD = 100
+			if _, e = s.UpdatePolicy(t.Context(), p); e != nil {
+				t.Fatal(e)
+			}
+			q := reservationOrder()
+			q.Venue = venue
+			q.Strategy = StrategyMarket
+			q.EntryPrice = 0
+			if _, e = s.SubmitOrder(t.Context(), q); !errors.Is(e, ErrRiskRejected) || calls != 0 {
+				t.Errorf("unreserved buy reached dispatch: %d %v", calls, e)
+			}
+		})
+	}
+}
+
+func TestBlock3StopOrder(t *testing.T) {
+	for _, venue := range []string{"hyperliquid", "lighter"} {
+		for _, independent := range []bool{false, true} {
+			ctx := t.Context()
+			frozen, calls := independent, 0
+			cfg := reservationConfig(t)
+			cfg.LiveCanceler = func(context.Context, OrderPlan) error {
+				if frozen {
+					return errors.New("hard freeze")
+				}
+				calls++
+				return nil
+			}
+			s, e := NewService(cfg)
+			if e != nil {
+				t.Fatal(e)
+			}
+			p := stopTestPlan()
+			p.Venue = venue
+			p.VenueOrderIDs = nil
+			if e = s.store.savePlan(ctx, p); e != nil {
+				t.Fatal(e)
+			}
+			state, e := s.ChangeStop(ctx, true, "halt", "owner", StopControl{Name: "signer", AfterCancel: true, Apply: func() error { frozen = true; return nil }})
+			if !state.Active || !frozen || independent && (calls != 0 || len(state.Pending) != 1 || e == nil) || !independent && (calls != 1 || len(state.Pending) != 0 || e != nil) {
+				t.Errorf("%s hard=%v sent=%d pending=%d err=%v", venue, independent, calls, len(state.Pending), e)
+			}
+			s.Close()
+		}
+	}
+}
+
+func TestBlock3PreparedRiskAndCommittedFloor(t *testing.T) {
+	for _, strategy := range []string{StrategyMarket, StrategyBracket, StrategyTWAP, StrategyDCA} {
+		t.Run(strategy, func(t *testing.T) {
+			cfg := reservationConfig(t)
+			cfg.LiveExecutor = func(ctx context.Context, q OrderRequest, _ float64) (LiveExecReceipt, error) {
+				q.ExpectedNetwork = "testnet"
+				if err := BindSubmission(ctx, NativeOrder{ClientID: "expensive", Request: q, RiskPrice: 102}); !errors.Is(err, ErrRiskRejected) {
+					t.Errorf("higher quote admitted: %v", err)
+				}
+				return LiveExecReceipt{ExecutionNetwork: "testnet", VenueOrderID: "31"}, nil
+			}
+			s, err := NewService(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer s.Close()
+			q := reservationOrder()
+			q.EntryPrice, q.Strategy = 0, strategy
+			if strategy == StrategyBracket {
+				q.TargetPrice, q.StopPrice = 110, 90
+			}
+			if strategy == StrategyDCA || strategy == StrategyTWAP {
+				q.Slices, q.IntervalSeconds = 2, 60
+			}
+			p, err := s.SubmitOrder(t.Context(), q)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if p.ReservedPrice != 101.5 {
+				t.Errorf("%v reserved price", p.ReservedPrice)
+			}
+		})
+	}
+}
+
+func TestBlock3StaleValuation(t *testing.T) {
+	ctx := t.Context()
+	cfg := reservationConfig(t)
+	now := time.Unix(1800000000, 0)
+	reservationClock(&cfg, func() time.Time { return now })
+	s, err := NewService(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	pol := DefaultRiskPolicy()
+	pol.DrawdownBreakerEnabled = true
+	if _, err = s.UpdatePolicy(ctx, pol); err != nil {
+		t.Fatal(err)
+	}
+	req := reservationOrder()
+	req.ExpectedNetwork = "mainnet"
+	check := func(want bool) {
+		t.Helper()
+		s.opMu.Lock()
+		_, _, err := s.orderRiskLocked(ctx, submitOrderPreflight{req: req, scope: AccountScope{Network: "mainnet"}, riskPrice: 100, notional: 100}, true)
+		s.opMu.Unlock()
+		if want && !errors.Is(err, ErrRiskRejected) || !want && err != nil {
+			t.Errorf("want restricted=%t got %v", want, err)
+		}
+	}
+	check(true)
+	rows := []DrawdownVenueBreakdown{{Identity: "a", AsOfMS: now.Add(-55 * time.Second).UnixMilli(), Mode: "live"}}
+	if _, _, err = s.EvaluateDrawdown(ctx, 1000, 0, rows); err != nil {
+		t.Fatal(err)
+	}
+	check(false)
+	now = now.Add(6 * time.Second)
+	check(true)
+	req.ReduceOnly = true
+	check(false)
+	req.ReduceOnly = false
+	rows[0].AsOfMS = now.UnixMilli()
+	if _, _, err = s.EvaluateDrawdown(ctx, 1000, 0, rows); err != nil {
+		t.Fatal(err)
+	}
+	check(false)
+	if _, _, err = s.EvaluateDrawdown(ctx, 1000, 0, []DrawdownVenueBreakdown{{Identity: "different"}}); err == nil {
+		t.Fatal("membership")
+	}
+	check(true)
+}
+func TestBlock3UsageIndex(t *testing.T) {
+	s, err := NewService(reservationConfig(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	rows, e := s.store.db.Query("EXPLAIN QUERY PLAN "+venueUsageSQL, "venue:one", "testnet", 1, "")
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer rows.Close()
+	var indexed int
+	for rows.Next() {
+		var detail string
+		if e = rows.Scan(new(int), new(int), new(int), &detail); e != nil {
+			t.Fatal(e)
+		}
+		if strings.Contains(detail, "trade_plans") || strings.Contains(detail, "trade_loss_receipts") || strings.HasPrefix(detail, "SCAN trade_") {
+			t.Fatal(detail)
+		}
+		if strings.Contains(detail, "SEARCH trade_daily") {
+			indexed++
+		}
+	}
+	if rows.Err() != nil || indexed < 3 {
+		t.Fatal(indexed, rows.Err())
+	}
+	ctx, now := t.Context(), s.now().Unix()
+	for i := range 500 {
+		if err = s.store.savePlan(ctx, OrderPlan{ID: strconv.Itoa(i), AccountID: "venue:sample", ExecutionNetwork: "testnet", Status: StatusFilled, FilledQty: 1, AvgFillPrice: 2, RealizedPnLUSD: -1, CreatedAt: now, UpdatedAt: now}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for account, want := range map[string]float64{"venue:SAMPLE": 500, "venue:other": 0} {
+		var elapsed []time.Duration
+		for range 17 {
+			start := time.Now()
+			vol, loss, err := s.VenueUsage(ctx, account, "testnet")
+			elapsed = append(elapsed, time.Since(start))
+			if err != nil || vol != 2*want || loss != want {
+				t.Fatal(vol, loss, err)
+			}
+		}
+		slices.Sort(elapsed)
+		t.Logf("500 plans, %s median %s", account, elapsed[8])
+	}
+}
+
+func TestBlock3StopDuringBookRead(t *testing.T) {
+	cfg := reservationConfig(t)
+	entered, release := make(chan struct{}), make(chan struct{})
+	cfg.BookReader = func(context.Context, string, string) (float64, float64, bool) {
+		close(entered)
+		<-release
+		return 99, 101, true
+	}
+	cfg.LiveExecutor = func(context.Context, OrderRequest, float64) (LiveExecReceipt, error) {
+		t.Error("stopped order dispatched")
+		return LiveExecReceipt{}, nil
+	}
+	s, err := NewService(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	q := reservationOrder()
+	q.Strategy = StrategyChaseLimit
+	done := make(chan error, 1)
+	go func() { _, e := s.SubmitOrder(t.Context(), q); done <- e }()
+	select {
+	case <-entered:
+	case e := <-done:
+		t.Fatal(e)
+	case <-time.After(2 * time.Second):
+		close(release)
+		t.Fatal("book never reached")
+	}
+	stopped := make(chan error, 1)
+	go func() { _, e := s.SetKillSwitch(t.Context(), true, "test", "owner"); stopped <- e }()
+	select {
+	case e := <-stopped:
+		if e != nil {
+			t.Error(e)
+		}
+	case <-time.After(2 * time.Second):
+		t.Error("stop waited for the book")
+	}
+	close(release)
+	if e := <-done; !errors.Is(e, ErrKillSwitchActive) {
+		t.Fatal(e)
+	}
+}
+
+func TestBlock3RetryIdentity(t *testing.T) {
+	for _, lost := range []bool{false, true} {
+		cfg := reservationConfig(t)
+		n := 0
+		cfg.LiveExecutor = func(_ context.Context, _ OrderRequest, _ float64) (LiveExecReceipt, error) {
+			n++
+			if lost {
+				return LiveExecReceipt{}, io.ErrUnexpectedEOF
+			}
+			return LiveExecReceipt{VenueOrderID: strconv.Itoa(n), ExecutionNetwork: "testnet"}, nil
+		}
+		q := reservationOrder()
+		if err := json.Unmarshal([]byte("{\"intentId\":\"manual-test-1234\"}"), &q); err != nil {
+			t.Fatal(err)
+		}
+		for i := range 2 {
+			s, err := NewService(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = s.SubmitOrder(t.Context(), q)
+			if i == 0 && !lost && err != nil || (i == 1 || lost) && !errors.Is(err, ErrExecutionUncertain) {
+				t.Errorf("lost=%v step %d err=%v", lost, i, err)
+			}
+			s.Close()
+		}
+		if n != 1 {
+			t.Errorf("dispatched %d times", n)
+		}
+	}
+}
+
+func TestBlock3BoundTerms(t *testing.T) {
+	cfg := reservationConfig(t)
+	cfg.LiveExecutor = func(ctx context.Context, q OrderRequest, _ float64) (LiveExecReceipt, error) {
+		q.ExpectedNetwork = "testnet"
+		canonical := q
+		canonical.Symbol = "BTC-PERP"
+		if err := BindSubmission(ctx, NativeOrder{Request: canonical, RiskPrice: 100}); err != nil {
+			t.Errorf("rejected matching perp: %v", err)
+		}
+		for _, change := range []func(*OrderRequest){
+			func(r *OrderRequest) { r.Quantity *= 2 }, func(r *OrderRequest) { r.Side = SideSell }, func(r *OrderRequest) { r.ReduceOnly = true }, func(r *OrderRequest) { r.Symbol = "ETH" },
+			func(r *OrderRequest) { r.VaultAddress = "other" }} {
+			bad := q
+			change(&bad)
+			if err := BindSubmission(ctx, NativeOrder{Request: bad, RiskPrice: 100}); !errors.Is(err, ErrRiskRejected) {
+				t.Error("changed order reached binding", err)
+			}
+		}
+		return LiveExecReceipt{VenueOrderID: "34", ExecutionNetwork: "testnet", VaultAddress: q.VaultAddress}, nil
+	}
+	s, err := NewService(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	q := reservationOrder()
+	q.VaultAddress = "0x1111111111111111111111111111111111111111"
+	if _, err = s.SubmitOrder(t.Context(), q); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestBlock3PendingLossGate(t *testing.T) {
+	cfg := reservationConfig(t)
+	ctx := t.Context()
+	s, e := NewService(cfg)
+	if e != nil {
+		t.Fatal(e)
+	}
+	a := ExternalLoss{Venue: "hyperliquid", Network: "testnet", Account: "user", LocalAccount: "venue:one", Market: "BTC", FillID: 1, OccurredMS: s.now().UnixMilli(), LossE8: 1, PendingEntry: true}
+	if e = s.ReconcileDailyLoss(ctx, a); e != nil {
+		t.Fatal(e)
+	}
+	s.Close()
+	s, e = NewService(cfg)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer s.Close()
+	p := OrderPlan{AccountID: a.LocalAccount, ExecutionNetwork: a.Network, Venue: a.Venue}
+	check := func(held bool) {
+		t.Helper()
+		err := s.checkAccountUsage(ctx, p, AccountScope{}, 1)
+		if held && !errors.Is(err, ErrLossReconciliation) || !held && err != nil {
+			t.Errorf("held=%v err=%v", held, err)
+		}
+	}
+	check(true)
+	p.ReduceOnly = true
+	check(false)
+	p.ReduceOnly = false
+	p.ExecutionNetwork = "mainnet"
+	check(false)
+	p.ExecutionNetwork = a.Network
+	a.PendingEntry = false
+	a.LossE8 = 2
+	if e = s.ReconcileDailyLoss(ctx, a); e != nil {
+		t.Fatal(e)
+	}
+	check(false)
+}
+
+func TestBlock3DirectionalExits(t *testing.T) {
+	cfg := reservationConfig(t)
+	s, e := NewService(cfg)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer s.Close()
+	for _, strategy := range []string{StrategyBracket, StrategyTrailingATR} {
+		for _, side := range []string{SideBuy, SideSell} {
+			p := OrderPlan{Strategy: strategy, Simulated: true, Side: side, FilledQty: 1, Quantity: 1, AvgFillPrice: 100, EntryPrice: 100, ATRMultiplier: 2, StopPrice: 95, TargetPrice: 110, TrailingStopPrice: 95}
+			if side == SideSell {
+				p.StopPrice, p.TrailingStopPrice, p.TargetPrice = 105, 105, 90
+			}
+			got, changed, loss, _, triggered, a := s.stepPlanUnlocked(t.Context(), p, makeFlatCandles(time.Now(), 20, 100, 94, 106), time.Now().Unix(), &legAttempt{})
+			if !triggered || !changed || loss != 5 || got.Status != StatusTriggered || a == nil || a.EventKey != "stops" || a.Tone != "warn" {
+				t.Errorf("%s %s: %s loss %v trigger %v alert %v", strategy, side, got.Status, loss, triggered, a)
+			}
+		}
+	}
+}
+
+func TestBlock3UsageRecovery(t *testing.T) {
+	ctx := t.Context()
+	now := time.Date(2026, 10, 2, 9, 0, 0, 0, time.UTC)
+	cfg := reservationConfig(t)
+	reservationClock(&cfg, func() time.Time { return now })
+	s, err := NewService(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { s.Close() }()
+	day := now.Truncate(24 * time.Hour).Unix()
+	p := OrderPlan{ID: "legacy", AccountID: "venue:one", Venue: "lighter", ExecutionNetwork: "testnet", Quantity: 3, EntryPrice: 100, ReservedPrice: 105, Status: StatusActive, CreatedAt: day, UpdatedAt: day}
+	check := func(want, loss float64) {
+		t.Helper()
+		v, l, e := s.VenueUsage(ctx, p.AccountID, "testnet")
+		if e != nil || v != want || l != loss {
+			t.Fatalf("volume %v want %v loss %v want %v err %v", v, want, l, loss, e)
+		}
+	}
+	for _, network := range []string{"testnet", "mainnet"} {
+		for _, sim := range []bool{false, true} {
+			q := p
+			q.ID += network + strconv.FormatBool(sim)
+			q.ExecutionNetwork, q.Simulated = network, sim
+			if sim || network != "testnet" {
+				if e := s.store.savePlan(ctx, q); e != nil {
+					t.Fatal(e)
+				}
+			}
+		}
+	}
+	if e := s.store.savePlan(ctx, p); e != nil {
+		t.Fatal(e)
+	}
+	check(315, 0)
+	p.Status, p.FilledQty, p.AvgFillPrice, p.RealizedPnLUSD = StatusCancelled, 1, 101, -2
+	p.AmendmentDay, p.AmendmentVolume = day, 120
+	if e := s.store.savePlan(ctx, p); e != nil {
+		t.Fatal(e)
+	}
+	check(120, 2)
+	now = now.Add(24 * time.Hour)
+	check(0, 0)
+	p.ReceiptDay, p.UpdatedAt, p.ReceiptVolume = day+86400, now.Unix(), 15
+	if e := s.store.savePlan(ctx, p); e != nil {
+		t.Fatal(e)
+	}
+	s.Close()
+	s, err = NewService(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.store.db.Exec("DROP TABLE trade_daily"); err != nil {
+		t.Fatal(err)
+	}
+	if err = initDaily(ctx, s.store.db); err != nil {
+		t.Fatal(err)
+	}
+	check(15, 0)
+}
+
+func TestBlock3IncrementalLedger(t *testing.T) {
+	cfg := reservationConfig(t)
+	ctx := t.Context()
+	s, e := NewService(cfg)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer s.Close()
+	now := s.now().Unix()
+	p := OrderPlan{ID: "inc", Venue: "lighter", AccountID: "venue:one", ExecutionNetwork: "testnet", CreatedAt: now, UpdatedAt: now, Quantity: 2, EntryPrice: 10, Status: StatusActive}
+	if e = s.store.savePlan(ctx, p); e != nil {
+		t.Fatal(e)
+	}
+	check := func(n int64) {
+		t.Helper()
+		var got int64
+		if e := s.store.db.QueryRow("select coalesce(sum(volume_e8),0) from trade_daily where account='venue:one' and venue='lighter' and network='testnet'").Scan(&got); e != nil || got != n {
+			t.Fatalf("daily %d want %d: %v", got, n, e)
+		}
+	}
+	check(2000000000)
+	tx, e := s.store.db.Begin()
+	if e != nil {
+		t.Fatal(e)
+	}
+	if _, e = tx.Exec("DELETE FROM trade_plans WHERE id='inc'"); e != nil {
+		tx.Rollback()
+		t.Fatal(e)
+	}
+	if e = tx.Rollback(); e != nil {
+		t.Fatal(e)
+	}
+	check(2000000000)
+	p.Status = StatusCancelled
+	p.FilledQty = .5
+	p.AvgFillPrice = 10.12345678
+	if e = s.store.savePlan(ctx, p); e != nil {
+		t.Fatal(e)
+	}
+	check(506172839)
+	if _, e = s.store.db.Exec("DELETE FROM trade_plans WHERE id='inc'"); e != nil {
+		t.Fatal(e)
+	}
+	check(0)
+}
+
+// Crash a subprocess with an unfinished write after concurrent reads and commits.
+// The directory is always a disposable child of the parent test's TempDir.
+func TestBlock3LoadRecovery(t *testing.T) {
+	ctx := t.Context()
+	cfg := reservationConfig(t)
+	when := time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC)
+	reservationClock(&cfg, func() time.Time { return when })
+	const key = "FASED_BLOCK3_CHILD_DIR"
+	const account = "venue:load"
+	const batch = 500
+	if os.Getenv(key) != "" {
+		cfg.DataDir = os.Getenv(key) + "/fixture"
+		if err := os.Mkdir(cfg.DataDir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		s, err := NewService(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		soak := os.Getenv("FASED_TRADE_SOAK") == "1"
+		for w := 0; w < 4; w++ {
+			start := time.Now()
+			var timings []time.Duration
+			done := make(chan error, 1)
+			go func() {
+				for i := 0; i < batch; i++ {
+					if soak {
+						time.Sleep(time.Until(start.Add(time.Duration(i+1) * 30 * time.Millisecond)))
+						if i%10 == 0 {
+							begin := time.Now()
+							q := OrderRequest{Venue: []string{"lighter", "hyperliquid"}[w%2], Symbol: "BTC", Side: SideBuy, Strategy: StrategyMarket, Quantity: .1, Leverage: 2, MarginMode: "isolated"}
+							plan, e := s.SubmitOrder(ctx, q)
+							if e != nil || !plan.Simulated || plan.FilledQty != q.Quantity {
+								t.Errorf("Paper submit %v %v", e, plan.FilledQty)
+								done <- errors.New("Paper entry")
+								return
+							}
+							timings = append(timings, time.Since(begin))
+							if _, e = s.ClosePaperPosition(ctx, "BTC", 0); e != nil {
+								done <- e
+								return
+							}
+						}
+					}
+					p := OrderPlan{ID: strconv.Itoa(w*batch + i), AccountID: account, Venue: []string{"lighter", "hyperliquid"}[w%2], Symbol: "BTC", ExecutionNetwork: "testnet", CreatedAt: when.Unix(), UpdatedAt: when.Unix(), Status: StatusCancelled, Quantity: 1, FilledQty: 1, AvgFillPrice: 2, RealizedPnLUSD: -1}
+					if e := s.store.savePlan(ctx, p); e != nil {
+						done <- e
+						return
+					}
+				}
+				done <- nil
+			}()
+			samples := make([]time.Duration, 0, batch)
+			for {
+				before := time.Now()
+				vol, loss, e := s.VenueUsage(ctx, account, "testnet")
+				samples = append(samples, time.Since(before))
+				if e != nil || vol != 2*loss || loss < float64(w*batch) || loss > float64((w+1)*batch) {
+					t.Fatalf("inconsistent read %v %v %v", vol, loss, e)
+				}
+				select {
+				case err = <-done:
+					if err != nil {
+						t.Fatal(err)
+					}
+				default:
+					time.Sleep(time.Millisecond)
+					continue
+				}
+				break
+			}
+			if soak {
+				slices.Sort(timings)
+				t.Logf("%d Paper submits p50 %v p95 %v", len(timings), timings[len(timings)/2], timings[len(timings)*95/100])
+			}
+			slices.Sort(samples)
+			t.Logf("window %d: %d commits in %v, %d reads p50 %v p95 %v", w+1, batch, time.Since(start), len(samples), samples[len(samples)/2], samples[len(samples)*95/100])
+		}
+		tx, err := s.store.db.Begin()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = tx.Exec("DELETE FROM trade_plans"); err != nil {
+			t.Fatal(err)
+		}
+		os.Exit(17)
+	}
+	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestBlock3LoadRecovery$", "-test.v")
+	cmd.Env = append(os.Environ(), key+"="+cfg.DataDir)
+	out, e := cmd.CombinedOutput()
+	t.Log(string(out))
+	if e == nil || cmd.ProcessState.ExitCode() != 17 {
+		t.Fatal(e)
+	}
+	cfg.DataDir += "/fixture"
+	before := time.Now()
+	s, e := NewService(cfg)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer s.Close()
+	vol, loss, e := s.VenueUsage(ctx, account, "testnet")
+	if e != nil || vol != 8*batch || loss != 4*batch {
+		t.Fatalf("recovery %v %v %v", vol, loss, e)
+	}
+	t.Logf("reopened and verified after %v", time.Since(before))
+	var count int
+	if err := s.store.db.QueryRow("SELECT count(*) FROM trade_plans where json_extract(payload_json,'$.accountId')= ?", account).Scan(&count); err != nil || count != 4*batch {
+		t.Fatal(count, err)
 	}
 }

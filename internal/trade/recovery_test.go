@@ -3,6 +3,7 @@ package trade
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"strconv"
 	"testing"
@@ -303,5 +304,147 @@ func BenchmarkPendingPaperAck(b *testing.B) {
 		if err = s.RecoverPendingFills(ctx); err != nil {
 			b.Fatal(err)
 		}
+	}
+}
+
+func TestBlock3CancelPartialAndLateFill(t *testing.T) {
+	ctx := t.Context()
+	cfg := reservationConfig(t)
+	calls := []string{}
+	cfg.LiveCanceler = func(_ context.Context, p OrderPlan) error { calls = append(calls, p.VenueOrderID); return nil }
+	cfg.OnVerifiedFill = func(context.Context, Effect) bool { return true }
+	s, err := NewService(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := stopTestPlan()
+	p.Strategy, p.Side, p.Quantity = StrategyBracket, SideBuy, 1
+	p.VenueOrderIDs = []string{"1", "2", "3"}
+	p.StopOrderID = "2"
+	p.TakeProfitLegs = []TakeProfitLeg{{VenueOrderID: "3", SizePct: 100}}
+	if err = s.store.savePlan(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	fill := Effect{ID: "first", Ref: p.VenueOrderRef("1"), Side: SideBuy, Quantity: "0.25", Price: "100", AtMS: s.now().UnixMilli()}
+	if err = s.ReconcileFills(ctx, []Effect{fill}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.CancelPlan(ctx, p.ID)
+	if err != nil || got.FilledQty != 0.25 || len(calls) != 1 || calls[0] != "1" {
+		t.Errorf("cancel %v, filled %v, err %v", calls, got.FilledQty, err)
+	}
+	s.Close()
+	s, err = NewService(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	fill.ID = "late"
+	fill.AtMS++
+	if err = s.ReconcileFills(ctx, []Effect{fill, fill}); err != nil {
+		t.Fatal(err)
+	}
+	got, err = s.store.getPlan(ctx, p.ID)
+	if err != nil || got.FilledQty != 0.5 || got.Status != StatusCancelled {
+		t.Fatalf("late fill %v %v %v", got.FilledQty, got.Status, err)
+	}
+	fill.ID, fill.Side, fill.Quantity, fill.Ref = "tp", SideSell, "0.10", p.VenueOrderRef("3")
+	if err = s.ReconcileFills(ctx, []Effect{fill, fill}); err != nil {
+		t.Fatal(err)
+	}
+	got, err = s.store.getPlan(ctx, p.ID)
+	var proof struct{ ChildFills map[string]float64 }
+	data, _ := json.Marshal(got)
+	if err != nil || json.Unmarshal(data, &proof) != nil || proof.ChildFills["3"] != 0.1 || got.FilledQty != .5 {
+		t.Errorf("missing child evidence: %v %v", proof, err)
+	}
+}
+
+func TestBlock3TriggerLinks(t *testing.T) {
+	for _, v := range []string{"hyperliquid", "lighter"} {
+		t.Run(v, func(t *testing.T) {
+			ctx := t.Context()
+			cfg := reservationConfig(t)
+			delivered := 0
+			cfg.OnVerifiedFill = func(context.Context, Effect) bool { delivered++; return true }
+			s, err := NewService(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer s.Close()
+			p := stopTestPlan()
+			p.Strategy, p.Venue, p.Status, p.Side, p.Quantity, p.FilledQty = StrategyLimit, v, StatusFilled, SideBuy, 1, 1
+			p.StopPrice, p.TargetPrice, p.StopOrderID = 90, 110, "2"
+			p.CreatedAt = s.now().Unix() - 15
+			p.VenueOrderIDs = []string{"1", "2", "3"}
+			oid := "3"
+			if v == "lighter" {
+				p.VenueAccountIndex = 530
+				oid = "9"
+			}
+			if err = s.store.savePlan(ctx, p); err != nil {
+				t.Fatal(err)
+			}
+			ev := Effect{ID: "tp", Ref: p.VenueOrderRef(oid), Side: SideSell, Quantity: "1", Price: "109", AtMS: s.now().UnixMilli()}
+			if err = s.ReconcileFills(ctx, []Effect{ev}); err != nil {
+				t.Fatal(err)
+			}
+			reduce := true
+			r := VenueReceipt{ExitKind: "tp", TriggerPrice: 110, Ref: ev.Ref, ClientID: "3", Side: SideSell, Quantity: 1, Filled: 1, Status: StatusFilled, ReduceOnly: &reduce, At: s.now().Unix(), CreatedAt: p.CreatedAt}
+			for _, change := range []func(*VenueReceipt){func(r *VenueReceipt) { r.Ref.AccountID = "other" }, func(r *VenueReceipt) { r.Side = SideBuy }, func(r *VenueReceipt) { r.Quantity = 2 }, func(r *VenueReceipt) { r.ReduceOnly = nil }, func(r *VenueReceipt) { r.TriggerPrice++ }, func(r *VenueReceipt) { r.ExitKind = "sl" }} {
+				bad := r
+				change(&bad)
+				s.ReconcileVenueReceipt(ctx, bad)
+			}
+			if delivered != 0 {
+				t.Fatal("wrong receipt delivered")
+			}
+			s.ReconcileVenueReceipt(ctx, r)
+			s.ReconcileVenueReceipt(ctx, r)
+			got, err := s.store.getPlan(ctx, p.ID)
+			if err != nil || delivered != 1 || got.ChildFills[oid] != 1 || got.VenueOrderID != "1" || got.FilledQty != 1 {
+				t.Fatalf("linked=%v delivered=%d error=%v", got.ChildFills, delivered, err)
+			}
+		})
+	}
+}
+
+func TestBlock3SingleTargetEntry(t *testing.T) {
+	ctx := t.Context()
+	cfg := reservationConfig(t)
+	delivered := 0
+	cfg.OnVerifiedFill = func(context.Context, Effect) bool { delivered++; return true }
+	s, err := NewService(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	p := stopTestPlan()
+	p.Strategy, p.Venue, p.Side, p.Quantity, p.EntryPrice, p.TargetPrice, p.VenueAccountIndex = StrategyLimit, "lighter", SideBuy, 1, 100, 110, 530
+	p.CreatedAt = s.now().Unix()
+	p.VenueOrderIDs = []string{"1", "2", "3", "9"}
+	p.VenueOrderID, p.ClientOrderID, p.StopOrderID = "9", "1", "2"
+	p.ReplacedOrderIDs = map[string]string{"1": "9"}
+	p.TakeProfitLegs = []TakeProfitLeg{{Price: 110, SizePct: 100, VenueOrderID: "3"}}
+	p.PendingQty, p.PendingSide = 1, SideBuy
+	r := VenueReceipt{Ref: p.VenueOrderRef("9"), Side: SideBuy, Status: StatusFilled, Filled: 1}
+	_, ok := p.applyObservation(r, p.CreatedAt)
+	if !ok || p.VenueOrderID != "9" || p.Status != StatusFilled {
+		t.Errorf("single target stranded parent %q %s", p.VenueOrderID, p.Status)
+	}
+	p.Status, p.VenueOrderID = StatusActive, ""
+	if err := s.store.savePlan(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	e := Effect{ID: "entry", Ref: r.Ref, Side: SideBuy, Quantity: "1", Price: "99", AtMS: (p.CreatedAt - 3) * 1000}
+	if err := s.ReconcileFills(ctx, []Effect{e}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RecoverPendingFills(ctx); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.store.getPlan(ctx, p.ID)
+	if err != nil || got.Status != StatusFilled || got.VenueOrderID != "9" || delivered != 1 || got.AvgFillPrice != 99 || got.ReceiptVolume != 100 {
+		t.Fatalf("replay %s order=%q delivered=%d avg=%v volume=%v err=%v", got.Status, got.VenueOrderID, delivered, got.AvgFillPrice, got.ReceiptVolume, err)
 	}
 }

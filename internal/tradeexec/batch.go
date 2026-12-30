@@ -297,22 +297,25 @@ func (req OrderBatch) PrepareLighter(nowMs int64, lookup func(string) (lighter.M
 		}
 	}
 	if useGrouped {
-		var groupType uint8
-		switch groupingLower {
-		case "positiontpsl", "oco":
+		groupType := uint8(venuecrypto.LighterGroupingOTO)
+		switch {
+		case groupingLower == "positiontpsl" || groupingLower == "oco":
 			groupType = venuecrypto.LighterGroupingOCO
-		case "oto":
-			groupType = venuecrypto.LighterGroupingOTO
-		case "otoco":
+		case groupingLower == "otoco" || (groupingLower == "normaltpsl" && len(b.Group) == 3):
 			groupType = venuecrypto.LighterGroupingOTOCO
-		default: // normalTpsl
-			if len(b.Group) == 3 {
-				groupType = venuecrypto.LighterGroupingOTOCO
-			} else {
-				groupType = venuecrypto.LighterGroupingOTO
+		}
+		// Attached exits inherit the actual fill. Keep the reviewed size in
+		// Params and risk checks, and encode only the wire amount as zero.
+		if groupType != venuecrypto.LighterGroupingOCO {
+			parent := b.Group[0]
+			for i := 1; i < len(b.Group); i++ {
+				child := &b.Group[i]
+				if child.BaseAmount != parent.BaseAmount || child.IsAsk == parent.IsAsk || child.ReduceOnly != 1 || child.TriggerPrice == 0 {
+					return LighterBatch{}, errors.New("attached exit must protect the entry size")
+				}
+				child.BaseAmount = 0
 			}
 		}
-
 		b.GroupType = groupType
 	}
 	return b, nil

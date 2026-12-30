@@ -126,7 +126,7 @@ func (s *Service) reserveChanges(ctx context.Context, scope AccountScope, change
 		charge := exposure{amount: delta}
 		if delta > 0 {
 			total += delta
-			if pol.DrawdownBreakerEnabled && pol.DrawdownTripped || usage.DailyLossUSD >= pol.MaxDailyLossUSD || next > pol.MaxOrderNotionalUSD || pol.MaxDailyNotionalUSD > 0 && usage.DailyNotionalUSD+pending+total > pol.MaxDailyNotionalUSD {
+			if s.staleMargin(pol, venue, scope.Network) || pol.DrawdownBreakerEnabled && pol.DrawdownTripped || usage.DailyLossUSD >= pol.MaxDailyLossUSD || next > pol.MaxOrderNotionalUSD || pol.MaxDailyNotionalUSD > 0 && usage.DailyNotionalUSD+pending+total > pol.MaxDailyNotionalUSD {
 				return nil, fmt.Errorf("%w: amendment exceeds risk budget", ErrRiskRejected)
 			}
 			p.AccountID, p.ExecutionNetwork = ref.AccountID, ref.Network

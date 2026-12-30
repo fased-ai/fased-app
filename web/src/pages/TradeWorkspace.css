@@ -11235,6 +11235,12 @@ select.trd-tif-inline {
   }
 }
 
+.trd-stop-warning {
+  max-height: 5em;
+  overflow: auto;
+}
+
+.trd-stop-warning,
 .trd-feed-warning button {
   background: var(--wt-panel);
   color: var(--wt-warn);

@@ -119,6 +119,9 @@ func TestLighterSnapshotJournalRecovery(t *testing.T) {
 	s.SyncJournal = func(context.Context, tradeaccounts.Record) {}
 	s.JournalDelay = time.Hour
 	defer s.stop()
+	if err := s.HandleLighterUserStreamNotifications("snapshot", lighter.UserWSEvent{Kind: "account", IsSnapshot: true, Network: "testnet", AccountIndex: 530}); err != nil || s.timers["snapshot"] == nil {
+		t.Fatal("reconnect without a trades snapshot missed Journal recovery", err)
+	}
 	e := lighter.UserWSEvent{Kind: "trades", IsSnapshot: true, Network: "testnet", AccountIndex: 530, Trades: []lighter.AccountTrade{{TradeID: 1, BidAccountID: 530}}}
 	if err := s.HandleLighterUserStreamNotifications("LT", e); err != nil {
 		t.Fatal(err)

@@ -48,7 +48,7 @@ func (s *Store) tradeService() (*trade.Service, error) {
 			DepthReader:        history.Depth,
 			BookReader:         live.Top,
 			FastLaneReader:     s.hl.HyperliquidFastLaneTelemetry,
-			FundingRateReader:  live.FundingBPS,
+			PaperInstrument:    live.PaperInstrument,
 			ExternalKillActive: s.isExternalKillActiveForTrade,
 			PauseTrading: func(ctx context.Context, reason string) error {
 				eng, err := s.existingTasksEngine()
@@ -183,7 +183,14 @@ func (s *Store) changeGlobalStop(ctx context.Context, active bool, reason, actor
 			ids, e = s.syncTasksKill(ctx, active, reason, actor)
 			return e
 		}},
-		trade.StopControl{Name: "signer", Apply: func() error { return tradeexec.SyncTradeFreeze(ctx, s.stopSigner, active, reason) }},
+		trade.StopControl{Name: "signer", AfterCancel: true, Apply: func() error {
+			if !active {
+				return tradeexec.SyncTradeFreeze(ctx, s.stopSigner, false, reason)
+			}
+			freezeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
+			return tradeexec.SyncTradeFreeze(freezeCtx, s.stopSigner, true, reason)
+		}},
 		trade.StopControl{Name: "automation", CheckResume: func() error {
 			auto, err := s.automationService()
 			if err != nil {

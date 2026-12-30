@@ -335,8 +335,9 @@ func closedVenueEntry(e JournalEntry, f tradeexec.JournalFill, mode string, entr
 	e.Mode, e.Symbol = mode, f.Symbol
 	e.Score, e.Outcome = 8, classifyClosedOutcome(net)
 	e.EntryPrice, e.ExitPrice, e.Quantity = entry, f.Price, qty
-	e.FeeUSD = math.Round(fees*1e6) / 1e6
-	e.PnLUSD = math.Round(net*1e6) / 1e6
+	// Partial closes share the opening fee. Preserve the risk ledger's precision.
+	e.FeeUSD = math.Round(fees*1e8) / 1e8
+	e.PnLUSD = math.Round(net*1e8) / 1e8
 	e.CreatedAt, e.ClosedAt, e.UpdatedAt = opened, f.AtMS, f.AtMS
 	return e
 }

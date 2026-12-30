@@ -649,3 +649,15 @@ func TestHyperliquidSubAccountNetworks(t *testing.T) {
 		}
 	}
 }
+
+func TestBlock3TriggerAcknowledgement(t *testing.T) {
+	result, err := parseBatchExchangeStatuses([]byte(`{"status":"ok","response":{"type":"order","data":{"statuses":["waitingForFill","waitingForTrigger","other",{"error":"denied"}]}}}`))
+	if err != nil || len(result.Statuses) != 4 {
+		t.Fatal(result, err)
+	}
+	for i, want := range []string{"pending", "pending", "rejected", "rejected"} {
+		if got := result.Statuses[i]; got.State != want || got.OrderID != 0 {
+			t.Fatalf("ack %d: %+v", i, got)
+		}
+	}
+}

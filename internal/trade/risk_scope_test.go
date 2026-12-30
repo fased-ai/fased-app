@@ -452,3 +452,58 @@ func TestLateRebatePreservesOtherLosses(t *testing.T) {
 		}
 	}
 }
+
+func TestBlock3HistoricalFees(t *testing.T) {
+	ctx := t.Context()
+	cfg := reservationConfig(t)
+	now := time.UnixMilli(1798500601835)
+	reservationClock(&cfg, func() time.Time { return now })
+	s, err := NewService(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ev := ExternalLoss{Venue: "hyperliquid", Network: "testnet", Account: "user", LocalAccount: "venue:hl", Market: "BTC", FillID: 11, OccurredMS: now.UnixMilli(), LossE8: 1075000}
+	if err = s.RecordExternalDailyLoss(ctx, ev); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.store.db.Exec("UPDATE trade_loss_receipts SET gross_loss_e8=NULL"); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(48 * time.Hour)
+	today := ev
+	today.FillID++
+	today.OccurredMS = now.UnixMilli()
+	today.LossE8 = 200
+	if err = s.RecordExternalDailyLoss(ctx, today); err != nil {
+		t.Fatal(err)
+	}
+	before, err := s.store.getPolicy(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ev.GrossLossE8 = ev.LossE8
+	ev.LossE8 = 2177000
+	check := func(want int64) {
+		t.Helper()
+		var old, day, count int64
+		if err := s.store.db.QueryRow("SELECT (SELECT loss_e8 FROM trade_loss_receipts WHERE fill_id=11), (SELECT loss_e8 FROM trade_daily WHERE source='loss_receipts' AND day=?), (SELECT count(*) FROM trade_loss_receipts)", ev.OccurredMS/86400000*86400).Scan(&old, &day, &count); err != nil || old != want || day != want || count != 2 {
+			t.Fatalf("history %d daily %d count %d want %d: %v", old, day, count, want, err)
+		}
+		if after, err := s.store.getPolicy(ctx); err != nil || !reflect.DeepEqual(after, before) {
+			t.Fatal("changed current policy", err)
+		}
+	}
+	for _, change := range []func(*ExternalLoss){func(x *ExternalLoss) { x.FillID = 33 }, func(x *ExternalLoss) { x.Network = "mainnet" }, func(x *ExternalLoss) { x.OccurredMS++ }, func(x *ExternalLoss) { x.GrossLossE8++ }, func(x *ExternalLoss) { x.PendingEntry = true }, func(x *ExternalLoss) { x.LocalAccount = "venue:other" }} {
+		bad := ev
+		change(&bad)
+		_ = s.ReconcileDailyLoss(ctx, bad)
+		check(1075000)
+	}
+	for range 2 {
+		if err = s.ReconcileDailyLoss(ctx, ev); err != nil {
+			t.Fatal(err)
+		}
+		check(2177000)
+	}
+}

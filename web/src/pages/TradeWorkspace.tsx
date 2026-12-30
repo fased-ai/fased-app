@@ -1,3 +1,4 @@
+import { stopNotice } from "../trade-engine";
 import { useMarketHealth, streamWarning } from "../data-plugins";
 import {
   effectiveHyperliquidStreamVenue,
@@ -27,6 +28,7 @@ export function TradeWorkspace() {
     handleToggleWatchlist,
     isActiveWatchlisted,
   } = model;
+  const notices = stopNotice(session.trade);
   if (session.core.mode !== "ready") {
     return (
       <section
@@ -63,6 +65,11 @@ export function TradeWorkspace() {
         handleToggleWatchlist={handleToggleWatchlist}
         isActiveWatchlisted={isActiveWatchlisted}
       />
+      {notices.length > 0 && (
+        <div className="trd-stop-warning" role="alert">
+          {notices.map((text) => session.t(text)).join(" · ")}
+        </div>
+      )}
       <FeedWarning model={model} />
       <div className="trd-body">
         <TradePanes model={model} />{" "}

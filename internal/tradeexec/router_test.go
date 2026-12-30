@@ -48,8 +48,8 @@ func TestAccountBoundaryDispatch(t *testing.T) {
 			defer func() { fact = old }()
 			calls = 0
 			r.CheckRisk = func(_ context.Context, _ tradeaccounts.VenueAccountPublic, _ trade.OrderRequest, amount float64) error {
-				if amount != 10 {
-					t.Fatal("risk notional")
+				if amount != 10.15 {
+					t.Fatalf("market buy risk notional = %v, want 10.15", amount)
 				}
 				switch test {
 				case "revoked":

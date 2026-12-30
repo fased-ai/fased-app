@@ -18,8 +18,8 @@ var errLighterVault = errors.New("Lighter does not support a vault address")
 
 const (
 	lighterOrderValidityMs    = int64(28 * 24 * time.Hour / time.Millisecond)
-	lighterDefaultSlippageBps = 150 // 1.5% worst-price cushion for IOC / market / trigger market orders
-	lighterTwapSlippageBps    = 200 // 2.0% worst-price bound for native TWAP orders
+	lighterDefaultSlippageBps = trade.MarketSlippageBPS // 1.5% worst-price cushion for IOC / market / trigger market orders
+	lighterTwapSlippageBps    = 200                     // 2.0% worst-price bound for native TWAP orders
 )
 
 type LighterParams struct {
@@ -59,6 +59,9 @@ func ResolveLighterOrder(mkt lighter.MarketMeta, req OrderTerms, nowMs int64, tw
 	if err != nil {
 		return LighterParams{}, err
 	}
+	if lighter.UnscaleBaseAmount(baseAmt, mkt.SizeDecimals) != req.Quantity {
+		return LighterParams{}, fmt.Errorf("quantity must match the venue lot (%d decimal places)", mkt.SizeDecimals)
+	}
 	markPx := mkt.MarkPrice
 	if markPx <= 0 {
 		markPx = mkt.LastTradePrice
@@ -84,7 +87,7 @@ func ResolveLighterOrder(mkt lighter.MarketMeta, req OrderTerms, nowMs int64, tw
 		triggerPxU32 uint32
 		orderExpiry  int64
 		px           = req.Price
-		slipBps      = float64(lighterDefaultSlippageBps)
+		slipBps      = lighterDefaultSlippageBps
 	)
 
 	switch {
@@ -99,23 +102,19 @@ func ResolveLighterOrder(mkt lighter.MarketMeta, req OrderTerms, nowMs int64, tw
 			durMin = 1440
 		}
 		orderExpiry = nowMs + int64(durMin)*60_000
-		slipBps = float64(lighterTwapSlippageBps)
+		slipBps = lighterTwapSlippageBps
 		if px <= 0 {
 			if markPx <= 0 {
 				return LighterParams{}, errors.New("unable to resolve Lighter mark price for TWAP order")
 			}
-			if isAsk == 0 {
-				px = markPx * (1.0 + slipBps/10000.0)
-			} else {
-				px = markPx * (1.0 - slipBps/10000.0)
-			}
+			px = trade.MarketLimit(markPx, side, slipBps)
 		}
 
 	case tpsl != "" || req.TriggerPrice > 0 || ordTypeLower == "trigger" || ordTypeLower == "stop_market" || ordTypeLower == "stop_limit":
 		if req.TriggerPrice <= 0 {
 			return LighterParams{}, errors.New("triggerPrice must be positive for trigger orders")
 		}
-		triggerPxU32, err = lighter.ScalePrice(req.TriggerPrice, mkt.PriceDecimals)
+		triggerPxU32, err = exactLighterPrice(req.TriggerPrice, mkt.PriceDecimals)
 		if err != nil {
 			return LighterParams{}, fmt.Errorf("scale triggerPrice: %w", err)
 		}
@@ -139,11 +138,7 @@ func ResolveLighterOrder(mkt lighter.MarketMeta, req OrderTerms, nowMs int64, tw
 		}
 		orderExpiry = nowMs + lighterOrderValidityMs
 		if px <= 0 || (isMarketTrigger && math.Abs(px-req.TriggerPrice) <= 1e-12) {
-			if isAsk == 0 {
-				px = req.TriggerPrice * (1.0 + slipBps/10000.0)
-			} else {
-				px = req.TriggerPrice * (1.0 - slipBps/10000.0)
-			}
+			px = trade.MarketLimit(req.TriggerPrice, side, slipBps)
 		}
 		// Anchor mark reference to triggerPrice for trigger orders so distant stops pass the signer price collar.
 		refMarkStr = lighter.FormatDecimalPrice(req.TriggerPrice, mkt.PriceDecimals)
@@ -156,11 +151,7 @@ func ResolveLighterOrder(mkt lighter.MarketMeta, req OrderTerms, nowMs int64, tw
 			if markPx <= 0 {
 				return LighterParams{}, errors.New("unable to resolve Lighter mark price for market order")
 			}
-			if isAsk == 0 {
-				px = markPx * (1.0 + slipBps/10000.0)
-			} else {
-				px = markPx * (1.0 - slipBps/10000.0)
-			}
+			px = trade.MarketLimit(markPx, side, slipBps)
 		}
 
 	default:
@@ -185,6 +176,17 @@ func ResolveLighterOrder(mkt lighter.MarketMeta, req OrderTerms, nowMs int64, tw
 	if err != nil {
 		return LighterParams{}, fmt.Errorf("scale price: %w", err)
 	}
+	rounded := lighter.UnscalePrice(priceU32, mkt.PriceDecimals)
+	if isAsk == 0 && rounded > px {
+		priceU32--
+	}
+	if isAsk == 1 && rounded < px {
+		priceU32++
+	}
+	if priceU32 == 0 {
+		return LighterParams{}, errors.New("limit price outside venue ticks")
+	}
+	px = lighter.UnscalePrice(priceU32, mkt.PriceDecimals)
 	limitPxStr := lighter.FormatDecimalPrice(px, mkt.PriceDecimals)
 	szStr := lighter.FormatDecimalSize(req.Quantity, mkt.SizeDecimals)
 	estMicro, nErr := venuecrypto.ComputeNotionalMicroUSD(limitPxStr, szStr)
@@ -240,6 +242,14 @@ func (t Target) LighterCancel(rec tradeaccounts.VenueAccountPublic, mkt lighter.
 	}, nil
 }
 
+func exactLighterPrice(px float64, decimals int) (uint32, error) {
+	v, err := lighter.ScalePrice(px, decimals)
+	if err == nil && lighter.UnscalePrice(v, decimals) != px {
+		return 0, errors.New("price must match the venue tick")
+	}
+	return v, err
+}
+
 func ResolveLighterModify(mkt lighter.MarketMeta, req ModifyTerms) (LighterParams, error) {
 	if req.VaultAddress != "" {
 		return LighterParams{}, errLighterVault
@@ -257,13 +267,16 @@ func ResolveLighterModify(mkt lighter.MarketMeta, req ModifyTerms) (LighterParam
 	if err != nil {
 		return LighterParams{}, err
 	}
-	priceU32, err := lighter.ScalePrice(req.Price, mkt.PriceDecimals)
+	if lighter.UnscaleBaseAmount(baseAmt, mkt.SizeDecimals) != req.Size {
+		return LighterParams{}, errors.New("size must match the venue lot")
+	}
+	priceU32, err := exactLighterPrice(req.Price, mkt.PriceDecimals)
 	if err != nil {
 		return LighterParams{}, err
 	}
 	var trigU32 uint32
 	if req.TriggerPrice > 0 {
-		trigU32, err = lighter.ScalePrice(req.TriggerPrice, mkt.PriceDecimals)
+		trigU32, err = exactLighterPrice(req.TriggerPrice, mkt.PriceDecimals)
 		if err != nil {
 			return LighterParams{}, err
 		}

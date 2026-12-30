@@ -124,6 +124,15 @@ func TestReplayDepthPaperFills(t *testing.T) {
 	if p, e := submit(); e != nil || p.AvgFillPrice != 99 || p.Status != StatusFilled {
 		t.Fatalf("bid fill %+v %v", p, e)
 	}
+	r.Side, r.ReduceOnly, r.Quantity, r.Strategy, r.EntryPrice = "buy", false, .5, "market", 0
+	if e = json.Unmarshal([]byte("{\"paperAheadQty\":0.2,\"paperDelayMs\":10}"), &r); e != nil {
+		t.Fatal(e)
+	}
+	start := time.Now()
+	if p, e := submit(); e != nil || p.FilledQty < .299999999 || p.FilledQty > .300000001 || p.AvgFillPrice != 101 || time.Since(start) < 10*time.Millisecond {
+		t.Errorf("depth stress filled=%v price=%v err=%v", p.FilledQty, p.AvgFillPrice, e)
+	}
+
 }
 
 func TestReplayForwardPaperCausality(t *testing.T) {

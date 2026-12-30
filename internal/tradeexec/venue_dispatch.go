@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"math"
 	"strconv"
 	"strings"
 
@@ -230,7 +229,7 @@ func (s *HyperliquidAdapter) executeLiveHyperliquidOrder(ctx context.Context, re
 			return HyperliquidBatchReceipt(prep.BatchOrderIntent, res, effPrice, cli)
 		}
 		prepSz, pErr := strconv.ParseFloat(strings.TrimSpace(prep.OrderIntent.Size), 64)
-		if pErr != nil || !isFinitePos(prepSz) || !isFinitePos(req.Quantity) || math.Abs(prepSz-req.Quantity) > math.Max(1e-4, math.Max(prepSz, req.Quantity)*0.05) {
+		if pErr != nil || !isFinitePos(prepSz) || !isFinitePos(req.Quantity) || prepSz != req.Quantity {
 			return trade.LiveExecReceipt{}, fmt.Errorf("prepared Hyperliquid order size (%s) does not match execution leg quantity (%.8g)", prep.OrderIntent.Size, req.Quantity)
 		}
 		return s.ExecutePreparedHLOrder(ctx, prep)

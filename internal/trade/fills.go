@@ -188,15 +188,15 @@ func (s *Service) ReconcileFills(ctx context.Context, events []Effect) error {
 	if err := s.RecordEffects(ctx, events); err != nil {
 		return err
 	}
+	return s.replayPage(ctx, events, false)
+}
+
+func (s *Service) replayPage(ctx context.Context, events []Effect, recovered bool) error {
 	// One prefilter per history page. Recheck the full identity under
 	// opMu below. Unknown orders stay durable for a later acknowledgement.
-	var candidates map[string]bool
-	if len(events) > 1 {
-		var err error
-		candidates, err = s.store.fillCandidates(ctx, events)
-		if err != nil {
-			return err
-		}
+	candidates, err := s.store.fillCandidates(ctx, events)
+	if err != nil {
+		return err
 	}
 	seen := map[VenueOrderRef]bool{}
 	for _, e := range events {
@@ -205,7 +205,7 @@ func (s *Service) ReconcileFills(ctx context.Context, events []Effect) error {
 			continue
 		}
 		seen[ref] = true
-		if err := s.replayOrderFills(ctx, ref, false); err != nil {
+		if err := s.replayOrderFills(ctx, ref, recovered); err != nil && !(recovered && errors.Is(err, ErrExecutionUncertain)) {
 			return err
 		}
 	}
@@ -249,11 +249,8 @@ func (s *Service) confirmEarlyLighterReceipt(ctx context.Context, p OrderPlan, v
 	if json.Unmarshal([]byte(raw), &e) != nil || !e.valid() || e.Ref.normalized() != v.Ref || e.Side != v.Side {
 		return false
 	}
-	q, _ := Decimal(e.Quantity)
-	size, _ := q.Float64()
-	price, _ := Decimal(e.Price)
-	fill, _ := price.Float64()
-	return size == p.Quantity && (v.Side == SideBuy && fill <= v.Price || v.Side == SideSell && fill >= v.Price)
+	size, _ := e.FillValues()
+	return size == p.Quantity && p.matchesEntryPrice(e)
 }
 
 func (s *Service) replayBoundFills(ctx context.Context, ref VenueOrderRef) (bool, error) {
@@ -304,7 +301,11 @@ func (s *Service) replayOrderFills(ctx context.Context, ref VenueOrderRef, recov
 		}
 	}
 	leg, settled := p.SettledLegs[ref.OrderID]
-	if !settled && !child && p.VenueOrderID != ref.OrderID || p.Venue == "lighter" && p.ClientOrderID == ref.OrderID {
+	// Older single-target receipts cleared the fully filled entry ID.
+	recoverEntry := p.Status == StatusActive && p.VenueOrderID == "" && ref.Venue == "lighter" && p.ClientOrderID != "" && p.ReplacedOrderIDs[p.ClientOrderID] == ref.OrderID &&
+		!settled && !child && !p.PendingExit && !p.ReduceOnly && p.PendingSide == p.Side && isSingleLegVenueStrategy(p.Strategy) && len(p.TakeProfitLegs) == 1 && !p.watchesTargets() &&
+		p.Quantity == p.PendingQty && p.PendingFilled == p.Quantity && p.FilledQty == p.Quantity
+	if !recoverEntry && !settled && !child && p.VenueOrderID != ref.OrderID || p.Venue == "lighter" && p.ClientOrderID == ref.OrderID {
 		s.opMu.Unlock()
 		return nil
 	}
@@ -320,20 +321,17 @@ func (s *Service) replayOrderFills(ctx context.Context, ref VenueOrderRef, recov
 			s.opMu.Unlock()
 			return nil
 		}
-		if p.Side == SideBuy {
-			side = SideSell
-		} else if p.Side == SideSell {
-			side = SideBuy
-		} else {
+		if p.Side != SideBuy && p.Side != SideSell {
 			s.opMu.Unlock()
 			return ErrExecutionUncertain
 		}
+		side = oppositeSide(p.Side)
 	}
 	var send []Effect
 	var changed bool
 	err = s.store.riskWrite(ctx, func(tx *sql.Tx) error {
 		since := p.CreatedAt
-		if ref.Venue == "lighter" && p.ClientOrderID != "" && p.ReplacedOrderIDs[p.ClientOrderID] == ref.OrderID && p.Status == StatusFilled {
+		if recoverEntry || ref.Venue == "lighter" && p.ClientOrderID != "" && (child || p.ReplacedOrderIDs[p.ClientOrderID] == ref.OrderID) && p.Status == StatusFilled {
 			since -= lighterClockSkew
 		}
 		rows, err := tx.QueryContext(ctx, `SELECT payload_json,delivered FROM trade_effects WHERE order_key=? AND occurred_ms>=? ORDER BY occurred_ms,effect_id`, orderKey(ref), since*1000)
@@ -353,7 +351,7 @@ func (s *Service) replayOrderFills(ctx context.Context, ref VenueOrderRef, recov
 			if err := json.Unmarshal([]byte(raw), &e); err != nil {
 				return err
 			}
-			if !e.valid() || e.Side != side || e.Ref.normalized() != ref {
+			if !e.valid() || e.Side != side || e.Ref.normalized() != ref || recoverEntry && (at != 0 || !p.matchesEntryPrice(e)) {
 				return ErrExecutionUncertain
 			}
 			q, _ := Decimal(e.Quantity)
@@ -386,13 +384,20 @@ func (s *Service) replayOrderFills(ctx context.Context, ref VenueOrderRef, recov
 		if settled {
 			limit = leg.Quantity
 		}
-		if filled > limit+1e-9 {
+		if filled > limit+1e-9 || recoverEntry && filled != limit {
 			return ErrExecutionUncertain
 		}
 		if settled {
 			return nil
 		}
+		if recoverEntry {
+			p.VenueOrderID, p.Status = ref.OrderID, StatusFilled
+		}
 		if child {
+			if p.ChildFills == nil {
+				p.ChildFills = make(map[string]float64)
+			}
+			p.ChildFills[ref.OrderID] = filled
 			// Only complete matched executions close a linked leg. Replaying
 			// evidence must never dispatch a breakeven modification.
 			if p.Status == StatusActive && math.Abs(filled-limit) <= 1e-9 {
@@ -456,44 +461,23 @@ func (s *Service) replayOrderFills(ctx context.Context, ref VenueOrderRef, recov
 }
 
 func (st *store) terminalReceiptPlan(ctx context.Context, ref VenueOrderRef) (OrderPlan, error) {
-	st.mu.RLock()
-	defer st.mu.RUnlock()
-	if st.closed {
-		return OrderPlan{}, ErrExecutionUncertain
-	}
-	rows, err := st.readerDB().QueryContext(ctx, `SELECT payload_json FROM trade_plans WHERE venue=? AND status IN (?,?,?,?,?) AND (
+	return st.uniqueVenuePlan(ctx, ref, func(p OrderPlan) int {
+		if p.VenueOrderID == ref.OrderID && p.PendingQty <= 0 && !isSingleLegVenueStrategy(p.Strategy) && !p.protectiveLeg(ref.OrderID) {
+			if _, settled := p.SettledLegs[ref.OrderID]; !settled {
+				return 0
+			}
+		}
+		return 1
+	}, `SELECT payload_json FROM trade_plans WHERE venue=? AND status IN (?,?,?,?,?) AND (
+ (status='active' AND venue='lighter' AND json_extract(payload_json,'$.venueOrderId') IS NULL AND EXISTS(SELECT 1 FROM json_each(payload_json,'$.replacedOrderIds') r WHERE r.key=json_extract(payload_json,'$.clientOrderId') AND r.value=?)) OR
  EXISTS(SELECT 1 FROM json_each(payload_json,'$.settledLegs') settled WHERE settled.key=?) OR
- (json_extract(payload_json,'$.venueOrderId')=? AND json_extract(payload_json,'$.pendingQty')>0 AND status<>?)
- OR json_extract(payload_json,'$.stopOrderId')=? OR EXISTS(SELECT 1 FROM json_each(payload_json,'$.takeProfitLegs') leg WHERE json_extract(leg.value,'$.venueOrderId')=?))`, ref.Venue, StatusFilled, StatusCancelled, StatusTriggered, StatusActive, StatusCompleted, ref.OrderID, ref.OrderID, StatusActive, ref.OrderID, ref.OrderID)
-	if err != nil {
-		return OrderPlan{}, err
-	}
-	defer rows.Close()
-	var found OrderPlan
-	for rows.Next() {
-		var p OrderPlan
-		var raw string
-		if err := rows.Scan(&raw); err != nil {
-			return found, err
-		}
-		if err := json.Unmarshal([]byte(raw), &p); err != nil {
-			return found, err
-		}
-		if p.Simulated || p.ExecutionMode != ExecutionModeLive || p.VenueOrderRef(ref.OrderID).normalized() != ref {
-			continue
-		}
-		if found.ID != "" {
-			return OrderPlan{}, ErrExecutionUncertain
-		}
-		found = p
-	}
-	if err = rows.Err(); err != nil {
-		return OrderPlan{}, err
-	}
-	if found.ID == "" {
-		return OrderPlan{}, ErrPlanNotFound
-	}
-	return found, nil
+ (json_extract(payload_json,'$.venueOrderId')=? AND (json_extract(payload_json,'$.pendingQty')>0 OR status=?) AND status<>?)
+ OR json_extract(payload_json,'$.stopOrderId')=? OR EXISTS(SELECT 1 FROM json_each(payload_json,'$.takeProfitLegs') leg WHERE json_extract(leg.value,'$.venueOrderId')=?))`, ref.Venue, StatusFilled, StatusCancelled, StatusTriggered, StatusActive, StatusCompleted, ref.OrderID, ref.OrderID, ref.OrderID, StatusCancelled, StatusActive, ref.OrderID, ref.OrderID)
+}
+
+func (p OrderPlan) matchesEntryPrice(e Effect) bool {
+	_, px := e.FillValues()
+	return p.EntryPrice > 0 && (p.Side == SideBuy && px <= p.EntryPrice || p.Side == SideSell && px >= p.EntryPrice)
 }
 
 func (e Effect) FillValues() (float64, float64) {
@@ -503,6 +487,9 @@ func (e Effect) FillValues() (float64, float64) {
 }
 
 func (st *store) fillCandidates(ctx context.Context, events []Effect) (map[string]bool, error) {
+	if len(events) <= 1 {
+		return nil, nil
+	}
 	ids := make([]string, 0, len(events))
 	for _, e := range events {
 		ids = append(ids, strings.TrimSpace(e.Ref.OrderID))
@@ -517,6 +504,7 @@ func (st *store) fillCandidates(ctx context.Context, events []Effect) (map[strin
 		return nil, ErrExecutionUncertain
 	}
 	rows, err := st.readerDB().QueryContext(ctx, `WITH plans AS (SELECT payload_json p FROM trade_plans WHERE status IN (?,?,?,?,?)), ids(id) AS (
+ SELECT r.value FROM plans,json_each(p,'$.replacedOrderIds') r WHERE r.key=json_extract(p,'$.clientOrderId') AND json_extract(p,'$.venueOrderId') IS NULL UNION ALL
  SELECT leg.key FROM plans,json_each(p,'$.settledLegs') leg UNION ALL
  SELECT json_extract(p,'$.venueOrderId') FROM plans UNION ALL
  SELECT json_extract(p,'$.stopOrderId') FROM plans WHERE json_extract(p,'$.stopOrderId') IS NOT NULL UNION ALL
@@ -546,29 +534,17 @@ func (s *Service) RecoverPendingFills(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		if len(refs) == 0 {
-			break
-		}
 		events := make([]Effect, len(refs))
 		for i, ref := range refs {
 			events[i].Ref = ref
 		}
-		candidates, err := s.store.fillCandidates(ctx, events)
-		if err != nil {
+		if err := s.replayPage(ctx, events, true); err != nil {
 			return err
-		}
-		for _, ref := range refs {
-			cursor = orderKey(ref)
-			if !candidates[ref.OrderID] {
-				continue
-			}
-			if err = s.replayOrderFills(ctx, ref, true); err != nil && !errors.Is(err, ErrExecutionUncertain) {
-				return err
-			}
 		}
 		if len(refs) < 100 {
 			break
 		}
+		cursor = orderKey(refs[len(refs)-1])
 	}
 
 	// A receiver may be unavailable during partial startup. Visit each

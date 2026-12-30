@@ -292,51 +292,33 @@ func paperPosThresholdCrossed(p PaperPosition, price float64) bool {
 	}
 	if positionCanLiquidate(p) && p.MarginMode == "isolated" {
 		uPnL := pricePnL(p.Side, p.Quantity, p.EntryPrice, price)
-		if p.IsolatedMarginUSD+uPnL <= p.MaintenanceMarginUSD*1.005 {
+		if p.IsolatedMarginUSD+uPnL <= p.maintenanceAt(price)*1.005 {
 			return true
 		}
 	}
 	return false
 }
 
-func (idx *paperWatchIndex) crossMarginAtRisk(overrideIdx int, overridePrice float64) bool {
-	if idx == nil || idx.crossMM <= 0 {
-		return false
-	}
-	var crossUPnL float64
-	for i := range idx.positions {
-		p := idx.positions[i].pos
-		if p.Status != "open" || p.Quantity <= 0 || p.MarginMode == "isolated" {
-			continue
-		}
-		if i == overrideIdx && isFinitePositive(overridePrice) {
-			crossUPnL += pricePnL(p.Side, p.Quantity, p.EntryPrice, overridePrice)
-		} else {
-			crossUPnL += p.UnrealizedPnLUSD
-		}
-	}
-	crossEquity := (idx.cashUSD - idx.sumIsoMargin) + crossUPnL
-	return crossEquity <= idx.crossMM*1.005
-}
-
 func (idx *paperWatchIndex) crossMarginAtRiskMulti(overrides map[int]float64) bool {
 	if idx == nil || idx.crossMM <= 0 {
 		return false
 	}
-	var crossUPnL float64
+	var crossUPnL, mm float64
 	for i := range idx.positions {
 		p := idx.positions[i].pos
 		if p.Status != "open" || p.Quantity <= 0 || p.MarginMode == "isolated" {
 			continue
 		}
 		if px, ok := overrides[i]; ok && isFinitePositive(px) {
+			mm += p.maintenanceAt(px)
 			crossUPnL += pricePnL(p.Side, p.Quantity, p.EntryPrice, px)
 		} else {
+			mm += p.MaintenanceMarginUSD
 			crossUPnL += p.UnrealizedPnLUSD
 		}
 	}
 	crossEquity := (idx.cashUSD - idx.sumIsoMargin) + crossUPnL
-	return crossEquity <= idx.crossMM*1.005
+	return crossEquity <= mm*1.005
 }
 
 func (s *Service) rebuildPaperWatchLocked(ctx context.Context) (*paperWatchIndex, error) {
@@ -580,73 +562,12 @@ func (s *Service) fastProcessTick(ctx context.Context, normVenue, normSym string
 			return false, nil
 		}
 	}
-	for _, pi := range posMatches {
-		p := idx.positions[pi].pos
-		if paperPosThresholdCrossed(p, price) {
-			s.watchMu.RUnlock()
-			return false, nil
-		}
-		if p.MarginMode != "isolated" && idx.crossMarginAtRisk(pi, price) {
-			s.watchMu.RUnlock()
-			return false, nil
-		}
-	}
 	s.watchMu.RUnlock()
-
-	if s.cfg.ExternalKillActive != nil && s.cfg.ExternalKillActive(ctx) {
-		s.paperTickFastShortCircuit.Add(1)
-		return true, nil
-	}
-
-	if len(posMatches) == 0 {
-		// Matched only active plans, none triggered.
-		s.paperTickFastShortCircuit.Add(1)
-		return true, nil
-	}
-
-	// Update matching open positions' mark price & MAE/MFE in RAM and batch-flush every ~1.5s.
-	flushDue := false
-	s.watchMu.Lock()
-	if s.watch != idx || !idx.loaded {
-		s.watchMu.Unlock()
-		return false, nil
-	}
+	updates := make(map[int]float64, len(posMatches))
 	for _, pi := range posMatches {
-		if pi >= len(idx.positions) {
-			s.watchMu.Unlock()
-			return false, nil
-		}
-		p := &idx.positions[pi].pos
-		if tsSec < max(p.OpenedAt, p.UpdatedAt) {
-			continue
-		}
-		if paperPosThresholdCrossed(*p, price) {
-			s.watchMu.Unlock()
-			return false, nil
-		}
-		if p.MarginMode != "isolated" && idx.crossMarginAtRisk(pi, price) {
-			s.watchMu.Unlock()
-			return false, nil
-		}
-		p.MarkPrice = price
-		p.UnrealizedPnLUSD = pricePnL(p.Side, p.Quantity, p.EntryPrice, price)
-		UpdatePaperPositionExcursion(p, price)
-		p.UpdatedAt = tsSec
-		if !idx.positions[pi].dirty {
-			idx.positions[pi].dirty = true
-			idx.dirtyCount++
-		}
+		updates[pi] = price
 	}
-	if idx.dirtyCount > 0 && s.now().Sub(idx.lastFlushAt) >= s.mtmFlushInterval() {
-		flushDue = true
-	}
-	s.watchMu.Unlock()
-
-	s.paperTickFastShortCircuit.Add(1)
-	if flushDue {
-		s.flushDirtyPaperMarks(ctx)
-	}
-	return true, nil
+	return s.applyWatchMarks(ctx, idx, updates, tsSec)
 }
 
 // fastProcessAllMids short-circuits allMids batches in O(active_positions + active_plans) RAM
@@ -704,7 +625,6 @@ func (s *Service) fastProcessAllMids(ctx context.Context, normVenue string, mids
 	}
 
 	var posUpdates map[int]float64
-	hasCrossUpdate := false
 	for i := range idx.positions {
 		p := idx.positions[i].pos
 		if !paperVenueMatches(p.Venue, "", normVenue) {
@@ -714,24 +634,17 @@ func (s *Service) fastProcessAllMids(ctx context.Context, normVenue string, mids
 		if !ok {
 			continue
 		}
-		if paperPosThresholdCrossed(p, px) {
-			s.watchMu.RUnlock()
-			return false, nil
-		}
 		if posUpdates == nil {
 			posUpdates = make(map[int]float64, 4)
 		}
 		posUpdates[i] = px
-		if p.MarginMode != "isolated" {
-			hasCrossUpdate = true
-		}
-	}
-	if hasCrossUpdate && idx.crossMarginAtRiskMulti(posUpdates) {
-		s.watchMu.RUnlock()
-		return false, nil
 	}
 	s.watchMu.RUnlock()
+	return s.applyWatchMarks(ctx, idx, posUpdates, tsSec)
+}
 
+// Validate a whole quote batch before mutating any in-memory mark.
+func (s *Service) applyWatchMarks(ctx context.Context, idx *paperWatchIndex, posUpdates map[int]float64, tsSec int64) (bool, error) {
 	if s.cfg.ExternalKillActive != nil && s.cfg.ExternalKillActive(ctx) {
 		s.paperTickFastShortCircuit.Add(1)
 		return true, nil
@@ -747,10 +660,7 @@ func (s *Service) fastProcessAllMids(ctx context.Context, normVenue string, mids
 		s.watchMu.Unlock()
 		return false, nil
 	}
-	if hasCrossUpdate && idx.crossMarginAtRiskMulti(posUpdates) {
-		s.watchMu.Unlock()
-		return false, nil
-	}
+	hasCrossUpdate := false
 	for pi, px := range posUpdates {
 		if pi >= len(idx.positions) {
 			s.watchMu.Unlock()
@@ -758,13 +668,23 @@ func (s *Service) fastProcessAllMids(ctx context.Context, normVenue string, mids
 		}
 		p := &idx.positions[pi].pos
 		if tsSec < max(p.OpenedAt, p.UpdatedAt) {
+			delete(posUpdates, pi)
 			continue
 		}
 		if paperPosThresholdCrossed(*p, px) {
 			s.watchMu.Unlock()
 			return false, nil
 		}
+		hasCrossUpdate = hasCrossUpdate || p.MarginMode != "isolated"
+	}
+	if hasCrossUpdate && idx.crossMarginAtRiskMulti(posUpdates) {
+		s.watchMu.Unlock()
+		return false, nil
+	}
+	for pi, px := range posUpdates {
+		p := &idx.positions[pi].pos
 		p.MarkPrice = px
+		p.MaintenanceMarginUSD = p.maintenanceAt(px)
 		p.UnrealizedPnLUSD = pricePnL(p.Side, p.Quantity, p.EntryPrice, px)
 		UpdatePaperPositionExcursion(p, px)
 		p.UpdatedAt = tsSec

@@ -682,32 +682,24 @@ func (loaded LoadedFeed) Top(ctx context.Context, venue, symbol string) (float64
 	return book.Bids[0].Price, book.Asks[0].Price, true
 }
 
-func (loaded LoadedFeed) FundingBPS(ctx context.Context, venue, symbol string) (float64, bool) {
+func (loaded LoadedFeed) PaperInstrument(ctx context.Context, venue, symbol string) Instrument {
 	s := loaded()
 	if s == nil || ctx.Err() != nil {
-		return 0, false
+		return Instrument{}
 	}
 	v := TradeMarketVenue(ctx, venue)
 	items, err := s.ListInstruments(ctx, v)
 	if err != nil || ctx.Err() != nil {
-		return 0, false
+		return Instrument{}
 	}
 	want := venueQuerySymbol(v, symbol)
 	for _, inst := range items {
 		if !strings.EqualFold(venueQuerySymbol(v, inst.Symbol), want) && !strings.EqualFold(inst.Base, want) {
 			continue
 		}
-		rate := inst.Funding8hRate
-		if rate == 0 {
-			rate = inst.FundingRate * 8
-		}
-		rate *= 10000
-		if rate == 0 || math.IsNaN(rate) || math.IsInf(rate, 0) {
-			return 0, false
-		}
-		return rate, true
+		return inst
 	}
-	return 0, false
+	return Instrument{}
 }
 
 func (open HistoryReader) Top(ctx context.Context, venue, symbol string) (float64, float64, bool) {

@@ -6,7 +6,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math"
+	"net"
+	"slices"
 	"strings"
 	"time"
 )
@@ -36,10 +39,18 @@ func (r LiveExecReceipt) hasEffect() bool {
 	return r.VenueOrderID != "" || r.TxSignature != "" || r.PartialQty != 0 || r.Immediate || r.FilledPrice != 0 || r.StopOrderID != "" || len(r.TPOrderIDs)+len(r.ExtraOrderIDs) > 0 || r.Swap != nil || r.ExchangeManaged
 }
 
+func interruptedDispatch(err error) bool {
+	var timeout net.Error
+	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.As(err, &timeout)
+}
+
 // Native orders and modifications share positional replies. Only an unambiguous
 // refusal can release a hold. Do not let one bad leg settle its siblings.
 func batchResults(count int, replies []LiveExecReceipt, err error) (map[string]int, error) {
 	if err != nil {
+		if interruptedDispatch(err) {
+			return nil, errors.Join(ErrExecutionUncertain, err)
+		}
 		for _, r := range replies {
 			if r.hasEffect() {
 				return nil, errors.Join(ErrExecutionUncertain, err)
@@ -123,6 +134,9 @@ func applyLiveSubmitReceipt(plan *OrderPlan, pre submitOrderPreflight, receipt L
 	if strings.TrimSpace(receipt.StopOrderID) != "" {
 		plan.StopOrderID = strings.TrimSpace(receipt.StopOrderID)
 		rememberOrderID(plan, plan.StopOrderID)
+	}
+	if len(receipt.TPOrderIDs) == 1 && len(plan.TakeProfitLegs) == 0 && plan.TargetPrice > 0 {
+		plan.TakeProfitLegs = []TakeProfitLeg{{Price: plan.TargetPrice, SizePct: 100}}
 	}
 	for i, tpOID := range receipt.TPOrderIDs {
 		if i < len(plan.TakeProfitLegs) && strings.TrimSpace(tpOID) != "" {
@@ -325,6 +339,8 @@ func (s *Service) commitSubmittedOrder(ctx context.Context, plan OrderPlan) (Ord
 // VenueReceipt is a cumulative provider observation, never an incremental
 // trade delta. History, snapshots and stream updates may overlap.
 type VenueReceipt struct {
+	ExitKind               string
+	TriggerPrice           float64
 	Price                  float64
 	Ref                    VenueOrderRef
 	ClientID, Side, Status string
@@ -429,6 +445,34 @@ func (s *Service) receiptPlan(ctx context.Context, v *VenueReceipt) (OrderPlan, 
 	return found, true, nil
 }
 
+// Recover the signed leg identity after the entry has already filled.
+// History identifies the order. Only an actual fill can settle it.
+func (s *Service) linkExit(ctx context.Context, v VenueReceipt) bool {
+	ref, id := v.Ref, v.Ref.OrderID
+	if ref.Venue == "lighter" {
+		id = v.ClientID
+	}
+	if !ref.valid() || id == "" || id == "0" || v.ReduceOnly == nil || !*v.ReduceOnly || !isFinitePositive(v.TriggerPrice) {
+		return false
+	}
+	p, err := s.store.uniqueVenuePlan(ctx, ref, func(OrderPlan) int { return 1 }, `SELECT payload_json FROM trade_plans WHERE venue=? AND status=? AND EXISTS(SELECT 1 FROM json_each(payload_json,'$.venueOrderIds') WHERE value=?)`, ref.Venue, StatusFilled, id)
+	if err != nil || p.VenueOrderID == id || p.ClientOrderID == id || p.FilledQty != v.Quantity || v.Side != oppositeSide(p.Side) || v.CreatedAt < p.CreatedAt-lighterClockSkew || p.ReplacedOrderIDs[id] != "" {
+		return false
+	}
+	if v.ExitKind == "tp" && v.TriggerPrice == p.TargetPrice && len(p.TakeProfitLegs) == 0 && id != p.StopOrderID && isSingleLegVenueStrategy(p.Strategy) {
+		p.TakeProfitLegs = []TakeProfitLeg{{Price: p.TargetPrice, SizePct: 100, VenueOrderID: id}}
+	} else if id == ref.OrderID || !(v.ExitKind == "sl" && id == p.StopOrderID && p.StopPrice == v.TriggerPrice || v.ExitKind == "tp" && len(p.TakeProfitLegs) == 1 && p.TakeProfitLegs[0].VenueOrderID == id && p.TakeProfitLegs[0].Price == v.TriggerPrice) {
+		return false
+	}
+	if ref.OrderID != id {
+		if slices.Contains(p.VenueOrderIDs, ref.OrderID) {
+			return false
+		}
+		p.replaceOrderID(id, ref.OrderID)
+	}
+	return s.store.savePlan(ctx, p) == nil
+}
+
 func (s *Service) ReconcileVenueReceipt(ctx context.Context, v VenueReceipt) int {
 	if s == nil || (v.Status != StatusActive && v.Status != StatusFilled && v.Status != StatusCancelled) ||
 		!isFiniteNonNeg(v.Price) || !isFiniteNonNeg(v.Quantity) || !isFiniteNonNeg(v.Filled) ||
@@ -437,6 +481,11 @@ func (s *Service) ReconcileVenueReceipt(ctx context.Context, v VenueReceipt) int
 	}
 	v.Ref = v.Ref.normalized()
 	s.opMu.Lock()
+	if v.ExitKind != "" && s.linkExit(ctx, v) {
+		s.opMu.Unlock()
+		_, _ = s.replayBoundFills(ctx, v.Ref)
+		return 1
+	}
 	if err := s.reconcileChange(ctx, v); err != nil {
 		s.opMu.Unlock()
 		return 0
@@ -506,11 +555,7 @@ func (p *OrderPlan) applyObservation(v VenueReceipt, now int64) (bool, bool) {
 		p.StopLegs[id] = v.Status
 		return false, true
 	}
-	child := p.StopOrderID == id
-	for _, leg := range p.TakeProfitLegs {
-		child = child || leg.VenueOrderID == id
-	}
-	if child {
+	if p.protectiveLeg(id) {
 		if !terminal {
 			return false, false
 		}

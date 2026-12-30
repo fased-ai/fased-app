@@ -12,8 +12,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/fased-ai/fased-app/internal/desk"
 	"github.com/fased-ai/fased-app/internal/hyperliquid"
 	"github.com/fased-ai/fased-app/internal/lighter"
+	"github.com/fased-ai/fased-app/internal/marketdata"
 	"github.com/fased-ai/fased-app/internal/trade"
 	"github.com/fased-ai/fased-app/internal/tradeexec"
 )
@@ -834,4 +836,60 @@ func TestTradeSnapshotPollingLeavesControlsAvailable(t *testing.T) {
 	get("bots", http.StatusOK)
 	// A malformed stop must reach method validation without changing trade state.
 	get("kill", http.StatusMethodNotAllowed)
+}
+
+func TestBlock3GapJournalRestart(t *testing.T) {
+	ctx := t.Context()
+	dir := fixtureDir(t)
+	now := time.Unix(1800000000, 0).UTC()
+	for pass := range 2 {
+		s, err := openStoreWithTaskSecrets(dir, fixtureTaskSecrets{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.providerFixture = true
+		svc, err := trade.NewService(trade.Config{
+			DataDir: dir, Now: func() time.Time { return now },
+			MarketReader: func(context.Context, string, string, string, int) ([]marketdata.Candle, error) {
+				return []marketdata.Candle{{Time: now.Unix(), Open: 100, High: 100, Low: 100, Close: 100}}, nil
+			},
+			OnPaperPositionClosed: func(ctx context.Context, pos trade.PaperPosition, price float64, why string) error {
+				return s.journalSources().RecordPaperClose(ctx, pos, price, why, nil)
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if pass == 0 {
+			start, zero := 1000., 0.
+			if _, err = svc.UpdatePaperAccount(ctx, trade.PaperAccountUpdate{InitialCapitalUSD: &start, TakerFeeBps: &zero, MakerFeeBps: &zero, SlippageBps: &zero}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err = svc.SubmitOrder(ctx, trade.OrderRequest{ExecutionMode: trade.ExecutionModePaper, AccountID: "paper", Venue: "hyperliquid", Symbol: "ETH", Strategy: trade.StrategyMarket, Side: trade.SideBuy, Quantity: 50, Leverage: 10, MarginMode: "isolated", StopPrice: 97}); err != nil {
+				t.Fatal(err)
+			}
+			now = now.Add(time.Second)
+			if _, err = svc.ProcessTick(ctx, "hyperliquid", "ETH", 70, now.Unix()); err != nil {
+				t.Fatal(err)
+			}
+		}
+		snap, err := svc.GetSnapshot(ctx)
+		if err != nil || snap.PaperAccount == nil || snap.PaperAccount.CashUSD != 500 || snap.PaperAccount.OpenPositionsCount != 0 || len(snap.PaperFills) != 2 || snap.Policy.Simulation.Paper.DailyLossUSD != 500 {
+			t.Fatalf("pass=%d account=%+v fills=%d loss=%v err=%v", pass, snap.PaperAccount, len(snap.PaperFills), snap.Policy.Simulation.Paper.DailyLossUSD, err)
+		}
+		d, err := s.deskService()
+		if err != nil {
+			t.Fatal(err)
+		}
+		entries, err := d.ListJournalFiltered(ctx, desk.JournalFilter{Source: "paper", Limit: 10})
+		if err != nil || len(entries) != 1 || entries[0].PnLUSD != -500 || entries[0].ExitPrice != 70 {
+			t.Fatalf("pass=%d journal=%+v err=%v", pass, entries, err)
+		}
+		if err = svc.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if err = s.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
 }

@@ -159,34 +159,42 @@ var (
 	idPattern       = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
 )
 
+// MarginBand gives the marginal maintenance rate above a USD threshold.
+type MarginBand struct {
+	From float64 `json:"from"`
+	Rate float64 `json:"rate"`
+}
+
 // Instrument describes a tradeable asset or tracked feed on a venue.
 type Instrument struct {
-	Venue           string  `json:"venue"`
-	Symbol          string  `json:"symbol"`
-	CoinID          string  `json:"coinId,omitempty"`
-	Base            string  `json:"base"`
-	Quote           string  `json:"quote"`
-	AssetClass      string  `json:"assetClass"`
-	TickSize        float64 `json:"tickSize,omitempty"`
-	LotSize         float64 `json:"lotSize,omitempty"`
-	MaxLeverage     float64 `json:"maxLeverage,omitempty"`
-	MarkPrice       float64 `json:"markPrice,omitempty"`
-	OraclePrice     float64 `json:"oraclePrice,omitempty"`
-	PrevDayPrice    float64 `json:"prevDayPrice,omitempty"`
-	Change24hPct    float64 `json:"change24hPct,omitempty"`
-	Volume24hUSD    float64 `json:"volume24hUsd,omitempty"`
-	FundingRate     float64 `json:"fundingRate,omitempty"`
-	OpenInterestUSD float64 `json:"openInterestUsd,omitempty"`
-	SzDecimals      int     `json:"szDecimals,omitempty"`
-	AssetIndex      int     `json:"assetIndex,omitempty"`
-	IsSpot          bool    `json:"isSpot,omitempty"`
-	OnlyIsolated    bool    `json:"onlyIsolated,omitempty"`
-	Dex             string  `json:"dex,omitempty"`
-	Category        string  `json:"category,omitempty"`
-	IsHip3          bool    `json:"isHip3,omitempty"`
-	Strict          bool    `json:"strict,omitempty"`
-	Funding8hRate   float64 `json:"funding8hRate,omitempty"`
-	UpdatedAt       int64   `json:"updatedAt"`
+	Maintenance     []MarginBand `json:"maintenance,omitempty"`
+	FundingKnown    bool         `json:"fundingKnown,omitempty"`
+	Venue           string       `json:"venue"`
+	Symbol          string       `json:"symbol"`
+	CoinID          string       `json:"coinId,omitempty"`
+	Base            string       `json:"base"`
+	Quote           string       `json:"quote"`
+	AssetClass      string       `json:"assetClass"`
+	TickSize        float64      `json:"tickSize,omitempty"`
+	LotSize         float64      `json:"lotSize,omitempty"`
+	MaxLeverage     float64      `json:"maxLeverage,omitempty"`
+	MarkPrice       float64      `json:"markPrice,omitempty"`
+	OraclePrice     float64      `json:"oraclePrice,omitempty"`
+	PrevDayPrice    float64      `json:"prevDayPrice,omitempty"`
+	Change24hPct    float64      `json:"change24hPct,omitempty"`
+	Volume24hUSD    float64      `json:"volume24hUsd,omitempty"`
+	FundingRate     float64      `json:"fundingRate,omitempty"`
+	OpenInterestUSD float64      `json:"openInterestUsd,omitempty"`
+	SzDecimals      int          `json:"szDecimals,omitempty"`
+	AssetIndex      int          `json:"assetIndex,omitempty"`
+	IsSpot          bool         `json:"isSpot,omitempty"`
+	OnlyIsolated    bool         `json:"onlyIsolated,omitempty"`
+	Dex             string       `json:"dex,omitempty"`
+	Category        string       `json:"category,omitempty"`
+	IsHip3          bool         `json:"isHip3,omitempty"`
+	Strict          bool         `json:"strict,omitempty"`
+	Funding8hRate   float64      `json:"funding8hRate,omitempty"`
+	UpdatedAt       int64        `json:"updatedAt"`
 }
 
 // Candle represents a single OHLCV or transformed price bar.

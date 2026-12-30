@@ -5,11 +5,14 @@ import (
 	"errors"
 	"github.com/fased-ai/fased-app/internal/marketdata"
 	"math"
+	"time"
 )
 
 // PaperDepthReceipt records the observation and the taker model alongside
 // the normal plan. Fills and fees remain in the shared Paper ledger.
 type PaperDepthReceipt struct {
+	DelayMS       int     `json:"delayMs,omitempty"`
+	AheadQty      float64 `json:"aheadQty,omitempty"`
 	Source        string  `json:"source"`
 	Quality       string  `json:"quality"`
 	AvailableAtMs int64   `json:"availableAtMs"`
@@ -23,13 +26,22 @@ type PaperDepthReceipt struct {
 }
 
 type paperDepth struct {
-	inst marketdata.Instrument
-	book marketdata.OrderBookSnapshot
+	delay int
+	ahead float64
+	inst  marketdata.Instrument
+	book  marketdata.OrderBookSnapshot
 }
 
 func (s *Service) paperBook(ctx context.Context, r OrderRequest) (*paperDepth, error) {
 	if s.cfg.DepthReader == nil {
 		return nil, errors.New("no Paper depth reader")
+	}
+	if r.PaperDelayMS > 0 {
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(time.Duration(r.PaperDelayMS) * time.Millisecond):
+		}
 	}
 	inst, b, err := s.cfg.DepthReader(ctx, r.Venue, r.Symbol)
 	if err != nil {
@@ -38,10 +50,10 @@ func (s *Service) paperBook(ctx context.Context, r OrderRequest) (*paperDepth, e
 	if err = b.ValidateDepth(inst, r.Venue, r.Symbol, s.now().UnixMilli(), s.cfg.FixtureMode); err != nil {
 		return nil, err
 	}
-	if !marketdata.WholeSteps(r.Quantity, inst.LotSize) || r.Strategy == StrategyLimit && !b.ValidPrice(inst, r.EntryPrice) {
+	if r.PaperAheadQty != 0 && !marketdata.WholeSteps(r.PaperAheadQty, inst.LotSize) || !marketdata.WholeSteps(r.Quantity, inst.LotSize) || r.Strategy == StrategyLimit && !b.ValidPrice(inst, r.EntryPrice) {
 		return nil, errors.New("order does not match provider precision")
 	}
-	return &paperDepth{inst: inst, book: b}, nil
+	return &paperDepth{inst: inst, book: b, delay: r.PaperDelayMS, ahead: r.PaperAheadQty}, nil
 }
 
 // Reserve the requested size at the worst reachable price. Only actual
@@ -63,20 +75,24 @@ func (d *paperDepth) quote(p OrderPlan, now int64) (PaperDepthReceipt, error) {
 		return result, errors.New("depth unavailable at decision time or invalid adjusted quantity")
 	}
 	b := d.book
-	result = PaperDepthReceipt{Source: b.Source, Quality: b.Quality, Sequence: b.Sequence, TimeMs: b.Time, AvailableAtMs: b.AvailableAtMs, DecisionMs: now, Assumptions: "Independent snapshot, up to 25 levels and 3s old. Immediate taker, zero added latency, no queue or extra slippage. Account taker fee. IOC cancels remainder, FOK requires full size."}
+	result = PaperDepthReceipt{Source: b.Source, Quality: b.Quality, Sequence: b.Sequence, TimeMs: b.Time, AvailableAtMs: b.AvailableAtMs, DecisionMs: now, DelayMS: d.delay, AheadQty: d.ahead, Assumptions: "Independent snapshot, up to 25 levels and 3s old. Taker after configured delay and competing size. No maker queue or extra slippage. Account taker fee. IOC cancels remainder, FOK requires full size."}
 	levels := b.Asks
 	if p.Side == SideSell {
 		levels = b.Bids
 	}
 	lot := d.inst.LotSize
 	want := int64(math.Round(p.Quantity / lot))
+	ahead := int64(math.Round(d.ahead / lot))
 	var filled int64
 	var cost float64
 	for _, l := range levels {
 		if p.Strategy == StrategyLimit && (p.Side == SideBuy && l.Price > p.EntryPrice || p.Side == SideSell && l.Price < p.EntryPrice) {
 			break
 		}
-		take := min(want-filled, int64(math.Round(l.Size/lot)))
+		available := int64(math.Round(l.Size / lot))
+		skipped := min(available, ahead)
+		ahead -= skipped
+		take := min(want-filled, available-skipped)
 		cost += float64(take) * l.Price
 		filled += take
 		result.Levels++

@@ -92,6 +92,8 @@ CREATE TABLE IF NOT EXISTS trade_plans(
 	updated_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_trade_plans_status ON trade_plans (status, updated_at DESC);
+DROP INDEX IF EXISTS idx_trade_usage;
+DROP INDEX IF EXISTS idx_trade_usage_v2;
 CREATE INDEX IF NOT EXISTS idx_trade_plans_client ON trade_plans (
  venue, json_extract(payload_json,'$.accountId'), json_extract(payload_json,'$.executionNetwork'), json_extract(payload_json,'$.clientOrderId')
 ) WHERE json_valid(payload_json) AND json_extract(payload_json,'$.clientOrderId') IS NOT NULL;
@@ -285,6 +287,7 @@ CREATE INDEX IF NOT EXISTS idx_paper_fills_created ON paper_fills (created_at DE
 		{"trade_reservations", "attempt", "TEXT NOT NULL DEFAULT ''"},
 		{"paper_positions", "posted_gross", "REAL NOT NULL DEFAULT 0"},
 		{"paper_positions", "posted_fees", "REAL NOT NULL DEFAULT 0"},
+		{"paper_positions", "margin_bands", "TEXT NOT NULL DEFAULT 'null'"},
 		{"paper_fills", "task_pending", "INTEGER NOT NULL DEFAULT 0"},
 		{"paper_fills", "pending_close", "TEXT NOT NULL DEFAULT ''"},
 	} {
@@ -301,6 +304,11 @@ CREATE INDEX IF NOT EXISTS idx_paper_fills_created ON paper_fills (created_at DE
 		}
 	}
 	if _, err := db.ExecContext(ctx, "CREATE INDEX IF NOT EXISTS paper_pending ON paper_fills(id) WHERE task_pending=1"); err != nil {
+		db.Close()
+		return nil, err
+	}
+	if err := initDaily(ctx, db); err != nil {
+		sqliteutil.UnregisterDB(db)
 		db.Close()
 		return nil, err
 	}
@@ -483,19 +491,29 @@ func (s *store) venuePlan(ctx context.Context, ref VenueOrderRef, terminal bool)
 	if !ref.valid() {
 		return OrderPlan{}, ErrPlanNotFound
 	}
+	needle, err := json.Marshal(ref.OrderID)
+	if err != nil {
+		return OrderPlan{}, err
+	}
+	return s.uniqueVenuePlan(ctx, ref, func(p OrderPlan) int {
+		if p.Status == StatusKilled {
+			if terminal && p.StopOpen && p.stopPending(ref.OrderID) {
+				return 1
+			}
+			return 0
+		}
+		return p.activeLegCount(ref.OrderID)
+	}, `SELECT payload_json FROM trade_plans WHERE venue=? AND (status=? OR (? AND status=? AND json_extract(payload_json,'$.stopOpen')=1))
+ AND instr(payload_json,?)>0`, ref.Venue, StatusActive, terminal, StatusKilled, string(needle[1:len(needle)-1]))
+}
+
+func (s *store) uniqueVenuePlan(ctx context.Context, ref VenueOrderRef, count func(OrderPlan) int, query string, args ...any) (OrderPlan, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	if s.closed || s.readerDB() == nil {
 		return OrderPlan{}, errors.New("trade store closed")
 	}
-	// Avoid decoding every plan for each snapshot row. This is only a
-	// prefilter. Identity, replacement history and uniqueness are checked below.
-	needle, err := json.Marshal(ref.OrderID)
-	if err != nil {
-		return OrderPlan{}, err
-	}
-	rows, err := s.readerDB().QueryContext(ctx, `SELECT payload_json FROM trade_plans WHERE venue=? AND (status=? OR (? AND status=? AND json_extract(payload_json,'$.stopOpen')=1))
- AND instr(payload_json,?)>0`, ref.Venue, StatusActive, terminal, StatusKilled, string(needle[1:len(needle)-1]))
+	rows, err := s.readerDB().QueryContext(ctx, query, args...)
 	if err != nil {
 		return OrderPlan{}, err
 	}
@@ -514,18 +532,12 @@ func (s *store) venuePlan(ctx context.Context, ref VenueOrderRef, terminal bool)
 			p.VenueOrderRef(ref.OrderID).normalized() != ref {
 			continue
 		}
-		n := p.activeLegCount(ref.OrderID)
-		if p.Status == StatusKilled {
-			if !terminal || !p.StopOpen || !p.stopPending(ref.OrderID) {
-				continue
-			}
-			n = 1
-		}
+		n := count(p)
 		if n == 0 {
 			continue
 		}
 		if n != 1 || match.ID != "" {
-			return OrderPlan{}, errors.New("ambiguous active venue order")
+			return OrderPlan{}, ErrExecutionUncertain
 		}
 		match = p
 	}
@@ -679,7 +691,7 @@ func readPolicy(ctx context.Context, db policyDB) (RiskPolicy, error) {
 
 // applyExternalLoss commits the receipt, its account binding and existing
 // risk policy together. A failed write cannot consume the venue's fill ID.
-func (s *store) applyExternalLoss(ctx context.Context, event ExternalLoss, now time.Time) error {
+func (s *store) applyExternalLoss(ctx context.Context, event ExternalLoss, now time.Time, historical bool) error {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	if s.closed || s.db == nil {
@@ -688,6 +700,18 @@ func (s *store) applyExternalLoss(ctx context.Context, event ExternalLoss, now t
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 
+	// An authenticated legacy replay may update only a matching gross receipt.
+	// The daily trigger accounts for it on the original day, without touching policy.
+	if historical {
+		e := event
+		_, err := s.db.ExecContext(ctx, `UPDATE trade_loss_receipts SET gross_loss_e8=loss_e8,loss_e8=?
+ WHERE venue=? AND network=? AND account=? AND market=? AND fill_id=? AND occurred_ms=?
+ AND gross_loss_e8 IS NULL AND loss_e8=? AND pending_entry=0 AND cleared=0
+ AND EXISTS(SELECT 1 FROM trade_loss_accounts a WHERE a.local_account=? AND a.network=trade_loss_receipts.network
+ AND a.venue=trade_loss_receipts.venue AND a.account=trade_loss_receipts.account)`,
+			e.LossE8, e.Venue, e.Network, strings.ToLower(e.Account), strings.ToUpper(e.Market), e.FillID, e.OccurredMS, e.GrossLossE8, e.LocalAccount)
+		return err
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -1022,6 +1046,10 @@ func (s *store) savePaperPosition(ctx context.Context, pos PaperPosition) error 
 }
 
 func (s paperWriter) savePaperPosition(ctx context.Context, pos PaperPosition) error {
+	bands, err := json.Marshal(pos.Maintenance)
+	if err != nil {
+		return err
+	}
 	tpLegsJSON := ""
 	if len(pos.TakeProfitLegs) > 0 {
 		if b, mErr := json.Marshal(pos.TakeProfitLegs); mErr == nil {
@@ -1037,15 +1065,15 @@ func (s paperWriter) savePaperPosition(ctx context.Context, pos PaperPosition) e
 		beMoved = 1
 	}
 
-	_, err := s.db.ExecContext(ctx, `
+	_, err = s.db.ExecContext(ctx, `
 		INSERT INTO paper_positions (
 			id, task_id, venue, symbol, side, status, margin_mode, leverage, quantity, entry_price, mark_price,
 			isolated_margin_usd, maintenance_margin_usd, liquidation_price, unrealized_pnl_usd,
 			realized_pnl_usd, fees_usd, funding_usd, last_funding_at, stop_price, target_price,
 			initial_stop_price, initial_risk_usd, initial_quantity, max_favorable_price, max_adverse_price,
-			take_profit_legs_json, breakeven_on_tp1, breakeven_moved, trail_percent, trail_peak_price, posted_gross, posted_fees,
+			take_profit_legs_json, breakeven_on_tp1, breakeven_moved, trail_percent, trail_peak_price, posted_gross, posted_fees, margin_bands,
 			opened_at, closed_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET
 			task_id = CASE WHEN excluded.task_id <> '' THEN excluded.task_id ELSE paper_positions.task_id END,
 			side = excluded.side,
@@ -1074,7 +1102,7 @@ func (s paperWriter) savePaperPosition(ctx context.Context, pos PaperPosition) e
 			breakeven_on_tp1 = excluded.breakeven_on_tp1,
 			breakeven_moved = excluded.breakeven_moved,
 			trail_percent = excluded.trail_percent,
-			trail_peak_price = excluded.trail_peak_price, posted_gross = excluded.posted_gross, posted_fees = excluded.posted_fees,
+			trail_peak_price = excluded.trail_peak_price, posted_gross = excluded.posted_gross, posted_fees = excluded.posted_fees, margin_bands = excluded.margin_bands,
 			closed_at = excluded.closed_at,
 			updated_at = excluded.updated_at`,
 		pos.ID, pos.TaskID, pos.Venue, pos.Symbol, pos.Side, pos.Status, pos.MarginMode, int64(pos.Leverage),
@@ -1082,7 +1110,7 @@ func (s paperWriter) savePaperPosition(ctx context.Context, pos PaperPosition) e
 		pos.LiquidationPrice, pos.UnrealizedPnLUSD, pos.RealizedPnLUSD, pos.FeesUSD, pos.FundingUSD, pos.LastFundingAt,
 		pos.StopPrice, pos.TargetPrice, pos.InitialStopPrice, pos.InitialRiskUSD, pos.InitialQuantity,
 		pos.MaxFavorablePrice, pos.MaxAdversePrice,
-		tpLegsJSON, beOn, beMoved, pos.TrailPercent, pos.TrailPeakPrice, pos.postedGross, pos.postedFees,
+		tpLegsJSON, beOn, beMoved, pos.TrailPercent, pos.TrailPeakPrice, pos.postedGross, pos.postedFees, string(bands),
 		pos.OpenedAt, pos.ClosedAt, pos.UpdatedAt,
 	)
 	return err
@@ -1110,6 +1138,7 @@ func (s *store) savePaperMarksBatchTx(ctx context.Context, positions []PaperPosi
 		stmt, pErr := tx.PrepareContext(ctx, `
 			UPDATE paper_positions SET
 				mark_price = ?,
+				maintenance_margin_usd = ?,
 				liquidation_price = ?,
 				unrealized_pnl_usd = ?,
 				max_favorable_price = ?,
@@ -1121,7 +1150,7 @@ func (s *store) savePaperMarksBatchTx(ctx context.Context, positions []PaperPosi
 		}
 		for _, pos := range positions {
 			if _, eErr := stmt.ExecContext(ctx,
-				pos.MarkPrice, pos.LiquidationPrice, pos.UnrealizedPnLUSD,
+				pos.MarkPrice, pos.MaintenanceMarginUSD, pos.LiquidationPrice, pos.UnrealizedPnLUSD,
 				pos.MaxFavorablePrice, pos.MaxAdversePrice, pos.UpdatedAt, pos.ID,
 			); eErr != nil {
 				_ = stmt.Close()
@@ -1168,7 +1197,7 @@ func (s *store) savePaperMarksBatchTx(ctx context.Context, positions []PaperPosi
 func scanPaperPosition(scanner interface{ Scan(...any) error }) (PaperPosition, error) {
 	var pos PaperPosition
 	var levInt int64
-	var tpLegsJSON string
+	var tpLegsJSON, bands string
 	var beOn, beMoved int64
 	err := scanner.Scan(
 		&pos.ID, &pos.TaskID, &pos.Venue, &pos.Symbol, &pos.Side, &pos.Status, &pos.MarginMode, &levInt,
@@ -1176,7 +1205,7 @@ func scanPaperPosition(scanner interface{ Scan(...any) error }) (PaperPosition, 
 		&pos.LiquidationPrice, &pos.UnrealizedPnLUSD, &pos.RealizedPnLUSD, &pos.FeesUSD, &pos.FundingUSD, &pos.LastFundingAt,
 		&pos.StopPrice, &pos.TargetPrice, &pos.InitialStopPrice, &pos.InitialRiskUSD, &pos.InitialQuantity,
 		&pos.MaxFavorablePrice, &pos.MaxAdversePrice,
-		&tpLegsJSON, &beOn, &beMoved, &pos.TrailPercent, &pos.TrailPeakPrice, &pos.postedGross, &pos.postedFees,
+		&tpLegsJSON, &beOn, &beMoved, &pos.TrailPercent, &pos.TrailPeakPrice, &pos.postedGross, &pos.postedFees, &bands,
 		&pos.OpenedAt, &pos.ClosedAt, &pos.UpdatedAt,
 	)
 	if err != nil {
@@ -1188,6 +1217,9 @@ func scanPaperPosition(scanner interface{ Scan(...any) error }) (PaperPosition, 
 	pos.Leverage = uint32(levInt)
 	pos.BreakevenOnTP1 = beOn != 0
 	pos.BreakevenMoved = beMoved != 0
+	if json.Unmarshal([]byte(bands), &pos.Maintenance) != nil || !validBands(pos.Maintenance) {
+		return PaperPosition{}, fmt.Errorf("invalid Paper maintenance schedule")
+	}
 	if strings.TrimSpace(tpLegsJSON) != "" {
 		_ = json.Unmarshal([]byte(tpLegsJSON), &pos.TakeProfitLegs)
 	}
@@ -1198,7 +1230,7 @@ const paperPositionSelectCols = `id, task_id, venue, symbol, side, status, margi
 		       isolated_margin_usd, maintenance_margin_usd, liquidation_price, unrealized_pnl_usd,
 		       realized_pnl_usd, fees_usd, funding_usd, last_funding_at, stop_price, target_price,
 		       initial_stop_price, initial_risk_usd, initial_quantity, max_favorable_price, max_adverse_price,
-		       take_profit_legs_json, breakeven_on_tp1, breakeven_moved, trail_percent, trail_peak_price, posted_gross, posted_fees,
+		       take_profit_legs_json, breakeven_on_tp1, breakeven_moved, trail_percent, trail_peak_price, posted_gross, posted_fees, margin_bands,
 		       opened_at, closed_at, updated_at`
 
 func (s *store) getPaperPosition(ctx context.Context, id string) (PaperPosition, bool, error) {
@@ -1426,14 +1458,7 @@ func (s *store) listPaperSpotBalances(ctx context.Context, limit int) ([]PaperSp
 	return out, rows.Err()
 }
 
-func (s *store) appendPaperFunding(ctx context.Context, f PaperFundingPayment) error {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	if s.closed || s.db == nil {
-		return errors.New("trade store closed")
-	}
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
+func (s paperWriter) appendPaperFunding(ctx context.Context, f PaperFundingPayment) error {
 	if _, err := s.db.ExecContext(ctx, `
 		INSERT INTO paper_funding (
 			id, position_id, venue, symbol, side, rate_8h_bps, notional_usd, payment_usd, elapsed_sec, created_at
@@ -1442,12 +1467,12 @@ func (s *store) appendPaperFunding(ctx context.Context, f PaperFundingPayment) e
 	); err != nil {
 		return err
 	}
-	_, _ = s.db.ExecContext(ctx, `
+	_, err := s.db.ExecContext(ctx, `
 		DELETE FROM paper_funding WHERE id NOT IN (
 			SELECT id FROM paper_funding ORDER BY created_at DESC, id ASC LIMIT 2000
 		)`,
 	)
-	return nil
+	return err
 }
 
 func (s *store) listPaperFunding(ctx context.Context, limit int) ([]PaperFundingPayment, error) {

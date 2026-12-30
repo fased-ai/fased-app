@@ -985,3 +985,39 @@ func TestChaseReviewRequiresBook(t *testing.T) {
 		}
 	}
 }
+
+func TestBlock3LotsAndLimit(t *testing.T) {
+	m := hyperliquid.MarketMeta{Symbol: "BTC", SzDecimals: 5, MarkPrice: "45500"}
+	for _, q := range []float64{0.000296, 0.000304} {
+		req := OrderTerms{Symbol: "BTC", Side: "buy", Quantity: q, Price: 45500}
+		if _, e := PrepareHyperliquid(m, req, false); e == nil {
+			t.Error("accepted changed Hyperliquid quantity", q)
+		}
+		if _, e := ResolveLighterOrder(lighter.MarketMeta{SizeDecimals: 5, PriceDecimals: 1, MarkPrice: 45500}, req, 1000, 0); e == nil {
+			t.Error("accepted changed Lighter quantity", q)
+		}
+	}
+	for side, want := range map[string]string{"buy": "45500", "sell": "45501"} {
+		d, e := PrepareHyperliquid(m, OrderTerms{Symbol: "BTC", Side: side, Quantity: 0.00030, Price: 45500.61}, false)
+		if e != nil || d.Draft.LimitPrice != want || d.Draft.Size != "0.0003" {
+			t.Errorf("limit %s got %v: %v", side, d.Draft.LimitPrice, e)
+		}
+	}
+}
+
+func TestBlock3ModifyGrid(t *testing.T) {
+	for _, q := range []ModifyTerms{{Size: .0011, Price: 100}, {Size: .001, Price: 100.09}, {Size: .001, Price: 100, TriggerPrice: 99.99}} {
+		if _, e := ResolveLighterModify(lighter.MarketMeta{SizeDecimals: 3, PriceDecimals: 1}, q); e == nil {
+			t.Error("silently changed amendment", q.Size, q.Price, q.TriggerPrice)
+		}
+	}
+}
+
+func TestBlock3TriggerPrice(t *testing.T) {
+	for _, modify := range []bool{false, true} {
+		_, err := PrepareHyperliquid(hyperliquid.MarketMeta{Symbol: "BTC", SzDecimals: 5, MarkPrice: "45500"}, OrderTerms{Symbol: "BTC", Side: "buy", Quantity: .0003, Price: 45500, TPSL: "sl", TriggerPrice: 45499.99}, modify)
+		if err == nil {
+			t.Errorf("trigger silently rounded, modify=%v", modify)
+		}
+	}
+}
