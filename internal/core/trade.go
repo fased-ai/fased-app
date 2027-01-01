@@ -42,6 +42,7 @@ func (s *Store) tradeService() (*trade.Service, error) {
 		live := marketdata.LoadedFeed(s.marketData.current.Load)
 		return trade.NewService(trade.Config{
 			DataDir:            in.dir,
+			ReviewedHistory:    s.reviewedHistory,
 			FixtureMode:        s.providerFixture,
 			Now:                in.now,
 			MarketReader:       history.Trading,

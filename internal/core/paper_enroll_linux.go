@@ -11,6 +11,7 @@ import (
 
 	"github.com/fased-ai/fased-app/internal/backup"
 	"github.com/fased-ai/fased-app/internal/custody"
+	"github.com/fased-ai/fased-app/internal/trade"
 	"golang.org/x/sys/unix"
 )
 
@@ -18,6 +19,12 @@ import (
 // normal installer until the owner cutover can independently exclude older
 // copies. Never infer permission from a successful local ledger inspection.
 func enrollPaperPair(ctx context.Context, dir, signer, path, coreIdentity, vaultIdentity string) error {
+	return enrollReviewedPair(ctx, dir, signer, path, coreIdentity, vaultIdentity, "")
+}
+
+// Do not compute review from the candidate. It must come from a separately
+// verified historical disposition, supplied by the offline operator.
+func enrollReviewedPair(ctx context.Context, dir, signer, path, coreIdentity, vaultIdentity, review string) error {
 	vault := filepath.Join(signer, "signer-vault")
 	roots := []string{dir, vault, filepath.Dir(path)}
 	if filepath.Clean(path) != path || strings.ContainsAny(path, "\r\n\x00") || len(path) > 4095 {
@@ -89,7 +96,7 @@ func enrollPaperPair(ctx context.Context, dir, signer, path, coreIdentity, vault
 	if e := checkColdFinancialWAL(ctx, dir); e != nil {
 		return e
 	}
-	if e := checkPaperHandoff(ctx, dir); e != nil {
+	if e := checkReviewedHandoff(ctx, dir, review, &trade.PaperHistory{}); e != nil {
 		return e
 	}
 	for _, file := range held {
@@ -124,7 +131,11 @@ func enrollPaperPair(ctx context.Context, dir, signer, path, coreIdentity, vault
 		return e
 	}
 	if e := writeEnrollment(path, func(info os.FileInfo) string {
-		return fmt.Sprintf("F2-v1 %s %s %s\n%020d\n", ids[0], ids[1], pairIdentity(info), 0)
+		header := fmt.Sprintf("F2-v1 %s %s %s\n", ids[0], ids[1], pairIdentity(info))
+		if review != "" {
+			header += review + "\n"
+		}
+		return header + fmt.Sprintf("%020d\n", 0)
 	}); e != nil {
 		return e
 	}

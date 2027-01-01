@@ -499,3 +499,36 @@ func TestBlock3ProtectedReceiptDirection(t *testing.T) {
 		t.Fatal("valid protective cancellation refused")
 	}
 }
+
+func TestReviewedPaperHistoryNeverDispatches(t *testing.T) {
+	ctx := t.Context()
+	cfg := reservationConfig(t)
+	cfg.LiveExecutor = func(context.Context, OrderRequest, float64) (LiveExecReceipt, error) {
+		return LiveExecReceipt{VenueOrderID: "12", ExecutionNetwork: "testnet"}, nil
+	}
+	cfg.OnVerifiedFill = func(context.Context, Effect) bool { t.Fatal("historical delivery"); return true }
+	cfg.ReviewedHistory = PaperHistory{orders: map[string]bool{"12": true}}
+	svc, err := NewService(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+	p, err := svc.SubmitOrder(ctx, reservationOrder())
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := Effect{ID: "a", Ref: p.VenueOrderRef("12"), Side: SideBuy, Price: "100", Quantity: "1", AtMS: svc.now().UnixMilli()}
+	if err = svc.RecordEffects(ctx, []Effect{f}); err != nil {
+		t.Fatal(err)
+	}
+	if err = svc.RecoverPendingFills(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err = svc.replayOrderFills(ctx, f.Ref, false); err != ErrExecutionUncertain {
+		t.Fatal(err)
+	}
+	var count int
+	if err = svc.store.db.QueryRow("SELECT count(*) FROM trade_effects WHERE delivered=0").Scan(&count); err != nil || count != 1 {
+		t.Fatal(count, err)
+	}
+}

@@ -74,6 +74,7 @@ type Store struct {
 	installationSource atomic.Uint32 // Verified installer class, never a browser preference.
 	updatePrefsMu      sync.Mutex
 
+	reviewedHistory     trade.PaperHistory
 	providerFixture     bool
 	providerOnlyFixture bool // Installed provider proof never grants paper/mining/signer fixture authority.
 	rpcAdmission        bool // Disabled in ordinary constructors; tests only.

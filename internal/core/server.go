@@ -102,8 +102,9 @@ func prepareServer(ctx context.Context, dir, listen, publicOrigin string, assets
 		lock.Close()
 		return nil, err
 	}
+	var history trade.PaperHistory
 	if authority != "" {
-		if err = checkPaperHandoff(ctx, dir); err != nil {
+		if err = checkReviewedHandoff(ctx, dir, custody.PaperReview(ctx), &history); err != nil {
 			lock.Close()
 			return nil, err
 		}
@@ -116,6 +117,7 @@ func prepareServer(ctx context.Context, dir, listen, publicOrigin string, assets
 		lock.Close()
 		return nil, err
 	}
+	store.reviewedHistory = history
 	store.providerFixture = fixture
 	store.providerOnlyFixture = providerOnly
 	if fixture {

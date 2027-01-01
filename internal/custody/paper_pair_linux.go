@@ -1,6 +1,7 @@
 package custody
 
 import (
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -8,6 +9,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 
 	"golang.org/x/sys/unix"
@@ -20,8 +22,10 @@ type pairFile struct {
 	info             os.FileInfo
 	root, id, header string
 	generation       uint64
+	review           string
 }
 
+func (p *pairFile) reviewPin() string { return p.review }
 func pairRoot(dir string) (string, error) {
 	if !filepath.IsAbs(dir) || filepath.Clean(dir) != dir {
 		return "", errPaperPair
@@ -63,7 +67,7 @@ func openPair(path, root string, signer bool) (*pairFile, error) {
 		}
 	}()
 	info, err := f.Stat()
-	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm() != 0600 || info.Size() > 200 {
+	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm() != 0600 || info.Size() > 280 {
 		return nil, errPaperPair
 	}
 	sys := info.Sys().(*syscall.Stat_t)
@@ -71,7 +75,7 @@ func openPair(path, root string, signer bool) (*pairFile, error) {
 		return nil, errPaperPair
 	}
 	var cd, ci, vd, vi uint64
-	b, err := io.ReadAll(io.LimitReader(f, 201))
+	b, err := io.ReadAll(io.LimitReader(f, 281))
 	if err != nil {
 		return nil, err
 	}
@@ -79,6 +83,14 @@ func openPair(path, root string, signer bool) (*pairFile, error) {
 		return nil, errPaperPair
 	}
 	header := fmt.Sprintf("F2-v1 %d:%d %d:%d %d:%d\n", cd, ci, vd, vi, sys.Dev, sys.Ino)
+	var review string
+	if len(b) == len(header)+65+21 {
+		review = string(b[len(header) : len(header)+64])
+		if _, err := hex.DecodeString(review); err != nil || review != strings.ToLower(review) {
+			return nil, errPaperPair
+		}
+		header += review + "\n"
+	}
 	if len(b) != len(header)+21 || string(b[:len(header)]) != header {
 		return nil, errPaperPair
 	}
@@ -103,7 +115,7 @@ func openPair(path, root string, signer bool) (*pairFile, error) {
 		return nil, errPaperPair
 	}
 	ok = true
-	return &pairFile{File: f, info: info, header: header, root: root, id: id}, nil
+	return &pairFile{File: f, info: info, header: header, review: review, root: root, id: id}, nil
 }
 
 func pairLock(f *os.File, cmd int, typ int16, start, length int64) error {

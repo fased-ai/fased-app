@@ -69,7 +69,19 @@ func PaperAuthorityPath(root string) (string, error) {
 }
 
 type pairContextKey struct{}
+
+// PaperReview returns the optional pin from the already locked header.
+// Reopening the authority file here would release process-owned locks.
+func PaperReview(ctx context.Context) string {
+	c, _ := ctx.Value(pairContextKey{}).(claim)
+	if c == nil {
+		return ""
+	}
+	return c.reviewPin()
+}
+
 type claim interface {
+	reviewPin() string
 	signerPID(net.Conn) int32
 	io.Closer
 	epoch() uint64

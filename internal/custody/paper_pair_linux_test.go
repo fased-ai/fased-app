@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -61,6 +62,9 @@ func TestPaperPairPeer(t *testing.T) {
 	mustPair(t, e)
 	defer lease.Close()
 	mustPair(t, CheckPaperCore(ctx, base+"/core"))
+	if PaperReview(ctx) != os.Getenv("FASED_PAIR_REVIEW") {
+		t.Fatal("wrong review")
+	}
 	if e = VerifyPaperSigner(ctx, base+"/core", base+"/owner", base+"/app"); e == nil {
 		t.Fatal("swapped channels accepted")
 	}
@@ -73,6 +77,11 @@ func TestPaperPairPeer(t *testing.T) {
 	conn.Read(b[:])
 }
 func TestPaperPairHandoff(t *testing.T) {
+	t.Run("unreviewed", func(t *testing.T) { testPairHandoff(t, "") })
+	t.Run("reviewed", func(t *testing.T) { testPairHandoff(t, strings.Repeat("ac", 32)) })
+}
+func testPairHandoff(t *testing.T, pin string) {
+	t.Setenv("FASED_PAIR_REVIEW", pin)
 	cfg := a6Config(t)
 	base := cfg.DataDir
 	mustPair(t, os.Chmod(base, 0700))
@@ -92,6 +101,9 @@ func TestPaperPairHandoff(t *testing.T) {
 	vid, e := pairRoot(vault)
 	mustPair(t, e)
 	record := fmt.Sprintf("F2-v1 %s %s %d:%d\n%020d\n", cid, vid, sys.Dev, sys.Ino, 0)
+	if pin != "" {
+		record = strings.Replace(record, "\n", "\n"+pin+"\n", 1)
+	}
 	_, e = f.WriteString(record)
 	mustPair(t, e)
 	mustPair(t, f.Close())

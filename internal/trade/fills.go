@@ -275,6 +275,10 @@ func (s *Service) replayBoundFills(ctx context.Context, ref VenueOrderRef) (bool
 }
 
 func (s *Service) replayOrderFills(ctx context.Context, ref VenueOrderRef, recovered bool) error {
+	// A later binding must never convert a reviewed observation into a delivery.
+	if ref.Venue == "hyperliquid" && ref.Network == "testnet" && s.cfg.ReviewedHistory.orders[ref.OrderID] {
+		return ErrExecutionUncertain
+	}
 	s.opMu.Lock()
 	p, err := s.store.activeVenuePlan(ctx, ref)
 	if errors.Is(err, ErrPlanNotFound) {

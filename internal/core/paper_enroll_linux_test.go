@@ -4,15 +4,22 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"database/sql"
+	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
 
 	"github.com/fased-ai/fased-app/internal/backup"
 	"github.com/fased-ai/fased-app/internal/executorlock"
+	"github.com/fased-ai/fased-app/internal/trade"
 )
 
 func TestPaperEnrollment(t *testing.T) {
+	t.Run("strict", func(t *testing.T) { testEnrollment(t, false) })
+	t.Run("reviewed", func(t *testing.T) { testEnrollment(t, true) })
+}
+func testEnrollment(t *testing.T, reviewed bool) {
 	base := fixtureDir(t)
 	core, signer, path := base+"/core", base+"/signer", base+"/authority/current"
 	vault := signer + "/signer-vault"
@@ -56,7 +63,13 @@ func TestPaperEnrollment(t *testing.T) {
 	must(e)
 	sid, e := backup.RetirementIdentity(vault + "/custody.sqlite")
 	must(e)
-	enroll := func() error { return enrollPaperPair(t.Context(), core, signer, path, id, sid) }
+	var review string
+	enroll := func() error {
+		if review != "" {
+			return enrollReviewedPair(t.Context(), core, signer, path, id, sid, review)
+		}
+		return enrollPaperPair(t.Context(), core, signer, path, id, sid)
+	}
 	refuse := func() {
 		t.Helper()
 		if e := enroll(); e == nil {
@@ -118,6 +131,34 @@ func TestPaperEnrollment(t *testing.T) {
 	refuse()
 	sqlRun(agents, "UPDATE tool_calls SET status='awaiting_approval'")
 	must(checkPaperHandoff(t.Context(), core))
+	if reviewed {
+		effect := trade.Effect{Ref: trade.VenueOrderRef{AccountID: "venue:local", Venue: "hyperliquid", Network: "testnet", Symbol: "BTC", OrderID: "123456"}, ID: "55", AtMS: 10001, Price: "1", Quantity: "1", Side: "buy"}
+		key, e := json.Marshal(effect.Ref)
+		must(e)
+		raw, e := json.Marshal(effect)
+		must(e)
+		db := core + "/trade/trade.sqlite"
+		sqlRun(db, fmt.Sprintf(`ALTER TABLE trade_effects ADD effect_id TEXT;ALTER TABLE trade_effects ADD order_key TEXT;ALTER TABLE trade_effects ADD payload_json TEXT;ALTER TABLE trade_effects ADD occurred_ms INTEGER;INSERT INTO trade_effects VALUES(0,'%s','%s','%s',10001)`, effect.Key(), key, raw))
+		task := core + "/tasks/tasks.sqlite"
+		sqlRun(task, "ALTER TABLE tasks ADD created_at;INSERT INTO tasks VALUES('old','stopped',0,'{}',10)")
+		refuse()
+		sum := sha256.New()
+		fmt.Fprintln(sum, "Fased Paper unbound HL Testnet v1")
+		for _, val := range []string{effect.Key(), string(key), string(raw), "10001"} {
+			fmt.Fprintf(sum, "%d:%s", len(val), val)
+		}
+		review = fmt.Sprintf("%x", sum.Sum(nil))
+		refuse()
+		sqlRun(task, "UPDATE tasks SET created_at=11")
+		must(checkReviewedHandoff(t.Context(), core, review, &trade.PaperHistory{}))
+		sqlRun(db, `INSERT INTO trade_plans VALUES('completed','{"settledLegs":{"123456":{}}}')`)
+		refuse()
+		sqlRun(db, "DELETE FROM trade_plans;UPDATE trade_effects SET payload_json=payload_json||' '")
+		refuse()
+		sqlRun(db, "UPDATE trade_effects SET payload_json=rtrim(payload_json), delivered=1")
+		refuse()
+		sqlRun(db, "UPDATE trade_effects SET delivered=0")
+	}
 	sums := map[string][32]byte{}
 	for p := range tables {
 		b, e := os.ReadFile(p)
@@ -151,6 +192,9 @@ func TestPaperEnrollment(t *testing.T) {
 	}
 	before, e := os.ReadFile(path)
 	must(e)
+	if reviewed && !bytes.Contains(before, []byte("\n"+review+"\n")) {
+		t.Fatal("missing review")
+	}
 	if enroll() == nil {
 		t.Fatal("enrollment replay")
 	}
