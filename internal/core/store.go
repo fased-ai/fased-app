@@ -75,6 +75,7 @@ type Store struct {
 	updatePrefsMu      sync.Mutex
 
 	reviewedHistory     trade.PaperHistory
+	pairedPaper         bool
 	providerFixture     bool
 	providerOnlyFixture bool // Installed provider proof never grants paper/mining/signer fixture authority.
 	rpcAdmission        bool // Disabled in ordinary constructors; tests only.

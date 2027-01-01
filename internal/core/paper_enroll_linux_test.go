@@ -204,3 +204,22 @@ func testEnrollment(t *testing.T, reviewed bool) {
 		t.Fatal("overwritten authority")
 	}
 }
+
+func TestPaperEnrollmentRestoreFence(t *testing.T) {
+	dir := fixtureDir(t)
+	must := func(e error) {
+		t.Helper()
+		if e != nil {
+			t.Fatal(e)
+		}
+	}
+	s, e := OpenStore(dir)
+	must(e)
+	defer s.Close()
+	must(os.WriteFile(filepath.Join(dir, "paper.authority"), []byte("/offline/authority\n"), 0600))
+	in := bytes.NewReader([]byte("never extract"))
+	_, e = s.restoreExclusive(t.Context(), in, "unused", "test", "")
+	if e == nil || in.Len() != len("never extract") {
+		t.Fatal("restore consumed input on enrolled profile")
+	}
+}

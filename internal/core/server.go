@@ -118,6 +118,7 @@ func prepareServer(ctx context.Context, dir, listen, publicOrigin string, assets
 		return nil, err
 	}
 	store.reviewedHistory = history
+	store.pairedPaper = authority != ""
 	store.providerFixture = fixture
 	store.providerOnlyFixture = providerOnly
 	if fixture {
