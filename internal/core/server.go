@@ -125,6 +125,7 @@ func prepareServer(ctx context.Context, dir, listen, publicOrigin string, assets
 	store.reviewedHistory = history
 	store.pairedPaper = authority != ""
 	store.paperGeneration = generation
+	store.configurePaperDrill(custody.PaperReview(ctx))
 	store.providerFixture = fixture
 	store.providerOnlyFixture = providerOnly
 	if fixture {

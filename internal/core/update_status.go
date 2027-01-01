@@ -222,9 +222,31 @@ func (h *HTTPHandler) holdRestart(w http.ResponseWriter, r *http.Request) bool {
 		writeError(w, 409, "restart deferred")
 		return true
 	}
-	w.Header().Set("X-Fased-Drain", "held")
-	w.Header().Set("Content-Type", "application/json")
-	if json.NewEncoder(w).Encode(health) == nil && http.NewResponseController(w).Flush() == nil {
+	send := func() bool {
+		w.Header().Set("X-Fased-Drain", "held")
+		w.Header().Set("Content-Type", "application/json")
+		return json.NewEncoder(w).Encode(health) == nil && http.NewResponseController(w).Flush() == nil
+	}
+	if mode := r.Header.Get("X-Fased-Paper-Drill"); mode != "" {
+		if mode != "close-v1" || ctx.Value(privateIPCKey{}) != true || !health.Capabilities["protectedSigner"] || h.store.paperDrill == nil {
+			writeError(w, 409, "Paper drill unavailable")
+			return true
+		}
+		sent := false
+		_ = h.store.paperDrill(ctx, func() {
+			sent = true
+			w.Header().Set("X-Fased-Paper-Drill", "pending-close")
+			if send() {
+				select {
+				case <-ctx.Done():
+				case <-time.After(5 * time.Second):
+				}
+			}
+		})
+		if !sent {
+			writeError(w, 409, "Paper drill deferred")
+		}
+	} else if send() {
 		<-ctx.Done()
 	}
 	return true
