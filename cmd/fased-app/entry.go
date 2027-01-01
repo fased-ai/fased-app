@@ -1,4 +1,4 @@
-//go:build !fasedqa8
+//go:build !fasedqa8 && !fased_paper_pair
 
 package main
 

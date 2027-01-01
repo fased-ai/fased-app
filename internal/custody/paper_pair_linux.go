@@ -134,7 +134,7 @@ func claimPaperCore(path, dir string, expected uint64) (claim, error) {
 	err = pairLock(f.File, unix.F_SETLK, unix.F_WRLCK, 0, 2)
 	if err == nil {
 		n, e := f.readEpoch()
-		if e != nil || n >= math.MaxInt64-4 || expected != 0 && n != expected {
+		if e != nil || n >= math.MaxInt64-4 || n != expected {
 			f.Close()
 			return nil, errPaperPair
 		}

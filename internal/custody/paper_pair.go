@@ -94,13 +94,9 @@ type pairStatus struct {
 	Security   SecurityStatus `json:"security"`
 }
 
-func BindPaperCore(ctx context.Context, dir, app, owner string) (context.Context, io.Closer, error) {
-	return bindPaperCore(ctx, dir, app, owner, 0)
-}
-
-// A waiting process is nominated for a single generation. A busy kernel
-// lock is retryable. Missing evidence and a missed generation are terminal.
-func bindPaperCore(ctx context.Context, dir, app, owner string, expected uint64) (context.Context, io.Closer, error) {
+// BindPaperCoreAfter accepts only the exact prior generation. Zero means
+// initial enrollment and never matches an already claimed generation.
+func BindPaperCoreAfter(ctx context.Context, dir, app, owner string, expected uint64) (context.Context, io.Closer, error) {
 	if err := ctx.Err(); err != nil {
 		return ctx, nil, err
 	}

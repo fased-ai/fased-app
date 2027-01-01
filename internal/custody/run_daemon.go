@@ -23,6 +23,19 @@ import (
 // Both `fased-signer daemon` and `fased-app signer-daemon` invoke this single entrypoint,
 // eliminating split-brain between the standalone signer binary and app daemon subcommand.
 func RunDaemon(args []string, defaultDataDir string, out, errOut io.Writer) error {
+	return runDaemon(args, defaultDataDir, out, errOut, false)
+}
+
+// RunPairedDaemon never initializes a fresh vault or accepts a caller's
+// additional daemon switches. The local password minimum follows the unit.
+func RunPairedDaemon(dir, app, owner, minimum string, out, errOut io.Writer) error {
+	if minimum != "6" && minimum != "7" && minimum != "8" {
+		return errPaperPair
+	}
+	return runDaemon([]string{"--data-dir=" + dir, "--socket=" + app, "--owner-socket=" + owner, "--min-owner-password=" + minimum, "--require-os-kek", "--require-owner-auth", "--forbid-mainnet-custody"}, "", out, errOut, true)
+}
+
+func runDaemon(args []string, defaultDataDir string, out, errOut io.Writer, pairedOnly bool) error {
 	flags := flag.NewFlagSet("signer-daemon", flag.ContinueOnError)
 	flags.SetOutput(errOut)
 	dataDir := flags.String("data-dir", defaultDataDir, "private custody signer vault directory")
@@ -125,6 +138,9 @@ func RunDaemon(args []string, defaultDataDir string, out, errOut io.Writer) erro
 	path, err := PaperAuthorityPath(filepath.Join(cleanDataDir, vaultDirName))
 	if err != nil {
 		return err
+	}
+	if pairedOnly != (path != "") {
+		return errPaperPair
 	}
 	var pair paperPair
 	if path != "" {

@@ -300,7 +300,7 @@ func run(args []string, in *os.File, out, errOut io.Writer) error {
 		if *requireSandbox && *installationRoot != "" {
 			source = "local"
 		}
-		return serveInstalledRuntimeWithStage4(*installationRoot, *dir, *listen, *publicOrigin, *instanceLocation, *remoteTransport, source, ownerUID, installedProviderFixture, *requirePassword, *allowLiveCustody, *forbidLiveCustody, *allowLoopbackRPC, *allowInsecureDevKEK, *custodySocket, *custodyOwnerSocket, *custodyBootstrapTokenFile, proxySecret, out, core.TestnetExecutionConfig{
+		return serveInstalledRuntimeWithStage4(*installationRoot, *dir, *listen, *publicOrigin, *instanceLocation, *remoteTransport, source, ownerUID, installedProviderFixture, *requirePassword, *allowLiveCustody, *forbidLiveCustody, *allowLoopbackRPC, *allowInsecureDevKEK, *custodySocket, *custodyOwnerSocket, *custodyBootstrapTokenFile, proxySecret, out, nil, core.TestnetExecutionConfig{
 			Profile:          *executionProfile,
 			MainnetPolicy:    mainnetPolicy,
 			AgentVaultID:     *agentVaultID,
@@ -479,7 +479,7 @@ func loadProxySharedSecretFile(path string) (string, error) {
 	return secret, nil
 }
 
-func serveInstalledRuntimeWithStage4(installationRoot, dir, listen, publicOrigin, location, remoteTransport, source string, ownerUID int, fixture, requirePassword, allowLiveCustody, forbidLiveCustody, allowLoopbackRPC, allowInsecureDevKEK bool, custodySocket, custodyOwnerSocket, custodyBootstrapTokenFile, proxySecret string, out io.Writer, stage4Cfg core.TestnetExecutionConfig) error {
+func serveInstalledRuntimeWithStage4(installationRoot, dir, listen, publicOrigin, location, remoteTransport, source string, ownerUID int, fixture, requirePassword, allowLiveCustody, forbidLiveCustody, allowLoopbackRPC, allowInsecureDevKEK bool, custodySocket, custodyOwnerSocket, custodyBootstrapTokenFile, proxySecret string, out io.Writer, after *uint64, stage4Cfg core.TestnetExecutionConfig) error {
 	start := core.PrepareInstalled
 	if fixture {
 		if installationRoot == "" || source != location || (source != "local" && source != "remote") {
@@ -492,12 +492,15 @@ func serveInstalledRuntimeWithStage4(installationRoot, dir, listen, publicOrigin
 	if err != nil {
 		return err
 	}
-	if authority != "" {
+	if (after != nil) != (authority != "") {
+		return errors.New("paired Paper startup requires enrollment and an exact prior generation")
+	}
+	if after != nil {
 		if fixture || location != "local" || !forbidLiveCustody || allowLiveCustody || allowInsecureDevKEK || stage4Cfg.Profile != venuecrypto.ExecutionProfileOff {
 			return errors.New("paired Paper startup requires isolated local Paper mode")
 		}
 		var lease io.Closer
-		ctx, lease, err = custody.BindPaperCore(ctx, dir, custodySocket, custodyOwnerSocket)
+		ctx, lease, err = custody.BindPaperCoreAfter(ctx, dir, custodySocket, custodyOwnerSocket, *after)
 		if err != nil {
 			return err
 		}
@@ -579,7 +582,7 @@ func serveInstalledRuntimeWithStage4(installationRoot, dir, listen, publicOrigin
 	}
 	server.StartBackground()
 	restartCh := make(chan string, 1)
-	if !fixture && !qa8.Enabled {
+	if !fixture && !qa8.Enabled && authority == "" {
 		configureServerSelfUpdate(server, dir, restartCh, strings.TrimSpace(custodySocket) != "")
 	}
 	return serveStartedWithRestart(server, restartCh, cleanupSigner, out)

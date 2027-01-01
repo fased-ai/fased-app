@@ -33,7 +33,7 @@ func TestPaperPairPeer(t *testing.T) {
 		expected = 1
 	}
 	attempt := func() (context.Context, io.Closer, error) {
-		return bindPaperCore(t.Context(), base+"/core", base+"/app", base+"/owner", expected)
+		return BindPaperCoreAfter(t.Context(), base+"/core", base+"/app", base+"/owner", expected)
 	}
 	if mode == "2" {
 		expected = 2
@@ -224,6 +224,7 @@ func testPairHandoff(t *testing.T, pin string) {
 		done()
 		peer = standby
 	}
+	launch(true) // An obsolete generation-zero restart cannot claim a later epoch.
 	launch(true, "FASED_PAIR_STALE=1")
 	if p.epoch() != 3 {
 		t.Fatal("stale nomination advanced generation")
