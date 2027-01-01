@@ -19,6 +19,9 @@ type vaultLock struct {
 }
 
 func acquireVaultLock(dir string) (*vaultLock, error) {
+	return lockSignerProfile(dir, false)
+}
+func lockSignerProfile(dir string, paired bool) (*vaultLock, error) {
 	l := new(vaultLock)
 	if err := l.directory.Acquire(dir); err != nil {
 		if errors.Is(err, syscall.EWOULDBLOCK) {
@@ -32,7 +35,13 @@ func acquireVaultLock(dir string) (*vaultLock, error) {
 		}
 	}()
 	lockPath := filepath.Join(dir, vaultLockName)
-	f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600)
+	var f *os.File
+	var err error
+	if paired {
+		f, err = executorlock.PairedFile(dir, vaultLockName)
+	} else {
+		f, err = os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600)
+	}
 	if err != nil {
 		return nil, err
 	}

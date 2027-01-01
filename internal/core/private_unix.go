@@ -30,6 +30,9 @@ type InstanceLock struct {
 }
 
 func LockInstance(path string) (*InstanceLock, error) {
+	return lockProfile(path, false)
+}
+func lockProfile(path string, paired bool) (*InstanceLock, error) {
 	l := new(InstanceLock)
 	switch filepath.Base(path) {
 	case "instance.lock", "signer.lock":
@@ -45,10 +48,16 @@ func LockInstance(path string) (*InstanceLock, error) {
 			}
 		}()
 	}
-	if err := privateFile(path); err != nil {
-		return nil, err
+	var file *os.File
+	var err error
+	if paired {
+		file, err = executorlock.PairedFile(filepath.Dir(path), filepath.Base(path))
+	} else {
+		if err = privateFile(path); err != nil {
+			return nil, err
+		}
+		file, err = os.OpenFile(path, os.O_RDWR, 0600)
 	}
-	file, err := os.OpenFile(path, os.O_RDWR, 0600)
 	if err != nil {
 		return nil, err
 	}

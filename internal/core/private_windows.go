@@ -50,3 +50,10 @@ func (l *InstanceLock) Close() error {
 	err := windows.UnlockFileEx(windows.Handle(l.file.Fd()), 0, 1, 0, &l.overlapped)
 	return errors.Join(err, l.file.Close())
 }
+
+func lockProfile(path string, paired bool) (*InstanceLock, error) {
+	if paired {
+		return nil, os.ErrPermission
+	}
+	return LockInstance(path)
+}

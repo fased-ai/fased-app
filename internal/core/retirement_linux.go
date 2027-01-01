@@ -19,7 +19,10 @@ type sourceFence struct {
 }
 
 func (f sourceFence) publish() error {
-	marker := filepath.Join(f.dir, retiredSource)
+	return f.exchange(retiredSource)
+}
+func (f sourceFence) exchange(folder string) error {
+	marker := filepath.Join(f.dir, folder)
 	if err := os.Mkdir(marker, 0700); err != nil && !os.IsExist(err) {
 		return err
 	}

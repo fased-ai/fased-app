@@ -907,3 +907,22 @@ func preservesQuota(old, next *ServiceQuotaRule, now int64) bool {
 	}
 	return true
 }
+
+// CheckPaperHolds inspects the stored window before any counter rollover.
+// An unpriced request is still a hold even when its amount is zero.
+func CheckPaperHolds(dir string) error {
+	raw, err := os.ReadFile(filepath.Join(dir, "service-quotas.json"))
+	if err != nil {
+		return err
+	}
+	rules, _, err := decodeQuotaBook(raw)
+	if err != nil {
+		return err
+	}
+	for _, r := range rules {
+		if r.HeldRequestsMonth != 0 || r.HeldTodayMicroUSD != 0 || r.HeldMonthMicroUSD != 0 {
+			return errors.New("Paper handoff requires provider reconciliation")
+		}
+	}
+	return nil
+}

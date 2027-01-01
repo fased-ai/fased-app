@@ -82,7 +82,11 @@ func prepareServer(ctx context.Context, dir, listen, publicOrigin string, assets
 	if err = CheckSourceActive(dir); err != nil {
 		return nil, err
 	}
-	lock, err := LockInstance(filepath.Join(dir, "instance.lock"))
+	authority, err := custody.PaperAuthorityPath(dir)
+	if err != nil {
+		return nil, err
+	}
+	lock, err := lockProfile(filepath.Join(dir, "instance.lock"), authority != "")
 	if err != nil {
 		return nil, err
 	}
@@ -97,6 +101,12 @@ func prepareServer(ctx context.Context, dir, listen, publicOrigin string, assets
 	if err = checkColdFinancialWAL(ctx, dir); err != nil {
 		lock.Close()
 		return nil, err
+	}
+	if authority != "" {
+		if err = checkPaperHandoff(ctx, dir); err != nil {
+			lock.Close()
+			return nil, err
+		}
 	}
 	if deferBackground {
 		sqliteutil.ConfigureCoreSync(lock.file)

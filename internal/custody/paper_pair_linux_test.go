@@ -2,7 +2,9 @@ package custody
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"os/exec"
@@ -23,7 +25,28 @@ func TestPaperPairPeer(t *testing.T) {
 	if base == "" {
 		return
 	}
-	ctx, lease, e := BindPaperCore(t.Context(), base+"/core", base+"/app", base+"/owner")
+	var expected uint64
+	waiting := os.Getenv("FASED_PAIR_STANDBY") == "1"
+	if waiting || os.Getenv("FASED_PAIR_STALE") == "1" {
+		expected = 1
+	}
+	attempt := func() (context.Context, io.Closer, error) {
+		return bindPaperCore(t.Context(), base+"/core", base+"/app", base+"/owner", expected)
+	}
+	ctx, lease, e := attempt()
+	if waiting {
+		if !errors.Is(e, syscall.EAGAIN) {
+			t.Fatal("standby did not encounter active owner", e)
+		}
+		ready, err := net.Dial("unix", base+"/sync")
+		mustPair(t, err)
+		mustPair(t, ready.Close())
+		deadline := time.Now().Add(8 * time.Second)
+		for errors.Is(e, syscall.EAGAIN) && time.Now().Before(deadline) {
+			time.Sleep(20 * time.Millisecond)
+			ctx, lease, e = attempt()
+		}
+	}
 	if os.Getenv("FASED_PAIR_DENY") == "1" {
 		if e == nil {
 			lease.Close()
@@ -74,11 +97,11 @@ func TestPaperPairHandoff(t *testing.T) {
 	if CheckPaperCore(t.Context(), core) == nil {
 		t.Fatal("unbound startup")
 	}
-	if _, e := claimPaperCore(path, base+"/copy"); e == nil {
+	if _, e := claimPaperCore(path, base+"/copy", 0); e == nil {
 		t.Fatal("copied core")
 	}
 	mustPair(t, os.WriteFile(base+"/duplicate", []byte(record), 0600))
-	if _, e := claimPaperCore(base+"/duplicate", core); e == nil {
+	if _, e := claimPaperCore(base+"/duplicate", core, 0); e == nil {
 		t.Fatal("copied authority")
 	}
 	if _, e := NewService(cfg); e == nil {
@@ -88,6 +111,10 @@ func TestPaperPairHandoff(t *testing.T) {
 	if _, e := claimPaperSigner(path, base+"/copy"); e == nil {
 		t.Fatal("copied signer accepted")
 	}
+	for _, d := range []string{"/signer.lock", "/.paper-locks"} {
+		mustPair(t, os.Mkdir(vault+d, 0700))
+	}
+	mustPair(t, os.WriteFile(vault+"/.paper-locks/signer.lock", nil, 0600))
 	p, e := claimPaperSigner(path, base)
 	mustPair(t, e)
 	defer p.Close()
@@ -119,11 +146,12 @@ func TestPaperPairHandoff(t *testing.T) {
 	l, e := net.ListenUnix("unix", &net.UnixAddr{Name: base + "/sync", Net: "unix"})
 	mustPair(t, e)
 	defer l.Close()
-	launch := func(deny bool) *exec.Cmd {
+	launch := func(deny bool, mode ...string) *exec.Cmd {
 		cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestPaperPairPeer$")
 		cmd.Stdout = os.Stderr
 		cmd.Stderr = os.Stderr
 		cmd.Env = append(os.Environ(), "FASED_PAIR_TEST="+base, "GORACE=atexit_sleep_ms=0")
+		cmd.Env = append(cmd.Env, mode...)
 		if deny {
 			cmd.Env = append(cmd.Env, "FASED_PAIR_DENY=1")
 			mustPair(t, cmd.Run())
@@ -133,8 +161,8 @@ func TestPaperPairHandoff(t *testing.T) {
 		t.Cleanup(func() { cmd.Process.Kill(); cmd.Wait() })
 		return cmd
 	}
+	peer := launch(false)
 	for gen := uint64(1); gen <= 2; gen++ {
-		peer := launch(false)
 		mustPair(t, l.SetDeadline(time.Now().Add(5*time.Second)))
 		c, e := l.AcceptUnix()
 		mustPair(t, e)
@@ -161,16 +189,28 @@ func TestPaperPairHandoff(t *testing.T) {
 		}
 		set(gen)
 		mustPair(t, edit.Close())
+		var standby *exec.Cmd
+		if gen == 1 {
+			standby = launch(false, "FASED_PAIR_STANDBY=1")
+			ready, e := l.AcceptUnix()
+			mustPair(t, e)
+			mustPair(t, ready.Close())
+		}
 		mustPair(t, peer.Process.Kill())
 		peer.Wait()
 		if _, e := p.admit(c, os.Getuid()); e == nil {
 			t.Fatal("dead peer reused")
 		}
 		launch(true)
-		done()
 		if p.epoch() != gen {
 			t.Fatal("failed admission changed generation")
 		}
+		done()
+		peer = standby
+	}
+	launch(true, "FASED_PAIR_STALE=1")
+	if p.epoch() != 2 {
+		t.Fatal("stale nomination advanced generation")
 	}
 	mustPair(t, os.Rename(path, path+".held"))
 	launch(true)

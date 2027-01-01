@@ -5,7 +5,9 @@ package executorlock
 
 import (
 	"os"
+	"path/filepath"
 	"runtime"
+	"syscall"
 
 	"golang.org/x/sys/unix"
 )
@@ -36,4 +38,25 @@ func (d *Directory) Close() error {
 		return nil
 	}
 	return d.dir.Close()
+}
+
+// PairedFile reopens the retained inode only after offline enrollment has
+// replaced the legacy startup path. Never create a missing retained file.
+func PairedFile(dir, name string) (*os.File, error) {
+	for _, p := range []string{filepath.Join(dir, name), filepath.Join(dir, ".paper-locks")} {
+		st, e := os.Lstat(p)
+		if e != nil || !st.IsDir() || st.Mode().Perm() != 0700 {
+			return nil, os.ErrPermission
+		}
+	}
+	f, e := os.OpenFile(filepath.Join(dir, ".paper-locks", name), os.O_RDWR|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
+	if e != nil {
+		return nil, e
+	}
+	st, e := f.Stat()
+	if e != nil || !st.Mode().IsRegular() || st.Mode().Perm() != 0600 || st.Sys().(*syscall.Stat_t).Nlink != 1 || int(st.Sys().(*syscall.Stat_t).Uid) != os.Geteuid() {
+		f.Close()
+		return nil, os.ErrPermission
+	}
+	return f, nil
 }

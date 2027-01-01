@@ -83,11 +83,20 @@ type pairStatus struct {
 }
 
 func BindPaperCore(ctx context.Context, dir, app, owner string) (context.Context, io.Closer, error) {
+	return bindPaperCore(ctx, dir, app, owner, 0)
+}
+
+// A waiting process is nominated for a single generation. A busy kernel
+// lock is retryable. Missing evidence and a missed generation are terminal.
+func bindPaperCore(ctx context.Context, dir, app, owner string, expected uint64) (context.Context, io.Closer, error) {
+	if err := ctx.Err(); err != nil {
+		return ctx, nil, err
+	}
 	path, e := PaperAuthorityPath(dir)
 	if e != nil || path == "" || app == "" || owner == "" || app == owner {
 		return ctx, nil, errPaperPair
 	}
-	lease, e := claimPaperCore(path, dir)
+	lease, e := claimPaperCore(path, dir, expected)
 	if e != nil {
 		return ctx, nil, e
 	}

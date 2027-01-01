@@ -43,3 +43,10 @@ func releaseVaultLock(f *os.File) {
 	_ = windows.UnlockFileEx(windows.Handle(f.Fd()), 0, 1, 0, &ol)
 	_ = f.Close()
 }
+
+func lockSignerProfile(dir string, paired bool) (*vaultLock, error) {
+	if paired {
+		return nil, os.ErrPermission
+	}
+	return acquireVaultLock(dir)
+}

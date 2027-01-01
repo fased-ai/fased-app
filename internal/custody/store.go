@@ -137,6 +137,13 @@ func NewService(cfg Config) (*Service, error) {
 		nowFn = time.Now
 	}
 	dir := filepath.Join(cfg.DataDir, vaultDirName)
+	invalidPair := func() bool {
+		path, e := PaperAuthorityPath(dir)
+		return e != nil || cfg.paperPair == nil && path != "" || cfg.paperPair != nil && !cfg.paperPair.current(path, dir)
+	}
+	if invalidPair() {
+		return nil, errPaperPair
+	}
 	if err := backup.CheckRetiredCopy(filepath.Join(dir, custodyDBName)); err != nil {
 		return nil, err
 	}
@@ -146,12 +153,11 @@ func NewService(cfg Config) (*Service, error) {
 	if err := os.Chmod(dir, 0o700); err != nil {
 		return nil, err
 	}
-	lockFile, err := acquireVaultLock(dir)
+	lockFile, err := lockSignerProfile(dir, cfg.paperPair != nil)
 	if err != nil {
 		return nil, err
 	}
-	path, e := PaperAuthorityPath(dir)
-	if e != nil || cfg.paperPair == nil && path != "" || cfg.paperPair != nil && !cfg.paperPair.current(path, dir) {
+	if invalidPair() {
 		releaseVaultLock(lockFile)
 		return nil, errPaperPair
 	}
@@ -1013,10 +1019,7 @@ func (s *Service) SecurityStatus(ctx context.Context) (SecurityStatus, error) {
 	// Updaters must respect the same unresolved outcomes as transfer admission,
 	// including older ambiguous failures and intents without a matching receipt.
 	var pending bool
-	if err := s.db.QueryRowContext(ctx, `SELECT
-		EXISTS(SELECT 1 FROM ledger WHERE state IN ('reserved','broadcast','unknown'))
-		OR EXISTS(SELECT 1 FROM evm_ledger WHERE `+unresolvedEVM+`)
-		OR EXISTS(`+orphanedTransfer+`)`).Scan(&pending); err != nil {
+	if err := s.db.QueryRowContext(ctx, pendingTransactionsSQL).Scan(&pending); err != nil {
 		pending = true
 	}
 
@@ -1342,4 +1345,26 @@ func firstStr(a, b string) string {
 		return strings.TrimSpace(a)
 	}
 	return strings.TrimSpace(b)
+}
+
+// Same evidence for offline enrollment and daemon readiness. An unidentified
+// transfer cannot be reconciled by starting a replacement signer.
+const pendingTransactionsSQL = `SELECT
+		EXISTS(SELECT 1 FROM ledger WHERE state IN ('reserved','broadcast','unknown'))
+		OR EXISTS(SELECT 1 FROM evm_ledger WHERE ` + unresolvedEVM + `)
+		OR EXISTS(` + orphanedTransfer + `)`
+
+// CheckPaperSignerLedger requires the caller to hold the vault lock and
+// verify a cold, checkpointed identity before reading immutable SQLite.
+func CheckPaperSignerLedger(ctx context.Context, path string) error {
+	db, err := sql.Open("sqlite", sqliteutil.FileURI(path, "mode=ro&immutable=1"))
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	var pending bool
+	if err = db.QueryRowContext(ctx, pendingTransactionsSQL).Scan(&pending); err != nil || pending {
+		return errors.New("Paper enrollment requires reconciled signer evidence")
+	}
+	return nil
 }

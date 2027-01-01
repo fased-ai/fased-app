@@ -114,7 +114,7 @@ func pairLock(f *os.File, cmd int, typ int16, start, length int64) error {
 // Byte one is a drain barrier. An orphan request keeps it shared until the
 // handler returns, so no successor can take authority during an old effect.
 // The Core must never open another descriptor for this file (POSIX locks).
-func claimPaperCore(path, dir string) (claim, error) {
+func claimPaperCore(path, dir string, expected uint64) (claim, error) {
 	f, err := openPair(path, dir, false)
 	if err != nil {
 		return nil, err
@@ -122,7 +122,7 @@ func claimPaperCore(path, dir string) (claim, error) {
 	err = pairLock(f.File, unix.F_SETLK, unix.F_WRLCK, 0, 2)
 	if err == nil {
 		n, e := f.readEpoch()
-		if e != nil || n >= math.MaxInt64-4 {
+		if e != nil || n >= math.MaxInt64-4 || expected != 0 && n != expected {
 			f.Close()
 			return nil, errPaperPair
 		}
