@@ -2163,6 +2163,12 @@ func (s *Service) stopLocal(ctx context.Context, k KillState) ([]stopWork, error
 			work = append(work, stopWork{id, ids})
 		}
 	}
+	// The latch was committed separately. A failed or ineligible batch rolls
+	// back before the existing best-effort path handles each surviving row.
+	if len(plans)+len(bots) > 1 && s.store.stopPaperBatch(ctx, k, plans, bots) {
+		s.store.notifyMutated()
+		return work, errors.Join(errs...)
+	}
 	for _, id := range plans {
 		p, e := s.store.getPlan(ctx, id)
 		if e == nil {

@@ -879,6 +879,65 @@ func requireTradeWrite(result sql.Result, err error) error {
 	return nil
 }
 
+// stopPaperBatch saves one FULL commit for the local changes instead of one
+// per item. A live plan must go through the normal cancellation work list.
+// Only the caller holding opMu may use this after committing the stop latch.
+func (s *store) stopPaperBatch(ctx context.Context, k KillState, plans, bots []string) bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.closed || s.db == nil {
+		return false
+	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false
+	}
+	defer tx.Rollback()
+	var active bool
+	if err := tx.QueryRowContext(ctx, "SELECT active FROM trade_kill WHERE id=1").Scan(&active); err != nil || !active {
+		return false
+	}
+	// Legacy Paper fixtures can have no account or execution mode. Any
+	// explicit non-Paper scope stays on the ordinary per-item path.
+	paper := func(mode, account string) bool {
+		return (mode == "" || mode == ExecutionModePaper) && (account == "" || account == ExecutionModePaper)
+	}
+	for _, id := range plans {
+		var raw []byte
+		var p OrderPlan
+		if err := tx.QueryRowContext(ctx, "SELECT payload_json FROM trade_plans WHERE id=? AND status=?", id, StatusActive).Scan(&raw); err != nil {
+			return false
+		}
+		if json.Unmarshal(raw, &p) != nil || p.ID != id || p.Status != StatusActive || !p.Simulated || !paper(p.ExecutionMode, p.AccountID) {
+			return false
+		}
+		if len(p.prepareStop(k)) != 0 || writePlan(ctx, tx, p) != nil {
+			return false
+		}
+	}
+	for _, id := range bots {
+		var raw []byte
+		var b TradeBot
+		if err := tx.QueryRowContext(ctx, "SELECT payload_json FROM trade_bots WHERE id=? AND status=?", id, BotStatusRunning).Scan(&raw); err != nil {
+			return false
+		}
+		if json.Unmarshal(raw, &b) != nil || b.ID != id || b.Status != BotStatusRunning || !paper(b.ExecutionMode, b.AccountID) {
+			return false
+		}
+		b.Status, b.LastError, b.UpdatedAt = BotStatusPaused, k.Reason, k.UpdatedAt
+		payload, err := json.Marshal(b)
+		if err != nil {
+			return false
+		}
+		if err := requireTradeWrite(tx.ExecContext(ctx, "UPDATE trade_bots SET status=?,payload_json=?,updated_at=? WHERE id=? AND status=?", b.Status, string(payload), b.UpdatedAt, id, BotStatusRunning)); err != nil {
+			return false
+		}
+	}
+	return tx.Commit() == nil
+}
+
 // Snapshot IDs before changing statuses. Never page through a shrinking set.
 func (s *store) stopIDs(ctx context.Context) (plans, bots, stopped []string, err error) {
 	s.mu.RLock()

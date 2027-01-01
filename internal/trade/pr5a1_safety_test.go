@@ -881,3 +881,54 @@ func TestStopRollbackPartialPeerResume(t *testing.T) {
 		})
 	}
 }
+
+func TestPaperStopBatchRecovery(t *testing.T) {
+	ctx := t.Context()
+	cfg := Config{DataDir: t.TempDir()}
+	s, err := NewService(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	p := OrderPlan{ID: "paper", Simulated: true, ExecutionMode: ExecutionModePaper, Status: StatusActive}
+	b := TradeBot{ID: "worker", Status: BotStatusRunning, ExecutionMode: ExecutionModePaper, TotalOrders: 7}
+	if err := s.store.savePlan(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.store.saveBot(ctx, b); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.store.db.ExecContext(ctx, "CREATE TRIGGER refuse_pause BEFORE UPDATE ON trade_bots BEGIN SELECT RAISE(IGNORE); END"); err != nil {
+		t.Fatal(err)
+	}
+	k, err := s.SetKillSwitch(ctx, true, "test stop", "owner")
+	if err == nil || !k.Active {
+		t.Fatalf("incomplete stop: %+v %v", k, err)
+	}
+	if got, err := s.store.getPlan(ctx, p.ID); err != nil || !got.StopOpen || got.Status != StatusKilled {
+		t.Fatalf("best effort plan: %+v %v", got, err)
+	}
+	if _, err := s.SetKillSwitch(ctx, false, "resume", "owner"); err == nil {
+		t.Fatal("resumed with an unpaused bot")
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := NewService(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	if !reopened.IsKillSwitchActive(ctx) {
+		t.Fatal("stop latch lost on reopen")
+	}
+	if _, err := reopened.store.db.ExecContext(ctx, "DROP TRIGGER refuse_pause"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reopened.SetKillSwitch(ctx, true, "retry", "owner"); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := reopened.store.getBot(ctx, b.ID); err != nil || got.Status != BotStatusPaused || got.TotalOrders != 7 {
+		t.Fatalf("bot: %+v %v", got, err)
+	}
+}
