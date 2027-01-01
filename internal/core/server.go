@@ -103,8 +103,14 @@ func prepareServer(ctx context.Context, dir, listen, publicOrigin string, assets
 		return nil, err
 	}
 	var history trade.PaperHistory
+	var generation uint64
 	if authority != "" {
-		if err = checkReviewedHandoff(ctx, dir, custody.PaperReview(ctx), &history); err != nil {
+		generation = custody.PaperGeneration(ctx)
+		if generation == 0 {
+			lock.Close()
+			return nil, errors.New("missing Paper generation")
+		}
+		if err = checkGenerationHandoff(ctx, dir, custody.PaperReview(ctx), &history, generation); err != nil {
 			lock.Close()
 			return nil, err
 		}
@@ -119,6 +125,7 @@ func prepareServer(ctx context.Context, dir, listen, publicOrigin string, assets
 	}
 	store.reviewedHistory = history
 	store.pairedPaper = authority != ""
+	store.paperGeneration = generation
 	store.providerFixture = fixture
 	store.providerOnlyFixture = providerOnly
 	if fixture {

@@ -80,6 +80,15 @@ func PaperReview(ctx context.Context) string {
 	return c.reviewPin()
 }
 
+// PaperGeneration reads the existing claim, without reopening the lock file.
+func PaperGeneration(ctx context.Context) uint64 {
+	c, _ := ctx.Value(pairContextKey{}).(claim)
+	if c == nil {
+		return 0
+	}
+	return c.epoch()
+}
+
 type claim interface {
 	reviewPin() string
 	signerPID(net.Conn) int32

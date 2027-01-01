@@ -595,6 +595,9 @@ func (st *store) nextPendingPaper(ctx context.Context, after string) (PaperFill,
 }
 
 func (s *Service) deliverPaperFill(ctx context.Context, f PaperFill, leg *paperCloseEvent) error {
+	if s.cfg.PaperGeneration != 0 && (f.Recovered || s.cfg.OnPaperFill == nil) {
+		return ErrExecutionUncertain
+	}
 	if leg != nil {
 		if s.cfg.OnPaperPositionClosed == nil {
 			return ErrExecutionUncertain
@@ -609,6 +612,9 @@ func (s *Service) deliverPaperFill(ctx context.Context, f PaperFill, leg *paperC
 		}
 	} else if leg == nil {
 		return ErrExecutionUncertain
+	}
+	if s.cfg.PaperGeneration != 0 {
+		return s.store.acknowledgePairedFill(ctx, s.cfg.PaperGeneration, f, leg)
 	}
 	st := s.store
 	st.mu.RLock()

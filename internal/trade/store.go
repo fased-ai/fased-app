@@ -324,6 +324,7 @@ CREATE INDEX IF NOT EXISTS idx_paper_fills_created ON paper_fills (created_at DE
 		{"paper_positions", "posted_fees", "REAL NOT NULL DEFAULT 0"},
 		{"paper_positions", "margin_bands", "TEXT NOT NULL DEFAULT 'null'"},
 		{"paper_fills", "task_pending", "INTEGER NOT NULL DEFAULT 0"},
+		{"paper_fills", "delivery_proof", "TEXT NOT NULL DEFAULT ''"},
 		{"paper_fills", "pending_close", "TEXT NOT NULL DEFAULT ''"},
 	} {
 		var exists bool

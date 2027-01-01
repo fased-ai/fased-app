@@ -76,6 +76,7 @@ type Store struct {
 
 	reviewedHistory     trade.PaperHistory
 	pairedPaper         bool
+	paperGeneration     uint64
 	providerFixture     bool
 	providerOnlyFixture bool // Installed provider proof never grants paper/mining/signer fixture authority.
 	rpcAdmission        bool // Disabled in ordinary constructors; tests only.

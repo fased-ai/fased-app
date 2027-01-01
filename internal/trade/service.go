@@ -34,6 +34,7 @@ type TradeNotification struct {
 
 // Config wires injected market data, external kill check, live execution router, and alert callback for Service.
 type Config struct {
+	PaperGeneration    uint64
 	ReviewedHistory    PaperHistory
 	DataDir            string
 	FixtureMode        bool

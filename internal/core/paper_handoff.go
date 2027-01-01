@@ -21,15 +21,19 @@ func checkPaperHandoff(ctx context.Context, dir string) error {
 }
 
 func checkReviewedHandoff(ctx context.Context, dir, review string, history *trade.PaperHistory) error {
+	return checkGenerationHandoff(ctx, dir, review, history, 0)
+}
+
+func checkGenerationHandoff(ctx context.Context, dir, review string, history *trade.PaperHistory, generation uint64) error {
 	if !(*trade.Service)(nil).RestartReady(ctx, dir) || !(*tasks.Engine)(nil).RestartReady(ctx, dir) {
 		return errors.New("Paper handoff requires settled trade and task receipts")
 	}
 	if e := providers.CheckPaperHolds(dir); e != nil {
 		return e
 	}
+	var pending bool
 	for _, item := range []struct{ name, blocked string }{
-		{"trade/trade.sqlite", `SELECT EXISTS(SELECT 1 FROM paper_fills WHERE task_pending IS NOT 0)
- OR EXISTS(SELECT 1 FROM trade_kill WHERE resume_pending IS NOT 0)`},
+		{"trade/trade.sqlite", `SELECT EXISTS(SELECT 1 FROM trade_kill WHERE resume_pending IS NOT 0)`},
 		{"tasks/tasks.sqlite", `SELECT EXISTS(SELECT 1 FROM tasks WHERE next_run_at>0)`},
 		{"automation/automation.sqlite", `SELECT EXISTS(SELECT 1 FROM triggers WHERE enabled IS NOT 0)`},
 		// A rejected approval can outlive the waiting projection. Only an exact
@@ -49,14 +53,25 @@ func checkReviewedHandoff(ctx context.Context, dir, review string, history *trad
  OR EXISTS(SELECT 1 FROM polygon_fills) OR EXISTS(SELECT 1 FROM polymarket_redemptions)
  OR EXISTS(SELECT 1 FROM polymarket_orders WHERE execution_mode IS NOT 'paper')`},
 	} {
-		if e := paperLedger(ctx, dir, item.name, item.blocked, review, history); e != nil {
+		if e := paperLedger(ctx, dir, item.name, item.blocked, review, history, &pending); e != nil {
 			return fmt.Errorf("Paper handoff paused for %s: %w", item.name, e)
+		}
+	}
+	// Enrollment remains read-only and cannot consume a previous receipt.
+	// Only an authenticated successor reaches reconciliation, and only after
+	// every module, including the historical venue review, passed admission.
+	if pending {
+		if generation < 2 {
+			return errors.New("Paper handoff requires acknowledged fills")
+		}
+		if err := trade.ReconcilePaperDelivery(ctx, dir, generation); err != nil {
+			return fmt.Errorf("Paper fill acknowledgement requires review: %w", err)
 		}
 	}
 	return ctx.Err()
 }
 
-func paperLedger(ctx context.Context, dir, name, query, review string, history *trade.PaperHistory) error {
+func paperLedger(ctx context.Context, dir, name, query, review string, history *trade.PaperHistory, pending *bool) error {
 	path := filepath.Join(dir, name)
 	st, e := os.Lstat(path)
 	if e != nil || !st.Mode().IsRegular() || st.Size() == 0 {
@@ -75,6 +90,9 @@ func paperLedger(ctx context.Context, dir, name, query, review string, history *
 	var blocked bool
 	switch name {
 	case "trade/trade.sqlite":
+		if e = tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM paper_fills WHERE task_pending IS NOT 0)").Scan(pending); e != nil {
+			return e
+		}
 		if review == "" {
 			query += " OR EXISTS(SELECT 1 FROM trade_effects WHERE delivered IS NOT 1)"
 		} else {
