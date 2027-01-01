@@ -11,14 +11,27 @@ d = Path(os.environ['LAB_DIR'])
 guard = (d / 'host.lock').open('a')
 fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
 unread = os.environ.get('F2_UNREAD') == '1'
+if sys.argv[1:] not in ([], ['--recover']):
+    raise SystemExit('unknown launch mode')
 recovering = sys.argv[1:] == ['--recover']
 checkpoint = d / 'checkpoint.json'
 other = Path(os.environ['REPLICA_DIR'])
 disks = [d / 'A.raw', other / 'B.raw']
-if not recovering:
-    sp.run(['truncate', '-s', '256M', disks[0]], check=True)
-    sp.run(['mkfs.ext4', '-q', '-E', 'root_owner=1000:1000', '-F', disks[0]], check=True)
-    shutil.copyfile(*disks)
+if recovering:
+    if not checkpoint.is_file() or checkpoint.is_symlink() or checkpoint.with_suffix('.next').exists():
+        print('HOLD missing or incomplete control checkpoint. No executor admitted.')
+        raise SystemExit(42)
+else:
+    # Never interpret lost control state as permission to format a new pair.
+    for root in (d, other):
+        for entry in root.iterdir():
+            if entry != d / 'host.lock':
+                raise FileExistsError('fresh lab requires empty directories')
+    with disks[0].open('xb') as primary, disks[1].open('xb') as mirror:
+        primary.truncate(256 * 1024 ** 2)
+        sp.run(['mkfs.ext4', '-q', '-E', 'root_owner=1000:1000', '-F', disks[0]], check=True)
+        with disks[0].open('rb') as source:
+            shutil.copyfileobj(source, mirror)
 assert d.stat().st_dev != other.stat().st_dev
 print('separate filesystems', [d.stat().st_dev, other.stat().st_dev])
 
@@ -418,6 +431,11 @@ def interrupt():
     a.link(False)
     a.wait('LINK DOWN', 2)
     b.wait('LINK DOWN', 2)
+    if os.environ.get('F2_TOTAL_LOSS') == '1':
+        # Leave every guest and service running for the external power cut.
+        a.send('unread')
+        time.sleep(24)
+        raise TimeoutError('missed full lab cut')
     if unread:
         # End C's session while A remains the only active holder. No later
         # authority mutation can race the watchdog's independent record.

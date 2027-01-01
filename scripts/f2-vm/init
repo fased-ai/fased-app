@@ -4,6 +4,13 @@ export PATH=/bin HOME=/tmp GOMAXPROCS=2 FASED_FAST_TEST_KDF=1 PYTHONDONTWRITEBYT
 mount -t devtmpfs devtmpfs /dev
 mount -t proc proc /proc
 mount -t sysfs sysfs /sys
+if [[ $node == 4 ]]; then
+    until [ -b /dev/vda ]; do sleep .2; done
+    # Journal recovery is restricted to a disposable QEMU snapshot.
+    mount -t ext4 /dev/vda /tmp
+    cd /tmp
+    exec setpriv --reuid=1000 --regid=1000 --clear-groups --no-new-privs python3 -u /salvage.py
+fi
 if [[ $node == 3 ]]; then
     until [ -b /dev/vda ]; do sleep .2; done
     mount -t ext4 /dev/vda /tmp
