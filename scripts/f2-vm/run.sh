@@ -20,7 +20,7 @@ printf '{"Replace":{"%s/internal/core/seed_paper_qa_test.go":"%s/seed.go","%s/in
 export GOPROXY=off GOSUMDB=off GOMAXPROCS=3
 for p in custody core;do go test -c -mod=readonly -overlay="$d/overlay.json" -o "$d/$p.test" ./internal/$p; done
 cd "$d"
-mkdir -p fs/{usr/lib64,bin,dev,proc,sys,tmp,etc}
+mkdir -p fs/{usr/lib64,bin,dev,proc,sys,tmp,etc,mirror}
 ln -s usr/lib64 fs/lib64
 ln -s bin/bash fs/sh
 ln -s bash fs/bin/sh
@@ -45,4 +45,4 @@ chmod 0500 fs/{primary,rollback,supervisor}
 cp "$src"/{heartbeat.py,exercise.py} fs/
 (cd fs; find . -print0|cpio -o -0 -H newc --owner=1000:1000 >../initrd)
 ls -lh initrd
-python3 -Bu "$src/controller.py"
+python3 -Bu "$src/watchdog.py"

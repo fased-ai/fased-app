@@ -1,4 +1,5 @@
 """Single independent witness for the disposable Paper VM lab only."""
+import hashlib
 import json
 import os
 import re
@@ -46,19 +47,45 @@ def persist(path, state):
         os.close(fd)
 
 
+def fingerprint(state):
+    return hashlib.sha256(json.dumps(state).encode()).hexdigest()
+
+
+def recover(paths, expected, replacement):
+    # An absent record on an existing disk is damage. Only a freshly
+    # provisioned replacement may receive a copy of the surviving decision.
+    if replacement not in (-1, 0, 1):
+        raise ValueError('invalid replacement')
+    states = []
+    for index, path in enumerate(paths):
+        if path.with_suffix(".next").exists():
+            raise RuntimeError("incomplete authority update")
+        if index == replacement:
+            if path.exists():
+                raise RuntimeError("replacement not empty")
+            continue
+        state = json.loads(path.read_text())
+        if fingerprint(state) != expected:
+            raise RuntimeError("authority history mismatch")
+        states.append(state)
+    if replacement != -1:
+        persist(paths[replacement], states[0])
+    return states[0]
+
+
 def serve():
     if os.getpid() != 1 or os.getuid() != 1000 or not os.path.ismount("/tmp"):
         raise RuntimeError("witness guest only")
-    path = Path("/tmp/authority.json")
-    # No automatic initialization on reboot or ambiguous interrupted writes.
-    if path.with_suffix(".next").exists():
-        raise RuntimeError("incomplete authority update")
-    state = json.loads(path.read_text())
+    if not os.path.ismount("/mirror"):
+        raise RuntimeError("missing authority mirror")
+    paths = [Path(root) / "authority.json" for root in ("/tmp", "/mirror")]
+    state = recover(paths, os.environ["expected"], int(os.environ["replace_disk"]))
     print("WITNESS", Path("/proc/sys/kernel/random/boot_id").read_text().strip(), *state)
     while True:
         result, updated = decision(state, json.loads(input()))
         if updated != state:
-            persist(path, updated)
+            for path in paths:
+                persist(path, updated)
             state = updated
         print("REPLY", result, *state)
 

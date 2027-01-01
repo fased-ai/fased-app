@@ -7,6 +7,8 @@ mount -t sysfs sysfs /sys
 if [[ $node == 3 ]]; then
     until [ -b /dev/vda ]; do sleep .2; done
     mount -t ext4 /dev/vda /tmp
+    until [ -b /dev/vdb ]; do sleep .2; done
+    mount -t ext4 /dev/vdb /mirror
     stty -echo </dev/console
     cd /tmp
     exec setpriv --reuid=1000 --regid=1000 --clear-groups --no-new-privs python3 -u /authority.py

@@ -2,39 +2,64 @@ import socket, os, json, time, subprocess as sp, threading, tempfile
 import concurrent.futures, select
 import hashlib, shutil, stat
 from pathlib import Path
-from authority import EMPTY
+import fcntl, signal, struct, sys
+from authority import EMPTY, fingerprint, persist
 if not __debug__ or os.getuid() == 0:
     raise RuntimeError('requires assertions and an unprivileged host user')
 os.umask(0o077)
-d = Path(tempfile.mkdtemp(dir=os.getcwd(), prefix='test-'))
-other = Path(tempfile.mkdtemp(dir=os.environ['REPLICA_DIR'], prefix='replica-'))
+d = Path(os.environ['LAB_DIR'])
+guard = (d / 'host.lock').open('a')
+fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
+recovering = sys.argv[1:] == ['--recover']
+checkpoint = d / 'checkpoint.json'
+other = Path(os.environ['REPLICA_DIR'])
 disks = [d / 'A.raw', other / 'B.raw']
-sp.run(['truncate', '-s', '256M', disks[0]], check=True)
-sp.run(['mkfs.ext4', '-q', '-E', 'root_owner=1000:1000', '-F', disks[0]], check=True)
-shutil.copyfile(*disks)
-assert disks[0].stat().st_dev != disks[1].stat().st_dev
-print('separate filesystems', [p.stat().st_dev for p in disks])
+if not recovering:
+    sp.run(['truncate', '-s', '256M', disks[0]], check=True)
+    sp.run(['mkfs.ext4', '-q', '-E', 'root_owner=1000:1000', '-F', disks[0]], check=True)
+    shutil.copyfile(*disks)
+assert d.stat().st_dev != other.stat().st_dev
+print('separate filesystems', [d.stat().st_dev, other.stat().st_dev])
 
 class Witness:
     """Point-to-point virtual serial channel. No network or Paper volume."""
 
     def __init__(self):
-        self.disk = d / 'authority.raw'
-        seed = d / 'seed'
-        seed.mkdir()
-        (seed / 'authority.json').write_text(json.dumps(EMPTY))
-        sp.run(['truncate', '-s', '32M', self.disk], check=True)
-        sp.run(['mkfs.ext4', '-q', '-F', '-d', seed, '-E',
-                'root_owner=1000:1000', self.disk], check=True)
+        self.images = [p / 'authority.raw' for p in (d, other)]
+        if not recovering:
+            seed = d / 'seed'
+            seed.mkdir()
+            (seed / 'authority.json').write_text(json.dumps(EMPTY))
+            for image in self.images:
+                self.format(image, seed)
         self.boots = set()
         self.state = EMPTY
+        self.expected = fingerprint(EMPTY)
         self.vm = None
+
+    @staticmethod
+    def format(image, seed=None):
+        with image.open('xb') as f:
+            f.truncate(32 * 1024**2)
+        args = ['mkfs.ext4', '-q', '-F', '-E', 'root_owner=1000:1000']
+        if seed:
+            args += ['-d', seed]
+        sp.run(args + [image], check=True)
 
     def start(self):
         assert self.vm is None or self.vm.p.poll() is not None
-        self.vm = VM(3, 'C%d' % len(self.boots), self.disk)
+        missing = [i for i, disk in enumerate(self.images) if not disk.exists()]
+        if len(missing) > 1:
+            raise RuntimeError('no surviving authority')
+        if missing:
+            self.format(self.images[missing[0]])
+        self.vm = VM(3, 'C%d' % len(self.boots), self.images,
+                     missing[0] if missing else -1)
         boot, *record = self.vm.wait('WITNESS')
-        assert boot not in self.boots and record == list(map(str, self.state))
+        self.state = [int(record[0]), *record[1:]]
+        assert boot not in self.boots and fingerprint(self.state) == self.expected
+        if missing:
+            print('Recovered authority disk', missing[0], 'epoch', self.state[0])
         self.boots.add(boot)
         self.seq = 0
 
@@ -49,6 +74,7 @@ class Witness:
         self.seq += 1
         result, n, *fields = self.vm.wait('REPLY', self.seq, 6)
         self.state = [int(n), *fields]
+        self.expected = fingerprint(self.state)
         return result
 
 
@@ -89,6 +115,8 @@ def rebuild(paths, witness):
 
 def compare(paths):
     hashes = [disk_hash(path) for path in paths]
+    if paths[0].stat().st_dev == paths[1].stat().st_dev:
+        raise ValueError('replicas share a filesystem')
     if hashes[0] != hashes[1]:
         raise ValueError('divergent replicas')
     print('matched disks', hashes[0][:16])
@@ -201,25 +229,75 @@ class Fence:
             vm.call('blockdev-del', {'node-name': name})
         assert self.server.poll() is None
         print('blocked by witness and both disks')
-failure_controls()
+if not recovering:
+    failure_controls()
 fence = Fence(disks)
 hosts = []
 clock = time.monotonic
 
+class Adopted:
+    """Only the standby child inherited by the lab subreaper is eligible."""
+    def __init__(self, pid):
+        self.pid = pid
+        self.status = None
+        self.stdin = os.fdopen(int(os.environ['CONSOLE']), 'wb', buffering=0)
+        children = Path('/proc/thread-self/children').read_text().split()
+        assert children == [str(pid)]
+        self.fd = os.pidfd_open(pid)
+        assert self.poll() is None
+
+    def poll(self):
+        if self.status is None:
+            child, status = os.waitpid(self.pid, os.WNOHANG)
+            if child:
+                self.status = os.waitstatus_to_exitcode(status)
+        return self.status
+
+    def kill(self):
+        signal.pidfd_send_signal(self.fd, signal.SIGKILL)
+
+    def wait(self, timeout):
+        if not select.select([self.fd], [], [], timeout)[0]:
+            raise TimeoutError('standby still alive')
+        return self.poll()
+
+
 class VM:
 
-    def __init__(self, n, label, witness_disk=None):
+    def __init__(self, n, label, witness_disks=None, replacement=-1):
         self.slot = label[0]
         self.label = label
         q = str(d / (label + '.qmp'))
         self.log = d / (label + '.txt')
         net = 'stream,id=nic,addr.type=unix,addr.path=' + str(d / 'lan') + ',server=' + ('on' if n == 2 else 'off')
         args = ['qemu-system-x86_64', '-nodefaults', '-display', 'none', '-no-reboot', '-machine', 'pc,accel=kvm', '-cpu', 'host', '-smp', '2', '-m', '1152', '-kernel', os.environ['GUEST_KERNEL'], '-initrd', 'initrd', '-append', 'console=ttyS0 quiet panic=1 node=' + str(n) + ' net.ifnames=0', '-qmp', 'unix:' + q + ',server=on,wait=off', '-serial', 'stdio', '-netdev', net, '-device', 'virtio-net-pci,netdev=nic,id=lan,mac=52:54:00:12:23:0' + str(n)]
-        if witness_disk is not None:
-            args = args[:args.index('-netdev')] + ['-nic', 'none', '-drive',
-                'file=%s,if=virtio,format=raw,cache=writethrough' % witness_disk]
+        if witness_disks is not None:
+            args = args[:args.index('-netdev')] + ['-nic', 'none']
+            args[args.index('-append') + 1] += (
+                ' expected=%s replace_disk=%d' % (witness.expected, replacement))
+            for disk in witness_disks:
+                args += ['-drive', 'file=%s,if=virtio,format=raw,cache=writethrough' % disk]
             args[args.index('initrd')] = 'witness-initrd'
-        self.p = sp.Popen(args, stdin=sp.PIPE, stdout=self.log.open('wb'), stderr=sp.STDOUT)
+        standby = label == 'B'
+        stream = int(os.environ['STANDBY_INPUT']) if standby else sp.PIPE
+        self.p = sp.Popen(args, stdin=stream, stdout=self.log.open('wb'), stderr=sp.STDOUT)
+        if standby:
+            os.close(stream)
+            self.p.stdin = os.fdopen(int(os.environ['CONSOLE']), 'wb', buffering=0)
+        self.connect(q)
+
+    @classmethod
+    def adopt(cls, pid, boot):
+        vm = cls.__new__(cls)
+        vm.label = vm.slot = 'B'
+        vm.boot = boot
+        vm.log = d / 'B.txt'
+        vm.p = Adopted(pid)
+        vm.connect(str(d / 'B.qmp'))
+        assert vm.wait('BOOT')[1] == boot
+        return vm
+
+    def connect(self, q):
         hosts.append(self)
         self.s = socket.socket(socket.AF_UNIX)
         self.s.settimeout(6)
@@ -230,6 +308,8 @@ class VM:
             except OSError:
                 self.live()
                 time.sleep(0.025)
+        pid, uid, _ = struct.unpack('3i', self.s.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
+        assert pid == self.p.pid and uid == os.getuid()
         self.f = self.s.makefile('rb')
         assert 'QMP' in json.loads(self.f.readline())
         self.call('qmp_capabilities')
@@ -286,7 +366,9 @@ class VM:
         self.call('quit')
         self.p.wait(timeout=6)
 witness = Witness()
-try:
+
+
+def interrupt():
     witness.start()
     b = VM(2, 'B')
     a = VM(1, 'A')
@@ -322,7 +404,6 @@ try:
     before = a.wait('PENDING')
     armed = threading.Event()
     prepared = threading.Event()
-    resume = threading.Event()
 
     # Only the host observes actual process death. No guest timeout votes.
     def promote():
@@ -334,9 +415,7 @@ try:
             assert a.p.wait(timeout=2) == -9
             fence.prepare(b)
             prepared.set()
-            if not resume.wait(12):
-                raise TimeoutError('test barrier')
-            fence.grant(b)
+
         finally:
             os.close(fd)
     with concurrent.futures.ThreadPoolExecutor(1) as pool:
@@ -350,13 +429,33 @@ try:
         assert witness.ask('activate', 2, bid, 'B', pinned, '-') == 'DENY'
         assert witness.ask('activate', 2, bid, 'B', stale, stale) == 'DENY'
         assert witness.ask('repair', 2, bid, 'B', stale, '-') == 'DENY'
-        witness.vm.crash()
-        failed = other / 'detached.raw'
-        disks[1].rename(failed)
+        promotion.result(timeout=3)
         assert fence.owner is None and fence.server is None
-        resume.set()
-        promotion.result(timeout=45)
-        assert disk_hash(failed) == pinned
+        persist(checkpoint, dict(epoch=fence.epoch, decision=fingerprint(witness.state),
+                                 boots=sorted(witness.boots), pid=b.p.pid, bid=bid, aid=aid,
+                                 before=before, base=base, start=start, host=os.getpid()))
+        witness.vm.crash()
+        # Detach both the primary witness disk and one data replica. Neither
+        # detached file may be consulted during recovery.
+        witness.images[0].rename(d / 'detached-authority.raw')
+        disks[1].rename(other / 'detached.raw')
+        print('Killing controller at prepared handoff. Standby PID', b.p.pid)
+        os.kill(os.getpid(), signal.SIGKILL)
+
+
+def restore():
+    saved = json.loads(checkpoint.read_text())
+    assert saved['host'] != os.getpid()
+    bid, aid = saved['bid'], saved['aid']
+    b = VM.adopt(saved['pid'], bid)
+    base, before, start = saved['base'], saved['before'], saved['start']
+    fence.epoch = saved['epoch']
+    witness.boots = set(saved['boots'])
+    witness.expected = saved['decision']
+    witness.start()
+    pinned = witness.state[-1]
+    fence.grant(b)
+    assert disk_hash(other / 'detached.raw') == pinned
     assert b.wait('BASE') == base and b.wait('RECOVERED') == before
     print('automatic VM handoff seconds', round(clock() - start, 2), flush=True)
     c = VM(1, 'Areturn')
@@ -366,6 +465,7 @@ try:
     b.wait('LINK UP', 3)
     # Power loss after activation cannot make the same authorization reusable.
     witness.vm.crash()
+    witness.images[1].rename(other / 'detached-authority.raw')
     c.attach(True)
     assert witness.ask('activate', 2, bid, 'B', pinned, pinned) == 'DENY'
     b.send('check')
@@ -381,7 +481,14 @@ try:
     fence.retire()
     compare(disks)
     assert len(witness.boots) == 4 and witness.state[:4] == [3, 'active', 'A', c.boot]
-    print('PASS three-VM authority, controller losses, replica recovery and return')
+    print('PASS host controller restart, authority loss, replica recovery and return')
+
+
+try:
+    if recovering:
+        restore()
+    else:
+        interrupt()
 except BaseException:
     for vm in hosts:
         print(vm.label, vm.log.read_text(errors='replace')[:840])
