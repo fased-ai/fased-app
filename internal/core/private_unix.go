@@ -6,7 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"syscall"
+
+	"github.com/fased-ai/fased-app/internal/executorlock"
 
 	"golang.org/x/sys/unix"
 )
@@ -21,9 +24,27 @@ func protectPath(path string, info os.FileInfo) error {
 	return nil
 }
 
-type InstanceLock struct{ file *os.File }
+type InstanceLock struct {
+	file      *os.File
+	directory executorlock.Directory
+}
 
 func LockInstance(path string) (*InstanceLock, error) {
+	l := new(InstanceLock)
+	switch filepath.Base(path) {
+	case "instance.lock", "signer.lock":
+		if err := l.directory.Acquire(filepath.Dir(path)); err != nil {
+			if errors.Is(err, unix.EWOULDBLOCK) {
+				return nil, errInstanceOwned
+			}
+			return nil, err
+		}
+		defer func() {
+			if l.file == nil {
+				l.directory.Close()
+			}
+		}()
+	}
 	if err := privateFile(path); err != nil {
 		return nil, err
 	}
@@ -38,9 +59,10 @@ func LockInstance(path string) (*InstanceLock, error) {
 		}
 		return nil, err
 	}
-	return &InstanceLock{file: file}, nil
+	l.file = file
+	return l, nil
 }
 func (l *InstanceLock) Close() error {
 	err := unix.Flock(int(l.file.Fd()), unix.LOCK_UN)
-	return errors.Join(err, l.file.Close())
+	return errors.Join(err, l.file.Close(), l.directory.Close())
 }

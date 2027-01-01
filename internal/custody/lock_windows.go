@@ -10,6 +10,8 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+type vaultLock = os.File
+
 const vaultLockName = "signer.lock"
 
 func acquireVaultLock(dir string) (*os.File, error) {

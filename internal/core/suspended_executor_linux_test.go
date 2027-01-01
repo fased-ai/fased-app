@@ -67,6 +67,16 @@ func exerciseSuspendedPaper(t *testing.T, interrupted bool) {
 			t.Fatal(err)
 		}
 		if interrupted {
+			path := filepath.Join(dir, "instance.lock")
+			if err := os.Rename(path, path+".saved"); err != nil {
+				t.Fatal(err)
+			}
+			if candidate, err := LockInstance(path); !errors.Is(err, errInstanceOwned) {
+				if candidate != nil {
+					candidate.Close()
+				}
+				t.Fatal("second executor acquired replacement lock while original suspended", err)
+			}
 			if err := cmd.Process.Kill(); err != nil {
 				t.Fatal(err)
 			}

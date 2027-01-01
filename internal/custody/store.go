@@ -67,7 +67,7 @@ type Config struct {
 // immutable transaction reviews, and the durable broadcast ledger.
 type Service struct {
 	dir                string
-	lockFile           *os.File
+	lockFile           *vaultLock
 	db                 *sql.DB
 	masterKey          []byte
 	auditHMACKey       []byte
