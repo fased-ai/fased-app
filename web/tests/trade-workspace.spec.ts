@@ -65,7 +65,7 @@ test("Trade workspace renders 1x1..2x2 Lightweight Charts, DOM & Tape dock, Unif
   );
   await expect(page.getByTestId("trade-feeds-toggle-btn")).toHaveAttribute(
     "aria-label",
-    "Stop Data",
+    "Pause quotes",
   );
 
   // Verify Lightweight Charts v5 canvas mounted inside tile-1.
@@ -1047,6 +1047,37 @@ test("Trade workspace renders 1x1..2x2 Lightweight Charts, DOM & Tape dock, Unif
   expect(errors).toEqual([]);
 });
 
+// The local Paper fixture has no venue risk worker. Supply a completed
+// risk snapshot for these synthetic venue accounts without submitting orders.
+async function mockReadyRisk(page: import("@playwright/test").Page) {
+  await page.routeWebSocket(/\/api\/v1\/stream(?:\?|$)/, (socket) => {
+    const server = socket.connectToServer();
+    socket.onMessage((raw) => {
+      if (typeof raw !== "string") return server.send(raw);
+      const frame = JSON.parse(raw);
+      if (!["sub", "unsub"].includes(frame.op)) return server.send(raw);
+      const topics = frame.topics.filter((v: string) =>
+        /^(hl|lighter)_user:/.test(v),
+      );
+      const other = frame.topics.filter((v: string) => !topics.includes(v));
+      if (other.length)
+        server.send(JSON.stringify({ ...frame, topics: other }));
+      if (topics.length)
+        socket.send(JSON.stringify({ type: "ack", event: frame.op, topics }));
+      if (frame.op === "sub")
+        for (const topic of topics)
+          socket.send(
+            JSON.stringify({
+              type: "event",
+              topic,
+              event: "riskSync",
+              payload: { data: "ready" },
+            }),
+          );
+    });
+  });
+}
+
 async function checkWalletOrderLimit(page: import("@playwright/test").Page) {
   const usd = page.getByTestId("trade-qty-usdc-input");
   const buy = page.getByTestId("trade-submit-buy-btn");
@@ -1201,6 +1232,19 @@ test("Hyperliquid Testnet, Subaccount/Spot & L1 Controls parity (PR 5B.2)", asyn
   await page.reload();
   const { accounts } = await (await discovery).json();
   expect(accounts.map((row: { id: string }) => row.id)).toEqual(["paper"]);
+  await mockReadyRisk(page);
+  const funded = {
+    ...account,
+    balanceFetchedAt: Date.now(),
+    accountValueUsd: 1250.5,
+    withdrawableUsd: 1000,
+  };
+  await page.route("**/api/v1/wallets/venues", (route) =>
+    route.fulfill({ json: { accounts: [funded] } }),
+  );
+  await page.route("**/api/v1/wallets/venues/*/balance*", (route) =>
+    route.fulfill({ json: { account: funded } }),
+  );
   await page.route("**/api/v1/trade/accounts", (route) =>
     route.fulfill({
       json: {
@@ -2228,6 +2272,7 @@ test("PR 5H.3 Lighter live trade parity: primary venue, Testnet (300) badge, liv
     if (m.type() === "error") errors.push(m.text());
   });
 
+  await mockReadyRisk(page);
   const lighterAcct = {
     id: "ltr-e2e-testnet",
     name: "Lighter Testnet Alpha",
@@ -2241,6 +2286,7 @@ test("PR 5H.3 Lighter live trade parity: primary venue, Testnet (300) badge, liv
     lighterKeyRegistered: true,
     lighterNextNonce: 42,
     custodyV2Managed: true,
+    balanceFetchedAt: Date.now(),
     accountValueUsd: 12500.5,
     withdrawableUsd: 9800.25,
     marginUsedUsd: 2700.25,
@@ -2497,7 +2543,7 @@ test("PR 5H.3 Lighter live trade parity: primary venue, Testnet (300) badge, liv
     .click();
 
   await expect(page.getByTestId("trade-lighter-testnet-pill")).toContainText(
-    "Testnet (300)",
+    "Market · Testnet",
   );
   await expect(page.getByTestId("trade-lighter-register-bar")).toHaveCount(0);
   await checkWalletOrderLimit(page);

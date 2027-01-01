@@ -1409,7 +1409,7 @@ func TestCoreReviewActiveWork(t *testing.T) {
 	}
 	for name, schema := range map[string]string{
 		"trade": `CREATE TABLE trade_reservations(id); CREATE TABLE trade_plans(status,payload_json); INSERT INTO trade_reservations VALUES(1)`,
-		"tasks": `CREATE TABLE task_runs(status); INSERT INTO task_runs VALUES ('uncertain')`,
+		"tasks": `CREATE TABLE tasks(id); INSERT INTO tasks VALUES('task'); CREATE TABLE task_runs(id,task_id,status,cost_microusd); INSERT INTO task_runs VALUES ('run','task','uncertain',0)`,
 	} {
 		db, err := sql.Open("sqlite", filepath.Join(dir, name, name+".sqlite"))
 		if err != nil {

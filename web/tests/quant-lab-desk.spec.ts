@@ -126,6 +126,7 @@ test("Quant Lab IDE, 4-Gate validation, Unified Paper Engine, Journal Analytics,
       ].join("\n"),
     );
   await page.getByTestId("strat-bars-select").selectOption("200");
+  await page.locator("details.study-costs > summary").click();
   await page.getByTestId("strat-leverage-input").fill("2");
   await page.getByRole("button", { name: "Save script", exact: true }).click();
   await expect(

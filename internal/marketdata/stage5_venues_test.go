@@ -79,7 +79,7 @@ func TestStage5PublicVenueParsersAndTransport(t *testing.T) {
 		case strings.Contains(u, "api.exchange.coinbase.com/products/") && strings.Contains(u, "/book"):
 			return stage5JSONResponse(req, `{"bids":[["3164","5.2",2]],"asks":[["3166","4.1",1]]}`), nil
 		case strings.Contains(u, "api.exchange.coinbase.com/products/") && strings.Contains(u, "/trades"):
-			return stage5JSONResponse(req, `[{"trade_id":42,"time":"2026-11-25T12:00:00Z","price":"3165","size":"0.8","side":"sell"}]`), nil
+			return stage5JSONResponse(req, `[{"trade_id":42,"time":"2026-11-25T09:46:40Z","price":"3165","size":"0.8","side":"sell"}]`), nil
 		case strings.Contains(u, "www.deribit.com/api/v2/public/get_tradingview_chart_data"):
 			return stage5JSONResponse(req, `{"result":{"status":"ok","ticks":[1795596400000,1795600000000],"open":[61000,61200],"high":[61300,61500],"low":[60900,61100],"close":[61200,61450],"volume":[12.3,18.4]}}`), nil
 		case strings.Contains(u, "www.deribit.com/api/v2/public/get_order_book"):

@@ -1081,6 +1081,14 @@ func TestAgentV2FixtureMode(t *testing.T) {
 }
 
 func TestAgentV2MultiProviderParity(t *testing.T) {
+	// Synthetic future models have no verified price. Check the default refusal
+	// before exercising serialization with a request-only fixture quota.
+	allowFixture := func(t *testing.T, s *Store, id string) {
+		t.Helper()
+		if _, err := s.Quotas.UpsertServiceQuota(t.Context(), ServiceQuotaRule{ServiceID: id, Category: "ai_provider", MaxRequestsPerMin: 60, FailClosed: true}); err != nil {
+			t.Fatal(err)
+		}
+	}
 	t.Parallel()
 
 	t.Run("Anthropic-Discovered-DisplayName-Tools", func(t *testing.T) {
@@ -1155,6 +1163,14 @@ func TestAgentV2MultiProviderParity(t *testing.T) {
 			), nil
 		})
 
+		blocked, err := s.History.CreateThread(t.Context(), "trading-analyst", "Unpriced", ant.Ref, "claude-sonnet-6-0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.Turns.Run(t.Context(), blocked.ID, AgentV2PromptInput{Content: "Hi"}, nil); err == nil || !strings.Contains(err.Error(), "verified pricing") {
+			t.Fatalf("unpriced request: %v", err)
+		}
+		allowFixture(t, s, "anthropic")
 		thread, err := s.History.CreateThread(t.Context(), "trading-analyst", "Anthropic Dyn", ant.Ref, "claude-sonnet-6-0")
 		if err != nil {
 			t.Fatal(err)
@@ -1252,6 +1268,14 @@ func TestAgentV2MultiProviderParity(t *testing.T) {
 		if _, err := s.Turns.Run(t.Context(), t1.ID, AgentV2PromptInput{Content: "Hi"}, nil); err != nil {
 			t.Fatal(err)
 		}
+		blocked, err := s.History.CreateThread(t.Context(), "trading-analyst", "Unpriced", or.Ref, "anthropic/claude-9-opus")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.Turns.Run(t.Context(), blocked.ID, AgentV2PromptInput{Content: "Hi"}, nil); err == nil || !strings.Contains(err.Error(), "verified pricing") {
+			t.Fatalf("unpriced request: %v", err)
+		}
+		allowFixture(t, s, "openrouter")
 		t2, err := s.History.CreateThread(t.Context(), "trading-analyst", "OpenRouter Dyn", or.Ref, "anthropic/claude-9-opus")
 		if err != nil {
 			t.Fatal(err)

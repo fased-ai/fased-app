@@ -561,6 +561,52 @@ func TestRecorderLinkedSidecar(t *testing.T) {
 	}
 }
 
+// Status may see no partition yet, or a complete one, never partial DDL.
+func TestRecorderStatusDuringCreation(t *testing.T) {
+	s, err := NewStore(t.TempDir(), time.Now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctx := t.Context()
+	done := make(chan error, 1)
+	go func() {
+		for day := 1; day <= 5; day++ {
+			h, err := s.borrowRecorderPartitionDB(fmt.Sprintf("2026_02_%02d", day), true)
+			if err != nil {
+				done <- err
+				return
+			}
+			s.releasePartitionDB(h)
+		}
+		done <- nil
+	}()
+	for {
+		if _, err := s.recorderStorageStats(ctx); err != nil {
+			<-done
+			t.Fatal(err)
+		}
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatal(err)
+			}
+		default:
+			continue
+		}
+		break
+	}
+	if st, err := s.recorderStorageStats(ctx); err != nil || st.PartitionsCount != 5 {
+		t.Fatalf("published %d: %v", st.PartitionsCount, err)
+	}
+	if err := os.WriteFile(filepath.Join(s.dir, recorderFileName("2026_02_06")), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.recorderStorageStats(ctx); err == nil {
+		t.Fatal("accepted a pre-existing empty partition")
+	}
+}
+
 func TestRecorderIncompleteStatus(t *testing.T) {
 	s, err := NewService(Config{DataDir: t.TempDir(), FixtureMode: true})
 	if err != nil {

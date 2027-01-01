@@ -21,7 +21,7 @@ func TestReceiptHistory(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Simulate opening a database written before receipt revision history.
-	if _, err := s.store.db.ExecContext(ctx, "DROP TABLE IF EXISTS desk_journal_revisions"); err != nil {
+	if _, err := s.store.db.ExecContext(ctx, "DROP TRIGGER desk_journal_correct_v2; DROP TABLE desk_journal_revisions"); err != nil {
 		t.Fatal(err)
 	}
 	s.Close()

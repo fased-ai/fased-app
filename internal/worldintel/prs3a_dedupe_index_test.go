@@ -206,7 +206,7 @@ func TestPRS3AConcurrentDecisionFallbackAndParser(t *testing.T) {
 					t.Errorf("EvaluateFallback failed: %v", err)
 					return
 				}
-				if _, err := decision.ParseClassifyJSON(`{"answers":{"urgency":{"noul":0.82},"bias":{"choice":"bullish"}}}`, req, "openai", "gpt-4o-mini", time.Now()); err != nil {
+				if _, err := decision.ParseClassifyJSON(`{"answers":{"urgency":{"noul":0.82,"confidence":0.9},"bias":{"choice":"bullish","confidence":0.8}}}`, req, "openai", "gpt-4o-mini", time.Now()); err != nil {
 					t.Errorf("ParseClassifyJSON failed: %v", err)
 					return
 				}

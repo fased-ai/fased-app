@@ -121,7 +121,7 @@ func TestPR5A3HonestCalendarHeatmapDeFiLlamaScreenerAndSeasonality(t *testing.T)
 				case strings.Contains(body, `"spotMetaAndAssetCtxs"`):
 					return pr5a3JSONResp(http.StatusOK, `[{"tokens":[],"universe":[]},[]]`), nil
 				case strings.Contains(body, `"l2Book"`):
-					return pr5a3JSONResp(http.StatusOK, `{"levels":[[{"px":"94990","sz":"2.5"}],[{"px":"95010","sz":"1.8"}]]}`), nil
+					return pr5a3JSONResp(http.StatusOK, `{"coin":"BTC","time":1796817600000,"levels":[[{"px":"94990","sz":"2.5"}],[{"px":"95010","sz":"1.8"}]]}`), nil
 				case strings.Contains(body, `"candleSnapshot"`):
 					// Return 4 distinct days inside Dec 2026 compounding +10% total (90000 -> 99000).
 					var bars []map[string]any

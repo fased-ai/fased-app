@@ -457,7 +457,9 @@ func (s *Store) borrowPartition(key string, create, recorder bool, ddl string) (
 	path := filepath.Join(s.dir, filename)
 	s.mu.Unlock()
 
-	if _, err := os.Lstat(path + "-shm"); err == nil {
+	// A new recorder file can be visible at size zero until SQLite finishes
+	// its first write. Keep status and replay readers out until publication.
+	if _, err := os.Lstat(path + "-shm"); err == nil || (recorder && create && os.IsNotExist(err)) {
 		// Closing an independent SHM descriptor can release SQLite's
 		// process locks. Exclude other openers and LRU closes, then
 		// recheck for a winning handle before touching the index.
