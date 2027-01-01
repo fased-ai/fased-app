@@ -1465,10 +1465,10 @@ func (s *store) appendPaperFill(ctx context.Context, f PaperFill, pending bool, 
 	}
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
-	return (paperWriter{s.db}).appendPaperFill(ctx, f, pending, leg)
+	return (paperWriter{s.db}).appendPaperFill(ctx, f, pending, leg, 0)
 }
 
-func (s paperWriter) appendPaperFill(ctx context.Context, f PaperFill, pending bool, leg *paperCloseEvent) error {
+func (s paperWriter) appendPaperFill(ctx context.Context, f PaperFill, pending bool, leg *paperCloseEvent, generation uint64) error {
 	var closeJSON string
 	if leg != nil {
 		// A position row accumulates partial closes. Preserve just this leg
@@ -1479,6 +1479,10 @@ func (s paperWriter) appendPaperFill(ctx context.Context, f PaperFill, pending b
 		}
 		closeJSON = string(raw)
 	}
+	intent, err := closeIntent(generation, f, leg, closeJSON)
+	if err != nil {
+		return err
+	}
 	redInt := 0
 	if f.ReduceOnly {
 		redInt = 1
@@ -1486,10 +1490,10 @@ func (s paperWriter) appendPaperFill(ctx context.Context, f PaperFill, pending b
 	return requireTradeWrite(s.db.ExecContext(ctx, `
 		INSERT INTO paper_fills (
 			id, plan_id, position_id, venue, symbol, side, strategy, liquidity,
-			quantity, price, notional_usd, fee_usd, realized_pnl_usd, reduce_only, note, created_at,task_pending,pending_close
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			quantity, price, notional_usd, fee_usd, realized_pnl_usd, reduce_only, note, created_at,task_pending,pending_close,delivery_proof
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		f.ID, f.PlanID, f.PositionID, f.Venue, f.Symbol, f.Side, f.Strategy, f.Liquidity,
-		f.Quantity, f.Price, f.NotionalUSD, f.FeeUSD, f.RealizedPnLUSD, redInt, f.Note, f.CreatedAt, pending || leg != nil, closeJSON,
+		f.Quantity, f.Price, f.NotionalUSD, f.FeeUSD, f.RealizedPnLUSD, redInt, f.Note, f.CreatedAt, pending || leg != nil, closeJSON, intent,
 	))
 }
 

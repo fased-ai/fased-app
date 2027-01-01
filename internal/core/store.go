@@ -876,3 +876,13 @@ func resetRestoredOwner(ctx context.Context, tx *sql.Tx) error {
 	_, err := tx.ExecContext(ctx, "UPDATE instance SET claim_hash=NULL,claim_expires=NULL")
 	return err
 }
+
+// Reconcile only the Journal projection after handoff admission, without dispatch.
+func recoverManualClose(dir string) trade.ManualCloseRecovery {
+	return func(ctx context.Context, f trade.PaperFill, pos trade.PaperPosition) error {
+		if err := tasks.CheckManualCloseSubscribers(ctx, dir, f.ID, f.CreatedAt); err != nil {
+			return err
+		}
+		return desk.ReconcileManualClose(ctx, dir, pos, f.Price)
+	}
+}

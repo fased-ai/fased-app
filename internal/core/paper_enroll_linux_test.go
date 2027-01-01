@@ -88,7 +88,7 @@ func testEnrollment(t *testing.T, reviewed bool) {
 			}
 		}
 	}
-	must(checkPaperHandoff(t.Context(), core))
+	must(checkReviewedHandoff(t.Context(), core, "", &trade.PaperHistory{}))
 	for _, p := range locks {
 		held, e := LockInstance(p)
 		must(e)
@@ -130,7 +130,7 @@ func testEnrollment(t *testing.T, reviewed bool) {
 	sqlRun(agents, "DELETE FROM approvals WHERE rowid=2;UPDATE tool_calls SET status='running'")
 	refuse()
 	sqlRun(agents, "UPDATE tool_calls SET status='awaiting_approval'")
-	must(checkPaperHandoff(t.Context(), core))
+	must(checkReviewedHandoff(t.Context(), core, "", &trade.PaperHistory{}))
 	if reviewed {
 		effect := trade.Effect{Ref: trade.VenueOrderRef{AccountID: "venue:local", Venue: "hyperliquid", Network: "testnet", Symbol: "BTC", OrderID: "123456"}, ID: "55", AtMS: 10001, Price: "1", Quantity: "1", Side: "buy"}
 		key, e := json.Marshal(effect.Ref)

@@ -62,7 +62,7 @@ func TestPairedPaperDeliveryCrash(t *testing.T) {
 			if tc.name == "stale" {
 				gen++
 			}
-			err = ReconcilePaperDelivery(ctx, cfg.DataDir, gen)
+			err = ReconcilePaperDelivery(ctx, cfg.DataDir, gen, nil)
 			if tc.name != "complete" {
 				if err == nil {
 					t.Fatal("unproven delivery cleared")
@@ -78,7 +78,7 @@ func TestPairedPaperDeliveryCrash(t *testing.T) {
 				return
 			}
 			must(err)
-			must(ReconcilePaperDelivery(ctx, cfg.DataDir, gen))
+			must(ReconcilePaperDelivery(ctx, cfg.DataDir, gen, nil))
 			cfg.PaperGeneration = 8
 			s, err = NewService(cfg)
 			must(err)

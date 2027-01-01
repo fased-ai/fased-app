@@ -11,8 +11,20 @@ import (
 	"github.com/fased-ai/fased-app/internal/sqliteutil"
 )
 
-// The callbacks have committed before this receipt is written. A crash before
-// that point is ambiguous. Never infer delivery from a fill or a position alone.
+// Store a domain-separated intent alongside a manual close, in the fill
+// transaction. It binds the leg but never certifies callback completion.
+func closeIntent(generation uint64, f PaperFill, leg *paperCloseEvent, raw string) (string, error) {
+	if generation == 0 || leg == nil || leg.Pos.TaskID != "" || leg.Reason != "manual_close" || f.Note != "manual_close" || !f.ReduceOnly || f.PlanID != "" {
+		return "", nil
+	}
+	proof, err := deliveryProof(generation, f, raw)
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("close:%x", sha256.Sum256([]byte("paper-intent-v1/"+proof))), nil
+}
+
+// A plain digest is only written after successful delivery.
 func deliveryProof(generation uint64, f PaperFill, closeJSON string) (string, error) {
 	// SQLite normalizes negative zero on disk.
 	if f.RealizedPnLUSD == 0 {
@@ -42,21 +54,28 @@ func (st *store) acknowledgePairedFill(ctx context.Context, generation uint64, f
 	if err != nil {
 		return err
 	}
+	intent, err := closeIntent(generation, f, leg, string(raw))
+	if err != nil {
+		return err
+	}
 	// Keep proof and consumption in separate FULL commits. After an interrupted
 	// second commit a successor can finish without calling either receiver.
 	err = st.riskWrite(ctx, func(tx *sql.Tx) error {
-		if e := requireTradeWrite(tx.ExecContext(ctx, "UPDATE paper_fills SET delivery_proof=? WHERE id=? AND task_pending=1 AND delivery_proof=''", proof, f.ID)); e != nil {
+		if e := requireTradeWrite(tx.ExecContext(ctx, "UPDATE paper_fills SET delivery_proof=? WHERE id=? AND task_pending=1 AND delivery_proof=?", proof, f.ID, intent)); e != nil {
 			return e
 		}
-		return verifyDelivery(ctx, tx, generation, f.ID)
+		return verifyDelivery(ctx, tx, generation, f.ID, nil)
 	})
 	if err != nil {
 		return err
 	}
-	return st.riskWrite(ctx, func(tx *sql.Tx) error { return finishDelivery(ctx, tx, generation, f.ID) })
+	return st.riskWrite(ctx, func(tx *sql.Tx) error { return finishDelivery(ctx, tx, generation, f.ID, nil) })
 }
 
-func verifyDelivery(ctx context.Context, tx *sql.Tx, generation uint64, id string) error {
+// ManualCloseRecovery can only verify or complete a local Journal projection.
+type ManualCloseRecovery func(context.Context, PaperFill, PaperPosition) error
+
+func verifyDelivery(ctx context.Context, tx *sql.Tx, generation uint64, id string, repair ManualCloseRecovery) error {
 	var f PaperFill
 	var raw, proof string
 	var reduce int
@@ -76,14 +95,47 @@ func verifyDelivery(ctx context.Context, tx *sql.Tx, generation uint64, id strin
 	}
 	f.ReduceOnly = reduce == 1
 	want, err := deliveryProof(generation, f, raw)
-	if err != nil || id == "" || f.ID != id || reduce < 0 || reduce > 1 || proof != want {
+	if err != nil || id == "" || f.ID != id || reduce < 0 || reduce > 1 || proof == "" {
 		return ErrExecutionUncertain
 	}
-	return nil
+	if proof == want {
+		return nil
+	}
+	var leg paperCloseEvent
+	if repair == nil || json.Unmarshal([]byte(raw), &leg) != nil {
+		return ErrExecutionUncertain
+	}
+	intent, err := closeIntent(generation, f, &leg, raw)
+	if err != nil || intent != proof {
+		return ErrExecutionUncertain
+	}
+	pos := leg.Pos
+	key := f.PositionID
+	if pos.Status == "partial" {
+		key += "-p-" + f.ID
+	} else if pos.Status != "closed" {
+		return ErrExecutionUncertain
+	}
+	if f.PositionID == "" || pos.ID != key || pos.Venue != f.Venue || pos.Symbol != f.Symbol || pos.Quantity != f.Quantity || pos.ClosedAt != f.CreatedAt || pos.OpenedAt <= 0 || pos.OpenedAt > pos.ClosedAt || leg.ExitPrice != f.Price || oppositeSide(pos.Side) != f.Side {
+		return ErrExecutionUncertain
+	}
+	var matched bool
+	err = tx.QueryRowContext(ctx, `SELECT count(*)=1 FROM paper_positions WHERE id=? AND task_id=''
+ AND venue=? AND symbol=? AND side=? AND opened_at=? AND entry_price=?
+ AND ((?='partial' AND status='open' AND quantity>0)
+ OR (?='closed' AND status='closed' AND closed_at=? AND quantity=?))`,
+		f.PositionID, f.Venue, f.Symbol, pos.Side, pos.OpenedAt, pos.EntryPrice, pos.Status, pos.Status, pos.ClosedAt, pos.Quantity).Scan(&matched)
+	if err != nil {
+		return err
+	}
+	if !matched {
+		return ErrExecutionUncertain
+	}
+	return repair(ctx, f, pos)
 }
 
-func finishDelivery(ctx context.Context, tx *sql.Tx, generation uint64, id string) error {
-	if err := verifyDelivery(ctx, tx, generation, id); err != nil {
+func finishDelivery(ctx context.Context, tx *sql.Tx, generation uint64, id string, repair ManualCloseRecovery) error {
+	if err := verifyDelivery(ctx, tx, generation, id, repair); err != nil {
 		return err
 	}
 	if err := requireTradeWrite(tx.ExecContext(ctx, "UPDATE paper_fills SET task_pending=0,pending_close='',delivery_proof='' WHERE id=? AND task_pending=1", id)); err != nil {
@@ -101,7 +153,7 @@ func finishDelivery(ctx context.Context, tx *sql.Tx, generation uint64, id strin
 
 // ReconcilePaperDelivery is only for a locked, verified paired startup after
 // every other handoff gate. Never call the order path or replay a callback.
-func ReconcilePaperDelivery(ctx context.Context, dir string, generation uint64) error {
+func ReconcilePaperDelivery(ctx context.Context, dir string, generation uint64, repair ManualCloseRecovery) error {
 	if generation < 2 {
 		return ErrExecutionUncertain
 	}
@@ -119,6 +171,10 @@ func ReconcilePaperDelivery(ctx context.Context, dir string, generation uint64) 
 	if err = tx.QueryRowContext(ctx, "SELECT count(*) FROM paper_fills WHERE task_pending IS NOT 0").Scan(&remaining); err != nil {
 		return err
 	}
+	// Do not write a cross-store projection for an ambiguous batch.
+	if remaining != 1 {
+		repair = nil
+	}
 	for ; remaining > 0; remaining-- {
 		var id string
 		err = tx.QueryRowContext(ctx, "SELECT id FROM paper_fills WHERE task_pending IS NOT 0 LIMIT 1").Scan(&id)
@@ -126,7 +182,7 @@ func ReconcilePaperDelivery(ctx context.Context, dir string, generation uint64) 
 		if err != nil {
 			return err
 		}
-		if err = finishDelivery(ctx, tx, generation-1, id); err != nil {
+		if err = finishDelivery(ctx, tx, generation-1, id, repair); err != nil {
 			return err
 		}
 	}

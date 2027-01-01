@@ -16,10 +16,6 @@ import (
 // A routine restart can resume work. A new paired generation must instead
 // start disarmed. Run under the instance lock before opening background
 // services. Only complete profiles with verifiable ledgers are eligible.
-func checkPaperHandoff(ctx context.Context, dir string) error {
-	return checkReviewedHandoff(ctx, dir, "", &trade.PaperHistory{})
-}
-
 func checkReviewedHandoff(ctx context.Context, dir, review string, history *trade.PaperHistory) error {
 	return checkGenerationHandoff(ctx, dir, review, history, 0)
 }
@@ -64,7 +60,7 @@ func checkGenerationHandoff(ctx context.Context, dir, review string, history *tr
 		if generation < 2 {
 			return errors.New("Paper handoff requires acknowledged fills")
 		}
-		if err := trade.ReconcilePaperDelivery(ctx, dir, generation); err != nil {
+		if err := trade.ReconcilePaperDelivery(ctx, dir, generation, recoverManualClose(dir)); err != nil {
 			return fmt.Errorf("Paper fill acknowledgement requires review: %w", err)
 		}
 	}
@@ -103,14 +99,8 @@ func paperLedger(ctx context.Context, dir, name, query, review string, history *
 		}
 	case "tasks/tasks.sqlite":
 		if review != "" {
-			// Creation times use whole seconds. Refuse equality, invalid stamps, and
-			// any recipient that might have existed when an observation occurred.
-			if e = tx.QueryRowContext(ctx, `SELECT NOT EXISTS(SELECT 1 FROM tasks) OR EXISTS(
- SELECT 1 FROM tasks WHERE typeof(created_at)!='integer' OR created_at<=? OR created_at>9223372036854775)`, history.LatestMS()/1000).Scan(&blocked); e != nil {
+			if e = tasks.CheckHistoricalSubscribers(ctx, tx, history.LatestMS()); e != nil {
 				return e
-			}
-			if blocked || history.LatestMS() <= 0 {
-				return errors.New("historical fill subscription requires review")
 			}
 		}
 	}

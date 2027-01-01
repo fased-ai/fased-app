@@ -2,13 +2,16 @@ package tasks
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"math"
+	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/fased-ai/fased-app/internal/fillevent"
+	"github.com/fased-ai/fased-app/internal/sqliteutil"
 )
 
 // AcceptFill returns only after every eligible subscriber has a durable
@@ -477,4 +480,43 @@ func (s *Store) blockUnsent(ctx context.Context, taskID, id string) (bool, error
 func triggerMetadata(source string, stamp int64) string {
 	raw, _ := json.Marshal(map[string]any{"source": source, "occurredMs": stamp})
 	return string(raw)
+}
+
+// CheckHistoricalSubscribers excludes tasks eligible for historical venue observations.
+func CheckHistoricalSubscribers(ctx context.Context, tx *sql.Tx, latestMS int64) error {
+	var blocked bool
+	// Creation times use whole seconds. Refuse equality, invalid stamps, and
+	// any recipient that might have existed when an observation occurred.
+	if e := tx.QueryRowContext(ctx, `SELECT NOT EXISTS(SELECT 1 FROM tasks) OR EXISTS(
+ SELECT 1 FROM tasks WHERE typeof(created_at)!='integer' OR created_at<=? OR created_at>9223372036854775)`, latestMS/1000).Scan(&blocked); e != nil {
+		return e
+	}
+	if blocked || latestMS <= 0 {
+		return errors.New("historical fill subscription requires review")
+	}
+	return nil
+}
+
+// CheckManualCloseSubscribers requires a disarmed catalog predating the Paper
+// close and no durable subscriber claim, even for a since-removed task.
+func CheckManualCloseSubscribers(ctx context.Context, dir, id string, createdAt int64) error {
+	db, err := sqliteutil.Open(filepath.Join(dir, "tasks", "tasks.sqlite"), sqliteutil.OpenOptions{ReadOnly: true, MaxOpenConns: 1})
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	var blocked bool
+	err = db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM tasks WHERE
+ status IS NULL OR status NOT IN ('draft','paused','completed','stopped','killed','error')
+ OR typeof(created_at)!='integer' OR typeof(updated_at)!='integer'
+ OR created_at<=0 OR updated_at<created_at OR updated_at>=?)
+ OR EXISTS(SELECT 1 FROM task_signal_dedupe WHERE CAST(node_id AS TEXT)=?)`,
+		createdAt, "@source:trade.fill:paper:"+id).Scan(&blocked)
+	if err != nil {
+		return err
+	}
+	if blocked {
+		return errors.New("Paper fill subscription requires review")
+	}
+	return nil
 }
