@@ -363,11 +363,45 @@ jobs:
           node scripts/ci-ubuntu-mirror.mjs
           sudo install -m 0644 .evidence/ubuntu.sources /etc/apt/sources.list.d/ubuntu.sources
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends bubblewrap dpkg rpm openssl libwebkit2gtk-4.1-0
+          sudo apt-get install -y --no-install-recommends bubblewrap dpkg rpm openssl gnome-keyring libwebkit2gtk-4.1-0
           sudo loginctl enable-linger "$(id -un)"
           sudo systemctl start "user@$(id -u).service"
           echo "XDG_RUNTIME_DIR=/run/user/$(id -u)" >> "$GITHUB_ENV"
           echo "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus" >> "$GITHUB_ENV"
+      - name: Start disposable Linux Secret Service
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          umask 077
+          service=org.freedesktop.secrets
+          object=/org/freedesktop/secrets
+          secret_owner() {
+            busctl --user call org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus NameHasOwner s "$service"
+          }
+          owner=$(secret_owner)
+          if [[ $owner != 'b false' ]]; then
+            echo "::error::Expected an unused runner Secret Service bus name"
+            exit 1
+          fi
+          # Only the disposable daemon uses this home. Core still runs in its installed unit.
+          home=$(mktemp -d "$RUNNER_TEMP/fased-keyring.XXXXXXXX")
+          openssl rand -hex 32 | HOME="$home" XDG_DATA_HOME="$home/.local/share" XDG_CONFIG_HOME="$home/.config" gnome-keyring-daemon --unlock --components=secrets >/dev/null
+          for _ in {1..50}; do
+            owner=$(secret_owner)
+            [[ $owner == 'b true' ]] && break
+            sleep 0.1
+          done
+          [[ $owner == 'b true' ]] || { echo "::error::Secret Service did not start"; exit 1; }
+          alias_path=$(busctl --user call "$service" "$object" org.freedesktop.Secret.Service ReadAlias s default)
+          if [[ ! $alias_path =~ ^o\ \"(/org/freedesktop/secrets/collection/[a-zA-Z0-9_]+)\"$ ]]; then
+            echo "::error::Missing default Secret Service collection"
+            exit 1
+          fi
+          locked=$(busctl --user get-property "$service" "${BASH_REMATCH[1]}" org.freedesktop.Secret.Collection Locked)
+          if [[ $locked != 'b false' ]]; then
+            echo "::error::Runner Secret Service collection is locked"
+            exit 1
+          fi
       - name: Run real-host installer & package smoke verification
         run: node scripts/smoke-dual-track-installers.mjs --require-desktop --upgrade-cli-dir .evidence/smoke-upgrade
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
