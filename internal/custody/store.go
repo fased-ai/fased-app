@@ -39,6 +39,7 @@ const (
 
 // Config configures the isolated custody signer vault.
 type Config struct {
+	paperPair               paperPair
 	DataDir                 string
 	DaemonMode              bool // Always true when launched via fased-signer daemon / fased-app signer-daemon
 	FixtureMode             bool
@@ -148,6 +149,11 @@ func NewService(cfg Config) (*Service, error) {
 	lockFile, err := acquireVaultLock(dir)
 	if err != nil {
 		return nil, err
+	}
+	path, e := PaperAuthorityPath(dir)
+	if e != nil || cfg.paperPair == nil && path != "" || cfg.paperPair != nil && !cfg.paperPair.current(path, dir) {
+		releaseVaultLock(lockFile)
+		return nil, errPaperPair
 	}
 
 	if err := backup.CheckRetiredCopy(filepath.Join(dir, custodyDBName)); err != nil {

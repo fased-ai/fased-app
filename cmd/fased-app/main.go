@@ -487,7 +487,23 @@ func serveInstalledRuntimeWithStage4(installationRoot, dir, listen, publicOrigin
 		}
 		start = core.StartInstalledProviderFixture
 	}
-	server, err := start(context.Background(), dir, listen, publicOrigin, fasedapp.UI())
+	ctx := context.Background()
+	authority, err := custody.PaperAuthorityPath(dir)
+	if err != nil {
+		return err
+	}
+	if authority != "" {
+		if fixture || location != "local" || !forbidLiveCustody || allowLiveCustody || allowInsecureDevKEK || stage4Cfg.Profile != venuecrypto.ExecutionProfileOff {
+			return errors.New("paired Paper startup requires isolated local Paper mode")
+		}
+		var lease io.Closer
+		ctx, lease, err = custody.BindPaperCore(ctx, dir, custodySocket, custodyOwnerSocket)
+		if err != nil {
+			return err
+		}
+		defer lease.Close()
+	}
+	server, err := start(ctx, dir, listen, publicOrigin, fasedapp.UI())
 	if err != nil {
 		return err
 	}
@@ -555,6 +571,12 @@ func serveInstalledRuntimeWithStage4(installationRoot, dir, listen, publicOrigin
 		return err
 	}
 	defer cleanupSigner()
+	if authority != "" {
+		if err = server.CheckPaperHandoff(ctx, dir, custodySocket, custodyOwnerSocket); err != nil {
+			_ = server.Close(context.Background())
+			return err
+		}
+	}
 	server.StartBackground()
 	restartCh := make(chan string, 1)
 	if !fixture && !qa8.Enabled {

@@ -324,12 +324,18 @@ func OpenStore(dir string) (_ *Store, resultErr error) {
 	return openStoreWithTaskSecrets(dir, providersecrets.Native{})
 }
 
-func openStoreWithTaskSecrets(dir string, secrets providersecrets.Source) (_ *Store, resultErr error) {
+func openStoreWithTaskSecrets(dir string, secrets providersecrets.Source) (*Store, error) {
+	return openAuthorizedStore(context.Background(), dir, secrets)
+}
+func openAuthorizedStore(authorityCtx context.Context, dir string, secrets providersecrets.Source) (_ *Store, resultErr error) {
 	dir, err := filepath.Abs(dir)
 	if err != nil {
 		return nil, err
 	}
 	if err = EnsurePrivateDirectory(dir); err != nil {
+		return nil, err
+	}
+	if err = custody.CheckPaperCore(authorityCtx, dir); err != nil {
 		return nil, err
 	}
 	dbPath := filepath.Join(dir, "core.sqlite")

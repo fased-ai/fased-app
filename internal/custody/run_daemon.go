@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/signal"
 	"os/user"
+	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
@@ -121,7 +122,23 @@ func RunDaemon(args []string, defaultDataDir string, out, errOut io.Writer) erro
 	if (runtime.GOOS == "windows" || peerUID == os.Getuid()) && *minOwnerPassword >= ownerMinLocalPassChars && *minOwnerPassword < ownerMinPassChars {
 		effectiveMinOwnerPass = *minOwnerPassword
 	}
+	path, err := PaperAuthorityPath(filepath.Join(cleanDataDir, vaultDirName))
+	if err != nil {
+		return err
+	}
+	var pair paperPair
+	if path != "" {
+		if !*requireOSKEK || !effectiveRequireOwnerAuth || !*forbidMainnetCustody || *allowMainnetCustody || *fixtureRPC || allowDevKEK || peerUID != os.Getuid() || (*ownerUID != -1 && *ownerUID != peerUID) || strings.TrimSpace(*ownerSocketPath) == "" || strings.TrimSpace(*ownerSocketPath) == effectiveSocketPath || parsedMode != 0600 {
+			return errPaperPair
+		}
+		pair, err = claimPaperSigner(path, cleanDataDir)
+		if err != nil {
+			return err
+		}
+		defer pair.Close()
+	}
 	svc, err := NewService(Config{
+		paperPair:               pair,
 		DataDir:                 cleanDataDir,
 		DaemonMode:              true,
 		RequireOSKEK:            *requireOSKEK,

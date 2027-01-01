@@ -164,6 +164,18 @@ func startSocketServer(svc *Service, sockPath string, allowedPeerUID int, mode o
 		IdleTimeout:       60 * time.Second,
 		MaxHeaderBytes:    16 * 1024,
 	}
+	if pair := svc.cfg.paperPair; pair != nil {
+		mux.HandleFunc("/v1/paper-authority", socketMethod(http.MethodGet, func(w http.ResponseWriter, r *http.Request) {
+			sec, err := svc.SecurityStatus(r.Context())
+			if err != nil {
+				writeSockErr(w, err)
+				return
+			}
+			sec.ProcessIsolated = true
+			writeSockJSON(w, http.StatusOK, pairStatus{PID: os.Getpid(), Owner: isOwnerSocket, Generation: pair.epoch(), Security: sec})
+		}))
+	}
+	guardPair(srv, svc.cfg.paperPair, allowedPeerUID)
 	ss.httpSrv = srv
 	go func() {
 		_ = srv.Serve(ln)

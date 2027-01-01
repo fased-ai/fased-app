@@ -1,0 +1,179 @@
+package custody
+
+import (
+	"context"
+	"fmt"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"syscall"
+	"testing"
+	"time"
+)
+
+func mustPair(t *testing.T, e error) {
+	t.Helper()
+	if e != nil {
+		t.Fatal(e)
+	}
+}
+func TestPaperPairPeer(t *testing.T) {
+	base := os.Getenv("FASED_PAIR_TEST")
+	if base == "" {
+		return
+	}
+	ctx, lease, e := BindPaperCore(t.Context(), base+"/core", base+"/app", base+"/owner")
+	if os.Getenv("FASED_PAIR_DENY") == "1" {
+		if e == nil {
+			lease.Close()
+			t.Fatal("competing Core admitted")
+		}
+		return
+	}
+	mustPair(t, e)
+	defer lease.Close()
+	mustPair(t, CheckPaperCore(ctx, base+"/core"))
+	if e = VerifyPaperSigner(ctx, base+"/core", base+"/owner", base+"/app"); e == nil {
+		t.Fatal("swapped channels accepted")
+	}
+	conn, e := net.Dial("unix", base+"/sync")
+	mustPair(t, e)
+	defer conn.Close()
+	_, e = conn.Write([]byte{1})
+	mustPair(t, e)
+	var b [1]byte
+	conn.Read(b[:])
+}
+func TestPaperPairHandoff(t *testing.T) {
+	cfg := a6Config(t)
+	base := cfg.DataDir
+	mustPair(t, os.Chmod(base, 0700))
+	vault := filepath.Join(base, vaultDirName)
+	core := base + "/core"
+	for _, d := range []string{vault, core, base + "/copy"} {
+		mustPair(t, os.Mkdir(d, 0700))
+	}
+	path := base + "/authority"
+	f, e := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0600)
+	mustPair(t, e)
+	st, e := f.Stat()
+	mustPair(t, e)
+	sys := st.Sys().(*syscall.Stat_t)
+	cid, e := pairRoot(core)
+	mustPair(t, e)
+	vid, e := pairRoot(vault)
+	mustPair(t, e)
+	record := fmt.Sprintf("F2-v1 %s %s %d:%d\n%020d\n", cid, vid, sys.Dev, sys.Ino, 0)
+	_, e = f.WriteString(record)
+	mustPair(t, e)
+	mustPair(t, f.Close())
+	for _, root := range []string{core, vault, base + "/copy"} {
+		mustPair(t, os.WriteFile(root+"/paper.authority", []byte(path+"\n"), 0600))
+	}
+	if CheckPaperCore(t.Context(), core) == nil {
+		t.Fatal("unbound startup")
+	}
+	if _, e := claimPaperCore(path, base+"/copy"); e == nil {
+		t.Fatal("copied core")
+	}
+	mustPair(t, os.WriteFile(base+"/duplicate", []byte(record), 0600))
+	if _, e := claimPaperCore(base+"/duplicate", core); e == nil {
+		t.Fatal("copied authority")
+	}
+	if _, e := NewService(cfg); e == nil {
+		t.Fatal("unbound signer")
+	}
+	mustPair(t, os.Mkdir(base+"/copy/"+vaultDirName, 0700))
+	if _, e := claimPaperSigner(path, base+"/copy"); e == nil {
+		t.Fatal("copied signer accepted")
+	}
+	p, e := claimPaperSigner(path, base)
+	mustPair(t, e)
+	defer p.Close()
+	if _, e = claimPaperSigner(path, base); e == nil {
+		t.Fatal("duplicate signer")
+	}
+	cfg.RequireOwnerAuth = true
+	cfg.ForbidMainnetCustody = true
+	cfg.paperPair = p
+	svc := a6Open(t, cfg)
+	app, e := StartSocketServerAt(svc, base+"/app", os.Getuid(), 0600)
+	mustPair(t, e)
+	defer app.Close(context.Background())
+	owner, e := StartOwnerSocketServerAt(svc, base+"/owner", os.Getuid(), 0600)
+	mustPair(t, e)
+	defer owner.Close(context.Background())
+	unauthorized := func() {
+		for _, name := range []string{"/app", "/owner"} {
+			cl, e := NewSocketClient(base + name)
+			mustPair(t, e)
+			_, e = cl.SecurityStatus(t.Context())
+			cl.Close()
+			if e == nil {
+				t.Fatal("unbound peer accepted", name)
+			}
+		}
+	}
+	unauthorized()
+	l, e := net.ListenUnix("unix", &net.UnixAddr{Name: base + "/sync", Net: "unix"})
+	mustPair(t, e)
+	defer l.Close()
+	launch := func(deny bool) *exec.Cmd {
+		cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestPaperPairPeer$")
+		cmd.Stdout = os.Stderr
+		cmd.Stderr = os.Stderr
+		cmd.Env = append(os.Environ(), "FASED_PAIR_TEST="+base, "GORACE=atexit_sleep_ms=0")
+		if deny {
+			cmd.Env = append(cmd.Env, "FASED_PAIR_DENY=1")
+			mustPair(t, cmd.Run())
+			return nil
+		}
+		mustPair(t, cmd.Start())
+		t.Cleanup(func() { cmd.Process.Kill(); cmd.Wait() })
+		return cmd
+	}
+	for gen := uint64(1); gen <= 2; gen++ {
+		peer := launch(false)
+		mustPair(t, l.SetDeadline(time.Now().Add(5*time.Second)))
+		c, e := l.AcceptUnix()
+		mustPair(t, e)
+		defer c.Close()
+		var b [1]byte
+		_, e = c.Read(b[:])
+		mustPair(t, e)
+		if p.epoch() != gen {
+			t.Fatal("unexpected generation", p.epoch())
+		}
+		done, e := p.admit(c, os.Getuid())
+		mustPair(t, e)
+		launch(true)
+		// Even a syntactically valid different epoch cannot authorize this peer.
+		edit, e := os.OpenFile(path, os.O_WRONLY, 0)
+		mustPair(t, e)
+		set := func(n uint64) {
+			_, e := edit.WriteAt([]byte(fmt.Sprintf("%020d\n", n)), int64(len(record)-21))
+			mustPair(t, e)
+		}
+		set(gen + 1)
+		if _, e = p.admit(c, os.Getuid()); e == nil {
+			t.Fatal("altered epoch accepted")
+		}
+		set(gen)
+		mustPair(t, edit.Close())
+		mustPair(t, peer.Process.Kill())
+		peer.Wait()
+		if _, e := p.admit(c, os.Getuid()); e == nil {
+			t.Fatal("dead peer reused")
+		}
+		launch(true)
+		done()
+		if p.epoch() != gen {
+			t.Fatal("failed admission changed generation")
+		}
+	}
+	mustPair(t, os.Rename(path, path+".held"))
+	launch(true)
+	mustPair(t, os.WriteFile(path, []byte(record), 0600))
+	launch(true)
+}

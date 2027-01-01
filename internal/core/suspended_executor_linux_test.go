@@ -161,3 +161,24 @@ func exerciseSuspendedPaper(t *testing.T, interrupted bool) {
 		t.Fatal("replayed previous delivery")
 	}
 }
+
+func TestPaperAuthorityCopyRefusesStartup(t *testing.T) {
+	dir := fixtureDir(t)
+	if err := os.WriteFile(filepath.Join(dir, "paper.authority"), []byte(filepath.Join(dir, "missing")+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if s, e := PrepareInstalled(t.Context(), dir, "127.0.0.1:0", "", nil); s != nil || e == nil {
+		t.Fatal("started without authority")
+	}
+	if s, e := OpenStore(dir); s != nil || e == nil {
+		t.Fatal("opened unbound store")
+	}
+	if _, e := os.Lstat(filepath.Join(dir, "core.sqlite")); !os.IsNotExist(e) {
+		t.Fatal("created profile before refusal", e)
+	}
+	lock, e := LockInstance(filepath.Join(dir, "instance.lock"))
+	if e != nil {
+		t.Fatal(e)
+	}
+	lock.Close()
+}

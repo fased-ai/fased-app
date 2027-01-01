@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/fased-ai/fased-app/internal/automation"
+	"github.com/fased-ai/fased-app/internal/custody"
 	"github.com/fased-ai/fased-app/internal/httpapi"
 	"github.com/fased-ai/fased-app/internal/marketdata"
 	"github.com/fased-ai/fased-app/internal/providersecrets"
@@ -89,6 +90,10 @@ func prepareServer(ctx context.Context, dir, listen, publicOrigin string, assets
 		lock.Close()
 		return nil, err
 	}
+	if err = custody.CheckPaperCore(ctx, dir); err != nil {
+		lock.Close()
+		return nil, err
+	}
 	if err = checkColdFinancialWAL(ctx, dir); err != nil {
 		lock.Close()
 		return nil, err
@@ -96,7 +101,7 @@ func prepareServer(ctx context.Context, dir, listen, publicOrigin string, assets
 	if deferBackground {
 		sqliteutil.ConfigureCoreSync(lock.file)
 	}
-	store, err := openStoreWithTaskSecrets(dir, taskSecrets)
+	store, err := openAuthorizedStore(ctx, dir, taskSecrets)
 	if err != nil {
 		lock.Close()
 		return nil, err
@@ -832,4 +837,16 @@ func (s *Server) ConfigureProxySharedSecret(secret string) {
 	if h, ok := s.HTTP.Handler.(*HTTPHandler); ok {
 		h.SetProxySharedSecret(secret)
 	}
+}
+
+// CheckPaperHandoff is the last admission check before workers can resume.
+// It cannot establish settlement outside the local receipt stores.
+func (s *Server) CheckPaperHandoff(ctx context.Context, dir, app, owner string) error {
+	if err := custody.VerifyPaperSigner(ctx, dir, app, owner); err != nil {
+		return err
+	}
+	if ready, protected := s.Store.restartReadiness(ctx); !ready || !protected {
+		return errors.New("Paper handoff requires reconciled local work and protected signer")
+	}
+	return custody.CheckPaperCore(ctx, dir)
 }
