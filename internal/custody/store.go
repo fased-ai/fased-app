@@ -432,6 +432,12 @@ CREATE INDEX IF NOT EXISTS idx_tx_cache_cached_at ON tx_cache(cached_at);
 		_ = svc.Close()
 		return nil, err
 	}
+	if cfg.paperPair != nil {
+		if err := sqliteutil.PersistWALIndex(dbPath); err != nil {
+			_ = svc.Close()
+			return nil, err
+		}
+	}
 	if svc.rpcRT != nil {
 		svc.rpcRT.loadCachedTx = svc.loadPersistedTxCache
 		svc.rpcRT.saveCachedTx = svc.savePersistedTxCache

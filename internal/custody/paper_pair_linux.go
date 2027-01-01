@@ -1,6 +1,7 @@
 package custody
 
 import (
+	"context"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/fased-ai/fased-app/internal/backup"
 	"golang.org/x/sys/unix"
 )
 
@@ -126,7 +128,7 @@ func pairLock(f *os.File, cmd int, typ int16, start, length int64) error {
 // Byte one is a drain barrier. An orphan request keeps it shared until the
 // handler returns, so no successor can take authority during an old effect.
 // The Core must never open another descriptor for this file (POSIX locks).
-func claimPaperCore(path, dir string, expected uint64) (claim, error) {
+func claimPaperCore(ctx context.Context, path, dir string, expected uint64) (claim, error) {
 	f, err := openPair(path, dir, false)
 	if err != nil {
 		return nil, err
@@ -140,6 +142,13 @@ func claimPaperCore(path, dir string, expected uint64) (claim, error) {
 		if e != nil || n >= math.MaxInt64-4 || n != expected || !f.signerLocked() {
 			f.Close()
 			return nil, errPaperPair
+		}
+		// Both ownership and the old-request drain are locked. Check cold
+		// evidence before spending the supervisor's last approved epoch.
+		// Core repeats this check under its instance lock before opening.
+		if err := backup.CheckColdFinancialWAL(ctx, dir); err != nil {
+			f.Close()
+			return nil, err
 		}
 		f.generation = n + 1
 		// A torn or externally rewound generation must never authorize an

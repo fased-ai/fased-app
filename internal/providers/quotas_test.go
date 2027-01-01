@@ -1034,3 +1034,28 @@ func TestIndependentFirstDayHolds(t *testing.T) {
 		})
 	}
 }
+
+func TestPaperHoldsSnapshot(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "service-quotas.json")
+	for _, raw := range []string{"", `[{"serviceId":"demo","heldRequestsMonth":1}]`, `[{"serviceId":"demo"}]`} {
+		if err := os.WriteFile(path, []byte(raw), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := CheckPaperHolds(dir); (err == nil) != (raw == `[{"serviceId":"demo"}]`) {
+			t.Fatal("unexpected decision", err)
+		}
+		if data, err := os.ReadFile(path); err != nil || string(data) != raw {
+			t.Fatal("snapshot changed")
+		}
+	}
+	if err := os.Rename(path, path+".copy"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(path+".copy", path); err != nil {
+		t.Skip(err)
+	}
+	if CheckPaperHolds(dir) == nil {
+		t.Fatal("accepted redirected snapshot")
+	}
+}

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"math"
 	"math/big"
@@ -911,7 +912,17 @@ func preservesQuota(old, next *ServiceQuotaRule, now int64) bool {
 // CheckPaperHolds inspects the stored window before any counter rollover.
 // An unpriced request is still a hold even when its amount is zero.
 func CheckPaperHolds(dir string) error {
-	raw, err := os.ReadFile(filepath.Join(dir, "service-quotas.json"))
+	path := filepath.Join(dir, "service-quotas.json")
+	st, err := os.Lstat(path)
+	if err != nil || !st.Mode().IsRegular() {
+		return errors.New("invalid Paper quota snapshot")
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	raw, err := io.ReadAll(f)
 	if err != nil {
 		return err
 	}
@@ -923,6 +934,27 @@ func CheckPaperHolds(dir string) error {
 		if r.HeldRequestsMonth != 0 || r.HeldTodayMicroUSD != 0 || r.HeldMonthMicroUSD != 0 {
 			return errors.New("Paper handoff requires provider reconciliation")
 		}
+	}
+	// A freshly provisioned quota file may still be in the page cache.
+	// Persist the exact validated image before admitting the next executor.
+	if err := f.Sync(); err != nil {
+		return err
+	}
+	parent, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	defer parent.Close()
+	if err = parent.Sync(); err != nil {
+		return err
+	}
+	held, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	current, err := os.Lstat(path)
+	if err != nil || !os.SameFile(st, held) || !os.SameFile(held, current) {
+		return errors.New("Paper quota snapshot changed")
 	}
 	return nil
 }

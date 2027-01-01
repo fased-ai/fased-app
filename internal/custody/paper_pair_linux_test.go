@@ -113,11 +113,11 @@ func testPairHandoff(t *testing.T, pin string) {
 	if CheckPaperCore(t.Context(), core) == nil {
 		t.Fatal("unbound startup")
 	}
-	if _, e := claimPaperCore(path, base+"/copy", 0); e == nil {
+	if _, e := claimPaperCore(t.Context(), path, base+"/copy", 0); e == nil {
 		t.Fatal("copied core")
 	}
 	mustPair(t, os.WriteFile(base+"/duplicate", []byte(record), 0600))
-	if _, e := claimPaperCore(base+"/duplicate", core, 0); e == nil {
+	if _, e := claimPaperCore(t.Context(), base+"/duplicate", core, 0); e == nil {
 		t.Fatal("copied authority")
 	}
 	if _, e := NewService(cfg); e == nil {
@@ -145,6 +145,21 @@ func testPairHandoff(t *testing.T, pin string) {
 	defer p.Close()
 	if _, e = claimPaperSigner(path, base); e == nil {
 		t.Fatal("duplicate signer")
+	}
+	// A partial WAL index must not spend the approved generation, even
+	// with the signer lease held and an empty WAL.
+	for suffix, size := range map[string]int{"": 4096, "-shm": 3, "-wal": 0} {
+		mustPair(t, os.WriteFile(core+"/agents.sqlite"+suffix, make([]byte, size), 0600))
+	}
+	if _, lease, err := BindPaperCoreAfter(t.Context(), core, base+"/app", base+"/owner", 0); err == nil {
+		lease.Close()
+		t.Fatal("admitted with short financial index")
+	}
+	if raw, err := os.ReadFile(path); err != nil || string(raw) != record {
+		t.Fatal("short financial index consumed generation", err)
+	}
+	for _, suffix := range []string{"", "-shm", "-wal"} {
+		mustPair(t, os.Remove(core+"/agents.sqlite"+suffix))
 	}
 	cfg.RequireOwnerAuth = true
 	cfg.ForbidMainnetCustody = true

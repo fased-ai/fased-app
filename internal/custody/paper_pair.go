@@ -113,7 +113,7 @@ func BindPaperCoreAfter(ctx context.Context, dir, app, owner string, expected ui
 	if e != nil || path == "" || app == "" || owner == "" || app == owner {
 		return ctx, nil, errPaperPair
 	}
-	lease, e := claimPaperCore(path, dir, expected)
+	lease, e := claimPaperCore(ctx, path, dir, expected)
 	if e != nil {
 		return ctx, nil, e
 	}

@@ -60,3 +60,30 @@ func TestPaperCrashDrill(t *testing.T) {
 	}
 	check(0)
 }
+
+func TestPaperDrillShortIndex(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "drill")
+	called := false
+	_ = runPaperDrill(t.Context(), dir, 4, func() { called = true })
+	if !called {
+		t.Fatal("missing pending close")
+	}
+	db := filepath.Join(dir, "trade", "trade.sqlite")
+	for suffix, raw := range map[string]string{"-wal": "", "-shm": "abc"} {
+		if err := os.WriteFile(db+suffix, []byte(raw), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := recoverPaperDrill(t.Context(), dir, 5); err == nil {
+		t.Fatal("accepted incomplete index")
+	}
+	if b, err := os.ReadFile(db + "-shm"); err != nil || string(b) != "abc" {
+		t.Fatal("index changed", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "pending")); err != nil {
+		t.Fatal("lost marker", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "desk")); !os.IsNotExist(err) {
+		t.Fatal("journal opened")
+	}
+}

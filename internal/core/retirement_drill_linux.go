@@ -55,6 +55,9 @@ func runPaperDrill(ctx context.Context, dir string, n uint64, pending func()) er
 			if err := os.Mkdir(filepath.Join(dir, "pending"), 0700); err != nil {
 				return err
 			}
+			if err := syncDrillDir(dir); err != nil {
+				return err
+			}
 			pending()
 			return trade.ErrExecutionUncertain
 		}})
@@ -100,6 +103,9 @@ func recoverPaperDrill(ctx context.Context, dir string, generation uint64) error
 	if err != nil {
 		return err
 	}
+	if err := checkColdFinancialWAL(ctx, dir); err != nil {
+		return err
+	}
 	repaired := false
 	err = trade.ReconcilePaperDelivery(ctx, dir, generation, func(ctx context.Context, f trade.PaperFill, p trade.PaperPosition) error {
 		if err := recoverManualClose(dir)(ctx, f, p); err != nil {
@@ -114,5 +120,17 @@ func recoverPaperDrill(ctx context.Context, dir string, generation uint64) error
 	if !repaired {
 		return trade.ErrExecutionUncertain
 	}
-	return os.Rename(filepath.Join(dir, "pending"), filepath.Join(dir, "reconciled"))
+	if err := os.Rename(filepath.Join(dir, "pending"), filepath.Join(dir, "reconciled")); err != nil {
+		return err
+	}
+	return syncDrillDir(dir)
+}
+
+func syncDrillDir(dir string) error {
+	d, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	return d.Sync()
 }

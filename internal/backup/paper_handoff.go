@@ -95,7 +95,9 @@ func paperLedger(ctx context.Context, dir, name, query string, review *PaperRevi
 		return errors.New("outstanding work or unreviewed history")
 	}
 	if name != "predictions/polymarket.sqlite" && name != "agents.sqlite" {
-		return VerifyDisarmed(ctx, tx, name)
+		if err := VerifyDisarmed(ctx, tx, name); err != nil {
+			return err
+		}
 	}
-	return nil
+	return sqliteutil.PersistWALIndex(path)
 }
