@@ -134,7 +134,10 @@ func claimPaperCore(path, dir string, expected uint64) (claim, error) {
 	err = pairLock(f.File, unix.F_SETLK, unix.F_WRLCK, 0, 2)
 	if err == nil {
 		n, e := f.readEpoch()
-		if e != nil || n >= math.MaxInt64-4 || n != expected {
+		// Refuse a known signer outage before persisting a new epoch.
+		// This is only a prerequisite. Both sockets must still prove the
+		// new generation after the claim, even if the signer disappears.
+		if e != nil || n >= math.MaxInt64-4 || n != expected || !f.signerLocked() {
 			f.Close()
 			return nil, errPaperPair
 		}
@@ -209,10 +212,14 @@ func (p *pairFile) current(path, root string) bool {
 	return n == p.generation && unix.FcntlFlock(p.Fd(), unix.F_OFD_GETLK, &owner) == nil && owner.Type == unix.F_WRLCK && owner.Pid == int32(os.Getpid())
 }
 
+func (p *pairFile) signerLocked() bool {
+	lock := unix.Flock_t{Type: unix.F_WRLCK, Start: 2, Len: 1}
+	return unix.FcntlFlock(p.Fd(), unix.F_OFD_GETLK, &lock) == nil && lock.Type == unix.F_WRLCK && lock.Pid == -1
+}
+
 func (p *pairFile) signerPID(conn net.Conn) int32 {
 	pid, e := peerPID(conn, os.Getuid())
-	lock := unix.Flock_t{Type: unix.F_WRLCK, Start: 2, Len: 1}
-	if e != nil || unix.FcntlFlock(p.Fd(), unix.F_OFD_GETLK, &lock) != nil || lock.Type != unix.F_WRLCK || lock.Pid != -1 {
+	if e != nil || !p.signerLocked() {
 		return 0
 	}
 	return pid

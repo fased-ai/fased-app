@@ -131,6 +131,15 @@ func testPairHandoff(t *testing.T, pin string) {
 		mustPair(t, os.Mkdir(vault+d, 0700))
 	}
 	mustPair(t, os.WriteFile(vault+"/.paper-locks/signer.lock", nil, 0600))
+	// An absent signer must refuse admission without spending the only
+	// generation that matches the supervisor's last healthy receipt.
+	if _, lease, err := BindPaperCoreAfter(t.Context(), core, base+"/app", base+"/owner", 0); err == nil {
+		lease.Close()
+		t.Fatal("admitted without signer")
+	}
+	if raw, err := os.ReadFile(path); err != nil || string(raw) != record {
+		t.Fatal("absent signer consumed generation", err)
+	}
 	p, e := claimPaperSigner(path, base)
 	mustPair(t, e)
 	defer p.Close()
