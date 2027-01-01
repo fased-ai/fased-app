@@ -1,4 +1,4 @@
-package core
+package backup
 
 import (
 	"errors"
@@ -6,7 +6,6 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/fased-ai/fased-app/internal/backup"
 	"golang.org/x/sys/unix"
 )
 
@@ -56,7 +55,7 @@ func matchRetirementCopies(group []sourceFence, signer bool) error {
 	}
 	var original string
 	for i, f := range group {
-		id, err := backup.RetirementIdentity(filepath.Join(f.dir, name))
+		id, err := RetirementIdentity(filepath.Join(f.dir, name))
 		if err != nil {
 			return err
 		}

@@ -1,31 +1,28 @@
-package core
+package backup
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 
-	"github.com/fased-ai/fased-app/internal/providers"
 	"github.com/fased-ai/fased-app/internal/sqliteutil"
-	"github.com/fased-ai/fased-app/internal/tasks"
-	"github.com/fased-ai/fased-app/internal/trade"
 )
 
-// A routine restart can resume work. A new paired generation must instead
-// start disarmed. Run under the instance lock before opening background
-// services. Only complete profiles with verifiable ledgers are eligible.
-func checkReviewedHandoff(ctx context.Context, dir, review string, history *trade.PaperHistory) error {
-	return checkGenerationHandoff(ctx, dir, review, history, 0)
+// PaperReview validates the reviewed trade history, then its possible
+// subscribers, inside the same read transactions as the disarm checks.
+// A nil review requires every effect to have already been delivered.
+type PaperReview struct {
+	Trade, Subscribers func(context.Context, *sql.Tx) error
 }
 
-func checkGenerationHandoff(ctx context.Context, dir, review string, history *trade.PaperHistory, generation uint64) error {
-	if !(*trade.Service)(nil).RestartReady(ctx, dir) || !(*tasks.Engine)(nil).RestartReady(ctx, dir) {
-		return errors.New("Paper handoff requires settled trade and task receipts")
-	}
-	if e := providers.CheckPaperHolds(dir); e != nil {
-		return e
+// CheckPaperLedgers never changes evidence. Only Core may decide whether
+// a pending acknowledgement can be reconciled by a verified successor.
+func CheckPaperLedgers(ctx context.Context, dir string, review *PaperReview) (bool, error) {
+	if review != nil && (review.Trade == nil || review.Subscribers == nil) {
+		return false, errors.New("incomplete Paper review")
 	}
 	var pending bool
 	for _, item := range []struct{ name, blocked string }{
@@ -49,25 +46,15 @@ func checkGenerationHandoff(ctx context.Context, dir, review string, history *tr
  OR EXISTS(SELECT 1 FROM polygon_fills) OR EXISTS(SELECT 1 FROM polymarket_redemptions)
  OR EXISTS(SELECT 1 FROM polymarket_orders WHERE execution_mode IS NOT 'paper')`},
 	} {
-		if e := paperLedger(ctx, dir, item.name, item.blocked, review, history, &pending); e != nil {
-			return fmt.Errorf("Paper handoff paused for %s: %w", item.name, e)
+		if e := paperLedger(ctx, dir, item.name, item.blocked, review, &pending); e != nil {
+			return false, fmt.Errorf("Paper handoff paused for %s: %w", item.name, e)
 		}
 	}
-	// Enrollment remains read-only and cannot consume a previous receipt.
-	// Only an authenticated successor reaches reconciliation, and only after
-	// every module, including the historical venue review, passed admission.
-	if pending {
-		if generation < 2 {
-			return errors.New("Paper handoff requires acknowledged fills")
-		}
-		if err := trade.ReconcilePaperDelivery(ctx, dir, generation, recoverManualClose(dir)); err != nil {
-			return fmt.Errorf("Paper fill acknowledgement requires review: %w", err)
-		}
-	}
-	return ctx.Err()
+
+	return pending, ctx.Err()
 }
 
-func paperLedger(ctx context.Context, dir, name, query, review string, history *trade.PaperHistory, pending *bool) error {
+func paperLedger(ctx context.Context, dir, name, query string, review *PaperReview, pending *bool) error {
 	path := filepath.Join(dir, name)
 	st, e := os.Lstat(path)
 	if e != nil || !st.Mode().IsRegular() || st.Size() == 0 {
@@ -89,17 +76,14 @@ func paperLedger(ctx context.Context, dir, name, query, review string, history *
 		if e = tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM paper_fills WHERE task_pending IS NOT 0)").Scan(pending); e != nil {
 			return e
 		}
-		if review == "" {
+		if review == nil {
 			query += " OR EXISTS(SELECT 1 FROM trade_effects WHERE delivered IS NOT 1)"
-		} else {
-			*history, e = trade.VerifyPaperHistory(ctx, tx, review)
-			if e != nil {
-				return e
-			}
+		} else if e = review.Trade(ctx, tx); e != nil {
+			return e
 		}
 	case "tasks/tasks.sqlite":
-		if review != "" {
-			if e = tasks.CheckHistoricalSubscribers(ctx, tx, history.LatestMS()); e != nil {
+		if review != nil {
+			if e = review.Subscribers(ctx, tx); e != nil {
 				return e
 			}
 		}
@@ -111,7 +95,7 @@ func paperLedger(ctx context.Context, dir, name, query, review string, history *
 		return errors.New("outstanding work or unreviewed history")
 	}
 	if name != "predictions/polymarket.sqlite" && name != "agents.sqlite" {
-		return verifyRestoredAuthority(ctx, tx, name)
+		return VerifyDisarmed(ctx, tx, name)
 	}
 	return nil
 }

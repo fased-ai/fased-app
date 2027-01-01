@@ -179,8 +179,6 @@ func collectPortableAppDEKs(ctx context.Context, dataDir string, src providersec
 	return deks, nil
 }
 
-var errInstanceOwned = errors.New("an engine already owns this state directory")
-
 // StageStateFilesForBackup snapshots all SQLite state databases (via VACUUM INTO) and copies
 // allowed JSON config files into stageDir, returning SHA-256 + size records.
 func StageStateFilesForBackup(ctx context.Context, dataDir, stageDir string, includeMarketData, includeSealedJSONs bool, fallbackServerConfigPath string) (backup.Inventory, error) {

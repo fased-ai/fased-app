@@ -11,7 +11,7 @@ import (
 	"testing"
 
 	"github.com/fased-ai/fased-app/internal/backup"
-	"github.com/fased-ai/fased-app/internal/executorlock"
+	"github.com/fased-ai/fased-app/internal/sqliteutil"
 	"github.com/fased-ai/fased-app/internal/trade"
 )
 
@@ -178,7 +178,7 @@ func testEnrollment(t *testing.T, reviewed bool) {
 			f.Close()
 			t.Fatal("legacy open succeeded")
 		}
-		f, e := executorlock.PairedFile(filepath.Dir(p), filepath.Base(p))
+		f, e := sqliteutil.PairedExecutorFile(filepath.Dir(p), filepath.Base(p))
 		must(e)
 		must(f.Close())
 		b, e := os.ReadFile(filepath.Join(filepath.Dir(p), ".paper-locks", filepath.Base(p)))

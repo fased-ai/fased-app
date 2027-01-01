@@ -1,4 +1,4 @@
-package core
+package backup
 
 import (
 	"errors"
@@ -116,7 +116,7 @@ func retireSourceLocks(dir, signer string, copies, signerCopies []string, root, 
 				return e
 			}
 		}
-		l, e := offlineLock(f.dir, f.name)
+		l, e := OfflineLock(f.dir, f.name)
 		if e != nil {
 			return fmt.Errorf("stop Core and signer before retirement: %w", e)
 		}

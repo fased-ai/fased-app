@@ -8,14 +8,14 @@ import (
 	"path/filepath"
 	"syscall"
 
-	"github.com/fased-ai/fased-app/internal/executorlock"
+	"github.com/fased-ai/fased-app/internal/sqliteutil"
 )
 
 const vaultLockName = "signer.lock"
 
 type vaultLock struct {
 	file      *os.File
-	directory executorlock.Directory
+	directory sqliteutil.ExecutorDirectory
 }
 
 func acquireVaultLock(dir string) (*vaultLock, error) {
@@ -38,7 +38,7 @@ func lockSignerProfile(dir string, paired bool) (*vaultLock, error) {
 	var f *os.File
 	var err error
 	if paired {
-		f, err = executorlock.PairedFile(dir, vaultLockName)
+		f, err = sqliteutil.PairedExecutorFile(dir, vaultLockName)
 	} else {
 		f, err = os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600)
 	}

@@ -1,6 +1,6 @@
 //go:build !linux
 
-package core
+package backup
 
 import (
 	"errors"

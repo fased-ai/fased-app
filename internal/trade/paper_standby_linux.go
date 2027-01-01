@@ -14,11 +14,11 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/fased-ai/fased-app/internal/executorlock"
+	"github.com/fased-ai/fased-app/internal/sqliteutil"
 )
 
 func lockPaperRoot(dir string) (func() error, error) {
-	var lock executorlock.Directory
+	var lock sqliteutil.ExecutorDirectory
 	if err := lock.Acquire(dir); err != nil {
 		return nil, err
 	}

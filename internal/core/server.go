@@ -18,7 +18,6 @@ import (
 	"github.com/fased-ai/fased-app/internal/httpapi"
 	"github.com/fased-ai/fased-app/internal/marketdata"
 	"github.com/fased-ai/fased-app/internal/providersecrets"
-	"github.com/fased-ai/fased-app/internal/sqliteutil"
 	"github.com/fased-ai/fased-app/internal/tailnet"
 	"github.com/fased-ai/fased-app/internal/trade"
 )
@@ -116,7 +115,7 @@ func prepareServer(ctx context.Context, dir, listen, publicOrigin string, assets
 		}
 	}
 	if deferBackground {
-		sqliteutil.ConfigureCoreSync(lock.file)
+		lock.ConfigureCoreSync()
 	}
 	store, err := openAuthorizedStore(ctx, dir, taskSecrets)
 	if err != nil {

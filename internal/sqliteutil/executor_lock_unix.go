@@ -1,7 +1,6 @@
 //go:build !windows
 
-// Package executorlock protects local process handoff across lock-file replacement.
-package executorlock
+package sqliteutil
 
 import (
 	"os"
@@ -12,12 +11,12 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// Directory adds a Linux kernel lock independent of the replaceable lock file.
+// ExecutorDirectory adds a Linux kernel lock independent of the replaceable lock file.
 // The kernel holds it across suspension and releases it at final close or death.
 // Keep the file lock too for interoperability with older launchers.
-type Directory struct{ dir *os.File }
+type ExecutorDirectory struct{ dir *os.File }
 
-func (d *Directory) Acquire(path string) error {
+func (d *ExecutorDirectory) Acquire(path string) error {
 	if runtime.GOOS != "linux" {
 		return nil
 	}
@@ -33,16 +32,16 @@ func (d *Directory) Acquire(path string) error {
 	return nil
 }
 
-func (d *Directory) Close() error {
+func (d *ExecutorDirectory) Close() error {
 	if d.dir == nil {
 		return nil
 	}
 	return d.dir.Close()
 }
 
-// PairedFile reopens the retained inode only after offline enrollment has
+// PairedExecutorFile reopens the retained inode only after offline enrollment has
 // replaced the legacy startup path. Never create a missing retained file.
-func PairedFile(dir, name string) (*os.File, error) {
+func PairedExecutorFile(dir, name string) (*os.File, error) {
 	for _, p := range []string{filepath.Join(dir, name), filepath.Join(dir, ".paper-locks")} {
 		st, e := os.Lstat(p)
 		if e != nil || !st.IsDir() || st.Mode().Perm() != 0700 {

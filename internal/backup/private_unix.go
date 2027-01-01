@@ -1,6 +1,6 @@
 //go:build !windows
 
-package core
+package backup
 
 import (
 	"errors"
@@ -9,7 +9,7 @@ import (
 	"path/filepath"
 	"syscall"
 
-	"github.com/fased-ai/fased-app/internal/executorlock"
+	"github.com/fased-ai/fased-app/internal/sqliteutil"
 
 	"golang.org/x/sys/unix"
 )
@@ -26,19 +26,19 @@ func protectPath(path string, info os.FileInfo) error {
 
 type InstanceLock struct {
 	file      *os.File
-	directory executorlock.Directory
+	directory sqliteutil.ExecutorDirectory
 }
 
 func LockInstance(path string) (*InstanceLock, error) {
-	return lockProfile(path, false)
+	return LockProfile(path, false)
 }
-func lockProfile(path string, paired bool) (*InstanceLock, error) {
+func LockProfile(path string, paired bool) (*InstanceLock, error) {
 	l := new(InstanceLock)
 	switch filepath.Base(path) {
 	case "instance.lock", "signer.lock":
 		if err := l.directory.Acquire(filepath.Dir(path)); err != nil {
 			if errors.Is(err, unix.EWOULDBLOCK) {
-				return nil, errInstanceOwned
+				return nil, ErrInstanceOwned
 			}
 			return nil, err
 		}
@@ -51,9 +51,9 @@ func lockProfile(path string, paired bool) (*InstanceLock, error) {
 	var file *os.File
 	var err error
 	if paired {
-		file, err = executorlock.PairedFile(filepath.Dir(path), filepath.Base(path))
+		file, err = sqliteutil.PairedExecutorFile(filepath.Dir(path), filepath.Base(path))
 	} else {
-		if err = privateFile(path); err != nil {
+		if err = PrivateFile(path); err != nil {
 			return nil, err
 		}
 		file, err = os.OpenFile(path, os.O_RDWR, 0600)
@@ -64,7 +64,7 @@ func lockProfile(path string, paired bool) (*InstanceLock, error) {
 	if err = unix.Flock(int(file.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
 		file.Close()
 		if errors.Is(err, unix.EWOULDBLOCK) {
-			return nil, errInstanceOwned
+			return nil, ErrInstanceOwned
 		}
 		return nil, err
 	}
