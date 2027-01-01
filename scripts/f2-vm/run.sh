@@ -33,13 +33,16 @@ cp /usr/lib64/libresolv.so.2 fs/lib64/
 for x in fs/bin/* fs/lib64/python3.15/lib-dynload/*.so;do ldd "$x"; done | awk '/=> \//{print $3} /^\s*\/lib64\//{print $1}'| sort -u |xargs -r cp -L -t fs/lib64/
 cp -L /lib64/ld-linux-x86-64.so.2 fs/lib64/
 for m in $(modprobe -S "$rev" --show-depends virtio_net|awk '{print $2}');do xz -dc "$m" >fs/$(basename "$m" .xz);done
+# The authority has no Paper binaries, signer, peer network or replica mounts.
+cp "$src"/{init,authority.py} fs/
+chmod 0700 fs/init
+(cd fs; find . -print0 | cpio -o -0 -H newc --owner=1000:1000 >../witness-initrd)
 cp "$pair"/{supervisor,primary,rollback,SHA256SUMS} fs/
 (cd fs;sha256sum -c SHA256SUMS)
 cp core.test custody.test fs/
 chmod 0500 fs/{primary,rollback,supervisor}
 
-cp "$src"/{init,heartbeat.py,exercise.py} fs/
-chmod 0700 fs/init
+cp "$src"/{heartbeat.py,exercise.py} fs/
 (cd fs; find . -print0|cpio -o -0 -H newc --owner=1000:1000 >../initrd)
 ls -lh initrd
-python3 -u "$src/controller.py"
+python3 -Bu "$src/controller.py"

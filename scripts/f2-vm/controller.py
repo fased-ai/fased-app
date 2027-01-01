@@ -2,6 +2,7 @@ import socket, os, json, time, subprocess as sp, threading, tempfile
 import concurrent.futures, select
 import hashlib, shutil, stat
 from pathlib import Path
+from authority import EMPTY
 if not __debug__ or os.getuid() == 0:
     raise RuntimeError('requires assertions and an unprivileged host user')
 os.umask(0o077)
@@ -14,15 +15,80 @@ shutil.copyfile(*disks)
 assert disks[0].stat().st_dev != disks[1].stat().st_dev
 print('separate filesystems', [p.stat().st_dev for p in disks])
 
+class Witness:
+    """Point-to-point virtual serial channel. No network or Paper volume."""
+
+    def __init__(self):
+        self.disk = d / 'authority.raw'
+        seed = d / 'seed'
+        seed.mkdir()
+        (seed / 'authority.json').write_text(json.dumps(EMPTY))
+        sp.run(['truncate', '-s', '32M', self.disk], check=True)
+        sp.run(['mkfs.ext4', '-q', '-F', '-d', seed, '-E',
+                'root_owner=1000:1000', self.disk], check=True)
+        self.boots = set()
+        self.state = EMPTY
+        self.vm = None
+
+    def start(self):
+        assert self.vm is None or self.vm.p.poll() is not None
+        self.vm = VM(3, 'C%d' % len(self.boots), self.disk)
+        boot, *record = self.vm.wait('WITNESS')
+        assert boot not in self.boots and record == list(map(str, self.state))
+        self.boots.add(boot)
+        self.seq = 0
+
+    def ensure(self):
+        # Restart only on confirmed exit, never on silence or an ambiguous RPC.
+        if self.vm is None or self.vm.p.poll() is not None:
+            self.start()
+
+    def ask(self, op, epoch, owner, peer, left, right):
+        self.ensure()
+        self.vm.send(json.dumps([op, epoch, owner, peer, left, right]))
+        self.seq += 1
+        result, n, *fields = self.vm.wait('REPLY', self.seq, 6)
+        self.state = [int(n), *fields]
+        return result
+
+
+def disk_hash(path):
+    st = path.lstat()
+    if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or st.st_size != 256 * 1024 ** 2:
+        raise ValueError('invalid volume')
+    with path.open('rb') as f:
+        os.fsync(f.fileno())
+        return hashlib.file_digest(f, 'sha256').hexdigest()
+
+
+def rebuild(paths, witness):
+    """Rebuild only a missing volume at an already witnessed cold boundary."""
+    observed = [disk_hash(p) if p.exists() else '-' for p in paths]
+    epoch, phase, slot, boot, digest = witness.state
+    if witness.ask('repair', epoch, boot, slot, *observed) != 'REPAIR':
+        raise PermissionError('no verified source')
+    index = observed.index('-')
+    target = paths[index]
+    temp = target.with_suffix('.rebuilding')
+    with paths[1 - index].open('rb') as source, temp.open('xb') as out:
+        shutil.copyfileobj(source, out)
+        out.flush()
+        os.fsync(out.fileno())
+    if disk_hash(temp) != digest:
+        raise ValueError('changed during rebuild')
+    os.link(temp, target)
+    temp.unlink()
+    fd = os.open(target.parent, os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    assert compare(paths) == digest
+    print('REBUILT from pinned healthy replica')
+
+
 def compare(paths):
-    hashes = []
-    for path in paths:
-        st = path.lstat()
-        if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or st.st_size != 256 * 1024 ** 2:
-            raise ValueError('invalid volume')
-        with path.open('rb') as f:
-            os.fsync(f.fileno())
-            hashes.append(hashlib.file_digest(f, 'sha256').hexdigest())
+    hashes = [disk_hash(path) for path in paths]
     if hashes[0] != hashes[1]:
         raise ValueError('divergent replicas')
     print('matched disks', hashes[0][:16])
@@ -42,7 +108,7 @@ def failure_controls():
     for pair, error in [(files, ValueError), ([files[0], other / 'missing'], FileNotFoundError)]:
         probe = Fence(pair)
         try:
-            probe.grant(None)
+            probe.prepare(None)
         except error:
             assert probe.epoch == 0 and probe.server is None
         else:
@@ -50,7 +116,7 @@ def failure_controls():
     print('EIO, divergent and missing replicas refused')
 
 class Fence:
-    """Lab-only host arbiter. A lost heartbeat never transfers ownership.
+    """Lab-only storage actuator for decisions from C. A lost heartbeat never transfers ownership.
     Each private export holds both file locks. Its listener is unlinked
     after one connection. Read the local image first, require both writes.
     """
@@ -70,11 +136,30 @@ class Fence:
             self.server = None
         self.owner = None
 
+    def prepare(self, vm):
+        old = self.owner
+        self.retire()
+        expected = compare(self.volumes)
+        operation = 'initialize' if old is None else 'fenced'
+        owner = '-' if old is None else old.boot
+        if witness.ask(operation, self.epoch, owner, vm.boot, expected, expected) != 'PREPARED':
+            raise PermissionError('authority refused handoff')
+        self.epoch += 1
+        assert witness.state == [self.epoch, 'prepared', vm.slot, vm.boot, expected]
+
     def grant(self, vm):
         volumes = self.volumes
-        self.retire()
-        expected = compare(volumes)
-        self.epoch += 1
+        assert self.owner is None and self.server is None
+        witness.ensure()
+        if witness.state[:4] != [self.epoch, 'prepared', vm.slot, vm.boot]:
+            raise PermissionError('no pending grant for this boot')
+        try:
+            expected = compare(volumes)
+        except FileNotFoundError:
+            rebuild(volumes, witness)
+            expected = compare(volumes)
+        if witness.state[-1] != expected:
+            raise PermissionError('replicas do not match the decision')
         path = d / ('grant-%d.sock' % self.epoch)
         args = ['qemu-storage-daemon']
         for i, file in enumerate(volumes if vm.label != 'B' else volumes[::-1]):
@@ -89,6 +174,11 @@ class Fence:
             time.sleep(0.01)
         assert path.is_socket()
         assert compare(volumes) == expected
+        request = ('activate', self.epoch, vm.boot, vm.slot, expected, expected)
+        if witness.ask(*request) != 'GRANT':
+            raise PermissionError('no authority grant')
+        assert witness.state == [self.epoch, 'active', vm.slot, vm.boot, expected]
+        assert witness.ask(*request) == 'DENY'
         vm.call('blockdev-add', {'driver': 'nbd', 'server': {'type': 'unix', 'path': str(path)}, 'export': 'volume', 'node-name': 'volume'})
         path.unlink()
         vm.call('device_add', {'driver': 'virtio-blk-pci', 'drive': 'volume', 'id': 'paper'})
@@ -97,7 +187,7 @@ class Fence:
     def refuse(self, vm):
         epoch = self.epoch
         try:
-            self.grant(vm)
+            self.prepare(vm)
         except PermissionError as e:
             assert str(e) == 'old VM still alive'
         else:
@@ -118,12 +208,17 @@ clock = time.monotonic
 
 class VM:
 
-    def __init__(self, n, label):
+    def __init__(self, n, label, witness_disk=None):
+        self.slot = label[0]
         self.label = label
         q = str(d / (label + '.qmp'))
         self.log = d / (label + '.txt')
         net = 'stream,id=nic,addr.type=unix,addr.path=' + str(d / 'lan') + ',server=' + ('on' if n == 2 else 'off')
         args = ['qemu-system-x86_64', '-nodefaults', '-display', 'none', '-no-reboot', '-machine', 'pc,accel=kvm', '-cpu', 'host', '-smp', '2', '-m', '1152', '-kernel', os.environ['GUEST_KERNEL'], '-initrd', 'initrd', '-append', 'console=ttyS0 quiet panic=1 node=' + str(n) + ' net.ifnames=0', '-qmp', 'unix:' + q + ',server=on,wait=off', '-serial', 'stdio', '-netdev', net, '-device', 'virtio-net-pci,netdev=nic,id=lan,mac=52:54:00:12:23:0' + str(n)]
+        if witness_disk is not None:
+            args = args[:args.index('-netdev')] + ['-nic', 'none', '-drive',
+                'file=%s,if=virtio,format=raw,cache=writethrough' % witness_disk]
+            args[args.index('initrd')] = 'witness-initrd'
         self.p = sp.Popen(args, stdin=sp.PIPE, stdout=self.log.open('wb'), stderr=sp.STDOUT)
         hosts.append(self)
         self.s = socket.socket(socket.AF_UNIX)
@@ -158,6 +253,7 @@ class VM:
         if refuse:
             fence.refuse(self)
         else:
+            fence.prepare(self)
             fence.grant(self)
 
     def link(self, on):
@@ -189,18 +285,27 @@ class VM:
     def quit(self):
         self.call('quit')
         self.p.wait(timeout=6)
+witness = Witness()
 try:
+    witness.start()
     b = VM(2, 'B')
     a = VM(1, 'A')
     aid = a.wait('BOOT')[1]
     bid = b.wait('BOOT')[1]
     assert aid != bid and a.wait('LINK UP')[1] == bid and (b.wait('LINK UP')[1] == aid)
+    a.boot, b.boot = aid, bid
+    assert witness.boots.isdisjoint([aid, bid])
     a.attach()
+    stale = witness.state[-1]
     base = a.wait('BASE')
     a.link(False)
     a.wait('LINK DOWN')
     b.wait('LINK DOWN')
     b.attach(True)
+    assert witness.ask('timeout', 1, aid, bid, '-', '-') == 'DENY'
+    witness.vm.crash()
+    b.attach(True)
+    assert witness.ask('fenced', 0, aid, bid, '-', '-') == 'DENY'
     time.sleep(10.2)
     # A paused VM can resume. Heartbeat timeout is not a fence.
     a.call('stop')
@@ -216,6 +321,8 @@ try:
     a.send('close')
     before = a.wait('PENDING')
     armed = threading.Event()
+    prepared = threading.Event()
+    resume = threading.Event()
 
     # Only the host observes actual process death. No guest timeout votes.
     def promote():
@@ -225,7 +332,11 @@ try:
             if not select.select([fd], [], [], 12)[0]:
                 raise TimeoutError('no independent exit proof')
             assert a.p.wait(timeout=2) == -9
-            b.attach()
+            fence.prepare(b)
+            prepared.set()
+            if not resume.wait(12):
+                raise TimeoutError('test barrier')
+            fence.grant(b)
         finally:
             os.close(fd)
     with concurrent.futures.ThreadPoolExecutor(1) as pool:
@@ -233,14 +344,30 @@ try:
         assert armed.wait(2)
         start = clock()
         a.p.kill()
-        promotion.result(timeout=18)
+        assert prepared.wait(12)
+        # Fault injector has no role in choosing the replacement or repairing it.
+        pinned = witness.state[-1]
+        assert witness.ask('activate', 2, bid, 'B', pinned, '-') == 'DENY'
+        assert witness.ask('activate', 2, bid, 'B', stale, stale) == 'DENY'
+        assert witness.ask('repair', 2, bid, 'B', stale, '-') == 'DENY'
+        witness.vm.crash()
+        failed = other / 'detached.raw'
+        disks[1].rename(failed)
+        assert fence.owner is None and fence.server is None
+        resume.set()
+        promotion.result(timeout=45)
+        assert disk_hash(failed) == pinned
     assert b.wait('BASE') == base and b.wait('RECOVERED') == before
     print('automatic VM handoff seconds', round(clock() - start, 2), flush=True)
     c = VM(1, 'Areturn')
-    assert c.wait('BOOT')[1] not in (aid, bid)
+    c.boot = c.wait('BOOT')[1]
+    assert c.boot not in (aid, bid) and c.boot not in witness.boots
     c.wait('LINK UP')
     b.wait('LINK UP', 3)
+    # Power loss after activation cannot make the same authorization reusable.
+    witness.vm.crash()
     c.attach(True)
+    assert witness.ask('activate', 2, bid, 'B', pinned, pinned) == 'DENY'
     b.send('check')
     assert b.wait('AFTER') == before + base
     b.send('stop')
@@ -253,7 +380,8 @@ try:
     c.quit()
     fence.retire()
     compare(disks)
-    print('PASS separate disks')
+    assert len(witness.boots) == 4 and witness.state[:4] == [3, 'active', 'A', c.boot]
+    print('PASS three-VM authority, controller losses, replica recovery and return')
 except BaseException:
     for vm in hosts:
         print(vm.label, vm.log.read_text(errors='replace')[:840])
