@@ -300,6 +300,18 @@ func checkScheduledPaperExit(t *testing.T, interrupted bool) {
 				}
 			}
 		}
+		// RunCompleted precedes the scheduler's deferred in-flight cleanup.
+		// Let the worker finish before advancing the clock to the next tick.
+		for {
+			if _, active := eng.WorkerStatus(); active == 0 {
+				break
+			}
+			select {
+			case <-ctx.Done():
+				t.Fatalf("scheduler still busy after %d: %v", at, ctx.Err())
+			case <-time.After(time.Millisecond):
+			}
+		}
 	}
 	if interrupted {
 		stop()
