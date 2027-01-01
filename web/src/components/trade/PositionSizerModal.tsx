@@ -68,7 +68,7 @@ export function PositionSizerModal({
     const eq =
       Number.isFinite(initialEquityUsd) && initialEquityUsd > 0
         ? initialEquityUsd
-        : 1000;
+        : 0;
     setEquityInput(eq.toFixed(2));
     setRiskMode("pct");
     setRiskPctInput("1");

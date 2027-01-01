@@ -204,6 +204,9 @@ func installCommand(corePath, root, data string, remote bool, out io.Writer) err
 		}
 		if out != nil {
 			fmt.Fprintln(out, "Command:", installed, "-> unified CLI")
+			if i := identifyInstallation(corePath); i.CLIConflict || i.DesktopLaunchers > 1 {
+				fmt.Fprintf(out, "Check ownership with doctor before updating. Engine %q, profile %q.\n", corePath, data)
+			}
 		}
 		return nil
 	}

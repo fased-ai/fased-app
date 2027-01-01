@@ -1,6 +1,11 @@
 package core
 
 import (
+	"crypto/sha256"
+	"fmt"
+	"github.com/fased-ai/fased-app/internal/backup"
+	"github.com/fased-ai/fased-app/internal/custody"
+
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
@@ -12,6 +17,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -315,5 +321,221 @@ func TestJ3OwnerReports(t *testing.T) {
 	}
 	if a := bundle(ctx); a["chainValid"] != false || a["chainError"] != "security audit hash mismatch at id=1" || a["recentCount"] != float64(1) {
 		t.Fatal("missing integrity diagnostic after reload")
+	}
+}
+
+func TestDoctorSignerEvidence(t *testing.T) {
+	ctx := context.Background()
+	h := &HTTPHandler{}
+	if h.buildSystemDoctor(ctx).Healthy {
+		t.Error("healthy without storage")
+	}
+	s := fixtureStore(t)
+	h.store = s
+	if !s.hasCustodyState() {
+		h.buildSystemDoctor(ctx)
+		if s.hasCustodyState() {
+			t.Error("doctor initialized a local vault")
+		}
+	}
+	s.custodyMu.Lock()
+	s.custodyUnavailableReason = "private-fixture-path"
+	s.custodyMu.Unlock()
+	report := h.buildSystemDoctor(ctx)
+	if report.Healthy || report.Signer.Connected || report.Signer.Error == "" || len(report.Warnings) == 0 || strings.Contains(report.Signer.Error, "private-fixture-path") {
+		t.Error("missing or unsanitized signer failure")
+	}
+}
+
+func TestBackupArchiveLength(t *testing.T) {
+	s := fixtureStore(t)
+	h, err := NewHTTPHandler(s, "http://127.0.0.1:7331", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, body := range []string{"{}", `{"mode":"full","passphrase":"fixture-passphrase","includeCustody":false}`} {
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest("POST", "/api/v1/system/backup", strings.NewReader(body))
+		h.handleSystemBackupPost(w, r, "")
+		if body != "{}" && w.Header().Get("X-Fased-Archive-SHA256") != fmt.Sprintf("%x", sha256.Sum256(w.Body.Bytes())) {
+			t.Error("full backup missing verified archive digest")
+		}
+		if w.Code != 200 || w.Body.Len() == 0 || w.Header().Get("X-Fased-Archive-Bytes") != strconv.Itoa(w.Body.Len()) || w.Header().Get("Content-Length") != strconv.Itoa(w.Body.Len()) {
+			t.Errorf("status %d, declared %q for %d archive bytes", w.Code, w.Header().Get("X-Fased-Archive-Bytes"), w.Body.Len())
+		}
+	}
+}
+
+type interruptedInventory struct{ custody.Backend }
+
+func (interruptedInventory) ListLighterAPIKeys(context.Context) ([]custody.LighterKeyPublic, error) {
+	return nil, io.ErrUnexpectedEOF
+}
+
+func TestBackupInventoryReadFailure(t *testing.T) {
+	s := fixtureStore(t)
+	c, err := s.funds.Backend()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.db.Exec("INSERT OR REPLACE INTO instance_security_meta(k,v) VALUES('backup_status_json',?)", `{"lastBackupAt":1}`); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.BuildBackupStatus(t.Context()); !got.StaleWarning || got.StaleReason != "delivery_unavailable" || got.LastBackupAt != 0 {
+		t.Fatalf("damaged receipt: %+v", got)
+	}
+	if err = (backup.Delivery{LastBackupAt: s.now().UnixMilli(), CustodyIncluded: true, Mode: "full", Version: Version}).Save(t.Context(), s.db); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.BuildBackupStatus(t.Context()); got.StaleWarning {
+		t.Fatalf("intact control: %+v", got)
+	}
+	s.funds.Backend = func() (custody.Backend, error) { return interruptedInventory{c}, nil }
+	if got := s.BuildBackupStatus(t.Context()); !got.CustodyAvailable || !got.StaleWarning || got.StaleReason != "inventory_unavailable" {
+		t.Fatalf("missing inventory: %+v", got)
+	}
+}
+
+func TestMixedVaultRecoveryDisclosure(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+	path := filepath.Join(dir, backup.CustodyArchiveEntry)
+	if err := EnsurePrivateDirectory(filepath.Dir(path)); err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = db.Exec(`CREATE TABLE wallets(id,role,custody,hd_root_id,derivation_path);
+ CREATE TABLE wallet_keys(wallet_id,key_nonce,key_ciphertext);
+ CREATE TABLE evm_wallets(role,custody,key_nonce,key_ciphertext);
+ CREATE TABLE hd_roots(id);CREATE TABLE hyperliquid_keys(id);CREATE TABLE lighter_keys(id);
+ INSERT INTO hd_roots VALUES('root');
+ INSERT INTO wallets VALUES('sol','vault','native_signer','root','child');
+ INSERT INTO wallet_keys VALUES('sol',X'',X'');
+ INSERT INTO evm_wallets VALUES('vault','native_signer',X'',X'');`)
+	if e := db.Close(); e != nil || err != nil {
+		t.Fatal(err, e)
+	}
+	meta := backup.CustodyMeta{SolanaWallets: 1, EVMWallets: 1, HDRoots: 1, VaultWallets: 2, VaultKeysExcluded: true}
+	archive := &backup.VerifiedArchive{Keybag: &backup.PortableKeybag{}, Manifest: backup.ManifestV2{CustodyVaultIncluded: true, VaultKeysExcluded: true, CustodyMeta: &meta, Files: map[string]backup.FileRecord{backup.CustodyArchiveEntry: {}}}}
+	_, review, err := ValidateBackupFiles(ctx, dir, archive, func(context.Context, string, []byte) (custody.CustodyBackupMeta, error) {
+		return custody.CustodyBackupMeta(meta), nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	warnings := strings.Join(review.Warnings, " ")
+	if review.VaultKeysExcluded || review.CustodyMeta.VaultKeysExcluded || !strings.Contains(warnings, "full secret backup") || !strings.Contains(warnings, "outside the retained HD root") {
+		t.Fatalf("mixed inventory: %+v", review)
+	}
+}
+
+func TestDoctorTaskWorker(t *testing.T) {
+	ctx := t.Context()
+	s := fixtureStore(t)
+	h := &HTTPHandler{store: s}
+	check := func(want string) {
+		t.Helper()
+		rep := h.buildSystemDoctor(ctx)
+		wire, err := json.Marshal(rep)
+		if err != nil || !strings.Contains(string(wire), `"taskWorker":{"state":"`+want+`","active":0}`) {
+			t.Fatalf("missing worker state %s", want)
+		}
+		if (want == "stopped" || want == "unavailable") && rep.Healthy {
+			t.Fatal("reported healthy without required worker")
+		}
+	}
+	check("idle")
+	s.taskWorkerExpected.Store(true)
+	check("unavailable")
+	if s.loadedTasksEngine() != nil {
+		t.Fatal("diagnostics started Tasks")
+	}
+	e, err := s.tasksEngine()
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.Start(ctx)
+	check("running")
+	e.Stop()
+	check("stopped")
+	e.Start(ctx)
+	check("running")
+	s.closing.Store(true)
+	defer s.closing.Store(false)
+	check("unavailable")
+}
+
+func TestEncryptedDeliveryAuditAfterDisconnect(t *testing.T) {
+	s := fixtureStore(t)
+	h, err := NewHTTPHandler(s, "http://127.0.0.1:7331", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	r := httptest.NewRequestWithContext(ctx, "POST", "/api/v1/system/backup", nil)
+	record := backup.Delivery{Mode: "full", Version: Version, LastBackupAt: s.now().UnixMilli()}
+	cancel() // the complete transfer was already checked
+	const event = "system.backup.encrypted.downloaded"
+	h.recordEncryptedDelivery(ctx, r, record, event, "custody=false")
+	var count int
+	if err := s.db.QueryRow("SELECT count(*) FROM security_audit_log WHERE event_type=? AND outcome='ok'", event).Scan(&count); err != nil || count != 1 || backup.LastDelivery(t.Context(), s.db).LastBackupAt != record.LastBackupAt {
+		t.Fatalf("missing completed delivery or audit: %v, audit count %d", err, count)
+	}
+}
+
+type finalByteWriter struct {
+	http.ResponseWriter
+	cancel    context.CancelFunc
+	sent      int
+	interrupt bool
+}
+
+func (w *finalByteWriter) Write(b []byte) (int, error) {
+	size, err := strconv.Atoi(w.Header().Get("Content-Length"))
+	if err != nil {
+		return 0, err
+	}
+	if w.sent+len(b) == size {
+		defer w.cancel()
+		if w.interrupt {
+			n, _ := w.ResponseWriter.Write(b[:len(b)-1])
+			return n, io.ErrUnexpectedEOF
+		}
+	}
+	n, err := w.ResponseWriter.Write(b)
+	w.sent += n
+	return n, err
+}
+
+func TestEncryptedDeliveryBoundary(t *testing.T) {
+	for _, interrupt := range []bool{true, false} {
+		t.Run(fmt.Sprintf("interrupt=%v", interrupt), func(t *testing.T) {
+			s := fixtureStore(t)
+			h, err := NewHTTPHandler(s, "http://127.0.0.1:7331", "", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			r := httptest.NewRequestWithContext(ctx, "POST", "/api/v1/system/backup", strings.NewReader(`{"mode":"full","passphrase":"fixture-passphrase","includeCustody":false}`))
+			recorder := httptest.NewRecorder()
+			w := &finalByteWriter{ResponseWriter: recorder, cancel: cancel, interrupt: interrupt}
+			h.handleSystemBackupPost(w, r, "")
+			n, err := strconv.Atoi(recorder.Header().Get("Content-Length"))
+			if interrupt {
+				n--
+			}
+			if err != nil || n < 2 || ctx.Err() == nil || recorder.Code != 200 || recorder.Body.Len() != n {
+				t.Fatal("did not reach final byte")
+			}
+			var outcome string
+			err = s.db.QueryRow("SELECT outcome FROM security_audit_log WHERE event_type='system.backup.encrypted.downloaded'").Scan(&outcome)
+			if err != nil || outcome != map[bool]string{true: "failed", false: "ok"}[interrupt] || (backup.LastDelivery(t.Context(), s.db).LastBackupAt > 0) == interrupt {
+				t.Errorf("unexpected delivery outcome %q, err %v", outcome, err)
+			}
+		})
 	}
 }

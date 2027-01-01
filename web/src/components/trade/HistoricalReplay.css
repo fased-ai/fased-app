@@ -1,0 +1,79 @@
+.historical-replay {
+  flex: none;
+  min-width: 0;
+  padding: 10px;
+  background: var(--wt-raised);
+  border-radius: var(--radius-sm);
+  color: var(--wt-muted);
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.historical-replay summary {
+  cursor: pointer;
+  color: var(--wt-text);
+  padding: 4px 0;
+}
+.historical-replay > summary {
+  font-weight: 600;
+}
+.historical-replay > div {
+  margin-top: 8px;
+}
+.historical-replay .wt-field,
+.historical-replay select {
+  min-width: 0;
+  max-width: 100%;
+}
+.historical-rows {
+  max-height: 240px;
+  overflow: auto;
+  padding-inline-end: 6px;
+}
+.historical-rows summary b {
+  float: right;
+}
+.historical-detail {
+  display: grid;
+  padding: 4px 0 8px;
+}
+.historical-inputs {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px), 1fr));
+  gap: 8px;
+}
+.historical-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.historical-replay :is(input, textarea, select) {
+  box-sizing: border-box;
+  min-width: 0;
+  width: 100%;
+  background: var(--wt-bg);
+  color: var(--wt-text);
+  padding: 6px;
+  border: 0;
+  border-radius: var(--radius-sm);
+}
+.historical-replay textarea {
+  resize: vertical;
+}
+
+.historical-replay .study-events {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+  color: var(--wt-text-2);
+}
+.historical-replay .study-events select {
+  font: inherit;
+  color: var(--wt-text);
+  background: var(--wt-raised-2);
+  border: 0;
+  border-radius: var(--radius-sm);
+  padding: 5px;
+}

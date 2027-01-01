@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/hex"
 	"errors"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -19,7 +20,10 @@ func TestPR5H2LighterCustodyV2SocketIPCAndHardening(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()
 	svc, err := NewService(Config{
-		DataDir:          dir,
+		DataDir: dir,
+		RPCTransport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+			return jsonRPCResp(http.StatusOK, `{"jsonrpc":"2.0","id":1,"result":"0xa4b1"}`), nil
+		}),
 		KEKSource:        m31KEKSource{key: bytes.Repeat([]byte{12}, 32)},
 		RequireOwnerAuth: true,
 		FastKDF:          true,
@@ -348,6 +352,13 @@ func TestPR5H2LighterCustodyV2SocketIPCAndHardening(t *testing.T) {
 	}
 	if restoredMeta.LighterKeys != 2 {
 		t.Fatalf("expected restored Meta.LighterKeys=2, got %+v", restoredMeta)
+	}
+	// A restored signer can read for reconciliation but cannot place an order.
+	if svcB.mainnetLiveEnabled {
+		t.Fatal("restored stored mainnet permission")
+	}
+	if _, err := svcB.SignLighterOrder(ctx, acctID, ordIntent, ordPol); !errors.Is(err, ErrPolicyDenied) || !strings.Contains(err.Error(), "global freeze") {
+		t.Fatalf("restored order not stopped by signer: %v", err)
 	}
 	restoredTok, err := svcB.SignLighterAuthToken(ctx, mainAcctID, time.Now().Unix()+600)
 	if err != nil || restoredTok.PublicKeyHex != mainPub.PublicKeyHex {

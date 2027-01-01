@@ -1408,7 +1408,15 @@ func TestSendTransactionPreflightFailFastAndBlockhashRetry(t *testing.T) {
 			if n == 1 {
 				return jsonResp(`{"jsonrpc":"2.0","id":1,"error":{"code":-32002,"message":"Transaction simulation failed: Blockhash not found"}}`), nil
 			}
-			return jsonResp(`{"jsonrpc":"2.0","id":1,"result":"555RetrySuccessSig1111111111111111111111111111111111111111111111111111111111111111111111"}`), nil
+			var encoded string
+			if err := json.Unmarshal(rpcReq.Params[0], &encoded); err != nil {
+				return nil, err
+			}
+			raw, err := base64.StdEncoding.DecodeString(encoded)
+			if err != nil || len(raw) < 65 || raw[0] != 1 {
+				return nil, errors.New("invalid test transaction")
+			}
+			return jsonResp(`{"jsonrpc":"2.0","id":1,"result":"` + Base58Encode(raw[1:65]) + `"}`), nil
 		default:
 			return jsonResp(`{"jsonrpc":"2.0","id":1,"result":null}`), nil
 		}
@@ -1486,11 +1494,12 @@ func TestSendTransactionPreflightFailFastAndBlockhashRetry(t *testing.T) {
 	// retries once idempotently and succeeds into LedgerBroadcast.
 	sendMode.Store(1)
 	sendCalls.Store(0)
+	// A distinct amount makes this a new intent even with the cached blockhash.
 	rev2, err := svc.PrepareReview(ctx, PrepareReviewRequest{
 		WalletID:    w.ID,
 		Operation:   "solana.nativeTransfer",
 		Destination: destW.PublicKey,
-		AmountRaw:   100_000_000,
+		AmountRaw:   100_000_001,
 	})
 	if err != nil {
 		t.Fatalf("PrepareReview 2 (should not be blocked by ErrAmbiguousState): %v", err)

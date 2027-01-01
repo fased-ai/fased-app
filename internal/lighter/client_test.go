@@ -279,3 +279,51 @@ func TestTestnetMarginEvidence(t *testing.T) {
 		}
 	}
 }
+
+func TestBlock3UnsentNonce(t *testing.T) {
+	c, err := NewControlledClient("testnet", &mockLighterRT{nonceVal: 5})
+	if err != nil {
+		t.Fatal(err)
+	}
+	take := func(want int64) {
+		t.Helper()
+		if got, err := c.AllocateNonce(t.Context(), 530, 3); err != nil || got != want {
+			t.Fatalf("got %d want %d: %v", got, want, err)
+		}
+	}
+	release := func(n int64) { c.ReleaseUnsentNonce(530, 3, n) }
+	take(5)
+	take(6)
+	release(5)
+	take(7)
+	release(7)
+	take(7)
+	take(8)
+}
+
+type interruptedTrades struct {
+	mockLighterRT
+	fail bool
+}
+
+func (rt *interruptedTrades) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.URL.Path != "/api/v1/trades" {
+		return rt.mockLighterRT.RoundTrip(req)
+	}
+	if req.URL.Query().Get("cursor") != "" && rt.fail {
+		return nil, io.ErrUnexpectedEOF
+	}
+	return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"code":200,"next_cursor":"again","trades":[{"trade_id":10,"timestamp":1798550000000}]}`)), Header: http.Header{}}, nil
+}
+
+func TestLighterIncompleteHistory(t *testing.T) {
+	for _, fail := range []bool{false, true} {
+		c, err := NewControlledClient("testnet", &interruptedTrades{fail: fail})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if trades, err := c.FetchAccountTrades(t.Context(), 141, "fixture", 500); err == nil {
+			t.Errorf("reported %d partial trades complete, failed=%v", len(trades), fail)
+		}
+	}
+}

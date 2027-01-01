@@ -12,7 +12,9 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/fased-ai/fased-app/internal/custody"
 	"github.com/fased-ai/fased-app/internal/predictions"
@@ -348,7 +350,7 @@ func (s PredictionExecution) ListPolymarketPositions(ctx context.Context, wallet
 	}
 	cs, err := s.CustodyBackend()
 	if err != nil || cs == nil {
-		return predictions.PolymarketPositionsSummary{Positions: []predictions.PolymarketPosition{}, CheckedAt: s.Now().UTC().Unix()}, nil
+		return predictions.PolymarketPositionsSummary{}, errors.New("Polymarket wallet inventory unavailable")
 	}
 	walletID = strings.TrimSpace(walletID)
 
@@ -369,10 +371,7 @@ func (s PredictionExecution) ListPolymarketPositions(ctx context.Context, wallet
 		}
 		sub, pErr := rt.Client.FetchUserPositions(ctx, ew.ID, ew.QueryAddress, force)
 		if pErr != nil {
-			if len(targets) == 1 {
-				return agg, pErr
-			}
-			continue
+			return predictions.PolymarketPositionsSummary{}, fmt.Errorf("incomplete Polymarket positions: %w", pErr)
 		}
 		for _, pos := range sub.Positions {
 			if s.ProviderFixture() && rt.fixtures.Redeemed(ew.ID, pos.ConditionID) {
@@ -421,14 +420,105 @@ func (s PredictionExecution) RedeemPolymarketPosition(
 	if e != nil || cfg.SignatureType != 0 || cfg.FunderAddress != "" {
 		return custody.PolymarketRedeemResult{}, predictions.PolymarketPositionsSummary{}, custody.ErrPolicyDenied
 	}
-	res, err := s.RedeemPrediction(ctx, &rt.fixtures, walletID, network, conditionID, negRisk, yesAtoms, noAtoms, dryRun)
+	walletID = strings.TrimSpace(walletID)
+	req, chain, err := PredictionRedeemRequest(network, conditionID, negRisk, yesAtoms, noAtoms, dryRun)
+	var empty predictions.PolymarketPositionsSummary
 	if err != nil {
-		return res, predictions.PolymarketPositionsSummary{}, err
+		return custody.PolymarketRedeemResult{}, empty, err
+	}
+	var claim predictions.Redemption
+	var contract string
+	if !dryRun && !s.ProviderFixture() {
+		if chain != 137 || rt.Store == nil {
+			return custody.PolymarketRedeemResult{}, empty, errors.New("redemption requires verifiable Polygon inventory")
+		}
+		contract, _, err = custody.PolygonRedemption(req)
+		if err != nil {
+			return custody.PolymarketRedeemResult{}, empty, err
+		}
+		claim, err = s.reviewPayout(ctx, walletID, req)
+		if err != nil {
+			return custody.PolymarketRedeemResult{}, empty, err
+		}
+		if err = rt.Store.ClaimRedemption(ctx, claim); err != nil {
+			return custody.PolymarketRedeemResult{}, empty, err
+		}
+	}
+	res, sendErr := s.RedeemPrediction(ctx, &rt.fixtures, walletID, req.Network, req.ConditionID, negRisk, req.YesAmountAtoms, req.NoAmountAtoms, dryRun)
+	if dryRun {
+		return res, empty, sendErr
 	}
 	rt.Client.InvalidateReadinessCache(res.Address)
 	rt.Client.InvalidatePositionsCache("")
-	pos, _ := s.ListPolymarketPositions(ctx, res.WalletID, true)
+	if claim.Wallet == "" {
+		if sendErr != nil {
+			return res, empty, sendErr
+		}
+		pos, err := s.ListPolymarketPositions(ctx, walletID, true)
+		return res, pos, err
+	}
+	// Even after a disconnect keep the known hash with this claim. Never
+	// infer a payout from a successful transaction alone.
+	var pos predictions.PolymarketPositionsSummary
+	after := ""
+	if sendErr == nil && res.State == "confirmed" && res.ChainID == chain && res.Network == req.Network && res.WalletID == walletID && strings.EqualFold(res.Address, claim.Address) && res.ConditionID == claim.Condition && res.NegRisk == negRisk && strings.EqualFold(res.Contract, contract) {
+		pos, err = s.ListPolymarketPositions(ctx, walletID, true)
+		if err == nil && strings.EqualFold(pos.Address, claim.Address) && pos.FunderAddress == "" {
+			cleared := true
+			for _, p := range pos.Positions {
+				if p.TokenID == claim.Token && p.CurrentSize > 0 {
+					cleared = false
+				}
+			}
+			if cleared {
+				ready, e := s.CheckPolymarketPolygonReadiness(ctx, walletID, req.Network, negRisk, true)
+				if e == nil && ready.ChainID == chain && ready.WalletID == walletID && ready.FunderAddress == "" && strings.EqualFold(ready.Address, claim.Address) {
+					after = ready.CollateralRaw
+				}
+			}
+		}
+	}
+	commit, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	if e := rt.Store.RecordRedemption(commit, claim, res.TxHash, after); e != nil {
+		return res, empty, errors.Join(sendErr, err, e)
+	}
 	return res, pos, nil
+}
+
+func (s PredictionExecution) reviewPayout(ctx context.Context, wallet string, req custody.PolymarketRedeemRequest) (predictions.Redemption, error) {
+	var r predictions.Redemption
+	pos, err := s.ListPolymarketPositions(ctx, wallet, true)
+	if err != nil {
+		return r, err
+	}
+	ready, err := s.CheckPolymarketPolygonReadiness(ctx, wallet, req.Network, req.NegRisk, true)
+	if err != nil {
+		return r, err
+	}
+	if ready.ChainID != 137 || ready.WalletID != wallet || ready.FunderAddress != "" || pos.FunderAddress != "" || !strings.EqualFold(ready.Address, pos.Address) {
+		return r, custody.ErrPolicyDenied
+	}
+	for _, p := range pos.Positions {
+		if !strings.EqualFold(p.ConditionID, req.ConditionID) || p.CurrentSize == 0 {
+			continue
+		}
+		amount := math.Round(p.CurrentSize * 1e6)
+		if r.Token != "" || !p.Redeemable || p.NegRisk != req.NegRisk || p.WalletID != wallet || !strings.EqualFold(p.ProxyWallet, ready.Address) || p.CurrentPrice != 1 || p.CurrentValueUSD != p.CurrentSize || amount <= 0 || amount >= 1<<53 || amount/1e6 != p.CurrentSize || p.OutcomeIndex < 0 || p.OutcomeIndex > 1 {
+			return r, errors.New("ambiguous or unverified redemption amount")
+		}
+		if len(req.ConditionID) == 64 {
+			atoms := []string{req.YesAmountAtoms, req.NoAmountAtoms}
+			if atoms[p.OutcomeIndex] != strconv.FormatInt(int64(amount), 10) {
+				return r, errors.New("redemption does not match winning outcome")
+			}
+		}
+		r = predictions.Redemption{Wallet: wallet, Network: req.Network, Address: ready.Address, Before: ready.CollateralRaw, Condition: req.ConditionID, Token: p.TokenID, Index: p.OutcomeIndex, Negative: req.NegRisk, Entry: p.FirstEntryAt, Amount: int64(amount)}
+	}
+	if r.Token == "" {
+		return r, errors.New("no verified winning position")
+	}
+	return r, nil
 }
 
 // SearchPolymarketMarkets searches Polymarket's live Gamma catalog by keyword.
@@ -448,7 +538,13 @@ func (s PredictionExecution) OpenHistory() (PredictionHistory, error) {
 	if err != nil || rt == nil || rt.Client == nil {
 		return nil, errors.New("Polymarket trade history unavailable")
 	}
-	return rt.Client.FetchUserTrades, nil
+	return func(ctx context.Context, address string, limit int) ([]predictions.PolymarketTradeFill, error) {
+		history, e := rt.Client.FetchUserTrades(ctx, address, limit)
+		if e == nil && rt.Store != nil {
+			e = rt.Store.AttachFees(ctx, address, history)
+		}
+		return history, e
+	}, nil
 }
 
 type PredictionRuntime struct {

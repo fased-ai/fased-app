@@ -276,13 +276,8 @@ func (s *HyperliquidAdapter) PrepareHLBatchOrderAction(ctx context.Context, sess
 	effectiveBatchNotional := batch.Notional
 	needStepUp := s.requiresHyperliquidNotionalStepUp(ctx, cs, rec, effectiveBatchNotional, hasOwnerAuth)
 	var batchSyncLev *venuecrypto.HyperliquidUpdateLeverageIntent
-	if levNonce > 0 && len(batchIntent.Orders) > 0 && batchIntent.Orders[0].Leverage > 0 && !venuecrypto.IsHyperliquidSpotAssetIndex(batchIntent.Orders[0].AssetIndex) {
-		batchSyncLev = &venuecrypto.HyperliquidUpdateLeverageIntent{
-			AssetIndex: batchIntent.Orders[0].AssetIndex,
-			Leverage:   batchIntent.Orders[0].Leverage,
-			IsCross:    strings.EqualFold(strings.TrimSpace(req.Orders[0].MarginMode), "cross"),
-			Nonce:      levNonce,
-		}
+	if sync := SyncLeverage(policy.Network, batchIntent.Orders[0].Asset, batchIntent.Orders[0].AssetIndex, batchIntent.Orders[0].Leverage, req.Orders[0].MarginMode, levNonce, nowSec); levNonce > 0 && sync != nil {
+		batchSyncLev = &sync.Intent
 	}
 	prep := &HyperliquidAction{
 		ID:                 PrepareID("hlp_"),
@@ -295,6 +290,7 @@ func (s *HyperliquidAdapter) PrepareHLBatchOrderAction(ctx context.Context, sess
 		IsFixture:          isFixture || fixtureFallback,
 		ExpiresAt:          s.Now().Add(hlPreparedTTL),
 		BatchOrderIntent:   batchIntent,
+		BatchAddress:       nonEmpty(vaultAddr, nonEmpty(rec.MainAddress, rec.AgentAddress)),
 		Policy:             policy,
 		ReserveLevNonce:    levNonce,
 		TargetMarginMode:   req.Orders[0].MarginMode,
@@ -302,7 +298,21 @@ func (s *HyperliquidAdapter) PrepareHLBatchOrderAction(ctx context.Context, sess
 	return prep, fp, nil
 }
 
+func (s *HyperliquidAdapter) preparedExecution(prep *HyperliquidAction) (custody.Backend, *hyperliquid.Client, error) {
+	cs, err := s.CustodyBackend()
+	if err != nil || cs == nil {
+		return nil, nil, errors.New("custody signer unavailable")
+	}
+	client, err := s.ResolveHyperliquidExecClient(prep.Policy.Network)
+	return cs, client, err
+}
+
 func (s *HyperliquidAdapter) ExecutePreparedHLBatchOrder(ctx context.Context, prep *HyperliquidAction) (hyperliquid.BatchOrderSubmissionResult, error) {
+	if legs := prep.BatchOrderIntent.Orders; len(legs) > 0 {
+		if err := trade.BindSubmission(ctx, NativeHyperliquid(prep.AccountID, prep.Policy.VaultAddress, legs[0])); err != nil {
+			return hyperliquid.BatchOrderSubmissionResult{}, err
+		}
+	}
 	if prep.IsFixture {
 		res := hyperliquid.BatchOrderSubmissionResult{State: "ok"}
 		for i := range prep.BatchOrderIntent.Orders {
@@ -313,11 +323,7 @@ func (s *HyperliquidAdapter) ExecutePreparedHLBatchOrder(ctx context.Context, pr
 		}
 		return res, nil
 	}
-	cs, err := s.CustodyBackend()
-	if err != nil || cs == nil {
-		return hyperliquid.BatchOrderSubmissionResult{}, errors.New("custody signer unavailable")
-	}
-	client, err := s.ResolveHyperliquidExecClient(prep.Policy.Network)
+	cs, client, err := s.preparedExecution(prep)
 	if err != nil {
 		return hyperliquid.BatchOrderSubmissionResult{}, err
 	}
@@ -331,6 +337,22 @@ func (s *HyperliquidAdapter) ExecutePreparedHLBatchOrder(ctx context.Context, pr
 	res, subErr := DispatchHyperliquid(ctx, prep.AccountID, prep.BatchOrderIntent, prep.Policy, cs.SignHyperliquidBatchOrder, client.SubmitSignedBatchOrder, &LeverageSync{Request: levSync, Client: client, Synced: s.RecordHyperliquidLeverageSynced})
 	if subErr == nil && len(prep.BatchOrderIntent.Orders) > 0 {
 		sym := prep.BatchOrderIntent.Orders[0].Asset
+		intent := prep.BatchOrderIntent
+		if intent.Grouping == "normalTpsl" && len(res.Statuses) == len(intent.Orders) && res.Statuses[0].State == "filled" {
+			for _, st := range res.Statuses[1:] {
+				if st.OrderID != 0 || (st.State != "pending" && st.State != "ok") {
+					continue
+				}
+				dex, _, ok := strings.Cut(sym, ":")
+				if !ok {
+					dex = ""
+				}
+				if snapshot, e := client.FetchAccountStateForDex(ctx, prep.BatchAddress, dex); e == nil {
+					resolveHLTriggers(intent, res, snapshot.OpenOrders)
+				}
+				break
+			}
+		}
 		s.RecordTradeNotification(ctx, trade.TradeNotification{
 			Severity: "info",
 			Tone:     "success",
@@ -506,11 +528,7 @@ func (s *HyperliquidAdapter) DispatchPreparedHLBatchModify(ctx context.Context, 
 	if prep.IsFixture {
 		return s.fixtureHLReplacements(prep.BatchModifyIntent.Modifies), nil
 	}
-	cs, err := s.CustodyBackend()
-	if err != nil || cs == nil {
-		return hyperliquid.BatchOrderSubmissionResult{}, errors.New("custody signer unavailable")
-	}
-	client, err := s.ResolveHyperliquidExecClient(prep.Policy.Network)
+	cs, client, err := s.preparedExecution(prep)
 	if err != nil {
 		return hyperliquid.BatchOrderSubmissionResult{}, err
 	}
@@ -595,11 +613,7 @@ func (s *HyperliquidAdapter) ExecutePreparedHLIsolatedMargin(ctx context.Context
 	if prep.IsFixture {
 		return hyperliquid.ExchangeSubmissionResult{State: "ok", Message: "Isolated margin updated"}, nil
 	}
-	cs, err := s.CustodyBackend()
-	if err != nil || cs == nil {
-		return hyperliquid.ExchangeSubmissionResult{}, errors.New("custody signer unavailable")
-	}
-	client, err := s.ResolveHyperliquidExecClient(prep.Policy.Network)
+	cs, client, err := s.preparedExecution(prep)
 	if err != nil {
 		return hyperliquid.ExchangeSubmissionResult{}, err
 	}
@@ -683,11 +697,7 @@ func (s *HyperliquidAdapter) ExecutePreparedHLTwapOrder(ctx context.Context, pre
 	if prep.IsFixture {
 		return hyperliquid.ExchangeSubmissionResult{State: "running", TwapID: uint64(s.Now().UnixMilli()), Message: "TWAP started"}, nil
 	}
-	cs, err := s.CustodyBackend()
-	if err != nil || cs == nil {
-		return hyperliquid.ExchangeSubmissionResult{}, errors.New("custody signer unavailable")
-	}
-	client, err := s.ResolveHyperliquidExecClient(prep.Policy.Network)
+	cs, client, err := s.preparedExecution(prep)
 	if err != nil {
 		return hyperliquid.ExchangeSubmissionResult{}, err
 	}

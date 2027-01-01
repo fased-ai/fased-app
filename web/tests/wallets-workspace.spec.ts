@@ -160,7 +160,8 @@ test("Wallets workspace creates Mining & Trading wallets with step-up, updates R
     const walletsPill = page.locator(".shell-wallets-pill");
     await expect(walletsPill).toBeVisible();
     // A fresh profile labels the simulated balance as Paper.
-    await expect(walletsPill).toHaveText("Paper $100.0K");
+    await expect(walletsPill).toContainText("Order account · Paper");
+    await expect(walletsPill).toContainText("Paper equity $100.0K");
     const navWalletsLink = page.locator(
       '.shell-top-nav > a[href="#wallets/overview"]',
     );
@@ -1227,10 +1228,23 @@ test("M3.3 isolated daemon posture & HD SLIP-0010 cluster derive, backup, and im
     await expect(hdImportDialog).toBeVisible();
     await hdImportDialog.getByLabel("HD recovery JSON").fill(exportedJson);
     await hdImportDialog.getByLabel("Cluster name").fill("Restored E2E Swarm");
-    await hdImportDialog.getByLabel("Wallets (1-25)").fill("3");
     await hdImportDialog
       .getByLabel("Recovery passphrase")
       .fill("hd-e2e-passphrase-2026");
+    await hdImportDialog
+      .getByRole("button", { name: "Review wallet addresses", exact: true })
+      .click();
+    await expect(confirmDialog).toBeVisible();
+    await confirmDialog
+      .getByLabel("Owner password", { exact: true })
+      .fill(fixturePassword);
+    await confirmDialog
+      .getByRole("button", { name: "Confirm", exact: true })
+      .click();
+    await expect(confirmDialog).toBeHidden();
+    await expect(
+      hdImportDialog.getByLabel("Review wallet addresses"),
+    ).toHaveValue(/\S/);
     await hdImportDialog
       .getByRole("button", { name: "Restore Cluster", exact: true })
       .click();
@@ -1409,6 +1423,7 @@ test("PR 5H.2 Lighter API wallet onboarding, L1 lookup, key registration, rotati
           lighterKeyRegistered: registeredOnMock,
           accountValueUsd: 10000,
           withdrawableUsd: 9250,
+          balanceFetchedAt: Date.now(),
           lastConnectionOk: true,
         },
         probe: {

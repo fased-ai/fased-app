@@ -1,6 +1,7 @@
+import { balanceTimestamp } from "../../components/wallets/wallet-helpers";
 import type { TradeSession } from "./useTradeSession";
 import type { TradeAccountData } from "./useTradeAccountData";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import {
   scheduleHyperliquidCancel,
   type HyperliquidSpotBalance,
@@ -27,6 +28,26 @@ export function usePrivateStreams(
     after?: number;
     failed?: boolean;
   }>();
+  const reqRef = session.tradeReqRef;
+  const consumeRisk = useCallback(
+    (env: unknown) => {
+      const frame = env as {
+        event?: string;
+        gap?: boolean;
+        payload?: { channel?: string; data?: unknown };
+      };
+      if (!frame.gap && (frame.event || frame.payload?.channel) !== "riskSync")
+        return false;
+      const status = frame.gap ? "pending" : frame.payload?.data;
+      if (status === "ready") {
+        // A policy read started before this acknowledgement cannot lift the gate.
+        setRisk({ scope, after: reqRef.current });
+        void refreshTrade();
+      } else setRisk({ scope, failed: status === "failed" });
+      return true;
+    },
+    [scope, refreshTrade, reqRef],
+  );
   useEffect(() => {
     if (
       !session.streamClient ||
@@ -83,17 +104,7 @@ export function usePrivateStreams(
         payload?: { channel?: string; data?: unknown };
       };
       const ch = envelope?.event || envelope?.payload?.channel || "";
-      if (ch === "riskSync") {
-        const status = envelope.payload?.data;
-        // Only a policy requested after reconciliation may lift the gate.
-        if (status === "ready") {
-          setRisk({ scope, after: session.tradeReqRef.current });
-          void refreshTrade();
-        } else {
-          setRisk({ scope, failed: status === "failed" });
-        }
-        return;
-      }
+      if (consumeRisk(env)) return;
       const data = envelope?.payload?.data as
         Record<string, unknown> | undefined;
 
@@ -271,8 +282,7 @@ export function usePrivateStreams(
       unsub();
     };
   }, [
-    scope,
-    refreshTrade,
+    consumeRisk,
     session.streamClient,
     session.core.mode,
     session.selectedVenueAccount?.id,
@@ -296,9 +306,12 @@ export function usePrivateStreams(
       return;
     }
     const acctId = session.selectedVenueAccount.id;
+    setRisk(undefined);
     const topic = buildLighterUserTopic(acctId);
+    let lastBalanceAt = 0;
     let syncTimer: number | undefined;
     const unsub = session.streamClient.subscribe(topic, (env) => {
+      if (consumeRisk(env)) return;
       const payload = (
         env as {
           payload?: {
@@ -321,10 +334,10 @@ export function usePrivateStreams(
         }
       )?.payload;
       if (!payload) return;
-      if (
-        (payload.kind === "account" || payload.kind === "positions") &&
-        Array.isArray(payload.positions)
-      ) {
+      const accountFrame =
+        payload.kind === "account" || payload.kind === "positions";
+      let openPositions: number | undefined;
+      if (accountFrame && Array.isArray(payload.positions)) {
         const nextPos: VenuePosition[] = payload.positions
           .filter((p) => (p.position ?? 0) > 0 && Boolean(p.symbol))
           .map((p) => {
@@ -361,24 +374,35 @@ export function usePrivateStreams(
             };
           });
         session.setVenuePositions(nextPos);
-        if ((payload.collateral ?? 0) > 0 || (payload.available ?? 0) > 0) {
-          session.setVenueAccounts((prev) =>
-            prev.map((a) =>
-              a.id === acctId
-                ? {
-                    ...a,
-                    ...(payload.collateral && payload.collateral > 0
-                      ? { accountValueUsd: payload.collateral }
-                      : {}),
-                    ...(payload.available && payload.available > 0
-                      ? { withdrawableUsd: payload.available }
-                      : {}),
-                    openPositions: nextPos.length,
-                  }
-                : a,
-            ),
-          );
-        }
+        openPositions = nextPos.length;
+      }
+      // Balance-only deltas leave both position state and snapshot age intact.
+      const { collateral, available } = payload;
+      if (accountFrame) {
+        // A rejoining tab can receive a cached frame older than its full read.
+        const at = balanceTimestamp(env.ts);
+        const hasBalance =
+          Number.isFinite(collateral) || Number.isFinite(available);
+        const acceptBalance = hasBalance && at > 0 && at >= lastBalanceAt;
+        if (acceptBalance) lastBalanceAt = at;
+        if (!acceptBalance && openPositions === undefined) return;
+        session.setVenueAccounts((prev) =>
+          prev.map((a) => {
+            if (a.id !== acctId) return a;
+            const current =
+              acceptBalance && at >= balanceTimestamp(a.balanceFetchedAt);
+            return {
+              ...a,
+              ...(current && Number.isFinite(collateral)
+                ? { accountValueUsd: collateral }
+                : {}),
+              ...(current && Number.isFinite(available)
+                ? { withdrawableUsd: available }
+                : {}),
+              ...(openPositions !== undefined ? { openPositions } : {}),
+            };
+          }),
+        );
       }
       if (payload.kind === "orders" || payload.kind === "trades") {
         if (syncTimer) window.clearTimeout(syncTimer);
@@ -396,6 +420,7 @@ export function usePrivateStreams(
       unsub();
     };
   }, [
+    consumeRisk,
     session.activeBottomDockTab,
     session.core.mode,
     tradeAccountData.refreshVenueAccountState,
@@ -449,7 +474,11 @@ export function usePrivateStreams(
     session.activeHlVault,
     session.hlDmsExpiresAtMs,
   ]);
-  if (session.core.mode !== "ready" || risk?.scope !== scope)
+  if (
+    !session.streamClient ||
+    session.core.mode !== "ready" ||
+    risk?.scope !== scope
+  )
     return "pending" as const;
   if (risk.failed) return "failed" as const;
   return risk.after !== undefined &&

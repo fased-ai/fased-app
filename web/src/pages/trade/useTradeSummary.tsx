@@ -1,5 +1,5 @@
 import { countVenueOrders } from "../../components/trade/trader-edge-helpers";
-import { hyperliquidFunds, formatUSDC } from "../../wallets";
+import { useVenueBalance } from "../../components/wallets/wallet-helpers";
 import {
   ACTIVE_TRADE_VENUES,
   ALL_CHART_VENUES,
@@ -165,23 +165,24 @@ export function useTradeSummary(
   const activeBotsCount = session.bots.filter(
     (b) => b.status === "running",
   ).length;
-  const funds =
-    session.selectedVenueAccount?.venue.toLowerCase() === "hyperliquid"
-      ? hyperliquidFunds(session.selectedVenueAccount)
-      : null;
+  const isPaper = session.selectedAccountId === "paper";
+  const selected = session.selectedVenueAccount;
+  const balance = useVenueBalance(
+    selected && session.selectedAccountId === `venue:${selected.id}`
+      ? selected
+      : null,
+  );
+  const equity = isPaper ? paperAccount?.equityUsd : balance?.equity;
+  const funds = balance?.funds;
   const equityLabel = funds?.shared
     ? "Shared"
     : funds?.transfer
       ? "Perps equity"
       : "Equity";
-  const equityDisplay = funds?.shared
-    ? formatUSDC(funds.total)
-    : session.selectedVenueAccount
-      ? formatCurrencyUSD(session.selectedVenueAccount.accountValueUsd || 0)
-      : paperAccount
-        ? formatCurrencyUSD(paperAccount.equityUsd)
-        : "—";
-
+  const equityDisplay =
+    isPaper && equity !== undefined && Number.isFinite(equity)
+      ? formatCurrencyUSD(equity)
+      : (balance?.label ?? "—");
   return {
     handleToggleFeeds,
     paperAccount,
@@ -194,6 +195,10 @@ export function useTradeSummary(
     openPositionsTotal,
     openOrdersTotal,
     activeBotsCount,
+    chartEquityUsd:
+      equity !== undefined && Number.isFinite(equity) && equity > 0
+        ? equity
+        : 0,
     equityLabel,
     equityDisplay,
   };

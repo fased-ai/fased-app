@@ -46,12 +46,21 @@ func errorsInvalidCandle(c Candle) error {
 	return fmt.Errorf("non-finite or non-positive OHLC values at time %d", c.Time)
 }
 
+// Unix time begins on Thursday. Weekly charts open on Monday at 00:00 UTC.
+func candleStart(ts, step int64) int64 {
+	if step == 7*86400 {
+		const offset = 3 * 86400
+		return (ts+offset)/step*step - offset
+	}
+	return ts / step * step
+}
+
 // Size by time span but never reserve more buckets than observations.
 func rollupCapacity(first, last, step int64, n int) int {
 	if first < 0 || last < first || step <= 0 {
 		return 0
 	}
-	return int(min(int64(n-1), last/step-first/step)) + 1
+	return int(min(int64(n-1), (candleStart(last, step)-candleStart(first, step))/step)) + 1
 }
 
 func appendRollup(out []Candle, b Candle, bucket int64) []Candle {
@@ -77,7 +86,7 @@ func resampleCandles(bars []Candle, stepSec int64) []Candle {
 	}
 	out := make([]Candle, 0, rollupCapacity(bars[0].Time, bars[len(bars)-1].Time, stepSec, len(bars)))
 	for _, b := range bars {
-		out = appendRollup(out, b, b.Time/stepSec*stepSec)
+		out = appendRollup(out, b, candleStart(b.Time, stepSec))
 	}
 	return out
 }
@@ -616,16 +625,12 @@ func AggregateTicksToCandles(ticks []TradeTick, opts TransformOptions) ([]Candle
 	if style != StyleTick && style != StyleVolume {
 		return nil, fmt.Errorf("AggregateTicksToCandles requires %q or %q style, got %q", StyleTick, StyleVolume, style)
 	}
-	clean := make([]TradeTick, 0, len(ticks))
 	for _, t := range ticks {
-		if !isFinitePositive(t.Price) || !isFiniteNonNeg(t.Size) {
+		if t.Time <= 0 || !isFinitePositive(t.Price) || !isFiniteNonNeg(t.Size) {
 			return nil, fmt.Errorf("invalid trade tick at %d", t.Time)
 		}
-		clean = append(clean, t)
 	}
-	sort.SliceStable(clean, func(i, j int) bool {
-		return clean[i].Time < clean[j].Time
-	})
+	clean := mergeUniqueTrades(ticks, nil)
 	if len(clean) == 0 {
 		return []Candle{}, nil
 	}

@@ -59,10 +59,8 @@ func (s *Sources) SyncHyperliquidAddressJournal(ctx context.Context, network, us
 	}
 	entries := MatchHyperliquidRoundTrips(strings.ToLower(userAddr), netName, tradeexec.HyperliquidJournal(fills, spotNames, nowMs))
 	s.enrichJournalEntriesWithCandleExcursion(ctx, entries, nil)
-	for _, je := range entries {
-		_, _ = svc.UpsertExternalJournalEntry(ctx, je)
-	}
-	return nil
+	_, _, err = svc.ingest(ctx, entries)
+	return err
 }
 
 func (s *Sources) syncHyperliquidVenueAccountToJournal(ctx context.Context, svc *Service, venueID, network string, nowMs int64, requiredAddress string) (int, int, error) {
@@ -71,9 +69,13 @@ func (s *Sources) syncHyperliquidVenueAccountToJournal(ctx context.Context, svc 
 	if netName != "testnet" && netName != "mainnet" {
 		return 0, 1, errors.New("invalid Hyperliquid journal network")
 	}
+	var writeErr error
 	upsertBatch := func(entries []JournalEntry) {
 		s.enrichJournalEntriesWithCandleExcursion(ctx, entries, nil)
-		n, missed, _ := svc.ingest(ctx, entries)
+		n, missed, err := svc.ingest(ctx, entries)
+		if writeErr == nil {
+			writeErr = err
+		}
 		synced += n
 		skipped += missed
 	}
@@ -86,7 +88,7 @@ func (s *Sources) syncHyperliquidVenueAccountToJournal(ctx context.Context, svc 
 		if len(fills) > 0 {
 			upsertBatch(MatchHyperliquidRoundTrips(venueID, netName, tradeexec.HyperliquidJournal(fills, nil, nowMs)))
 		}
-		return synced, skipped, nil
+		return synced, skipped, writeErr
 	}
 
 	rec, rErr := s.Accounts.Lookup(venueID)
@@ -113,10 +115,14 @@ func (s *Sources) syncHyperliquidVenueAccountToJournal(ctx context.Context, svc 
 	if err != nil {
 		skipped++
 	}
-	return synced, skipped, err
+	return synced, skipped, errors.Join(err, writeErr)
 }
 
+const hlNet = "hl_verified_net"
+const hlUnresolved = "hl_unresolved"
+
 func MatchHyperliquidRoundTrips(venueID, network string, fills []tradeexec.JournalFill) []JournalEntry {
+	uncertain := map[string]bool{}
 	openLots := map[string]accounting.AverageLot{}
 	spotLots := map[string]accounting.Lots{}
 	out := make([]JournalEntry, 0, len(fills))
@@ -166,6 +172,7 @@ func MatchHyperliquidRoundTrips(venueID, network string, fills []tradeexec.Journ
 		posSide, isOpen, isClose, isFlip := f.Side, f.Open, f.Close, f.Flip
 		lot := openLots[rawCoin]
 		if isOpen && !isFlip {
+			uncertain[rawCoin] = uncertain[rawCoin] || !f.VerifiedPerp
 			lot.Open(posSide, sz, px, feeUSD, tsMs)
 			openLots[rawCoin] = lot
 			continue
@@ -173,6 +180,12 @@ func MatchHyperliquidRoundTrips(venueID, network string, fills []tradeexec.Journ
 		if isClose {
 			match := lot.Close(posSide, sz, px, feeUSD, tsMs, isFlip)
 			openLots[rawCoin] = lot
+			verified := f.VerifiedPerp && !uncertain[rawCoin] && match.Quantity > 0 && (match.Remaining == 0 || isFlip)
+			if lot == (accounting.AverageLot{}) {
+				delete(uncertain, rawCoin)
+			} else if isFlip && match.Remaining > 0 {
+				uncertain[rawCoin] = !f.VerifiedPerp
+			}
 			closedQty, entryPx, openMs, totalFee := sz, px, tsMs, feeUSD
 			if match.Quantity > 0 {
 				entryPx, openMs, totalFee = match.Entry, match.OpenedMS, match.Fees
@@ -196,12 +209,18 @@ func MatchHyperliquidRoundTrips(venueID, network string, fills []tradeexec.Journ
 				}
 			}
 
+			cycle := hlNet
+			if !verified {
+				cycle = hlUnresolved
+				totalFee = 0
+				f.Reason = "Gross, opening or fees unverified · " + f.Reason
+			}
 			netPnL := closedPnL - totalFee
 			sum := sha256.Sum256([]byte(fmt.Sprintf("%s|%s|%s|%s|%d|%d", network, venueID, rawCoin, posSide, f.OrderID, f.TradeID)))
 			id := "hlrt_" + hex.EncodeToString(sum[:6])
 			out = append(out, closedVenueEntry(JournalEntry{
 				ID:       id,
-				CycleID:  "hl_roundtrip",
+				CycleID:  cycle,
 				Seat:     SeatID("hyperliquid"),
 				Venue:    "hyperliquid",
 				ScriptID: "hyperliquid-perp",

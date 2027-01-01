@@ -15,6 +15,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -26,6 +27,7 @@ import (
 
 	"github.com/fased-ai/fased-app/internal/core"
 	"github.com/fased-ai/fased-app/internal/localinstall"
+	"github.com/fased-ai/fased-app/internal/miningcompat"
 	"github.com/fased-ai/fased-app/internal/update"
 )
 
@@ -94,68 +96,73 @@ func TestSelfUpdateCLIValidationAndLoopbackMirrorRollback(t *testing.T) {
 
 	// Reject the verified but incompatible candidate before stopping or swapping.
 	badBinary := []byte("#!/bin/sh\nexit 2\n")
-	var tarBuf bytes.Buffer
-	gz := gzip.NewWriter(&tarBuf)
-	tw := tar.NewWriter(gz)
-	binEntry := fmt.Sprintf("fased-app-%s-%s/fased-app", runtime.GOOS, runtime.GOARCH)
-	_ = tw.WriteHeader(&tar.Header{Name: binEntry, Mode: 0o755, Size: int64(len(badBinary)), Typeflag: tar.TypeReg})
-	_, _ = tw.Write(badBinary)
-	_ = tw.Close()
-	_ = gz.Close()
-	tarBytes := tarBuf.Bytes()
+	mirror := func(payload []byte) *httptest.Server {
+		t.Helper()
+		var tarBuf bytes.Buffer
+		gz := gzip.NewWriter(&tarBuf)
+		tw := tar.NewWriter(gz)
+		binEntry := fmt.Sprintf("fased-app-%s-%s/fased-app", runtime.GOOS, runtime.GOARCH)
+		_ = tw.WriteHeader(&tar.Header{Name: binEntry, Mode: 0o755, Size: int64(len(payload)), Typeflag: tar.TypeReg})
+		_, _ = tw.Write(payload)
+		_ = tw.Close()
+		_ = gz.Close()
+		tarBytes := tarBuf.Bytes()
 
-	sumTar := sha256.Sum256(tarBytes)
-	tarHex := hex.EncodeToString(sumTar[:])
-	assetName := fmt.Sprintf("fased-app-%s-%s.tar.gz", runtime.GOOS, runtime.GOARCH)
-	sums := []byte(fmt.Sprintf("%s  %s\n", tarHex, assetName))
-	sumSums := sha256.Sum256(sums)
+		sumTar := sha256.Sum256(tarBytes)
+		tarHex := hex.EncodeToString(sumTar[:])
+		assetName := fmt.Sprintf("fased-app-%s-%s.tar.gz", runtime.GOOS, runtime.GOARCH)
+		sums := []byte(fmt.Sprintf("%s  %s\n", tarHex, assetName))
+		sumSums := sha256.Sum256(sums)
 
-	manifest := update.DesktopManifest{
-		SchemaVersion: 1,
-		IssuedAt:      time.Now().Add(-time.Minute).Unix(),
-		ExpiresAt:     time.Now().Add(time.Hour).Unix(),
-		Version:       "9.9.9",
-		ReleaseTag:    "v9.9.9-desktop",
-		Source:        strings.Repeat("c", 40),
-		Signed:        true,
-		Assets: map[string]update.DesktopAsset{
-			assetName: {
-				URL:    "https://github.com/fased-ai/fased-app/releases/download/v9.9.9-desktop/" + assetName,
-				SHA256: tarHex,
-				Bytes:  int64(len(tarBytes)),
-				OS:     runtime.GOOS,
-				Arch:   runtime.GOARCH,
-				Kind:   "cli",
+		manifest := update.DesktopManifest{
+			SchemaVersion: 1,
+			IssuedAt:      time.Now().Add(-time.Minute).Unix(),
+			ExpiresAt:     time.Now().Add(time.Hour).Unix(),
+			Version:       "9.9.9",
+			ReleaseTag:    "v9.9.9-desktop",
+			Source:        strings.Repeat("c", 40),
+			Signed:        true,
+			Assets: map[string]update.DesktopAsset{
+				assetName: {
+					URL:    "https://github.com/fased-ai/fased-app/releases/download/v9.9.9-desktop/" + assetName,
+					SHA256: tarHex,
+					Bytes:  int64(len(tarBytes)),
+					OS:     runtime.GOOS,
+					Arch:   runtime.GOARCH,
+					Kind:   "cli",
+				},
+				"SHA256SUMS.txt": {
+					URL:    "https://github.com/fased-ai/fased-app/releases/download/v9.9.9-desktop/SHA256SUMS.txt",
+					SHA256: hex.EncodeToString(sumSums[:]),
+					Bytes:  int64(len(sums)),
+					OS:     "all",
+					Arch:   "all",
+					Kind:   "checksums",
+				},
 			},
-			"SHA256SUMS.txt": {
-				URL:    "https://github.com/fased-ai/fased-app/releases/download/v9.9.9-desktop/SHA256SUMS.txt",
-				SHA256: hex.EncodeToString(sumSums[:]),
-				Bytes:  int64(len(sums)),
-				OS:     "all",
-				Arch:   "all",
-				Kind:   "checksums",
-			},
-		},
-	}
-	rawManifest, _ := json.Marshal(manifest)
-	sigB64 := base64.StdEncoding.EncodeToString(ed25519.Sign(priv, rawManifest))
-
-	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/desktop-release-manifest.json":
-			_, _ = w.Write(rawManifest)
-		case "/desktop-release-manifest.json.sig":
-			_, _ = w.Write([]byte(sigB64))
-		case "/SHA256SUMS.txt":
-			_, _ = w.Write(sums)
-		case "/" + assetName:
-			_, _ = w.Write(tarBytes)
-		default:
-			w.WriteHeader(http.StatusNotFound)
 		}
-	}))
-	defer srv.Close()
+		rawManifest, _ := json.Marshal(manifest)
+		sigB64 := base64.StdEncoding.EncodeToString(ed25519.Sign(priv, rawManifest))
 
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/desktop-release-manifest.json":
+				_, _ = w.Write(rawManifest)
+			case "/desktop-release-manifest.json.sig":
+				_, _ = w.Write([]byte(sigB64))
+			case "/SHA256SUMS.txt":
+				_, _ = w.Write(sums)
+			case "/" + assetName:
+				_, _ = w.Write(tarBytes)
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+		}))
+		t.Cleanup(srv.Close)
+		return srv
+
+	}
+	srv := mirror(badBinary)
 	caPath := filepath.Join(t.TempDir(), "ca.pem")
 	caPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw})
 	if err := os.WriteFile(caPath, caPEM, 0o600); err != nil {
@@ -213,6 +220,92 @@ func TestSelfUpdateCLIValidationAndLoopbackMirrorRollback(t *testing.T) {
 	if !bytes.Equal(gotApp, priorApp) {
 		t.Fatalf("preflight changed installed binary: got=%q want=%q", gotApp, priorApp)
 	}
+	if runtime.GOOS == "linux" {
+		t.Run("installed receipt rollback", func(t *testing.T) {
+			// Only the version probe runs. No service manager or owner profile.
+			raw, err := json.Marshal(map[string]any{"version": "9.9.9", "maintenanceProtocol": 1, "miningCompatibility": miningcompat.Current()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			candidate := []byte("#!/bin/sh\n[ \"$1\" = version ] || exit 2\necho '" + string(raw) + "'\n")
+			good := mirror(candidate)
+			ca := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: good.Certificate().Raw})
+			dir := t.TempDir()
+			p := localinstall.Paths{Root: filepath.Join(dir, "app"), Data: filepath.Join(dir, "data")}
+			hash := func(b []byte) string { return fmt.Sprintf("%x", sha256.Sum256(b)) }
+			m, err := localinstall.Install(t.Context(), p, localinstall.Options{
+				Engine: filepath.Join(targetDir, "fased-app"), EngineSHA256: hash(priorApp), Location: "local",
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			read := func(path string) []byte {
+				t.Helper()
+				b, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return b
+			}
+			receipt := filepath.Join(p.Root, "install.json")
+			original := read(receipt)
+			engine := filepath.Join(p.Root, localinstall.EngineName())
+			state := filepath.Join(p.Data, "paper-test-record")
+			if err := os.WriteFile(state, []byte("before"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			rejected := errors.New("injected post-swap readiness failure")
+			for _, fail := range []bool{true, false} {
+				_, activate, recoverPrior := buildSelfUpdateLifecycleHooks(p.Data, p.Root, true)
+				updated := false
+				result, err := update.SelfUpdateCLI(t.Context(), update.CLISelfUpdateOptions{
+					CurrentVersion: m.Version, TargetDir: p.Root, ManifestURL: good.URL + "/desktop-release-manifest.json",
+					ManifestPubKey: pub, AllowLoopbackMirror: true, CACertPEM: ca, KeepPrevBackup: true,
+					VerifyNew: update.VerifyMiningBinary, VerifyStaged: update.VerifyMiningBinary, DataDir: p.Data,
+					AfterRollback: recoverPrior,
+					AfterSwap: func(ctx context.Context, running bool, version string, digests map[string]string) error {
+						if err := activate(ctx, running, version, digests); err != nil {
+							return err
+						}
+						got, err := localinstall.Load(p)
+						if err != nil || got.Version != "9.9.9" || got.Files[localinstall.EngineName()] != hash(candidate) || !bytes.Equal(read(engine), candidate) {
+							return errors.New("candidate receipt and bytes disagree")
+						}
+						updated = true
+						if fail {
+							if err := os.WriteFile(state, []byte("later receipt"), 0600); err != nil {
+								return err
+							}
+							return rejected
+						}
+						return nil
+					},
+				})
+				if !updated || !result.SignatureOK || result.Applied == fail || result.RolledBack != fail {
+					t.Fatalf("fail=%v result=%+v err=%v", fail, result, err)
+				}
+				if fail {
+					if !errors.Is(err, rejected) || !bytes.Equal(read(receipt), original) || !bytes.Equal(read(engine), priorApp) {
+						t.Fatalf("previous installation not restored: %v", err)
+					}
+					if info, statErr := os.Stat(engine); statErr != nil || info.Mode().Perm()&0100 == 0 {
+						t.Fatal("restored engine is not executable")
+					}
+				} else {
+					if err != nil {
+						t.Fatal(err)
+					}
+					info, err := os.Stat(engine + ".prev")
+					if err != nil || info.Mode().Perm() != 0600 || !bytes.Equal(read(engine+".prev"), priorApp) {
+						t.Fatal("invalid retained backup")
+					}
+				}
+				if string(read(state)) != "later receipt" {
+					t.Fatal("rollback rewound data")
+				}
+			}
+		})
+	}
 }
 
 func TestHardenedFallbackDiscoveryForSudoSelfUpdate(t *testing.T) {
@@ -222,6 +315,13 @@ func TestHardenedFallbackDiscoveryForSudoSelfUpdate(t *testing.T) {
 	prevFallback := hardenedServerFallbackDir
 	t.Cleanup(func() { hardenedServerFallbackDir = prevFallback })
 
+	fixture := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			w.Header().Set("X-Fased-Drain", "held")
+		}
+		io.WriteString(w, `{"status":"ok","instanceId":"prior","version":"0.7.7","capabilities":{"restartReady":true,"protectedSigner":true}}`)
+	}))
+	defer fixture.Close()
 	fallbackDir := filepath.Join(t.TempDir(), "app-data")
 	sudoRootDir := t.TempDir()
 	binDir := t.TempDir()
@@ -230,7 +330,7 @@ func TestHardenedFallbackDiscoveryForSudoSelfUpdate(t *testing.T) {
 	if err := core.WritePrivateJSON(filepath.Join(fallbackDir, serverConfigFile), serverConfig{
 		Version:    1,
 		Hardened:   true,
-		Listen:     "127.0.0.1:7331",
+		Listen:     fixture.Listener.Addr().String(),
 		DataDir:    fallbackDir,
 		BinaryPath: filepath.Join(binDir, "fased-app"),
 	}); err != nil {
@@ -254,6 +354,10 @@ func TestHardenedFallbackDiscoveryForSudoSelfUpdate(t *testing.T) {
 		calls = append(calls, "health")
 		return nil
 	}
+	if ok, err := before(t.Context()); err != nil || !ok {
+		t.Fatalf("preflight: %v", err)
+	}
+	calls = nil
 	if err := rollback(t.Context(), false); err != nil || len(calls) != 0 {
 		t.Fatalf("stopped server changed during recovery: %v %v", calls, err)
 	}
@@ -341,13 +445,13 @@ func TestHardenedSecurityBoundedReadsTriggerUnlinkAndMiningWait(t *testing.T) {
 		}
 	}
 
-	// 3. waitUntilHardenedMiningIdle defers cleanly when /api/v1/health reports inFlightMining=true.
+	// 3. waitForServerRestartReady defers cleanly when /api/v1/health reports inFlightMining=true.
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(`{"status":"ok","inFlightMining":true}`))
 	}))
 	defer srv.Close()
 	listenAddr := strings.TrimPrefix(srv.URL, "http://")
-	if err := waitUntilHardenedMiningIdle(t.Context(), listenAddr, 100*time.Millisecond); err == nil || !strings.Contains(err.Error(), "mining transaction in flight") {
+	if _, err := waitForServerRestartReady(t.Context(), listenAddr, 100*time.Millisecond); err == nil || !strings.Contains(err.Error(), "mining transaction in flight") {
 		t.Fatalf("expected mining deferral error, got %v", err)
 	}
 
@@ -548,13 +652,13 @@ func TestProtectedLocalRecoveryHealth(t *testing.T) {
 	}
 	go func() { _ = srv.Serve() }()
 	defer srv.Close(context.Background())
-	if err := waitForHealthyCore(t.Context(), dir, 3*time.Second, core.Version, false); err != nil {
+	if err := waitForHealthyCore(t.Context(), dir, 3*time.Second, core.Version, false, ""); err != nil {
 		t.Fatal(err)
 	}
-	if err := waitForHealthyCore(t.Context(), dir, time.Second, "wrong-generation", false); err == nil {
+	if err := waitForHealthyCore(t.Context(), dir, time.Second, "wrong-generation", false, ""); err == nil {
 		t.Fatal("accepted the rejected Core generation")
 	}
-	if err := waitForHealthyCore(t.Context(), dir, 400*time.Millisecond, core.Version, true); !errors.Is(err, errLocalSignerOffline) {
+	if err := waitForHealthyCore(t.Context(), dir, 400*time.Millisecond, core.Version, true, ""); !errors.Is(err, errLocalSignerOffline) {
 		t.Fatalf("Core alone passed protected recovery: %v", err)
 	}
 }
@@ -584,5 +688,168 @@ func TestRestoredLocalRestart(t *testing.T) {
 		if calls != tc.calls || err != want {
 			t.Fatalf("calls %d, error %v", calls, err)
 		}
+	}
+}
+
+func TestCoreReviewDoctorAndRestartProbe(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("Local Linux")
+	}
+	dir := shortFixtureDir(t, "doc-")
+	srv, err := core.Start(t.Context(), dir, "127.0.0.1:0", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = srv.Serve() }()
+	defer srv.Close(context.Background())
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("PATH", home)
+	if err := os.WriteFile(filepath.Join(home, "fased"), []byte("foreign"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	apps := filepath.Join(home, ".local", "share", "applications")
+	if err := os.MkdirAll(apps, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"org.fased.app.desktop", "org.fased.other.desktop"} {
+		if err := os.WriteFile(filepath.Join(apps, name), []byte("[Desktop Entry]\nName=Fased\nExec=/opt/fased\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Old endpoint descriptors have no PID. Match the process serving
+	// the probe, independent of any PID claimed in the file.
+	path := filepath.Join(dir, "endpoint.json")
+	data, err := core.ReadPrivateFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var endpoint map[string]any
+	if err = json.Unmarshal(data, &endpoint); err != nil {
+		t.Fatal(err)
+	}
+	delete(endpoint, "pid")
+	if err = core.WritePrivateJSON(path, endpoint); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if err := doctorCommand([]string{"--data-dir", dir, "--json"}, &out, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	var info struct {
+		Installation struct {
+			CLIConflict, RunningEngineMatch     bool
+			DesktopLaunchers                    int
+			Engine, UpdateOwner, RunningVersion string
+		}
+	}
+	if err = json.Unmarshal(out.Bytes(), &info); err != nil {
+		t.Fatal(err)
+	}
+	i := info.Installation
+	if !i.RunningEngineMatch && runtime.GOOS == "linux" || !i.CLIConflict || i.DesktopLaunchers < 2 || i.Engine == "" || i.UpdateOwner == "" || i.RunningVersion != core.Version {
+		t.Errorf("missing installation identity: %+v", i)
+	}
+	c, err := core.NewClient(t.Context(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	for _, probe := range []bool{false, true} {
+		var h core.Health
+		path := "/api/v1/health"
+		if probe {
+			path += "?restart=check"
+		}
+		if err := c.Do(t.Context(), http.MethodGet, path, nil, &h); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := h.Capabilities["restartReady"]; ok != probe || probe && !h.Capabilities["restartReady"] {
+			t.Errorf("restart probe=%v: %+v", probe, h.Capabilities)
+		}
+	}
+}
+
+func TestCoreReviewMissingRestartEvidence(t *testing.T) {
+	for _, body := range []string{`{"status":"ok"}`, `{"status":"ok","instanceId":"x","version":"1","capabilities":{"restartReady":false}}`} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, body) }))
+		_, err := waitForServerRestartReady(t.Context(), strings.TrimPrefix(srv.URL, "http://"), time.Millisecond*40)
+		srv.Close()
+		if err == nil {
+			t.Error("unknown or held activity admitted")
+		}
+	}
+}
+
+func TestCoreReviewRestartContinuity(t *testing.T) {
+	h := core.Health{Status: "ok", InstanceID: "previous", Version: "0.7.7", Capabilities: map[string]bool{"restartReady": true}}
+	if matchRestart(h, "other", "0.7.7", false) == nil || matchRestart(h, "previous", "0.7.8", false) == nil || matchRestart(h, "previous", "0.7.7", true) == nil {
+		t.Fatal("restart accepted a different instance, version or missing protection")
+	}
+	h.Capabilities["protectedSigner"] = true
+	if err := matchRestart(h, "previous", "v0.7.7", true); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCoreMaintenanceLease(t *testing.T) {
+	dir := shortFixtureDir(t, "hold-")
+	srv, err := core.Start(t.Context(), dir, "127.0.0.1:0", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = srv.Serve() }()
+	defer srv.Close(context.Background())
+	c, err := core.NewClient(t.Context(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	post := func(client *http.Client, id string) *http.Response {
+		req, _ := http.NewRequestWithContext(t.Context(), http.MethodPost, c.Endpoint.URL+"/api/v1/health?restart=hold", nil)
+		req.Header.Set("X-Fased-Instance", id)
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resp
+	}
+	for _, tc := range []struct {
+		client *http.Client
+		id     string
+	}{{http.DefaultClient, c.Endpoint.InstanceID}, {c.HTTP, "different"}} {
+		r := post(tc.client, tc.id)
+		r.Body.Close()
+		if r.StatusCode == 200 {
+			t.Fatal("untrusted maintenance")
+		}
+	}
+	r := post(c.HTTP, c.Endpoint.InstanceID)
+	defer r.Body.Close()
+	if r.StatusCode != 200 {
+		t.Fatalf("maintenance handshake: %s", r.Status)
+	}
+	if err := c.Do(t.Context(), "GET", "/api/v1/health", nil, nil); err == nil {
+		t.Fatal("admitted during drain")
+	}
+	r.Body.Close()
+	deadline := time.Now().Add(time.Second)
+	for c.Do(t.Context(), "GET", "/api/v1/health", nil, nil) != nil {
+		if time.Now().After(deadline) {
+			t.Fatal("abandoned maintenance did not release")
+		}
+		time.Sleep(time.Millisecond * 5)
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	h, stopped, err := stopReadyCore(ctx, dir, "", false, func() error {
+		if err := c.Do(ctx, http.MethodGet, "/api/v1/health", nil, nil); err == nil {
+			t.Fatal("admitted work before stop")
+		}
+		return srv.Close(ctx)
+	})
+	if err != nil || !stopped || h.InstanceID != c.Endpoint.InstanceID {
+		t.Fatalf("held shutdown stopped=%t err=%v", stopped, err)
 	}
 }

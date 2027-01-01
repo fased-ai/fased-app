@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"net"
 	"net/http"
@@ -70,6 +71,7 @@ type HTTPHandler struct {
 
 	stepUpMu       sync.Mutex
 	confirmations  auth.Confirmations
+	clusterReviews map[string]clusterReview
 	swapReviews    map[swapReviewKey]pendingSwap
 	activeWSConns  atomic.Int32
 	activeSSEConns atomic.Int32
@@ -120,7 +122,10 @@ type restoreReaderKey struct{}
 
 func (h *HTTPHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	httpapi.SetSecurityHeaders(w)
-	if h.store != nil {
+	if h.store != nil && !(h.store.updateHeld.Load() && r.Method == http.MethodGet && r.URL.Path == "/api/v1/updates/apply") {
+		if h.holdRestart(w, r) {
+			return
+		}
 		if h.store.restorePending.Load() || !h.store.maintenance.TryRLock() {
 			writeError(w, http.StatusServiceUnavailable, "restore maintenance")
 			return
@@ -185,7 +190,7 @@ func (h *HTTPHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		httpapi.WrapGzip(w, r, h.llmsTxtAPI)
 		return
 	}
-	h.static(w, r)
+	httpapi.ServeStaticAsset(w, r, h.assets)
 }
 
 func needsExtendedWriteDeadline(path string) bool {
@@ -242,9 +247,21 @@ func (h *HTTPHandler) api(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		health := h.store.Health()
-		if ctrl := h.selfUpdate.Load(); ctrl != nil && ctrl.CanApply() {
-			health.Capabilities["updater"] = true
+		if r.Context().Value(privateIPCKey{}) == true && r.URL.Query().Get("partitions") == "check" {
+			health.MarketPartitions = h.store.inspectMarketPartitions(r.Context())
 		}
+		if r.Context().Value(privateIPCKey{}) == true && (r.URL.Query().Get("workers") == "check" || r.URL.Query().Get("restart") == "check") {
+			health.Capabilities["workersHealthy"] = h.store.workersHealthy()
+		}
+		if r.URL.Query().Get("restart") == "check" && r.Context().Value(remoteIdentityKey{}) == nil && (r.Context().Value(privateIPCKey{}) == true || r.Host != h.publicHost && h.checkLoopbackPeerUID(r, true)) {
+			health.Capabilities["restartReady"], health.Capabilities["protectedSigner"] = h.store.restartReadiness(r.Context())
+			if r.Context().Value(privateIPCKey{}) == true {
+				if values := r.Header.Values("X-Fased-Archive-SHA256"); len(values) == 1 {
+					health.Capabilities["recoveryVerified"] = h.store.matchesRecoveryArchive(r.Context(), values[0])
+				}
+			}
+		}
+		health.Capabilities["updater"] = h.selfUpdate.Load().CanApply()
 		location, transport := h.instanceLocation, "loopback"
 		if h.publicHost != "" && r.Host == h.publicHost {
 			location, transport = "remote", "private-https"
@@ -315,6 +332,7 @@ func (h *HTTPHandler) api(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if valid {
+			result["sessionId"] = sessionPublicID(tokenHash(token))
 			result["csrfToken"] = h.store.CSRFToken(token)
 			idleMin, remSec := h.store.SessionLockInfo(r.Context(), token)
 			result["sessionAutoLockMinutes"] = idleMin
@@ -355,15 +373,11 @@ func (h *HTTPHandler) api(w http.ResponseWriter, r *http.Request) {
 	case "/api/v1/security/mainnet-live":
 		h.securityMainnetLiveAPI(w, r)
 	case "/api/v1/system/restore/verify", "/api/v1/system/restore":
-		if !httpapi.RequireMethod(w, r, http.MethodPost) {
-			return
+		if httpapi.RequireMethod(w, r, http.MethodPost) {
+			h.handleSystemRestore(w, r, h.resolveStreamSession(r))
 		}
-		h.handleSystemRestore(w, r, h.resolveStreamSession(r))
 	case "/api/v1/auth/claim", "/api/v1/auth/login":
-		if !httpapi.RequireMethod(w, r, http.MethodPost) {
-			return
-		}
-		if !h.requireOwnerPeer(w, r) || !h.mutation(w, r) {
+		if !httpapi.RequireMethod(w, r, http.MethodPost) || !h.requireOwnerPeer(w, r) || !h.mutation(w, r) {
 			return
 		}
 		backoffKey := "pw:" + h.ratePeerKey(r)
@@ -532,6 +546,14 @@ func (h *HTTPHandler) sessionAPI(w http.ResponseWriter, r *http.Request) {
 		h.mcpAPI(w, r, token)
 	case "/api/v1/signer/status":
 		h.signerStatusAPI(w, r)
+	case "/api/v1/execution/status":
+		h.executionStatusAPI(w, r)
+	case "/api/v1/execution/solana-devnet/rehearse":
+		h.solanaDevnetRehearseAPI(w, r, token)
+	case "/api/v1/execution/solana-mainnet/execute":
+		h.solanaMainnetExecuteAPI(w, r, token)
+	case "/api/v1/vaults":
+		h.agentVaultsAPI(w, r)
 	default:
 		if strings.HasPrefix(r.URL.Path, "/api/v1/auth/sessions/") {
 			h.activeSessionsAPI(w, r, token)
@@ -549,24 +571,9 @@ func (h *HTTPHandler) sessionAPI(w http.ResponseWriter, r *http.Request) {
 			h.wenMiningAPI(w, r, token)
 			return
 		}
-		if h.handleHubRoute(w, r, token) {
-			return
+		if !h.handleHubRoute(w, r, token) {
+			writeError(w, 404, "unknown API operation")
 		}
-		switch r.URL.Path {
-		case "/api/v1/execution/status":
-			h.executionStatusAPI(w, r)
-			return
-		case "/api/v1/execution/solana-devnet/rehearse":
-			h.solanaDevnetRehearseAPI(w, r, token)
-			return
-		case "/api/v1/execution/solana-mainnet/execute":
-			h.solanaMainnetExecuteAPI(w, r, token)
-			return
-		case "/api/v1/vaults":
-			h.agentVaultsAPI(w, r)
-			return
-		}
-		writeError(w, 404, "unknown API operation")
 	}
 }
 
@@ -677,12 +684,21 @@ func (h *HTTPHandler) sessionLockAPI(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		var in struct {
-			IdleMinutes int `json:"idleMinutes"`
+			IdleMinutes  *int `json:"idleMinutes"`
+			Expected     *int `json:"expectedIdleMinutes"`
+			ConfirmNever bool `json:"confirmNever"`
 		}
-		if !decodeJSON(w, r, &in) {
+		const limit = 1024
+		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
+		if err != nil || httpapi.StrictJSONBounded(body, &in, limit) != nil || in.IdleMinutes == nil || in.Expected == nil || (*in.IdleMinutes == 0) != in.ConfirmNever {
+			writeError(w, 400, "Review the session auto-lock duration and confirm before disabling it")
 			return
 		}
-		saved, err := h.store.SetSessionAutoLockMinutes(r.Context(), in.IdleMinutes)
+		saved, err := h.store.sessions.SetReviewedMinutes(r.Context(), h.store.db, *in.IdleMinutes, h.store.now().Unix(), in.Expected)
+		if errors.Is(err, auth.ErrLockChanged) {
+			writeError(w, http.StatusConflict, err.Error())
+			return
+		}
 		if err != nil {
 			writeError(w, 400, err.Error())
 			return
@@ -849,12 +865,19 @@ func (h *HTTPHandler) decodeMutation(w http.ResponseWriter, r *http.Request, tok
 func decodeJSON(w http.ResponseWriter, r *http.Request, value any) bool {
 	return httpapi.DecodeStrictJSON(w, r, 16*1024, value)
 }
+
+// writeInputResult is for validated commands whose domain errors are safe to return.
+func writeInputResult(w http.ResponseWriter, status int, value any, err error) {
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, status, value)
+}
+
 func writeJSON(w http.ResponseWriter, status int, value any) {
 	httpapi.WriteJSON(w, status, value)
 }
 func writeError(w http.ResponseWriter, status int, message string) {
 	httpapi.WriteError(w, status, message)
-}
-func (h *HTTPHandler) static(w http.ResponseWriter, r *http.Request) {
-	httpapi.ServeStaticAsset(w, r, h.assets)
 }

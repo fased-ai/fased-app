@@ -76,7 +76,7 @@ func TestPRS3ADedupeBeforeScoreAndBodySHACache(t *testing.T) {
 	case <-time.After(50 * time.Millisecond):
 	}
 
-	// 3. Different publisher carrying identical headline+summary must corroborate story (UniquePublishers=2)
+	// 3. A syndicated copy keeps both raw records but has one independent origin
 	// while hitting the BodySHA256 score cache (still only 1 scorer call total!).
 	syndicated := item
 	syndicated.ID = "beta-ev-1"
@@ -84,14 +84,14 @@ func TestPRS3ADedupeBeforeScoreAndBodySHACache(t *testing.T) {
 	syndicated.SourceName = srcB.Name
 	n3, _, err := svc.scoreAndStoreEventsWithSource(ctx, srcB, []IntelEvent{syndicated}, true, "", now.Add(15*time.Second).UnixMilli())
 	if err != nil || n3 != 1 {
-		t.Fatalf("corroborating publisher ingest #3: n=%d err=%v", n3, err)
+		t.Fatalf("syndicated publisher ingest #3: n=%d err=%v", n3, err)
 	}
 	if scorerCalls.Load() != 1 {
 		t.Fatalf("expected BodySHA256 score cache hit for syndicated copy (1 scorer call), got %d", scorerCalls.Load())
 	}
 	stories, err := svc.ListStories(ctx, StoryFilter{Category: CategoryMacro, Limit: 10})
-	if err != nil || len(stories) != 1 || stories[0].UniquePublishers != 2 {
-		t.Fatalf("expected 1 corroborated story with 2 publishers, got %+v err=%v", stories, err)
+	if err != nil || len(stories) != 1 || stories[0].UniquePublishers != 1 || stories[0].MentionCount != 2 {
+		t.Fatalf("expected 2 mentions from 1 independent origin, got %+v err=%v", stories, err)
 	}
 }
 
@@ -206,7 +206,7 @@ func TestPRS3AConcurrentDecisionFallbackAndParser(t *testing.T) {
 					t.Errorf("EvaluateFallback failed: %v", err)
 					return
 				}
-				if _, err := decision.ParseClassifyJSON(`{"answers":{"urgency":{"noul":0.82},"bias":{"choice":"bullish"}}}`, req, "openai", "gpt-4o-mini", time.Now()); err != nil {
+				if _, err := decision.ParseClassifyJSON(`{"answers":{"urgency":{"noul":0.82,"confidence":0.9},"bias":{"choice":"bullish","confidence":0.8}}}`, req, "openai", "gpt-4o-mini", time.Now()); err != nil {
 					t.Errorf("ParseClassifyJSON failed: %v", err)
 					return
 				}

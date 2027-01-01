@@ -134,6 +134,8 @@ func (s *HyperliquidAdapter) VisitAccountFills(ctx context.Context, rec tradeacc
 	return nil
 }
 
+const lighterHistoryLimit = 500
+
 func (s *LighterAdapter) AccountTrades(ctx context.Context, rec tradeaccounts.Record) ([]lighter.AccountTrade, map[int64]string, error) {
 	cli, snap, isFixture, err := s.LoadLighterMarketsForExec(ctx, rec.Network)
 	if err != nil || isFixture || cli == nil {
@@ -141,14 +143,14 @@ func (s *LighterAdapter) AccountTrades(ctx context.Context, rec tradeaccounts.Re
 	}
 	cs, cErr := s.CustodyBackend()
 	if cErr != nil || cs == nil {
-		return nil, nil, cErr
+		return nil, nil, errors.Join(cErr, errors.New("Lighter history signer unavailable"))
 	}
 	authTok, aErr := s.LighterAuthTokenForAccount(ctx, cs, rec)
 	if aErr != nil {
 		return nil, nil, aErr
 	}
-	trades, err := cli.FetchAccountTrades(ctx, rec.LighterAccountIndex, authTok, 500)
-	if err != nil || len(trades) == 0 {
+	trades, err := cli.FetchAccountTrades(ctx, rec.LighterAccountIndex, authTok, lighterHistoryLimit)
+	if err != nil {
 		return nil, nil, err
 	}
 	symByMarket := make(map[int64]string, 64)
@@ -158,6 +160,20 @@ func (s *LighterAdapter) AccountTrades(ctx context.Context, rec tradeaccounts.Re
 		}
 	}
 	return trades, symByMarket, nil
+}
+
+// A bounded page can prove today's loss only if it reaches the UTC reset
+// or exhausts the account history. Never promote an unavailable fixture.
+func lighterHistoryComplete(trades []lighter.AccountTrade, index int64, now time.Time) bool {
+	if trades == nil || index <= 0 {
+		return false
+	}
+	for _, f := range trades {
+		if f.TradeID <= 0 || f.TimestampMs <= 0 || (f.BidAccountID == index) == (f.AskAccountID == index) {
+			return false
+		}
+	}
+	return len(trades) < lighterHistoryLimit || trades[len(trades)-1].TimestampMs < now.UTC().Truncate(24*time.Hour).UnixMilli()
 }
 
 // Public mainnet observations use the host's restricted HTTP transport.

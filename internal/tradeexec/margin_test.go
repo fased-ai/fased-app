@@ -97,7 +97,8 @@ func marginProfile() ([]tradeaccounts.VenueAccountPublic, *HyperliquidAdapter, *
 	add("override", "mainnet", watch)
 	accounts = append(accounts, tradeaccounts.VenueAccountPublic{ID: "b", AccountType: "lighter_api", Venue: "lighter", Network: "mainnet", LighterAccountIndex: 7, HasCredentials: true})
 	key := "b|mainnet|7"
-	ev := &lighter.UserWSEvent{Channel: "account_all/7", Kind: "account", AccountIndex: 7, Network: "mainnet", Timestamp: now, Collateral: 3, Positions: []lighter.AccountPosition{{UnrealizedPnL: -8}}, Raw: []byte(`{"collateral":"3","positions":{"1":{"position":"1","unrealized_pnl":"-8"}}}`)}
+	collateral := 3.0
+	ev := &lighter.UserWSEvent{Channel: "account_all/7", Kind: "account", AccountIndex: 7, Network: "mainnet", Timestamp: now, Collateral: &collateral, Positions: []lighter.AccountPosition{{UnrealizedPnL: -8}}, Raw: []byte(`{"collateral":"3","positions":{"1":{"position":"1","unrealized_pnl":"-8"}}}`)}
 	lt.lighterUserStreams = map[string]*lighterUserStreamRunner{key: {accountID: "b", accountIndex: 7, network: "mainnet", lastAccountAll: ev}}
 
 	return accounts, hl, lt, ev
@@ -119,6 +120,9 @@ func TestLighterSnapshotJournalRecovery(t *testing.T) {
 	s.SyncJournal = func(context.Context, tradeaccounts.Record) {}
 	s.JournalDelay = time.Hour
 	defer s.stop()
+	if err := s.HandleLighterUserStreamNotifications("snapshot", lighter.UserWSEvent{Kind: "account", IsSnapshot: true, Network: "testnet", AccountIndex: 530}); err != nil || s.timers["snapshot"] == nil {
+		t.Fatal("reconnect without a trades snapshot missed Journal recovery", err)
+	}
 	e := lighter.UserWSEvent{Kind: "trades", IsSnapshot: true, Network: "testnet", AccountIndex: 530, Trades: []lighter.AccountTrade{{TradeID: 1, BidAccountID: 530}}}
 	if err := s.HandleLighterUserStreamNotifications("LT", e); err != nil {
 		t.Fatal(err)

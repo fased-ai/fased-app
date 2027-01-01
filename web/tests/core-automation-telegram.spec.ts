@@ -234,7 +234,7 @@ test("Event triggers, Telegram controller, Alerts widget, zero secret leakage, a
     "Authorized",
   );
   await expect(tgCard.getByTestId("telegram-sim-result")).toContainText(
-    "Fased Status",
+    "Preview of /status. No workspace data was read.",
   );
 
   await tgCard
@@ -244,7 +244,7 @@ test("Event triggers, Telegram controller, Alerts widget, zero secret leakage, a
     .getByRole("button", { name: "Run command", exact: true })
     .click();
   await expect(tgCard.getByTestId("telegram-sim-result")).toContainText(
-    "KILL SWITCH ACTIVE",
+    "Preview of /kill. No action was taken.",
   );
 
   await tgCard
@@ -254,7 +254,7 @@ test("Event triggers, Telegram controller, Alerts widget, zero secret leakage, a
     .getByRole("button", { name: "Run command", exact: true })
     .click();
   await expect(tgCard.getByTestId("telegram-sim-result")).toContainText(
-    "requires owner step-up in the local UI",
+    "Preview of /unkill. No action was taken.",
   );
 
   await tgCard.getByLabel("Telegram command", { exact: true }).fill("/pnl");
@@ -262,7 +262,7 @@ test("Event triggers, Telegram controller, Alerts widget, zero secret leakage, a
     .getByRole("button", { name: "Run command", exact: true })
     .click();
   await expect(tgCard.getByTestId("telegram-sim-result")).toContainText(
-    "Authorized",
+    "Preview of /pnl. No workspace data was read.",
   );
 
   await tgCard
@@ -290,10 +290,13 @@ test("Event triggers, Telegram controller, Alerts widget, zero secret leakage, a
   await page.goto(`${url}/#overview`);
   const alertsWidget = page.getByTestId("overview-alerts-widget");
   await expect(alertsWidget).toBeVisible();
-  await expect(alertsWidget).toContainText("Kill switch");
-  await alertsWidget
-    .getByRole("button", { name: "Clear kill switch", exact: true })
-    .click();
+  // A command preview must leave the workspace active.
+  await expect(
+    alertsWidget.getByRole("button", {
+      name: "Clear kill switch",
+      exact: true,
+    }),
+  ).toHaveCount(0);
   await expect(alertsWidget).toContainText("Active");
 
   // 4. Dark + Light WCAG AA audit & zero overflow across #tasks Triggers & Notifications tabs.

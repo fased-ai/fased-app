@@ -65,7 +65,10 @@ func TestAccountBoundaryPersistedNetwork(t *testing.T) {
 			bound++
 			return AccountScope{Network: "testnet", PolicyID: "current-policy"}, nil
 		},
-		MarketReader: func(context.Context, string, string, string, int) ([]marketdata.Candle, error) {
+		MarketReader: func(_ context.Context, venue, _, _ string, _ int) ([]marketdata.Candle, error) {
+			if venue != marketdata.VenueHyperliquidTestnet {
+				t.Fatalf("wrong price network %q", venue)
+			}
 			if bound == 0 {
 				t.Fatal("price lookup before account review")
 			}
@@ -86,6 +89,9 @@ func TestAccountBoundaryPersistedNetwork(t *testing.T) {
 	plan, err := s.SubmitOrder(ctx, OrderRequest{Venue: "hyperliquid", AccountID: "venue:a", ExecutionMode: "live", Mode: ModeManual, Symbol: "BTC", Side: SideBuy, Quantity: 0.1, Strategy: StrategyMarket})
 	if err != nil {
 		t.Fatal(err)
+	}
+	if _, err := s.SubmitOrder(ctx, OrderRequest{Venue: "hyperliquid", MarketVenue: "hyperliquid", AccountID: "venue:a", ExecutionMode: "live", Mode: ModeManual, Symbol: "BTC", Side: SideBuy, Quantity: 0.1, Strategy: StrategyMarket}); err == nil {
+		t.Fatal("testnet order accepted mainnet pricing")
 	}
 	if plan.ExecutionNetwork != "testnet" || sent != 1 {
 		t.Fatalf("network=%s, sends=%d", plan.ExecutionNetwork, sent)

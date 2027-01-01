@@ -4,6 +4,7 @@ import {
   useChartSeries,
   BYOK_PROVIDER_LABELS,
 } from "./useChartSeries";
+import { ChartDepthStatus } from "./ChartDepthStatus";
 import { useChartDepth } from "./useChartDepth";
 import { useChartDrawing } from "./useChartDrawing";
 import { ChartDrawingEditor } from "./ChartDrawingEditor";
@@ -289,7 +290,7 @@ export const ChartTile = memo(function ChartTile({
   onQuickSide,
   onPrefillBracketOrder,
   onNotifyBanner,
-  accountEquityUsd = 10000,
+  accountEquityUsd = 0,
   onCloseVenuePosition,
   onReverseVenuePosition,
   onClosePaperPosition,
@@ -754,6 +755,8 @@ export const ChartTile = memo(function ChartTile({
   const {
     visibleFootprint,
     visibleHeatmap,
+    depthRead,
+    tradeFailure,
     footprint,
     tpoProfile,
     error,
@@ -3689,6 +3692,10 @@ export const ChartTile = memo(function ChartTile({
                 type="button"
                 className="trade-mini-btn"
                 data-testid={`chart-rr-apply-${tile.id}`}
+                disabled={
+                  !Number.isFinite(latestRR.plan.quantity) ||
+                  latestRR.plan.quantity <= 0
+                }
                 onClick={() =>
                   onPrefillBracketOrder({
                     side: latestRR.side,
@@ -4374,6 +4381,17 @@ export const ChartTile = memo(function ChartTile({
                 )}
               </button>
             )}
+            {!chartOverlayCollapsed &&
+              !miningModes &&
+              showHeatmap &&
+              !isFootprint &&
+              effectiveActive &&
+              core.mode === "ready" && (
+                <ChartDepthStatus book={depthRead} t={t} />
+              )}
+            {!isFootprint && tradeFailure && (
+              <span role="status">{tradeFailure}</span>
+            )}
             {latest ? (
               !chartOverlayCollapsed ? (
                 <>
@@ -4433,30 +4451,25 @@ export const ChartTile = memo(function ChartTile({
                         duration={barSeconds}
                       />
                       {error && <span role="status"> · {error}</span>}
-                      {showHeatmap &&
-                        (!visibleHeatmap?.slices.length
-                          ? " · Missing depth"
-                          : visibleHeatmap.source === "recorder-sqlite"
-                            ? " · Sampled depth"
-                            : " · Snapshot")}
                       {(showOnCandleFootprint || isFootprint) &&
                         visibleFootprint.some(
                           (b) => b.sourceKind === "ohlcv_estimated",
                         ) &&
                         " · Estimated volume"}
                       {(showOnCandleFootprint || isFootprint) &&
+                        footprint &&
                         !visibleFootprint.length &&
-                        " · Missing trades"}
+                        ` · ${t("Missing trades")}`}
                       {(showOnCandleFootprint || isFootprint) &&
                         visibleFootprint.some(
                           (b) => b.sourceKind === "partial_ticks",
                         ) &&
-                        " · Partial trades"}
+                        ` · ${t("Partial trades")}`}
                       {recorder?.gaps?.some(
                         (g) =>
                           (!g.venue || g.venue === tile.venue) &&
                           (!g.symbol || g.symbol === tile.symbol),
-                      ) && " · Recording gaps"}
+                      ) && ` · ${t("Recording gaps")}`}
                     </span>
                   )}
                   {(sourceLabel === "loading" || sourceLabel === "offline") && (
@@ -5306,6 +5319,8 @@ export const ChartTile = memo(function ChartTile({
                 intervalLabel={tile.interval}
               />
             </div>
+          ) : isFootprint && tradeFailure ? (
+            <div role="status">{tradeFailure}</div>
           ) : isFootprint ? (
             <Suspense fallback={<div className="trd-pane-loading" />}>
               <FootprintCanvas

@@ -1014,6 +1014,63 @@ export async function deleteUniversalTask(
 export function isHubDraft(task: UniversalTask) {
   return task.createdVia === "hub" || task.createdVia === "hub_fork";
 }
+// A preview has no review ID and must never enter the Paper action path.
+export type HubSignalPreview = {
+  mode: "signal_preview";
+  signal: "hold" | "long" | "short" | "exit" | "exit_long" | "exit_short";
+  bars: number;
+  scriptId: string;
+  symbol: string;
+  interval: string;
+};
+
+export function signalPreviewScript(task: UniversalTask) {
+  const nodes = task.workflowGraph?.nodes;
+  if (
+    task.createdVia !== "hub" ||
+    task.status !== "draft" ||
+    task.execMode !== "standalone" ||
+    !["hyperliquid", "lighter"].includes(task.executionBinding?.venue ?? "") ||
+    nodes?.length !== 5 ||
+    nodes[1].subtype !== "market_candle" ||
+    nodes[2].subtype !== "fasedscript" ||
+    nodes[3].subtype !== "trade_order" ||
+    nodes[3].config?.orderType !== "alo" ||
+    !["reflect_4gate", "telegram"].includes(nodes[4].subtype ?? "")
+  )
+    return "";
+  const id = nodes[2].config?.scriptId;
+  return typeof id === "string" ? id : "";
+}
+
+export async function previewHubSignal(
+  core: AgentV2CoreClient,
+  task: UniversalTask,
+) {
+  const id = signalPreviewScript(task);
+  if (!id || !task.policyHash) throw new Error("Signal preview unavailable");
+  const result = await core.request<HubSignalPreview>(
+    `tasks/${encodeURIComponent(task.id)}/signal-preview`,
+    "POST",
+    { policyHash: task.policyHash },
+  );
+  if (
+    result?.mode !== "signal_preview" ||
+    "reviewId" in result ||
+    result.scriptId !== id ||
+    result.symbol !== task.executionBinding.symbol ||
+    result.interval !== task.workflowGraph?.nodes[1].config?.interval ||
+    !Number.isInteger(result.bars) ||
+    result.bars < 1 ||
+    result.bars > 200 ||
+    !["hold", "long", "short", "exit", "exit_long", "exit_short"].includes(
+      result.signal,
+    )
+  )
+    throw new Error("Signal preview unavailable");
+  return result;
+}
+
 export type PaperReview = {
   reviewId: string;
   revision: number;

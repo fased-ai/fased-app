@@ -94,7 +94,7 @@ func (s *store) enqueueOutcomeCheckpoint(ctx context.Context, in OutcomeCheckpoi
 	_, err := s.db.ExecContext(ctx, `
 INSERT INTO news_outcome_checkpoints
 	(story_id, source_id, symbol, venue, direction, entry_price, entry_yes_prob, entry_at, updated_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+SELECT ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM news_stories WHERE story_id=?1 AND phase IN ('superseded','retracted'))
 ON CONFLICT(story_id, symbol) DO UPDATE SET
 	entry_yes_prob = CASE WHEN excluded.entry_yes_prob > 0 THEN excluded.entry_yes_prob ELSE news_outcome_checkpoints.entry_yes_prob END,
 	source_id = CASE WHEN news_outcome_checkpoints.source_id = '' THEN excluded.source_id ELSE news_outcome_checkpoints.source_id END`,
@@ -244,12 +244,18 @@ LIMIT 64`, nowSec-900)
 		}
 
 		s.store.mu.Lock()
-		_, uErr := s.store.db.ExecContext(ctx, `
+		res, uErr := s.store.db.ExecContext(ctx, `
 UPDATE news_outcome_checkpoints
 SET eval_15m_done = ?, eval_4h_done = ?, eval_24h_done = ?,
     ret_15m_bps = ?, ret_4h_bps = ?, ret_24h_bps = ?, brier_score = ?, updated_at = ?
 WHERE story_id = ? AND symbol = ?`,
 			r.d15, r.d4h, r.d24, r.r15, r.r4h, r.r24, r.brier, nowSec, r.storyID, r.symbol)
+		if uErr == nil {
+			if n, err := res.RowsAffected(); err != nil || n == 0 {
+				s.store.mu.Unlock()
+				continue
+			}
+		}
 		if uErr == nil && due15 && strings.TrimSpace(r.sourceID) != "" {
 			// Exponentially blended running average into news_source_stats.avg_post_15m_move_bps
 			var prevAvg float64

@@ -58,3 +58,45 @@ func TestWalletWindowCombine(t *testing.T) {
 		t.Fatal("conflicting receipt accepted")
 	}
 }
+
+func TestExactLotRemainders(t *testing.T) {
+	for _, n := range []float64{1e-12, 1e-13} {
+		var book Lots
+		book.Apply("BUY", 2*n, 10, 2, 1, true)
+		for range 2 {
+			m := book.Apply("SELL", n, 11, .5, 2, true)
+			if m.Quantity != n || m.Fees != 1.5 {
+				t.Errorf("lost FIFO fill %+v", m)
+			}
+		}
+		var a AverageLot
+		a.Open("BUY", 2*n, 10, 2, 1)
+		for range 2 {
+			m := a.Close("BUY", n, 11, .5, 2, false)
+			if m.Quantity != n || m.Fees != 1.5 {
+				t.Errorf("lost average fill %+v", m)
+			}
+		}
+	}
+	var book Lots
+	book.Apply("BUY", .3, 10, 0, 1, true)
+	book.Apply("SELL", .1, 11, 0, 2, true)
+	m := book.Apply("SELL", .2, 11, 0, 3, true)
+	if len(book) != 0 || m.Remaining != 0 || m.Quantity != .2 {
+		t.Error("phantom reversal", m)
+	}
+}
+
+func TestLotBasisExtremePrices(t *testing.T) {
+	var fifo Lots
+	fifo.Apply("BUY", 2, math.MaxFloat64, 0, 1, true)
+	if m := fifo.Apply("SELL", 2, math.MaxFloat64, 0, 2, true); m.Entry != math.MaxFloat64 {
+		t.Errorf("FIFO basis %g", m.Entry)
+	}
+	var avg AverageLot
+	avg.Open("BUY", 1e-20, 1e20, 0, 1)
+	avg.Open("BUY", 1, 1, 0, 2)
+	if m := avg.Close("BUY", 1, 1, 0, 3, false); m.Entry != 2 {
+		t.Errorf("average basis %g", m.Entry)
+	}
+}

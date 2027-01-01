@@ -10,6 +10,7 @@ import (
 	"os"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/fased-ai/fased-app/internal/fasedscript"
@@ -28,9 +29,10 @@ type Config struct {
 // Service manages FasedScript storage, deterministic causal backtests,
 // 4-Gate statistical validation runs, and paper/shadow promotion eligibility.
 type Service struct {
-	store *store
-	now   func() time.Time
-	cfg   Config
+	historyBusy atomic.Bool
+	store       *store
+	now         func() time.Time
+	cfg         Config
 }
 
 // NewService opens isolated <dataDir>/quantlab/lab.sqlite storage and seeds built-in templates.
@@ -126,7 +128,12 @@ func (s *Service) SaveScript(ctx context.Context, in ScriptInput) (ScriptRecord,
 
 // DeleteScript deletes a custom non-built-in script by ID.
 func (s *Service) DeleteScript(ctx context.Context, id string) (bool, error) {
-	return s.store.deleteScript(ctx, id)
+	return s.DeleteScriptAtRevision(ctx, id, nil)
+}
+
+// DeleteScriptAtRevision removes only the reviewed revision when supplied.
+func (s *Service) DeleteScriptAtRevision(ctx context.Context, id string, expected *string) (bool, error) {
+	return s.store.deleteScript(ctx, id, expected)
 }
 
 // ListScriptVersions returns historical versions recorded for a custom script.
@@ -136,7 +143,12 @@ func (s *Service) ListScriptVersions(ctx context.Context, scriptID string, limit
 
 // RestoreScriptVersion restores a prior saved script snapshot as a new latest version.
 func (s *Service) RestoreScriptVersion(ctx context.Context, scriptID string, version int) (ScriptRecord, error) {
-	return s.store.restoreScriptVersion(ctx, scriptID, version)
+	return s.RestoreScriptVersionAtRevision(ctx, scriptID, version, nil)
+}
+
+// RestoreScriptVersionAtRevision guards restoration against concurrent edits.
+func (s *Service) RestoreScriptVersionAtRevision(ctx context.Context, scriptID string, version int, expected *string) (ScriptRecord, error) {
+	return s.store.restoreScriptVersion(ctx, scriptID, version, expected)
 }
 
 // ListRuns returns compact summaries of recent persisted 4-Gate validation runs.
@@ -241,6 +253,24 @@ func (s *Service) fetchCandles(ctx context.Context, venue, symbol, interval stri
 	return candles, nil
 }
 
+// ValidateStrategyResult keeps the chart, simulation and workflow on the
+// same decision. Defaults are valid only for inputs the caller did not set.
+func ValidateStrategyResult(ev fasedscript.EvalResult, params map[string]float64) error {
+	for name, want := range params {
+		if got, ok := ev.Params[name]; !ok || got != want {
+			return fmt.Errorf("strategy parameter %q is missing or outside its range", name)
+		}
+	}
+	// SignalAt prioritizes long while the simulator skips opposing entries.
+	// Reject that ambiguity before either consumer chooses a direction.
+	for i := range min(len(ev.Strategy.Long), len(ev.Strategy.Short)) {
+		if ev.Strategy.Long[i] && ev.Strategy.Short[i] {
+			return fmt.Errorf("conflicting long and short entries at bar %d", i+1)
+		}
+	}
+	return nil
+}
+
 // EvaluateIndicator evaluates a compiled script over market candles and emits JSON-safe plots.
 func (s *Service) EvaluateIndicator(ctx context.Context, req EvalIndicatorRequest) (EvalIndicatorResult, error) {
 	normCfg, err := NormalizeBacktestConfig(BacktestConfig{
@@ -288,6 +318,9 @@ func (s *Service) EvaluateIndicator(ctx context.Context, req EvalIndicatorReques
 	evalCtx, cancelEval := context.WithTimeout(ctx, fasedscript.DefaultEvalTimeout)
 	ev, err := prog.EvalContext(evalCtx, candles, normCfg.Params)
 	cancelEval()
+	if err == nil {
+		err = ValidateStrategyResult(ev, normCfg.Params)
+	}
 	if err != nil {
 		return EvalIndicatorResult{}, err
 	}
@@ -328,6 +361,9 @@ func (s *Service) RunBacktest(ctx context.Context, req BacktestRequest) (Backtes
 	evalCtx, cancelEval := context.WithTimeout(ctx, fasedscript.DefaultEvalTimeout)
 	ev, err := prog.EvalContext(evalCtx, candles, cfg.Params)
 	cancelEval()
+	if err == nil {
+		err = ValidateStrategyResult(ev, cfg.Params)
+	}
 	if err != nil {
 		return BacktestResult{}, err
 	}
@@ -344,7 +380,7 @@ func (s *Service) RunBacktest(ctx context.Context, req BacktestRequest) (Backtes
 		DatasetID: fmt.Sprintf("%x", input.Sum(nil)), StrategyID: fasedscript.SourceDigest(prog.Source),
 		DecisionTime: candles[len(candles)-1].Time + step,
 		Decisions:    decisions(candles, ev.Strategy, cfg.Interval, candles[len(candles)-1].Time+step),
-		Assumptions:  "Closed bars, next open, stop before target on ambiguous bars. Funding uses the prior close for elapsed time. Configured fees and slippage. No depth or queue model.",
+		Assumptions:  "Closed bars, next open, stop before target on ambiguous bars. Funding uses the prior close at UTC hour boundaries on Hyperliquid and Lighter, elapsed time for other perpetuals and zero for recognized spot markets. Configured fees and slippage. No depth or queue model.",
 		ScriptID:     scriptID,
 		Config:       cfg,
 		Metrics:      metrics,

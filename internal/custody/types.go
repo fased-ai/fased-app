@@ -1315,3 +1315,8 @@ func uniqueSortedTrimmed(src []string, lower bool) []string {
 	slices.Sort(out)
 	return out
 }
+
+// ProtectedProcess requires both isolated key storage and an intact audit chain.
+func (s SecurityStatus) ProtectedProcess() bool {
+	return s.ProcessIsolated && s.AuditAnchorValid && (s.KEKProtection == KEKOSKeychain || s.KEKProtection == KEKSystemdCreds)
+}

@@ -819,6 +819,8 @@ func TestNativeQuantLabRoutes(t *testing.T) {
 		{http.MethodPost, "http://wails.localhost/api/v1/lab/scripts/custom-1/versions/abc/restore", false},
 		{http.MethodPost, "http://wails.localhost/api/v1/lab/evaluate", true},
 		{http.MethodPost, "http://wails.localhost/api/v1/lab/backtest", true},
+		{http.MethodPost, "http://wails.localhost/api/v1/lab/historical", true},
+		{http.MethodGet, "http://wails.localhost/api/v1/lab/historical", false},
 		{http.MethodPost, "http://wails.localhost/api/v1/lab/validate", true},
 		{http.MethodPost, "http://wails.localhost/api/v1/lab/walk-forward", true},
 		{http.MethodPost, "http://wails.localhost/api/v1/lab/monte-carlo", true},

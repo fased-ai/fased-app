@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 )
 
@@ -165,30 +166,98 @@ type TaskLesson struct {
 	CreatedAt       int64  `json:"createdAt"`
 }
 
+// Only proven non-losses can be omitted. Keep malformed values in
+// the index and return NULL on invalid units so the integer scan fails.
+const lossReceipt = `NOT (typeof(pnl_microusd)='integer' AND pnl_microusd>=0)`
+
+const taskLossSQL = `SELECT CASE WHEN COUNT(*)=COUNT(CASE WHEN typeof(pnl_microusd)='integer' THEN 1 END)
+ THEN COALESCE(SUM(-pnl_microusd),0) END FROM task_runs WHERE task_id=? AND started_at>=? AND ` + lossReceipt
+
 // DailyLossMicroUSD returns the sum of negative PnL (returned as a positive loss magnitude in micro-USD) since sinceUnix.
 func (s *Store) DailyLossMicroUSD(ctx context.Context, taskID string, sinceUnix int64) (int64, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	var total sql.NullInt64
-	err := s.db.QueryRowContext(ctx, `
-SELECT COALESCE(SUM(CASE WHEN pnl_microusd < 0 THEN -pnl_microusd ELSE 0 END), 0)
-FROM task_runs WHERE task_id=? AND started_at >= ?`, taskID, sinceUnix).Scan(&total)
+	var total int64
+	err := s.db.QueryRowContext(ctx, taskLossSQL, taskID, sinceUnix).Scan(&total)
 	if err != nil {
 		return 0, err
 	}
-	return total.Int64, nil
+	return total, nil
 }
 
 // CumulativeCostMicroUSD returns cumulative AI/execution cost spent by a task in micro-USD.
 func (s *Store) CumulativeCostMicroUSD(ctx context.Context, taskID string) (int64, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	var total sql.NullInt64
-	err := s.db.QueryRowContext(ctx, `SELECT COALESCE(SUM(cost_microusd), 0) FROM task_runs WHERE task_id=?`, taskID).Scan(&total)
+	var total int64
+	err := s.db.QueryRowContext(ctx, taskCostSQL, taskID).Scan(&total)
 	if err != nil {
 		return 0, err
 	}
-	return total.Int64, nil
+	return total, nil
+}
+
+const reflectionProposalSQL = `
+SELECT MAX(active_revision, COALESCE((SELECT MAX(version) FROM task_revisions WHERE task_id=tasks.id),1)),
+ MAX(COALESCE((SELECT MAX(created_at) FROM task_lessons WHERE task_id=tasks.id),0),
+     COALESCE((SELECT MAX(created_at) FROM task_reflections WHERE task_id=tasks.id),0))
+FROM tasks WHERE id=? AND active_revision=? AND policy_hash=?`
+
+// RecordReflectionProposal saves one review candidate with its report and
+// supporting observations. Validation runs outside the transaction.
+func (e *Engine) RecordReflectionProposal(ctx context.Context, task Task, rev TaskRevision, ref TaskReflection, lessons []TaskLesson) (TaskRevision, TaskReflection, []TaskLesson, error) {
+	ctx, done, err := e.workContext(ctx)
+	if err != nil {
+		return TaskRevision{}, TaskReflection{}, nil, err
+	}
+	defer done()
+	s := e.store
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return TaskRevision{}, TaskReflection{}, nil, err
+	}
+	defer tx.Rollback()
+
+	// Recheck the sampled deployment and use indexed history endpoints. A clock
+	// rollback could otherwise prune the new lessons or hide the latest report.
+	var version int
+	var latest int64
+	err = tx.QueryRowContext(ctx, reflectionProposalSQL, task.ID, task.ActiveRevision, task.PolicyHash).Scan(&version, &latest)
+	if errors.Is(err, sql.ErrNoRows) {
+		return TaskRevision{}, TaskReflection{}, nil, errors.New("task changed during reflection")
+	}
+	if err != nil {
+		return TaskRevision{}, TaskReflection{}, nil, err
+	}
+	if version == math.MaxInt {
+		return TaskRevision{}, TaskReflection{}, nil, errors.New("task revision limit reached")
+	}
+	now := s.now().Unix()
+	if now < latest {
+		return TaskRevision{}, TaskReflection{}, nil, errors.New("reflection clock precedes task history")
+	}
+	rev.ID, rev.TaskID, rev.Version, rev.CreatedAt = randomHexID("rev_"), task.ID, version+1, now
+	rev.Status, rev.ProposedBy = "proposed", "reflection"
+	ref.ID, ref.TaskID, ref.RevisionVersion, ref.CreatedAt = "", task.ID, task.ActiveRevision, now
+	ref.ProposedRevisionID, ref.AutoPromoted, ref.RolledBack = rev.ID, false, false
+	saved, err := insertLessons(ctx, tx, task.ID, lessons, now)
+	if err != nil {
+		return TaskRevision{}, TaskReflection{}, nil, err
+	}
+	rev, err = s.insertRevision(ctx, tx, rev)
+	if err != nil {
+		return TaskRevision{}, TaskReflection{}, nil, err
+	}
+	ref, err = s.insertReflection(ctx, tx, ref)
+	if err != nil {
+		return TaskRevision{}, TaskReflection{}, nil, err
+	}
+	if err = tx.Commit(); err != nil {
+		return TaskRevision{}, TaskReflection{}, nil, err
+	}
+	return rev, ref, saved, nil
 }
 
 // CreateRevision inserts a new immutable versioned TaskRevision.
@@ -209,6 +278,10 @@ func (s *Store) CreateRevision(ctx context.Context, rev TaskRevision) (TaskRevis
 		}
 		rev.Version = maxVer + 1
 	}
+	return s.insertRevision(ctx, s.db, rev)
+}
+
+func (s *Store) insertRevision(ctx context.Context, w taskWriter, rev TaskRevision) (TaskRevision, error) {
 	if rev.Status == "" {
 		rev.Status = "proposed"
 	}
@@ -222,7 +295,7 @@ func (s *Store) CreateRevision(ctx context.Context, rev TaskRevision) (TaskRevis
 	if rev.ValidationPassed {
 		vp = 1
 	}
-	_, err := s.db.ExecContext(ctx, `
+	result, err := w.ExecContext(ctx, `
 INSERT INTO task_revisions (
   id, task_id, version, status, proposed_by, summary, diff_json, snapshot_json,
   validation_kind, validation_passed, validation_summary, validation_report_json,
@@ -231,7 +304,13 @@ INSERT INTO task_revisions (
 		rev.ID, rev.TaskID, rev.Version, rev.Status, rev.ProposedBy, rev.Summary, rev.DiffJSON, rev.SnapshotJSON,
 		rev.ValidationKind, vp, rev.ValidationSummary, rev.ValidationReportJSON,
 		rev.CreatedAt, rev.PromotedAt, rev.RolledBackAt)
-	return rev, err
+	if err != nil {
+		return TaskRevision{}, err
+	}
+	if n, err := result.RowsAffected(); err != nil || n != 1 {
+		return TaskRevision{}, errors.New("task revision was not recorded")
+	}
+	return rev, nil
 }
 
 // ListRevisions returns revisions for a task ordered newest first.
@@ -291,11 +370,13 @@ func (s *Store) revisionLocked(ctx context.Context, taskID, revID string) (TaskR
 // PromoteRevision marks a revision active, records a baseline snapshot if none exists, and applies its safe parameters to the Task.
 func (s *Store) PromoteRevision(ctx context.Context, taskID, revID string) (Task, TaskRevision, error) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	removedActive := false
+	defer func() { s.finishMutation(removedActive, "") }()
 	t, err := s.getTaskLocked(ctx, taskID)
 	if err != nil {
 		return Task{}, TaskRevision{}, err
 	}
+	wasActive := t.Status == StatusActive
 	if t.Attachments.MiningPolicyHash != "" {
 		return Task{}, TaskRevision{}, errors.New("grouped mining plans require a new owner review")
 	}
@@ -313,20 +394,25 @@ func (s *Store) PromoteRevision(ctx context.Context, taskID, revID string) (Task
 	}
 	defer tx.Rollback()
 	nowUnix := s.now().Unix()
-	// Ensure version 1 baseline exists so rollback always has a known-good target.
-	var baseCount int
-	if err = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM task_revisions WHERE task_id=? AND version=1`, taskID).Scan(&baseCount); err != nil {
+	// Draft edits advance active_revision before the first proposal.
+	// Preserve that snapshot under its real version, never as a lost v1.
+	baseVersion, baseTime := 1, t.CreatedAt
+	if t.GoalDomain != GoalMining && t.ActiveRevision > 1 {
+		baseVersion, baseTime = t.ActiveRevision, t.UpdatedAt
+	}
+	var needBaseline bool
+	if err = tx.QueryRowContext(ctx, `SELECT NOT EXISTS(SELECT 1 FROM task_revisions WHERE task_id=? AND version<=?)`, taskID, baseVersion).Scan(&needBaseline); err != nil {
 		return Task{}, TaskRevision{}, err
 	}
-	if baseCount == 0 {
+	if needBaseline {
 		baseSnap, _ := json.Marshal(BuildSafeRevisionSnapshot(t))
 		if _, err = tx.ExecContext(ctx, `
 INSERT INTO task_revisions (
   id, task_id, version, status, proposed_by, summary, diff_json, snapshot_json,
   validation_kind, validation_passed, validation_summary, validation_report_json,
   created_at, promoted_at, rolled_back_at
-) VALUES (?, ?, 1, 'superseded', 'owner', 'Initial baseline revision', '{}', ?, 'baseline', 1, 'Initial configuration', '', ?, ?, 0)`,
-			randomHexID("rev_"), taskID, string(baseSnap), t.CreatedAt, t.CreatedAt); err != nil {
+) VALUES (?, ?, ?, 'superseded', 'owner', 'Initial baseline revision', '{}', ?, 'baseline', 1, 'Initial configuration', '', ?, ?, 0)`,
+			randomHexID("rev_"), taskID, baseVersion, string(baseSnap), baseTime, baseTime); err != nil {
 			return Task{}, TaskRevision{}, err
 		}
 	}
@@ -354,6 +440,7 @@ INSERT INTO task_revisions (
 	if err := tx.Commit(); err != nil {
 		return Task{}, TaskRevision{}, err
 	}
+	removedActive = wasActive && t.Status == StatusDraft
 	return t, rev, nil
 }
 
@@ -374,11 +461,13 @@ func (s *Store) RejectRevision(ctx context.Context, taskID, revID string) (TaskR
 // RollbackRevision restores the task to a prior known-good revision (or the previous version before revID).
 func (s *Store) RollbackRevision(ctx context.Context, taskID, targetRevID string) (Task, TaskRevision, error) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	removedActive := false
+	defer func() { s.finishMutation(removedActive, "") }()
 	t, err := s.getTaskLocked(ctx, taskID)
 	if err != nil {
 		return Task{}, TaskRevision{}, err
 	}
+	wasActive := t.Status == StatusActive
 	if t.Attachments.MiningPolicyHash != "" {
 		return Task{}, TaskRevision{}, errors.New("grouped mining plans require a new owner review")
 	}
@@ -398,6 +487,9 @@ func (s *Store) RollbackRevision(ctx context.Context, taskID, targetRevID string
 			return Task{}, TaskRevision{}, err
 		}
 	}
+	if t.GoalDomain != GoalMining && (target.Status != "superseded" || target.Version >= t.ActiveRevision) {
+		return Task{}, TaskRevision{}, errors.New("rollback requires a previously active earlier revision")
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return Task{}, TaskRevision{}, err
@@ -405,9 +497,23 @@ func (s *Store) RollbackRevision(ctx context.Context, taskID, targetRevID string
 	defer tx.Rollback()
 	nowUnix := s.now().Unix()
 
-	if strings.TrimSpace(target.SnapshotJSON) != "" {
+	if t.GoalDomain != GoalMining || strings.TrimSpace(target.SnapshotJSON) != "" {
 		var snap SafeTaskRevisionSnapshot
-		if uErr := json.Unmarshal([]byte(target.SnapshotJSON), &snap); uErr == nil {
+		decodeErr := json.Unmarshal([]byte(target.SnapshotJSON), &snap)
+		if t.GoalDomain != GoalMining {
+			if decodeErr != nil || strings.TrimSpace(target.SnapshotJSON) == "null" || ValidateWorkflowGraph(snap.WorkflowGraph) != nil {
+				return Task{}, TaskRevision{}, errors.New("invalid rollback snapshot")
+			}
+			// An owner baseline is a full snapshot. Fields omitted because
+			// they were empty must not inherit a later strategy or graph.
+			if target.ValidationKind == "baseline" && target.ProposedBy == "owner" {
+				t.Attachments.StrategyID = snap.StrategyID
+				t.Attachments.ScriptID = snap.ScriptID
+				t.Attachments.PromptTemplate = snap.PromptTemplate
+				t.WorkflowGraph = snap.WorkflowGraph
+			}
+		}
+		if decodeErr == nil {
 			ApplySafeRevisionSnapshot(&t, snap)
 		}
 	}
@@ -427,6 +533,7 @@ func (s *Store) RollbackRevision(ctx context.Context, taskID, targetRevID string
 	if err := tx.Commit(); err != nil {
 		return Task{}, TaskRevision{}, err
 	}
+	removedActive = wasActive && t.Status == StatusDraft
 	return t, target, nil
 }
 
@@ -434,6 +541,10 @@ func (s *Store) RollbackRevision(ctx context.Context, taskID, targetRevID string
 func (s *Store) RecordReflection(ctx context.Context, ref TaskReflection) (TaskReflection, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.insertReflection(ctx, s.db, ref)
+}
+
+func (s *Store) insertReflection(ctx context.Context, w taskWriter, ref TaskReflection) (TaskReflection, error) {
 	if ref.ID == "" {
 		ref.ID = randomHexID("ref_")
 	}
@@ -447,14 +558,20 @@ func (s *Store) RecordReflection(ctx context.Context, ref TaskReflection) (TaskR
 	if ref.RolledBack {
 		rbInt = 1
 	}
-	_, err := s.db.ExecContext(ctx, `
+	result, err := w.ExecContext(ctx, `
 INSERT INTO task_reflections (
   id, task_id, revision_version, runs_evaluated, win_rate_pct, net_pnl_microusd, avg_slippage_bps,
   diagnosis, recommendation, proposed_revision_id, auto_promoted, rolled_back, created_at
 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		ref.ID, ref.TaskID, ref.RevisionVersion, ref.RunsEvaluated, ref.WinRatePct, ref.NetPnLMicroUSD, ref.AvgSlippageBps,
 		ref.Diagnosis, ref.Recommendation, ref.ProposedRevisionID, autoInt, rbInt, ref.CreatedAt)
-	return ref, err
+	if err != nil {
+		return TaskReflection{}, err
+	}
+	if n, err := result.RowsAffected(); err != nil || n != 1 {
+		return TaskReflection{}, errors.New("task reflection was not recorded")
+	}
+	return ref, nil
 }
 
 // ListReflections returns recent reflection reports for a task.
@@ -471,7 +588,7 @@ func listReflections(ctx context.Context, q taskQuery, taskID string, limit int)
 	rows, err := q.QueryContext(ctx, `
 SELECT id, task_id, revision_version, runs_evaluated, win_rate_pct, net_pnl_microusd, avg_slippage_bps,
   diagnosis, recommendation, proposed_revision_id, auto_promoted, rolled_back, created_at
-FROM task_reflections WHERE task_id=? ORDER BY created_at DESC LIMIT ?`, taskID, limit)
+FROM task_reflections WHERE task_id=? ORDER BY created_at DESC, rowid DESC LIMIT ?`, taskID, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -495,38 +612,97 @@ FROM task_reflections WHERE task_id=? ORDER BY created_at DESC LIMIT ?`, taskID,
 
 // AddLesson records a durable lesson learned by a task (pruning oldest beyond 50 per task).
 func (s *Store) AddLesson(ctx context.Context, lesson TaskLesson) (TaskLesson, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if lesson.ID == "" {
-		lesson.ID = randomHexID("lsn_")
-	}
-	if lesson.Category == "" {
-		lesson.Category = "risk"
-	}
-	if lesson.Severity == "" {
-		lesson.Severity = "info"
-	}
-	lesson.Lesson = strings.TrimSpace(lesson.Lesson)
-	if lesson.Lesson == "" {
-		return TaskLesson{}, errors.New("lesson text required")
-	}
-	if len(lesson.Lesson) > 400 {
-		lesson.Lesson = lesson.Lesson[:400]
-	}
-	if lesson.CreatedAt == 0 {
-		lesson.CreatedAt = s.now().Unix()
-	}
-	if _, err := s.db.ExecContext(ctx, `
-INSERT INTO task_lessons (id, task_id, category, severity, lesson, source_run_id, revision_version, created_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-		lesson.ID, lesson.TaskID, lesson.Category, lesson.Severity, lesson.Lesson, lesson.SourceRunID, lesson.RevisionVersion, lesson.CreatedAt); err != nil {
+	saved, err := s.AddLessons(ctx, lesson.TaskID, []TaskLesson{lesson})
+	if err != nil {
 		return TaskLesson{}, err
 	}
-	_, _ = s.db.ExecContext(ctx, `
-DELETE FROM task_lessons WHERE task_id=? AND id NOT IN (
-  SELECT id FROM task_lessons WHERE task_id=? ORDER BY created_at DESC LIMIT 50
-)`, lesson.TaskID, lesson.TaskID)
-	return lesson, nil
+	return saved[0], nil
+}
+
+// AddLessons commits one task's related observations and trims history once.
+func (s *Store) AddLessons(ctx context.Context, taskID string, lessons []TaskLesson) ([]TaskLesson, error) {
+	if len(lessons) == 0 {
+		return nil, nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	saved, err := insertLessons(ctx, tx, taskID, lessons, s.now().Unix())
+	if err != nil {
+		return nil, err
+	}
+	if err = tx.Commit(); err != nil {
+		return nil, err
+	}
+	return saved, nil
+}
+
+func insertLessons(ctx context.Context, tx *sql.Tx, taskID string, lessons []TaskLesson, now int64) ([]TaskLesson, error) {
+	if len(lessons) == 0 {
+		return nil, nil
+	}
+	if len(lessons) > 50 {
+		return nil, errors.New("lesson batch exceeds task retention")
+	}
+	saved := make([]TaskLesson, 0, len(lessons))
+	for _, lesson := range lessons {
+		if lesson.TaskID != taskID {
+			return nil, errors.New("lesson task mismatch")
+		}
+		if lesson.ID == "" {
+			lesson.ID = randomHexID("lsn_")
+		}
+		if lesson.Category == "" {
+			lesson.Category = "risk"
+		}
+		if lesson.Severity == "" {
+			lesson.Severity = "info"
+		}
+		lesson.Lesson = strings.TrimSpace(lesson.Lesson)
+		if lesson.Lesson == "" {
+			return nil, errors.New("lesson text required")
+		}
+		if len(lesson.Lesson) > 400 {
+			lesson.Lesson = strings.ToValidUTF8(lesson.Lesson[:400], "")
+		}
+		if lesson.CreatedAt == 0 {
+			lesson.CreatedAt = now
+		}
+		saved = append(saved, lesson)
+	}
+	for _, lesson := range saved {
+		result, err := tx.ExecContext(ctx, `
+INSERT INTO task_lessons (id, task_id, category, severity, lesson, source_run_id, revision_version, created_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+			lesson.ID, lesson.TaskID, lesson.Category, lesson.Severity, lesson.Lesson, lesson.SourceRunID, lesson.RevisionVersion, lesson.CreatedAt)
+		if err != nil {
+			return nil, err
+		}
+		if n, err := result.RowsAffected(); err != nil || n != 1 {
+			return nil, errors.New("task lesson was not recorded")
+		}
+	}
+	var count int64
+	if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM task_lessons WHERE task_id=?", taskID).Scan(&count); err != nil {
+		return nil, err
+	}
+	if count > 50 {
+		result, err := tx.ExecContext(ctx, `
+DELETE FROM task_lessons WHERE rowid IN (
+ SELECT rowid FROM task_lessons WHERE task_id=? ORDER BY created_at DESC, rowid DESC LIMIT -1 OFFSET 50
+)`, taskID)
+		if err != nil {
+			return nil, err
+		}
+		if n, err := result.RowsAffected(); err != nil || n != count-50 {
+			return nil, errors.New("task lesson retention incomplete")
+		}
+	}
+	return saved, nil
 }
 
 // ListLessons returns durable learned lessons for a task ordered newest first.
@@ -542,7 +718,7 @@ func listLessons(ctx context.Context, q taskQuery, taskID string, limit int) ([]
 	}
 	rows, err := q.QueryContext(ctx, `
 SELECT id, task_id, category, severity, lesson, source_run_id, revision_version, created_at
-FROM task_lessons WHERE task_id=? ORDER BY created_at DESC LIMIT ?`, taskID, limit)
+FROM task_lessons WHERE task_id=? ORDER BY created_at DESC, rowid DESC LIMIT ?`, taskID, limit)
 	if err != nil {
 		return nil, err
 	}

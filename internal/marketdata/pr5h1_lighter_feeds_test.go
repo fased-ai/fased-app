@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -145,7 +146,7 @@ func TestPR5H1LighterWSLiveOrderbookTradesLiqsAndMarketStats(t *testing.T) {
 	wsURL := "ws" + strings.TrimPrefix(wsSrv.URL, "http")
 	svc, err := NewService(Config{
 		DataDir:     t.TempDir(),
-		Now:         func() time.Time { return time.Unix(1770007200, 0).UTC() },
+		Now:         func() time.Time { return time.UnixMilli(1770007200600).UTC() },
 		WSEndpoints: map[string]string{VenueLighter: wsURL},
 		HTTPTransport: stubRoundTripper(func(req *http.Request) (*http.Response, error) {
 			if strings.Contains(req.URL.Path, "orderBookDetails") {
@@ -350,7 +351,7 @@ func TestPR5H1LighterRESTOrderbookTradesAndSymbolAliases(t *testing.T) {
 	]}`
 	svc, err := NewService(Config{
 		DataDir: t.TempDir(),
-		Now:     func() time.Time { return time.Unix(1770007200, 0).UTC() },
+		Now:     func() time.Time { return time.Unix(1770007202, 0).UTC() },
 		HTTPTransport: stubRoundTripper(func(req *http.Request) (*http.Response, error) {
 			switch {
 			case strings.Contains(req.URL.Path, "orderBookDetails"):
@@ -505,4 +506,166 @@ func TestPR5H1HonestUpstreamErrorsNoFakeFixtures(t *testing.T) {
 	if err != nil || len(cached) != 1 || cached[0].MarkPrice != 3812.34 {
 		t.Fatalf("expected last-known live Lighter cache on transient 503, got err=%v items=%+v", err, cached)
 	}
+}
+
+func TestBookDepthAndExecutionIdentity(t *testing.T) {
+	now := time.Unix(1800000000, 0)
+	var calls atomic.Int32
+	s, err := NewService(Config{DataDir: t.TempDir(), Now: func() time.Time { return now }, HTTPTransport: stubRoundTripper(func(r *http.Request) (*http.Response, error) {
+		switch {
+		case strings.Contains(r.URL.Path, "orderBookDetails"):
+			return pr5f2JSONResp(200, `{"code":200,"order_book_details":[{"symbol":"BTC","market_id":1,"status":"active","size_decimals":2,"price_decimals":1}]}`), nil
+		case strings.Contains(r.URL.Path, "orderBookOrders"):
+			calls.Add(1)
+			return pr5f2JSONResp(200, `{"code":200,"bids":[{"price":"100","size":"1"},{"price":"99","size":"1"},{"price":"98","size":"1"}],"asks":[{"price":"101","size":"1"},{"price":"102","size":"1"},{"price":"103","size":"1"}]}`), nil
+		}
+		return nil, fmt.Errorf("unexpected path %s", r.URL.Path)
+	})})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	top := LoadedFeed(func() *Service { return s })
+	for _, v := range []string{VenueLighter, VenueLighterTestnet} {
+		t.Run(v, func(t *testing.T) {
+			before := calls.Load()
+			for _, limit := range []int{1, 25, 25, 1} {
+				b, e := s.GetOrderBook(t.Context(), v, "BTC", limit)
+				if e != nil || b.Venue != v || len(b.Bids) != min(limit, 3) || len(b.Asks) != min(limit, 3) {
+					t.Errorf("depth %d got %s %d/%d %v", limit, b.Venue, len(b.Bids), len(b.Asks), e)
+				}
+			}
+			if n := calls.Load() - before; n != 2 {
+				t.Errorf("expected one depth upgrade and cached reuse, got %d requests", n)
+			}
+			for _, tc := range []struct {
+				name   string
+				change func(*OrderBookSnapshot)
+			}{
+				{"healthy", nil},
+				{"no bids", func(b *OrderBookSnapshot) { b.Bids = nil }},
+				{"no asks", func(b *OrderBookSnapshot) { b.Asks = nil }},
+				{"invalid size", func(b *OrderBookSnapshot) { b.Asks[0].Size = math.Inf(1) }},
+				{"invalid total", func(b *OrderBookSnapshot) { b.Bids[0].Total = math.Inf(1) }},
+				{"invalid price", func(b *OrderBookSnapshot) { b.Bids[0].Price = math.NaN() }},
+				{"stale", func(b *OrderBookSnapshot) { b.Time -= 60000 }},
+				{"future", func(b *OrderBookSnapshot) { b.Time++ }},
+				{"missing clock", func(b *OrderBookSnapshot) { b.Time = 0 }},
+				{"future receipt", func(b *OrderBookSnapshot) { b.AvailableAtMs = b.Time + 1 }},
+				{"locked", func(b *OrderBookSnapshot) { b.Asks[0].Price = 100 }},
+				{"crossed", func(b *OrderBookSnapshot) { b.Asks[0].Price = 99 }},
+				{"wrong network", func(b *OrderBookSnapshot) { b.Venue = VenueHyperliquid }},
+				{"wrong instrument", func(b *OrderBookSnapshot) { b.Symbol = "ETH" }},
+				{"wrong source", func(b *OrderBookSnapshot) { b.Source = "estimated" }},
+				{"missing sequence", func(b *OrderBookSnapshot) { b.Quality = "sequence-verified" }},
+				{"offset without continuity", func(b *OrderBookSnapshot) { b.Sequence = 17 }},
+				{"missing quality", func(b *OrderBookSnapshot) { b.Quality = "" }},
+				{"bad tick", func(b *OrderBookSnapshot) { b.Bids[0].Price = 99.99 }},
+				{"bad size", func(b *OrderBookSnapshot) { b.Asks[0].Size = 0.001 }},
+			} {
+				b := buildOrderBookSnapshot(v, "BTC", now.UnixMilli(), []OrderBookLevel{{Price: 100, Size: 1}}, []OrderBookLevel{{Price: 101, Size: 1}}, v)
+				if tc.change != nil {
+					tc.change(&b)
+				}
+				s.cache.SetOrderBook(v, "BTC", b)
+				bid, ask, ok := top.Top(WithTradeMarketVenue(t.Context(), v), VenueLighter, "BTC")
+				if ok != (tc.change == nil) || ok && (bid != 100 || ask != 101) {
+					t.Errorf("%s returned %v %v %v", tc.name, bid, ask, ok)
+				}
+			}
+		})
+	}
+}
+
+func TestExecutionBookProviderBoundaries(t *testing.T) {
+	const v = VenueHyperliquidTestnet
+	for _, bids := range []string{"", `{"px":"99","sz":"NaN"},{"px":"98","sz":"2"}`, `{"px":"99","sz":"1e308"},{"px":"98","sz":"1e308"}`} {
+		raw := `{"coin":"BTC","time":1800000000000,"levels":[[` + bids + `],[{"px":"101","sz":"1"}]]}`
+		if _, err := ParseHyperliquidBook([]byte(raw), v, "BTC"); err == nil {
+			t.Errorf("accepted malformed Hyperliquid depth %s", bids)
+		}
+		a := &hyperliquidWSAdapter{now: func() time.Time { return time.Unix(1800000000, 0) }}
+		a.handleFrame([]byte(`{"channel":"l2Book","data":`+raw+`}`), nil, func(_ string, b OrderBookSnapshot) {
+			if b.Source != "sequence-gap" {
+				t.Error("invalid WS depth published as usable")
+			}
+		}, nil)
+		rows := strings.NewReplacer("px", "price", "sz", "size").Replace(bids)
+		if _, err := ParseLighterOrderBookForVenue([]byte(`{"bids":[`+rows+`],"asks":[{"price":"101","size":"1"}]}`), VenueLighter, "BTC", 25, 1800000000000); err == nil {
+			t.Errorf("accepted malformed Lighter depth %s", rows)
+		}
+	}
+	if _, e := ParseHyperliquidBook([]byte(`{"coin":"ETH","time":1800000000000,"levels":[[{"px":"100","sz":"1"}],[{"px":"101","sz":"1"}]]}`), v, "BTC"); e == nil {
+		t.Error("mismatched coin accepted")
+	}
+	a := &hyperliquidWSAdapter{now: time.Now}
+	a.handleFrame([]byte(`{"channel":"l2Book","data":{"coin":"BTC","levels":[[{"px":"100","sz":"1"}],[{"px":"101","sz":"1"}]]}}`), nil, func(_ string, b OrderBookSnapshot) {
+		if b.Time > 0 {
+			t.Error("missing event time relabeled fresh")
+		}
+	}, nil)
+	if _, e := ParseLighterOrderBookForVenue([]byte(`{"code":429,"bids":[{"price":"1","size":"2"}]}`), VenueLighter, "BTC", 25, 1800000000000); e == nil {
+		t.Error("failed response accepted")
+	}
+	rows := strings.TrimSuffix(strings.Repeat(`{"price":"100","size":"1"},`, 100), ",")
+	b, e := ParseLighterOrderBookForVenue([]byte(`{"code":200,"bids":[`+rows+`],"asks":[{"price":"101","size":"1"}]}`), VenueLighter, "BTC", 25, 1800000000000)
+	if e != nil || b.Quality != "incomplete" {
+		t.Error("truncated price aggregation looks complete")
+	}
+}
+
+func TestAuditLighterPartialLastLevel(t *testing.T) {
+	for _, levels := range []int{25, 26} {
+		rows := make([]string, 100)
+		for i := range rows {
+			rows[i] = fmt.Sprintf(`{"price":"%d","size":"1"}`, 100-min(i, levels-1))
+		}
+		b, err := ParseLighterOrderBookForVenue([]byte(`{"code":200,"bids":[`+strings.Join(rows, ",")+`],"asks":[{"price":"101","size":"1"}]}`), VenueLighterTestnet, "BTC", 25, 1800000000000)
+		if err != nil || len(b.Bids) != 25 || (b.Quality == "incomplete") != (levels == 25) {
+			t.Errorf("%d prices at row cap, quality %q: %v", levels, b.Quality, err)
+		}
+	}
+}
+
+func TestTradeFrameSourceIdentity(t *testing.T) {
+	clock := func() time.Time { return time.UnixMilli(1800000000100) }
+	a := &lighterWSAdapter{now: clock, idToSym: map[int]string{0: "ETH", 1: "BTC", 92: "XAU"}}
+	const row = `{"trade_id":7,"market_id":92,"market_symbol":"XAU","size":"2","price":"5","timestamp":1800000000000}`
+	var got []string
+	emit := func(symbol string, tick TradeTick) { got = append(got, symbol) }
+	send := func(body string) {
+		a.handleFrame([]byte(`{"type":"update/trade","channel":"trade:92","trades":[`+body+`]}`), emit, nil, nil)
+	}
+	for _, bad := range []string{
+		strings.Replace(row, `"market_id":92`, `"market_id":1`, 1),
+		strings.Replace(row, `"market_id":92`, `"market_id":0`, 1),
+		strings.Replace(row, `"XAU"`, `"ETH"`, 1),
+		strings.Replace(row, `"price":"5"`, `"price":"5","price":"10"`, 1),
+		strings.Replace(row, `"price":"5"`, `"price":"5","Price":"10"`, 1),
+		strings.Replace(row, "1800000000000", "0", 1),
+		strings.Replace(row, "1800000000000", "1800000000101", 1),
+	} {
+		send(bad)
+	}
+	if len(got) != 0 {
+		t.Errorf("delivered %d invalid Lighter rows: %v", len(got), got)
+	}
+	got = nil
+	send(strings.Replace(row, `"market_id":92,`, "", 1))
+	send(row)
+	if strings.Join(got, ",") != "XAU,XAU" {
+		t.Errorf("channel-scoped market: %v", got)
+	}
+	h := &hyperliquidWSAdapter{now: clock}
+	got = nil
+	h.handleFrame([]byte(`{"channel":"trades","data":[{"coin":"BTC","px":"5","px":"9","sz":"1","time":1800000000000,"tid":1}]}`), emit, nil, nil)
+	if len(got) != 0 {
+		t.Error("accepted ambiguous Hyperliquid price")
+	}
+	for _, bad := range []string{strings.Replace(row, `"market_id":92`, `"market_id":1`, 1), strings.Replace(row, `"price":"5"`, `"price":"5","price":"8"`, 1)} {
+		if _, err := parseLighterTrades([]byte(`{"trades":[`+bad+`]}`), 92, "XAU"); err == nil {
+			t.Error("invalid REST identity")
+		}
+	}
+
 }

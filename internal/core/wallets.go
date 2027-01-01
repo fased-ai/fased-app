@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -289,6 +290,20 @@ func (h *HTTPHandler) walletMethod(w http.ResponseWriter, r *http.Request, token
 	return httpapi.RequireMethod(w, r, want) && (want == http.MethodGet || h.v2Mutation(w, r, token, sensitive))
 }
 
+// A first inventory read on a fresh Paper profile must not bootstrap custody
+// while holding custodyMu. Stop checks on concurrent workflows need that lock.
+func (s *Store) freshWalletProfile() bool {
+	s.custodyMu.Lock()
+	defer s.custodyMu.Unlock()
+	if s.dir == "" || s.closing.Load() || s.custodySvc != nil || s.custodyClient != nil ||
+		s.custodySocketPath != "" || s.custodyOwnerSocketPath != "" || s.custodyUnavailableReason != "" ||
+		s.unconfiguredProtectedSigner || s.custodyNetwork != "" {
+		return false
+	}
+	_, err := os.Lstat(filepath.Join(s.dir, "signer-vault"))
+	return errors.Is(err, os.ErrNotExist)
+}
+
 func (h *HTTPHandler) walletsAPI(w http.ResponseWriter, r *http.Request, token string) {
 	rateKey := "wallets"
 	rateLimit := 240
@@ -300,11 +315,20 @@ func (h *HTTPHandler) walletsAPI(w http.ResponseWriter, r *http.Request, token s
 		writeError(w, 429, ErrRateLimited.Error())
 		return
 	}
+	rel := strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/v1/wallets"), "/")
+	if rel == "" && r.Method == http.MethodGet && h.store.freshWalletProfile() {
+		password, err := h.store.hasPassword(r.Context())
+		if err != nil {
+			writeError(w, 500, "wallets unavailable")
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"wallets": []any{}, "count": 0, "signerPresent": false, "ownerPasswordSet": password})
+		return
+	}
 	svc := h.walletBackend(w)
 	if svc == nil {
 		return
 	}
-	rel := strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/v1/wallets"), "/")
 	ctx := r.Context()
 	method := func(want string, sensitive bool) bool {
 		return h.walletMethod(w, r, token, want, sensitive)
@@ -665,8 +689,7 @@ func (h *HTTPHandler) walletItem(w http.ResponseWriter, r *http.Request, token s
 				walletReply(w, "entry")(h.store.funds.Reconcile(ctx, svc, id, ref, h.store.loadedOrExistingTradeService))
 			}
 		case kind == "reviews" && (action == "execute" || action == "submit-signed"):
-			if r.Method != http.MethodPost {
-				writeError(w, 405, "method not allowed")
+			if !httpapi.RequireMethod(w, r, http.MethodPost) {
 				return
 			}
 			if !transferAllowed() || !h.v2Mutation(w, r, token, true) {

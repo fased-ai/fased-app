@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -45,7 +46,7 @@ func (h *HTTPHandler) quantLabAPI(w http.ResponseWriter, r *http.Request, token 
 	rel := strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/v1/lab/"), "/")
 	q := r.URL.Query()
 	opTimeout := 30 * time.Second
-	if rel == "validate" || rel == "walk-forward" || rel == "monte-carlo" {
+	if rel == "historical" || rel == "validate" || rel == "walk-forward" || rel == "monte-carlo" {
 		opTimeout = 110 * time.Second
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), opTimeout)
@@ -62,19 +63,12 @@ func (h *HTTPHandler) quantLabAPI(w http.ResponseWriter, r *http.Request, token 
 			}
 			writeJSON(w, 200, map[string]any{"scripts": items, "count": len(items)})
 		case http.MethodPut:
-			if !h.v2Mutation(w, r, token, true) {
-				return
-			}
 			var in quantlab.ScriptInput
-			if !httpapi.DecodeStrictJSON(w, r, 64*1024, &in) {
+			if !h.decodeMutation(w, r, token, true, 64*1024, &in) {
 				return
 			}
 			saved, err := svc.SaveScript(ctx, in)
-			if err != nil {
-				writeError(w, 400, err.Error())
-				return
-			}
-			writeJSON(w, 200, saved)
+			writeInputResult(w, 200, saved, err)
 		default:
 			writeError(w, 405, "method not allowed")
 		}
@@ -85,8 +79,7 @@ func (h *HTTPHandler) quantLabAPI(w http.ResponseWriter, r *http.Request, token 
 			writeError(w, 404, "unknown quantlab operation")
 			return
 		}
-		if r.Method != http.MethodGet {
-			writeError(w, 405, "method not allowed")
+		if !httpapi.RequireMethod(w, r, http.MethodGet) {
 			return
 		}
 		limit, err := queryPositiveInt(q.Get("limit"), 20, 50)
@@ -95,11 +88,7 @@ func (h *HTTPHandler) quantLabAPI(w http.ResponseWriter, r *http.Request, token 
 			return
 		}
 		versions, err := svc.ListScriptVersions(ctx, id, limit)
-		if err != nil {
-			writeError(w, 400, err.Error())
-			return
-		}
-		writeJSON(w, 200, map[string]any{"versions": versions, "count": len(versions)})
+		writeInputResult(w, 200, map[string]any{"versions": versions, "count": len(versions)}, err)
 
 	case strings.HasPrefix(rel, "scripts/") && strings.Contains(rel, "/versions/") && strings.HasSuffix(rel, "/restore"):
 		parts := strings.Split(strings.TrimPrefix(rel, "scripts/"), "/")
@@ -107,11 +96,7 @@ func (h *HTTPHandler) quantLabAPI(w http.ResponseWriter, r *http.Request, token 
 			writeError(w, 404, "unknown quantlab operation")
 			return
 		}
-		if r.Method != http.MethodPost {
-			writeError(w, 405, "method not allowed")
-			return
-		}
-		if !h.v2Mutation(w, r, token, false) {
+		if !httpapi.RequireMethod(w, r, http.MethodPost) || !h.v2Mutation(w, r, token, false) {
 			return
 		}
 		verNum, pErr := strconv.Atoi(parts[2])
@@ -119,7 +104,11 @@ func (h *HTTPHandler) quantLabAPI(w http.ResponseWriter, r *http.Request, token 
 			writeError(w, 400, "invalid version number")
 			return
 		}
-		restored, err := svc.RestoreScriptVersion(ctx, parts[0], verNum)
+		expected, ok := scriptMutationRevision(w, r)
+		if !ok {
+			return
+		}
+		restored, err := svc.RestoreScriptVersionAtRevision(ctx, parts[0], verNum, expected)
 		if err != nil {
 			if errors.Is(err, os.ErrNotExist) {
 				writeError(w, 404, "script version not found")
@@ -131,15 +120,15 @@ func (h *HTTPHandler) quantLabAPI(w http.ResponseWriter, r *http.Request, token 
 		writeJSON(w, 200, restored)
 
 	case strings.HasPrefix(rel, "scripts/") && !strings.Contains(strings.TrimPrefix(rel, "scripts/"), "/"):
-		if r.Method != http.MethodDelete {
-			writeError(w, 405, "method not allowed")
-			return
-		}
-		if !h.v2Mutation(w, r, token, false) {
+		if !httpapi.RequireMethod(w, r, http.MethodDelete) || !h.v2Mutation(w, r, token, false) {
 			return
 		}
 		id := strings.TrimPrefix(rel, "scripts/")
-		deleted, err := svc.DeleteScript(ctx, id)
+		expected, ok := scriptMutationRevision(w, r)
+		if !ok {
+			return
+		}
+		deleted, err := svc.DeleteScriptAtRevision(ctx, id, expected)
 		if err != nil {
 			writeError(w, 400, err.Error())
 			return
@@ -152,6 +141,8 @@ func (h *HTTPHandler) quantLabAPI(w http.ResponseWriter, r *http.Request, token 
 
 	case rel == "evaluate":
 		quantLabPost(ctx, h, w, r, token, svc.EvaluateIndicator)
+	case rel == "historical":
+		quantLabPost(ctx, h, w, r, token, svc.RunHistorical)
 	case rel == "backtest":
 		quantLabPost(ctx, h, w, r, token, svc.RunBacktest)
 	case rel == "validate":
@@ -162,8 +153,7 @@ func (h *HTTPHandler) quantLabAPI(w http.ResponseWriter, r *http.Request, token 
 		quantLabPost(ctx, h, w, r, token, svc.RunMonteCarlo)
 
 	case rel == "news-event-study":
-		if r.Method != http.MethodPost {
-			writeError(w, 405, "method not allowed")
+		if !httpapi.RequireMethod(w, r, http.MethodPost) {
 			return
 		}
 		var req quantlab.NewsStudyQuery
@@ -171,15 +161,10 @@ func (h *HTTPHandler) quantLabAPI(w http.ResponseWriter, r *http.Request, token 
 			return
 		}
 		rep, err := h.store.newsStudy(ctx, req)
-		if err != nil {
-			writeError(w, 400, err.Error())
-			return
-		}
-		writeJSON(w, 200, rep)
+		writeInputResult(w, 200, rep, err)
 
 	case rel == "runs":
-		if r.Method != http.MethodGet {
-			writeError(w, 405, "method not allowed")
+		if !httpapi.RequireMethod(w, r, http.MethodGet) {
 			return
 		}
 		limit, err := queryPositiveInt(q.Get("limit"), 25, 100)
@@ -195,8 +180,7 @@ func (h *HTTPHandler) quantLabAPI(w http.ResponseWriter, r *http.Request, token 
 		writeJSON(w, 200, map[string]any{"runs": runs, "count": len(runs)})
 
 	case strings.HasPrefix(rel, "runs/") && !strings.Contains(strings.TrimPrefix(rel, "runs/"), "/"):
-		if r.Method != http.MethodGet {
-			writeError(w, 405, "method not allowed")
+		if !httpapi.RequireMethod(w, r, http.MethodGet) {
 			return
 		}
 		id := strings.TrimPrefix(rel, "runs/")
@@ -400,4 +384,30 @@ func toolRunMonteCarlo(ctx context.Context, s *Store, _ string, rawArgs json.Raw
 		Seed:             args.Seed,
 		Config:           args.Config(),
 	})
+}
+
+// Script mutations accept the precondition only in the query. Legacy callers
+// send no query and either an empty body or {}. Never treat a malformed
+// precondition as permission to use the unconditional legacy path.
+func scriptMutationRevision(w http.ResponseWriter, r *http.Request) (*string, bool) {
+	if r.ContentLength != 0 {
+		var body map[string]json.RawMessage
+		if !httpapi.DecodeStrictJSON(w, r, 1024, &body) {
+			return nil, false
+		}
+		if body == nil || len(body) != 0 {
+			writeError(w, 400, "unexpected script mutation body")
+			return nil, false
+		}
+	}
+	if r.URL.RawQuery == "" {
+		return nil, true
+	}
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	values := query["expectedRevision"]
+	if err != nil || len(query) != 1 || len(values) != 1 || strings.TrimSpace(values[0]) == "" {
+		writeError(w, 400, "invalid script revision")
+		return nil, false
+	}
+	return &values[0], true
 }

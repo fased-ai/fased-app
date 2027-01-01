@@ -3,7 +3,7 @@ import { TradeTerminalGrid } from "../../components/trade/TradeTerminalGrid";
 import { applyTemplateToActiveWorkspace } from "../../trade-workspaces";
 import type { TradeModel } from "./useTradeWorkspace";
 import type { ComponentProps } from "react";
-function accountPaneProps(model: TradeModel) {
+export function accountPaneProps(model: TradeModel) {
   const { session, tradeSummary } = model;
   return {
     paperAccount:
@@ -81,10 +81,7 @@ function accountPaneProps(model: TradeModel) {
     prefillPrice: session.prefillPrice,
     prefillSide: session.prefillSide,
     prefillBracket: session.prefillBracket,
-    accountEquityUsd:
-      session.selectedVenueAccount?.accountValueUsd ||
-      tradeSummary.paperAccount?.equityUsd ||
-      10000,
+    accountEquityUsd: tradeSummary.chartEquityUsd,
     tradeBusy: session.tradeBusy,
     submittingOrder: session.submittingOrder,
     optimisticOrders: session.optimisticOrders,

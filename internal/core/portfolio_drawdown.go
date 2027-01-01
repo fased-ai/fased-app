@@ -27,8 +27,14 @@ func (s *Store) notifyLossGap(ctx context.Context, venue, scope string, err erro
 		DedupeKey: "external-loss:" + venue + ":" + scope})
 }
 
-func (s *Store) portfolioDrawdown(ctx context.Context, mode trade.DrawdownMode, svc *trade.Service) (trade.PortfolioDrawdownStatus, error) {
-	var status trade.PortfolioDrawdownStatus
+func (s *Store) portfolioDrawdown(ctx context.Context, mode trade.DrawdownMode, svc *trade.Service) (status trade.PortfolioDrawdownStatus, err error) {
+	defer func() {
+		if err != nil {
+			if current := s.tradeSlot.published(); current != nil {
+				current.InvalidateValuation()
+			}
+		}
+	}()
 	accounts, err := s.accounts.List()
 	if err != nil {
 		return status, errors.New("portfolio accounts unavailable")
@@ -66,26 +72,27 @@ func (s *Store) runPortfolioDrawdownMonitor(ctx context.Context) {
 	if s == nil || s.dir == "" || ctx == nil {
 		return
 	}
-	defer recoverBackgroundPanic("portfolio-drawdown-monitor")
-	ticker := time.NewTicker(10 * time.Second)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-		}
-		if svc := s.tradeSlot.published(); svc != nil {
-			tick, cancel := context.WithTimeout(ctx, 5*time.Second)
-			enabled, err := svc.DrawdownEnabled(tick)
-			var status trade.PortfolioDrawdownStatus
-			if err == nil && enabled {
-				status, err = s.portfolioDrawdown(tick, trade.DrawdownEvaluate, svc)
+	s.workers.supervise(ctx, "portfolio-drawdown-monitor", func(ctx context.Context) {
+		ticker := time.NewTicker(10 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
 			}
-			cancel()
-			if err != nil && (!enabled || status.Tripped) && ctx.Err() == nil {
-				coreLogger.Warn("drawdown protection incomplete, retrying on next evaluation")
+			if svc := s.tradeSlot.published(); svc != nil {
+				s.workers.check(ctx, "drawdown", 5*time.Second, 10*time.Second, func(tick context.Context) error {
+					enabled, err := svc.DrawdownEnabled(tick)
+					if err == nil && enabled {
+						_, err = s.portfolioDrawdown(tick, trade.DrawdownEvaluate, svc)
+					}
+					if err != nil && ctx.Err() == nil {
+						coreLogger.Warn("drawdown protection incomplete, retrying on next evaluation")
+					}
+					return err
+				})
 			}
 		}
-	}
+	})
 }

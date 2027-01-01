@@ -1,10 +1,18 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import {
+  deleteLabScript,
+  restoreScriptVersion,
+  listScriptVersions,
+} from "../../quantlab-desk";
 import {
   axisPriceToUnitPrice,
   mergePlotStrategyIndicators,
 } from "../../market-data";
 import {
   buildStrategyWorkflowGraph,
+  buildStudioDraft,
+  studioSaveRevision,
+  applyStudioTask,
   STRATEGY_WORKFLOW_TEMPLATES,
   workflowSymbol,
 } from "./strategy-workflow-templates";
@@ -159,4 +167,162 @@ it("uses the same three read-only nodes for news and strategy research", () => {
     ]);
     expect(graph.nodes.some((n) => n.kind === "action")).toBe(false);
   }
+});
+
+it("preserves the selected script settings through the visual task draft", () => {
+  const params = { period: 14, zEntry: 1.2 };
+  const opts = {
+    venue: "hyperliquid",
+    symbol: "BTC",
+    interval: "5m",
+    scriptId: "vwap-mean-reversion",
+    limit: 500,
+    params,
+  };
+  const graph = buildStrategyWorkflowGraph("wf-fasedscript-live", opts);
+  params.period = 20;
+  const restored = JSON.parse(JSON.stringify(graph)) as typeof graph;
+  expect(
+    restored.nodes.find((n) => n.subtype === "fasedscript")?.config,
+  ).toMatchObject({
+    scriptId: opts.scriptId,
+    interval: "5m",
+    limit: 500,
+    params: { period: 14, zEntry: 1.2 },
+  });
+});
+
+it("keeps the script in a TradingView-triggered workflow", () => {
+  const graph = buildStrategyWorkflowGraph("wf-fasedscript-live", {
+    venue: "hyperliquid",
+    symbol: "BTC",
+    triggerMode: "webhook",
+    scriptId: "my-script",
+  });
+  expect(graph.nodes[0]).toMatchObject({
+    subtype: "webhook",
+    config: { eventFilter: "webhook.tradingview" },
+  });
+  expect(
+    graph.nodes.find((n) => n.kind === "condition")?.config?.scriptId,
+  ).toBe("my-script");
+});
+
+it("binds a reviewed Studio source, cadence and risk settings to either draft destination", () => {
+  const saved = {
+    id: "sample",
+    name: "Sample",
+    source: "saved",
+    sourceDigest: "a".repeat(64),
+  };
+  const opts = {
+    scriptId: saved.id,
+    scriptName: saved.name,
+    source: saved.source,
+    venue: "solana",
+    symbol: "CaseKey",
+    interval: "4h",
+    triggerMode: "bar_close" as const,
+    limit: 500,
+    params: { period: 42 },
+    dailyLossCapUsd: 27,
+  };
+  for (const record of [
+    undefined,
+    { ...saved, id: "other" },
+    { ...saved, name: "Old" },
+    { ...saved, source: "different" },
+    { ...saved, sourceDigest: undefined },
+    { ...saved, sourceDigest: "invalid" },
+  ]) {
+    expect(buildStudioDraft(record, opts)).toBeUndefined();
+  }
+  const timed = buildStudioDraft(saved, opts)!;
+  const hook = buildStudioDraft(saved, { ...opts, triggerMode: "webhook" })!;
+  opts.params.period = 11;
+  expect(timed).toMatchObject({
+    scheduleKind: "interval",
+    intervalSec: 14400,
+    symbol: "CaseKey",
+    dailyLossCapUsd: 27,
+  });
+  expect(timed.workflowGraph.nodes[0].label).toBe("4h Signal Tick");
+  expect(hook).toMatchObject({
+    scheduleKind: "event",
+    eventFilter: "webhook.tradingview",
+    dailyLossCapUsd: 27,
+  });
+  expect(hook.intervalSec).toBeUndefined();
+  expect(hook.workflowGraph.nodes.slice(1)).toEqual(
+    timed.workflowGraph.nodes.slice(1),
+  );
+  expect(hook.workflowGraph.edges).toEqual(timed.workflowGraph.edges);
+  expect(hook.workflowGraph.nodes[2].config).toMatchObject({
+    scriptId: "sample",
+    scriptDigest: saved.sourceDigest,
+    symbol: "CaseKey",
+    params: { period: 42 },
+    interval: "4h",
+  });
+  expect(JSON.stringify(hook)).not.toContain("saved");
+  expect(() => buildStudioDraft(saved, { ...opts, interval: "7h" })).toThrow();
+  expect(() =>
+    buildStudioDraft(saved, { ...opts, dailyLossCapUsd: Infinity }),
+  ).toThrow();
+});
+
+it("applies a Studio mutation receipt once without losing another goal or newer state", () => {
+  const page = Array.from({ length: 15 }, (_, i) => ({
+    id: "t" + i,
+    updatedAt: 1,
+    goalDomain: "trading",
+    status: "active",
+  }));
+  const news = { id: "n", updatedAt: 1, goalDomain: "news", status: "active" };
+  const draft = {
+    id: "new",
+    updatedAt: 2,
+    goalDomain: "trading",
+    status: "draft",
+  };
+  const created = applyStudioTask([...page, news], draft);
+  expect(created).toHaveLength(16);
+  expect(created[0]).toBe(draft);
+  expect(created).toContain(news);
+  expect(created).not.toContain(page[14]);
+  const paused = { ...page[0], status: "paused", updatedAt: 3 };
+  const saved = applyStudioTask(created, paused);
+  expect(saved.filter((t) => t.id === paused.id)).toEqual([paused]);
+  expect(applyStudioTask(saved, page[0])).toBe(saved);
+  expect(created).toContain(page[0]);
+});
+
+it("uses the loaded script revision for edits and create-only for other destinations", () => {
+  const selected = { id: "sample", revision: "9007199254740993" };
+  expect(studioSaveRevision(selected, "sample")).toBe(selected.revision);
+  expect(studioSaveRevision(selected, "different")).toBe("0");
+  expect(studioSaveRevision(null, "sample")).toBe("0");
+  expect(studioSaveRevision({ id: "sample" }, "sample")).toBe("0");
+});
+
+it("sends the reviewed revision for history changes and cancels obsolete history reads", async () => {
+  const request = vi.fn().mockResolvedValue({});
+  const api = { request };
+  const revision = "9007199254740993";
+  const controller = new AbortController();
+  await listScriptVersions(api, "sample", 25, controller.signal);
+  await restoreScriptVersion(api, "sample", 2, revision);
+  await deleteLabScript(api, "sample", revision);
+  await deleteLabScript(api, "sample");
+  expect(request.mock.calls[0][3]).toBe(controller.signal);
+  expect(request.mock.calls[1]).toEqual([
+    `lab/scripts/sample/versions/2/restore?expectedRevision=${revision}`,
+    "POST",
+    {},
+  ]);
+  expect(request.mock.calls[2]).toEqual([
+    `lab/scripts/sample?expectedRevision=${revision}`,
+    "DELETE",
+  ]);
+  expect(request.mock.calls[3]).toEqual(["lab/scripts/sample", "DELETE"]);
 });

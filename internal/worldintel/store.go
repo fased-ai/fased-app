@@ -496,10 +496,29 @@ func (s *store) updateSourceValidators(ctx context.Context, id, etag, lastModifi
 	if s.closed || s.db == nil {
 		return errors.New("worldintel store closed")
 	}
-	_, err := s.db.ExecContext(ctx, `
-UPDATE intel_sources SET etag = ?, last_modified = ? WHERE id = ?
-`, trimText(etag, 160), trimText(lastModified, 120), id)
-	return err
+	return writeSourceValidators(ctx, s.db, id, etag, lastModified)
+}
+
+// SQLite can ignore a write without returning an execution error. A successful
+// ingestion must account for each required row before publishing or advancing.
+func requireNewsWrite(result sql.Result, err error) error {
+	if err != nil {
+		return err
+	}
+	n, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n != 1 {
+		return errors.New("news ingestion write did not affect one row")
+	}
+	return nil
+}
+
+func writeSourceValidators(ctx context.Context, db interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}, id, etag, lastModified string) error {
+	return requireNewsWrite(db.ExecContext(ctx, `UPDATE intel_sources SET etag = ?, last_modified = ? WHERE id = ?`, trimText(etag, 160), trimText(lastModified, 120), id))
 }
 
 func (s *store) upsertEvents(ctx context.Context, events []IntelEvent) error {
@@ -635,13 +654,13 @@ func writeIntelEvents(ctx context.Context, stmt *sql.Stmt, events []IntelEvent) 
 		if recvMs <= 0 && ev.IngestedAt > 0 {
 			recvMs = ev.IngestedAt * 1000
 		}
-		if _, err := stmt.ExecContext(ctx,
+		if err := requireNewsWrite(stmt.ExecContext(ctx,
 			ev.ID, ev.SourceID, ev.SourceName, ev.Category, ev.Title, ev.Summary, ev.URL,
 			ev.Region, ev.CountryCode, ev.Lat, ev.Lon, string(tickBytes),
 			ev.PublishedAt, ev.IngestedAt, ev.Urgency, ev.Sentiment, ev.Confidence, ev.ScoreProvider, verifiedInt,
 			recvMs, ev.BodySHA256, lane, ev.StoryID, cat, ev.Importance, ev.Credibility, phase,
 			uniqPub, vel, linkInt, opInt, histInt,
-		); err != nil {
+		)); err != nil {
 			return err
 		}
 	}
@@ -769,6 +788,8 @@ WHERE id NOT IN (
 )`, maxEventsRetained)
 
 	_, _ = tx.ExecContext(ctx, `
+DELETE FROM news_revisions WHERE event_id NOT IN (SELECT id FROM intel_events) AND story_id NOT IN (SELECT story_id FROM news_stories)`)
+	_, _ = tx.ExecContext(ctx, `
 DELETE FROM intel_predictions
 WHERE id NOT IN (
 	SELECT id FROM intel_predictions ORDER BY updated_at DESC, volume_24h DESC LIMIT ?
@@ -793,16 +814,17 @@ func (s *store) getEvent(ctx context.Context, id string) (IntelEvent, bool, erro
 	err := s.reader().QueryRowContext(ctx, `
 SELECT id, source_id, source_name, category, title, summary, url, region, country_code,
        lat, lon, tickers_json, published_at, ingested_at, urgency, sentiment, confidence, score_provider, verified,
-       received_at_ms, body_sha256, lane, story_id, catalyst, importance, credibility, phase,
-       unique_publishers, velocity, link_verified, is_opinion, is_historical
-FROM intel_events
+       received_at_ms, body_sha256, lane, intel_events.story_id, catalyst, importance, credibility, phase,
+       unique_publishers, velocity, link_verified, is_opinion, is_historical,
+       coalesce(r.root_event_id,''),coalesce(r.revision,0)
+FROM intel_events LEFT JOIN news_revisions r ON r.event_id=intel_events.id
 WHERE id = ?
 `, id).Scan(
 		&ev.ID, &ev.SourceID, &ev.SourceName, &ev.Category, &ev.Title, &ev.Summary, &ev.URL,
 		&ev.Region, &ev.CountryCode, &ev.Lat, &ev.Lon, &tickJSON, &ev.PublishedAt, &ev.IngestedAt,
 		&ev.Urgency, &ev.Sentiment, &ev.Confidence, &ev.ScoreProvider, &verifiedInt,
 		&ev.ReceivedAtMs, &ev.BodySHA256, &ev.Lane, &ev.StoryID, &ev.Catalyst, &ev.Importance, &ev.Credibility, &ev.Phase,
-		&ev.UniquePublishers, &ev.Velocity, &linkInt, &opInt, &histInt,
+		&ev.UniquePublishers, &ev.Velocity, &linkInt, &opInt, &histInt, &ev.RevisionOf, &ev.Revision,
 	)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -847,7 +869,7 @@ func (s *store) listEvents(ctx context.Context, filter EventFilter) ([]IntelEven
 		args = append(args, filter.Since)
 	}
 	if filter.SignalOnly {
-		clauses = append(clauses, "is_opinion = 0 AND is_historical = 0")
+		clauses = append(clauses, "is_opinion = 0 AND is_historical = 0 AND r.event_id IS NULL")
 	}
 	if tk := NormalizeTicker(filter.Ticker); tk != "" {
 		clauses = append(clauses, "tickers_json LIKE ?")
@@ -863,11 +885,12 @@ func (s *store) listEvents(ctx context.Context, filter EventFilter) ([]IntelEven
 	query := `
 SELECT id, source_id, source_name, category, title, summary, url, region, country_code,
        lat, lon, tickers_json, published_at, ingested_at, urgency, sentiment, confidence, score_provider, verified,
-       received_at_ms, body_sha256, lane, story_id, catalyst, importance, credibility, phase,
-       unique_publishers, velocity, link_verified, is_opinion, is_historical
-FROM intel_events
+       received_at_ms, body_sha256, lane, intel_events.story_id, catalyst, importance, credibility, phase,
+       unique_publishers, velocity, link_verified, is_opinion, is_historical,
+       coalesce(r.root_event_id,''),coalesce(r.revision,0)
+FROM intel_events LEFT JOIN news_revisions r ON r.event_id=intel_events.id
 WHERE ` + strings.Join(clauses, " AND ") + `
-ORDER BY published_at DESC, urgency DESC, id ASC
+ORDER BY published_at DESC, is_historical ASC, received_at_ms DESC, urgency DESC, id ASC
 LIMIT ?`
 
 	rows, err := s.reader().QueryContext(ctx, query, args...)
@@ -886,7 +909,7 @@ LIMIT ?`
 			&ev.Region, &ev.CountryCode, &ev.Lat, &ev.Lon, &tickJSON, &ev.PublishedAt, &ev.IngestedAt,
 			&ev.Urgency, &ev.Sentiment, &ev.Confidence, &ev.ScoreProvider, &verifiedInt,
 			&ev.ReceivedAtMs, &ev.BodySHA256, &ev.Lane, &ev.StoryID, &ev.Catalyst, &ev.Importance, &ev.Credibility, &ev.Phase,
-			&ev.UniquePublishers, &ev.Velocity, &linkInt, &opInt, &histInt,
+			&ev.UniquePublishers, &ev.Velocity, &linkInt, &opInt, &histInt, &ev.RevisionOf, &ev.Revision,
 		); err != nil {
 			return nil, err
 		}

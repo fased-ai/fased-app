@@ -227,7 +227,7 @@ func TestSolanaPoolsCacheRateLimitMcapAndProviders(t *testing.T) {
 		t.Fatalf("unexpected Solana price series: %+v err=%v", s1, err)
 	}
 	s2, err := svc.GetCandlesWithOptions(t.Context(), CandleQuery{Venue: VenueSolana, Symbol: mint, Interval: "1h", Limit: 10})
-	if err != nil || len(s2.Candles) != 3 || geckoCalls.Load() != 1 {
+	if err != nil || len(s2.Candles) != 3 || s2.Provider != s1.Provider || s2.Source != s1.Source || geckoCalls.Load() != 1 {
 		t.Fatalf("expected RAM cache hit (1 gecko call), got calls=%d err=%v", geckoCalls.Load(), err)
 	}
 
@@ -263,7 +263,7 @@ func TestSolanaPoolsCacheRateLimitMcapAndProviders(t *testing.T) {
 	// 6. Configured BYOK Birdeye provider overrides GeckoTerminal cleanly.
 	useBirdeye.Store(true)
 	beSeries, err := svc.GetCandlesWithOptions(t.Context(), CandleQuery{Venue: VenueSolana, Symbol: mint, Interval: "1h", Provider: "birdeye", Limit: 10})
-	if err != nil || beSeries.Provider != "birdeye" || beSeries.Candles[len(beSeries.Candles)-1].Close != 2.15 {
+	if err != nil || beSeries.Provider != "birdeye" || len(beSeries.Candles) != 1 || beSeries.Candles[len(beSeries.Candles)-1].Close != 2.15 {
 		t.Fatalf("expected Birdeye BYOK bar 2.15, got %+v err=%v", beSeries, err)
 	}
 }

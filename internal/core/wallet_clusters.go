@@ -2,14 +2,50 @@ package core
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/fased-ai/fased-app/internal/httpapi"
 	walletsvc "github.com/fased-ai/fased-app/internal/wallets"
 )
+
+// The session review is a prerequisite only. The signer still requires
+// a distinct restore proof. Never retain passphrases or archive contents.
+type clusterReview struct {
+	members walletsvc.RecoveryEvidence
+	digest  [32]byte
+	expires time.Time
+}
+
+func (h *HTTPHandler) rememberClusterReview(session string, archive []byte, now time.Time, members walletsvc.RecoveryEvidence) bool {
+	h.stepUpMu.Lock()
+	defer h.stepUpMu.Unlock()
+	if h.clusterReviews == nil {
+		h.clusterReviews = make(map[string]clusterReview)
+	}
+	for k, v := range h.clusterReviews {
+		if !now.Before(v.expires) {
+			delete(h.clusterReviews, k)
+		}
+	}
+	if _, exists := h.clusterReviews[session]; !exists && len(h.clusterReviews) >= 64 {
+		return false
+	}
+	h.clusterReviews[session] = clusterReview{members, sha256.Sum256(archive), now.Add(5 * time.Minute)}
+	return true
+}
+
+func (h *HTTPHandler) consumeClusterReview(session string, archive []byte, now time.Time) (walletsvc.RecoveryEvidence, bool) {
+	h.stepUpMu.Lock()
+	defer h.stepUpMu.Unlock()
+	review, ok := h.clusterReviews[session]
+	delete(h.clusterReviews, session)
+	return review.members, ok && now.Before(review.expires) && review.digest == sha256.Sum256(archive)
+}
 
 func (h *HTTPHandler) handleWalletClustersAndBatchAPI(w http.ResponseWriter, r *http.Request, token, rel string) {
 	ctx := r.Context()
@@ -32,16 +68,11 @@ func (h *HTTPHandler) handleWalletClustersAndBatchAPI(w http.ResponseWriter, r *
 	}
 
 	batchReply := func(res any, err error) {
-		if err != nil {
-			writeError(w, 400, err.Error())
-			return
-		}
-		writeJSON(w, 200, res)
+		writeInputResult(w, 200, res, err)
 	}
 	switch {
 	case rel == "clusters":
-		if r.Method != http.MethodGet {
-			writeError(w, 405, "method not allowed")
+		if !httpapi.RequireMethod(w, r, http.MethodGet) {
 			return
 		}
 		list, err := funds.ListWalletClusters(ctx)
@@ -66,11 +97,16 @@ func (h *HTTPHandler) handleWalletClustersAndBatchAPI(w http.ResponseWriter, r *
 		cluster, wallets, err := funds.CreateWalletCluster(callCtx, req)
 		reply(201, map[string]any{"cluster": cluster, "wallets": wallets}, err)
 
-	case rel == "clusters/import-recovery":
+	case rel == "clusters/import-recovery", rel == "clusters/preview-recovery":
 		if !post() {
 			return
 		}
-		callCtx, ok := authorize("restore", "*")
+		preview := rel == "clusters/preview-recovery"
+		action := "restore"
+		if preview {
+			action = "restore-preview"
+		}
+		callCtx, ok := authorize(action, "*")
 		if !ok {
 			return
 		}
@@ -85,7 +121,30 @@ func (h *HTTPHandler) handleWalletClustersAndBatchAPI(w http.ResponseWriter, r *
 		if !httpapi.DecodeStrictJSON(w, r, 64*1024, &in) {
 			return
 		}
-		cluster, wallets, err := funds.ImportWalletClusterHDRootRecovery(callCtx, in.Archive, in.Passphrase, in.Name, in.Count, in.Role, in.RPCURL)
+		session := tokenHash(token)
+		if preview {
+			// Supersede a previous preview even if this archive fails to open.
+			h.consumeClusterReview(session, nil, h.store.now())
+			signer, err := funds.Backend()
+			if err != nil || signer == nil {
+				writeError(w, 503, "custody signer unavailable")
+				return
+			}
+			rows, err := signer.PreviewEncryptedHDRootRecovery(callCtx, in.Archive, in.Passphrase)
+			w.Header().Set("Cache-Control", "no-store")
+			if err == nil && (len(rows) == 0 || !h.rememberClusterReview(session, in.Archive, h.store.now(), walletsvc.RecoveryMembers(rows))) {
+				writeError(w, 409, "wallet preview unavailable")
+				return
+			}
+			reply(200, rows, err)
+			return
+		}
+		members, ok := h.consumeClusterReview(session, in.Archive, h.store.now())
+		if !ok {
+			writeError(w, 409, "preview wallet addresses again before restoring")
+			return
+		}
+		cluster, wallets, err := funds.ImportWalletClusterHDRootRecovery(walletsvc.WithRecoveryEvidence(callCtx, members), in.Archive, in.Passphrase, in.Name, in.Count, in.Role, in.RPCURL)
 		reply(201, map[string]any{"cluster": cluster, "wallets": wallets}, err)
 
 	case strings.HasPrefix(rel, "clusters/"):

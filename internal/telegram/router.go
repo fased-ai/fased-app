@@ -23,7 +23,7 @@ func IsAuthorized(allowed []int64, chatID, fromID int64) bool {
 	if !inAllowed(chatID) {
 		return false
 	}
-	if fromID != 0 && !inAllowed(fromID) {
+	if fromID <= 0 || !inAllowed(fromID) {
 		return false
 	}
 	return true

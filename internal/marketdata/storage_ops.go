@@ -226,7 +226,7 @@ func (svc *Service) deleteSeries(ctx context.Context, venue, symbol, interval st
 		return 0, err
 	}
 	if svc.candleCache != nil {
-		defer svc.candleCache.deletePrefix("candles:" + v + ":")
+		defer svc.invalidateCharts("candles:" + v + ":")
 	}
 	return svc.store.deleteSeries(ctx, v, sym, iv, customOnly)
 }
@@ -642,7 +642,7 @@ func detectTimestampGaps(venue, symbol string, timestamps []int64, stepSec, nowS
 	}
 	// Stale tail gap from last stored bar up to the last completed bar bucket.
 	lastTs := timestamps[len(timestamps)-1]
-	lastClosedBucket := ((nowSec / stepSec) * stepSec) - stepSec
+	lastClosedBucket := (candleStart(nowSec, stepSec)) - stepSec
 	if lastClosedBucket > lastTs+stepSec {
 		missing := int((lastClosedBucket - lastTs) / stepSec)
 		if missing > 0 && !isExpectedTradFiClosure(venue, symbol, lastTs, lastClosedBucket, stepSec) {
@@ -901,7 +901,7 @@ func (s *Service) RepairStorageGaps(ctx context.Context, req GapRepairRequest) (
 				out.GapsFilled++
 				seriesRepaired = true
 				if s.candleCache != nil {
-					s.candleCache.deletePrefix(fmt.Sprintf("candles:%s:", rep.Venue))
+					s.invalidateCharts(fmt.Sprintf("candles:%s:", rep.Venue))
 				}
 			}
 			if !s.fixtureMode {

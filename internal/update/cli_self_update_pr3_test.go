@@ -68,6 +68,17 @@ func TestSelfUpdateOfflineArchiveKeepPrevAndRollback(t *testing.T) {
 	}
 	archivePath, archiveSHA := archive(newBytes)
 
+	if runtime.GOOS == "linux" {
+		orphan := t.TempDir()
+		prior := filepath.Join(orphan, binName+".prev")
+		if err := os.WriteFile(prior, oldBytes, 0600); err != nil {
+			t.Fatal(err)
+		}
+		_, err := SelfUpdateCLI(t.Context(), CLISelfUpdateOptions{CurrentVersion: "0.7.5", TargetDir: orphan, FromArchivePath: archivePath, FromArchiveSHA256: archiveSHA, BeforeSwap: func(context.Context) (bool, error) { t.Fatal("stopped despite orphaned backup"); return false, nil }})
+		if got, e := os.ReadFile(prior); err == nil || e != nil || !bytes.Equal(got, oldBytes) {
+			t.Fatal("orphaned backup was not preserved")
+		}
+	}
 	// 1. Wrong checksum fails closed without modifying binary.
 	if _, err := SelfUpdateCLI(context.Background(), CLISelfUpdateOptions{
 		CurrentVersion:    "0.7.5",
@@ -104,6 +115,12 @@ func TestSelfUpdateOfflineArchiveKeepPrevAndRollback(t *testing.T) {
 		t.Fatalf("expected retained .prev backup when KeepPrevBackup=true: %v", err)
 	}
 
+	if runtime.GOOS == "linux" {
+		prev, err := os.Stat(dst + ".prev")
+		if err != nil || prev.Mode().Perm() != 0600 {
+			t.Fatalf("executable or missing backup: %v %v", prev, err)
+		}
+	}
 	// A repeat must not stop the running app or overwrite the last good generation.
 	original, err := os.Stat(dst)
 	if err != nil {
@@ -140,7 +157,11 @@ func TestSelfUpdateOfflineArchiveKeepPrevAndRollback(t *testing.T) {
 	}
 
 	// 3. RollbackCLIBinaries restores the previous binary cleanly.
-	restored, err := RollbackCLIBinaries(targetDir, runtime.GOOS)
+	expected, err := PreviousMiningPair(targetDir, runtime.GOOS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restored, err := RollbackCLIBinaries(targetDir, runtime.GOOS, expected)
 	if err != nil {
 		t.Fatalf("RollbackCLIBinaries: %v", err)
 	}
@@ -151,7 +172,142 @@ func TestSelfUpdateOfflineArchiveKeepPrevAndRollback(t *testing.T) {
 	if !bytes.Equal(got, oldBytes) {
 		t.Fatalf("expected old binary after rollback, got %q", string(got))
 	}
+	if runtime.GOOS == "linux" {
+		fi, err := os.Stat(dst)
+		if err != nil || fi.Mode().Perm()&0100 == 0 {
+			t.Fatalf("rollback not executable: %v %v", fi, err)
+		}
+	}
 	if _, err := os.Stat(dst + ".prev"); !os.IsNotExist(err) {
 		t.Fatalf("expected .prev removed after rollback")
+	}
+}
+
+func TestInertLinuxBackup(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("Linux only")
+	}
+	for _, name := range []string{"fased-app", "fased-signer"} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			live := filepath.Join(dir, name)
+			prev := live + ".prev"
+			if err := os.WriteFile(live, []byte("previous"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := backupBinary(live, prev); err != nil {
+				t.Fatal(err)
+			}
+			a, _ := os.Stat(live)
+			b, _ := os.Stat(prev)
+			if os.SameFile(a, b) || a.Mode().Perm() != 0700 || b.Mode().Perm() != 0600 {
+				t.Fatal("live and rollback modes")
+			}
+			if err := os.WriteFile(live, []byte("new"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := restoreBackedUpBinary(prev, dir, false); err == nil {
+				t.Fatal("invalid target accepted")
+			}
+			if st, err := os.Stat(prev); err != nil || st.Mode().Perm() != 0600 {
+				t.Fatal("lost private backup")
+			}
+			if err := restoreBackedUpBinary(prev, live, false); err != nil {
+				t.Fatal(err)
+			}
+			got, _ := os.ReadFile(live)
+			st, _ := os.Stat(live)
+			if string(got) != "previous" || st.Mode().Perm() != 0700 {
+				t.Fatal("wrong rollback bytes or mode")
+			}
+		})
+	}
+}
+
+func TestLinuxRollbackPairPreflight(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("Linux only")
+	}
+	for _, fault := range []string{"invalid signer destination", "empty signer backup", "missing signer backup", "changed signer bytes", "second rename fails", "valid pair"} {
+		t.Run(fault, func(t *testing.T) {
+			dir := t.TempDir()
+			names := []string{"fased-app", "fased-signer"}
+			for _, name := range names {
+				dst := filepath.Join(dir, name)
+				if name == "fased-signer" && fault == "invalid signer destination" {
+					if err := os.Mkdir(dst, 0700); err != nil {
+						t.Fatal(err)
+					}
+				} else if err := os.WriteFile(dst, []byte("current "+name), 0700); err != nil {
+					t.Fatal(err)
+				}
+				if name == "fased-signer" && fault == "missing signer backup" {
+					continue
+				}
+				prev := []byte("previous " + name)
+				if name == "fased-signer" && fault == "empty signer backup" {
+					prev = nil
+				}
+				if err := os.WriteFile(dst+".prev", prev, 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			expected := map[string]string{}
+			for _, name := range names {
+				digest := sha256.Sum256([]byte("previous " + name))
+				expected[name] = hex.EncodeToString(digest[:])
+			}
+			if fault == "changed signer bytes" {
+				if err := os.WriteFile(filepath.Join(dir, "fased-signer.prev"), []byte("modified"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if fault == "second rename fails" {
+				applied, err := rollbackLinuxPair(dir, expected, func(src, dst string) error {
+					if filepath.Base(dst) == "fased-signer" {
+						return os.ErrPermission
+					}
+					return os.Rename(src, dst)
+				})
+				if err != os.ErrPermission || len(applied) != 1 || filepath.Base(applied[0]) != "fased-app" {
+					t.Fatalf("partial publication not reported: %v %v", applied, err)
+				}
+				for _, name := range names {
+					b, e := os.ReadFile(filepath.Join(dir, name+".prev"))
+					if e != nil || string(b) != "previous "+name {
+						t.Fatalf("lost retry source for %s", name)
+					}
+				}
+			}
+			restored, err := RollbackCLIBinaries(dir, "linux", expected)
+			if fault != "valid pair" && fault != "second rename fails" {
+				if err == nil || len(restored) != 0 {
+					t.Fatalf("invalid pair changed installation: %v %v", restored, err)
+				}
+				for suffix, want := range map[string]string{"": "current fased-app", ".prev": "previous fased-app"} {
+					got, e := os.ReadFile(filepath.Join(dir, "fased-app"+suffix))
+					if e != nil || string(got) != want {
+						t.Fatalf("lost engine%s: %v", suffix, e)
+					}
+				}
+				return
+			}
+			if err != nil || len(restored) != 2 {
+				t.Fatalf("restore: %v %v", restored, err)
+			}
+			for _, name := range names {
+				dst := filepath.Join(dir, name)
+				got, e := os.ReadFile(dst)
+				if e != nil || string(got) != "previous "+name {
+					t.Fatalf("incorrect %s", name)
+				}
+				if st, e := os.Stat(dst); e != nil || st.Mode().Perm() != 0700 {
+					t.Fatalf("wrong mode for %s", name)
+				}
+				if _, e := os.Lstat(dst + ".prev"); !os.IsNotExist(e) {
+					t.Fatalf("unconsumed backup for %s", name)
+				}
+			}
+		})
 	}
 }

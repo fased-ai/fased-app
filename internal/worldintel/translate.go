@@ -75,6 +75,10 @@ func ParseTranslationJSON(raw string) (string, string, error) {
 // TranslateItem translates an event or canonical story into targetLang, caching the result
 // permanently (30-day retention) in SQLite so each headline is translated at most once per language.
 func (s *Service) TranslateItem(ctx context.Context, req TranslateRequest) (HeadlineTranslation, error) {
+	return s.translateItem(ctx, req, nil)
+}
+func (s *Service) translateItem(ctx context.Context, req TranslateRequest, budget *attemptBudget) (HeadlineTranslation, error) {
+
 	if err := s.ensureFixtureSeed(ctx); err != nil {
 		return HeadlineTranslation{}, err
 	}
@@ -93,9 +97,14 @@ func (s *Service) TranslateItem(ctx context.Context, req TranslateRequest) (Head
 		if ev, ok, err := s.store.getEvent(ctx, itemID); err == nil && ok {
 			title = ev.Title
 			summary = ev.Summary
-			if storyID == "" {
-				storyID = ev.StoryID
+			if storyID != "" && storyID != ev.StoryID {
+				return HeadlineTranslation{}, errors.New("event and story do not match")
 			}
+			storyID = ev.StoryID
+		} else if err != nil {
+			return HeadlineTranslation{}, err
+		} else if itemID != storyID {
+			return HeadlineTranslation{}, os.ErrNotExist
 		}
 	}
 	if title == "" && storyID != "" {
@@ -130,6 +139,11 @@ func (s *Service) TranslateItem(ctx context.Context, req TranslateRequest) (Head
 		}, nil
 	}
 
+	done, err := s.storyJob(ctx, "translation:"+targetLang+":"+firstNonEmpty(storyID, itemID))
+	if err != nil {
+		return HeadlineTranslation{}, err
+	}
+	defer done()
 	if !req.Force {
 		for _, lookupID := range uniqueNonEmptyIDs(itemID, storyID) {
 			if cached, found, err := s.store.getTranslation(ctx, lookupID, targetLang); err == nil && found {
@@ -153,6 +167,9 @@ func (s *Service) TranslateItem(ctx context.Context, req TranslateRequest) (Head
 
 	// 1. Prefer user's connected #data/ai provider (selected or default unlocked account).
 	if s.aiComplete != nil && (!s.fixtureMode || s.localTriageWire == nil) {
+		if !budget.take(s.now(), maxAutoTranslationsPerHr) {
+			return HeadlineTranslation{}, errors.New("automatic translation budget exhausted")
+		}
 		res, err := s.aiComplete(ctx, AICompleteRequest{
 			AccountRef:   cfg.ProviderAccountRef,
 			Provider:     cfg.Provider,
@@ -172,6 +189,9 @@ func (s *Service) TranslateItem(ctx context.Context, req TranslateRequest) (Head
 
 	// 2. Fallback to direct loopback Ollama/LM Studio when configured.
 	if rawText == "" && cfg.LocalEnabled && strings.TrimSpace(cfg.LocalEndpoint) != "" && (!s.fixtureMode || s.localTriageWire != nil) {
+		if !budget.take(s.now(), maxAutoTranslationsPerHr) {
+			return HeadlineTranslation{}, errors.New("automatic translation budget exhausted")
+		}
 		lModel := firstNonEmpty(cfg.Model, cfg.LocalModel)
 		res, err := callLocalLoopbackCompletion(ctx, s.localTriageWire, cfg.LocalEndpoint, lModel, translationSystemPrompt, prompt, 280)
 		if err == nil && strings.TrimSpace(res.Text) != "" {
@@ -382,35 +402,21 @@ func (s *Service) stopAutoTranslateWorker() {
 }
 
 func (s *Service) runAutoTranslateLoop(ctx context.Context, ch <-chan autoTranslateJob) {
-	var (
-		windowStart = s.now().UTC()
-		hourlyCount = 0
-	)
+	var budget attemptBudget
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case job := <-ch:
-			now := s.now().UTC()
-			if now.Sub(windowStart) >= time.Hour {
-				windowStart = now
-				hourlyCount = 0
+		case job, ok := <-ch:
+			if !ok {
+				return
 			}
-			cfg := s.GetStage2Config()
-			if !cfg.AutoTranslate || hourlyCount >= maxAutoTranslationsPerHr {
+			if !s.GetStage2Config().AutoTranslate {
 				continue
 			}
 			tCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
-			tr, err := s.TranslateItem(tCtx, TranslateRequest{
-				ID:         job.itemID,
-				StoryID:    job.storyID,
-				TargetLang: job.targetLang,
-			})
+			_, _ = s.translateItem(tCtx, TranslateRequest{ID: job.itemID, StoryID: job.storyID, TargetLang: job.targetLang}, &budget)
 			cancel()
-			if err != nil || tr.Cached {
-				continue
-			}
-			hourlyCount++
 		}
 	}
 }

@@ -20,6 +20,51 @@ import {
 } from "./hub-library";
 
 describe("hub-library helpers", () => {
+  it("distinguishes local Paper replay checks from publisher claims", async () => {
+    const { createElement: h } = await import("react");
+    const { renderToStaticMarkup } = await import("react-dom/server");
+    const { UIProvider } = await import("./ui-preferences");
+    const { HubCapabilityBadges } =
+      await import("./components/trade/HubRegistryControls");
+    function badges(status?: string, verified = true) {
+      const pkg = {
+        id: "flow",
+        name: "Sample",
+        version: "1",
+        kind: "task_flow",
+        authorPubKeyHex: "author",
+        payloadSha256: "hash",
+        signatureHex: "sig",
+        createdAt: 1,
+        installed: false,
+        verified,
+        payload: JSON.stringify({
+          paperReplay: { status: "ready_for_review" },
+          proofReceipts: { paperJournal: { anonymized: true } },
+        }),
+        paperReplay: status
+          ? { status, reason: "untrusted reason" }
+          : undefined,
+      };
+      expect(JSON.parse(formatSignedHubPackageJson(pkg))).not.toHaveProperty(
+        "paperReplay",
+      );
+      return renderToStaticMarkup(
+        h(UIProvider, {
+          children: h(HubCapabilityBadges, { pkg, compact: true }),
+        }),
+      );
+    }
+    expect(badges("setup_required")).toContain("Paper replay · Setup required");
+    expect(badges("unsupported")).toContain("Paper replay · Unsupported");
+    expect(badges("ready_for_review")).toContain(
+      "Paper replay · Ready for review",
+    );
+    expect(badges("ready_for_review")).not.toContain("untrusted reason");
+    expect(badges("ready_for_review", false)).not.toContain("Ready for review");
+    expect(badges()).not.toContain("Ready for review");
+    expect(badges("future_status")).not.toContain("Ready for review");
+  });
   it("classifies indicator vs strategy scripts and Hub packages cleanly", () => {
     expect(isIndicatorScript({ category: "indicator" })).toBe(true);
     expect(isIndicatorScript({ category: "trend" })).toBe(false);

@@ -81,6 +81,7 @@ type Service struct {
 	evmSendMu          sync.Mutex
 	evmSendLocks       map[string]*sync.Mutex
 	proofMu            sync.Mutex
+	proofClock         time.Time
 	ownerProofs        map[string]ownerProofEntry
 	batchManifests     map[string]registeredBatchManifest
 	passkeyChallenges  map[string]passkeyChallengeEntry
@@ -95,6 +96,7 @@ type Service struct {
 	hlMidsMu           sync.Mutex
 	hlMidsCache        map[string]cachedHLMids
 	hlMidsFlight       callFlight[map[string]string]
+	vaultEpoch         uint64
 	vaultLocked        bool
 	vaultLockedAt      int64
 	vaultLockedReason  string
@@ -134,6 +136,9 @@ func NewService(cfg Config) (*Service, error) {
 		nowFn = time.Now
 	}
 	dir := filepath.Join(cfg.DataDir, vaultDirName)
+	if err := backup.CheckRetiredCopy(filepath.Join(dir, custodyDBName)); err != nil {
+		return nil, err
+	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
@@ -145,9 +150,20 @@ func NewService(cfg Config) (*Service, error) {
 		return nil, err
 	}
 
-	if err := backup.CheckRestoreComplete(filepath.Join(dir, custodyDBName)); err != nil {
+	if err := backup.CheckRetiredCopy(filepath.Join(dir, custodyDBName)); err != nil {
 		releaseVaultLock(lockFile)
 		return nil, err
+	}
+	dbPath := filepath.Join(dir, custodyDBName)
+	if err := backup.CheckRestoreComplete(dbPath); err != nil {
+		releaseVaultLock(lockFile)
+		return nil, err
+	}
+	// Hold signer.lock before inspecting the cold index. Even restore-seal
+	// recovery may open SQLite and rebuild it from an incomplete WAL.
+	if err := sqliteutil.CheckWALCoverage(dbPath); err != nil {
+		releaseVaultLock(lockFile)
+		return nil, errors.New("signer WAL evidence incomplete; preserve the vault for offline recovery")
 	}
 	ctxInit, cancelInit := context.WithTimeout(context.Background(), 5*time.Second)
 	if err := recoverRestoreSeal(ctxInit, dir, cfg); err != nil {
@@ -162,7 +178,6 @@ func NewService(cfg Config) (*Service, error) {
 		return nil, err
 	}
 
-	dbPath := filepath.Join(dir, custodyDBName)
 	dsn := sqliteURI(dbPath) + signerDBOptions
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
@@ -401,6 +416,10 @@ CREATE INDEX IF NOT EXISTS idx_tx_cache_cached_at ON tx_cache(cached_at);
 		_ = svc.Close()
 		return nil, err
 	}
+	if err := svc.restoreVaultLockLocked(ctx); err != nil {
+		_ = svc.Close()
+		return nil, err
+	}
 	if svc.rpcRT != nil {
 		svc.rpcRT.loadCachedTx = svc.loadPersistedTxCache
 		svc.rpcRT.saveCachedTx = svc.savePersistedTxCache
@@ -497,7 +516,7 @@ func (s *Service) initSignerMetaLocked(ctx context.Context) error {
 			spent_micro_usd INTEGER NOT NULL DEFAULT 0,
 			PRIMARY KEY (account_id, day_utc)
 		)`)
-		_, _ = s.db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS lighter_keys (
+		if _, err := s.db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS lighter_keys (
 			account_id TEXT PRIMARY KEY,
 			main_address TEXT NOT NULL DEFAULT '',
 			l2_account_index INTEGER NOT NULL DEFAULT 0,
@@ -517,13 +536,17 @@ func (s *Service) initSignerMetaLocked(ctx context.Context) error {
 			frozen INTEGER NOT NULL DEFAULT 0,
 			created_at INTEGER NOT NULL,
 			updated_at INTEGER NOT NULL
-		)`)
-		_, _ = s.db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS lighter_daily_usage (
+		)`); err != nil {
+			return fmt.Errorf("migrate signer lighter_keys: %w", err)
+		}
+		if _, err := s.db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS lighter_daily_usage (
 			account_id TEXT NOT NULL,
 			day_utc TEXT NOT NULL,
 			spent_micro_usd INTEGER NOT NULL DEFAULT 0,
 			PRIMARY KEY (account_id, day_utc)
-		)`)
+		)`); err != nil {
+			return fmt.Errorf("migrate signer lighter_daily_usage: %w", err)
+		}
 		if err := s.migrateDailyUsageClusterLocked(ctx); err != nil {
 			return err
 		}
@@ -610,7 +633,12 @@ func (s *Service) initSignerMetaLocked(ctx context.Context) error {
 			tx_count INTEGER NOT NULL DEFAULT 0,
 			PRIMARY KEY (wallet_id, chain_id, token_contract, day_utc)
 		)`)
-		_, _ = s.db.ExecContext(ctx, `PRAGMA user_version = 5`)
+		if _, err := s.db.ExecContext(ctx, `PRAGMA user_version = 5`); err != nil {
+			return fmt.Errorf("migrate signer user_version: %w", err)
+		}
+	}
+	if _, err := s.db.ExecContext(ctx, evmIntentSchema); err != nil {
+		return fmt.Errorf("initialize EVM transfer intents: %w", err)
 	}
 	if _, err := s.db.ExecContext(ctx, `INSERT OR IGNORE INTO signer_meta (id) VALUES (1)`); err != nil {
 		return err
@@ -859,6 +887,50 @@ func (s *Service) GetGlobalFreeze(ctx context.Context) (GlobalFreezeState, error
 // Authorization to clear it still comes from the normal owner proof.
 const TradeStopActor = "trade-stop"
 
+// writeControlLocked requires intact history and a committed receipt to grant
+// authority. Emergency restrictions must take effect even if auditing fails.
+// The signer lock excludes other writers throughout verification and commit.
+func (s *Service) writeControlLocked(ctx context.Context, restrict bool, subject, action, actor, detail, query string, args ...any) error {
+	apply := func(q sqlExecQuerier) error {
+		res, err := q.ExecContext(ctx, query, args...)
+		if err != nil {
+			return err
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if n != 1 {
+			return errors.New("signer control unavailable")
+		}
+		return nil
+	}
+	if restrict {
+		if err := apply(s.db); err != nil {
+			return err
+		}
+	} else {
+		verifier := Service{db: s.db, auditHMACKey: s.auditHMACKey}
+		if _, err := verifier.VerifyAuditChain(ctx); err != nil {
+			return fmt.Errorf("verify signer history: %w", err)
+		}
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if !restrict {
+		if err := apply(tx); err != nil {
+			return err
+		}
+	}
+	if err := s.appendAuditExecLocked(ctx, tx, subject, action, actor, detail, ""); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 // SetGlobalFreeze latches or clears the signer-authoritative global emergency freeze.
 func (s *Service) SetGlobalFreeze(ctx context.Context, active bool, reason, actor string) (GlobalFreezeState, error) {
 	s.mu.Lock()
@@ -890,17 +962,13 @@ func (s *Service) SetGlobalFreeze(ctx context.Context, active bool, reason, acto
 	if active {
 		flag = 1
 	}
-	if _, err := s.db.ExecContext(ctx,
-		`UPDATE signer_meta SET global_freeze = ?, global_freeze_reason = ?, global_freeze_by = ?, global_freeze_at = ? WHERE id = 1`,
-		flag, cleanReason, cleanActor, nowSec,
-	); err != nil {
-		return GlobalFreezeState{}, err
-	}
 	action := "global_freeze_cleared"
 	if active {
 		action = "global_freeze_activated"
 	}
-	if err := s.appendAuditLocked(ctx, "global", action, cleanActor, cleanReason, ""); err != nil {
+	if err := s.writeControlLocked(ctx, active, "global", action, cleanActor, cleanReason,
+		`UPDATE signer_meta SET global_freeze = ?, global_freeze_reason = ?, global_freeze_by = ?, global_freeze_at = ? WHERE id = 1`,
+		flag, cleanReason, cleanActor, nowSec); err != nil {
 		return GlobalFreezeState{}, err
 	}
 	return GlobalFreezeState{
@@ -925,15 +993,24 @@ func (s *Service) SecurityStatus(ctx context.Context) (SecurityStatus, error) {
 		auditCount     int
 		anchorMAC      string
 	)
-	_ = s.db.QueryRowContext(ctx,
-		`SELECT owner_pw_salt, owner_pw_hash, audit_head_hash, audit_count, audit_anchor_mac FROM signer_meta WHERE id = 1`,
-	).Scan(&pwSalt, &pwHash, &auditHead, &auditCount, &anchorMAC)
-	defer clear(pwHash)
-	hasOwner := len(pwSalt) == 16 && len(pwHash) == 32
 	var passkeyCount int
-	_ = s.db.QueryRowContext(ctx, `SELECT COUNT(1) FROM owner_passkeys`).Scan(&passkeyCount)
+	err := s.db.QueryRowContext(ctx,
+		`SELECT owner_pw_salt, owner_pw_hash, audit_head_hash, audit_count, audit_anchor_mac,
+		        (SELECT COUNT(*) FROM owner_passkeys) FROM signer_meta WHERE id = 1`,
+	).Scan(&pwSalt, &pwHash, &auditHead, &auditCount, &anchorMAC, &passkeyCount)
+	defer clear(pwHash)
+	if err != nil {
+		s.mu.Unlock()
+		return SecurityStatus{}, fmt.Errorf("read signer status: %w", err)
+	}
+	hasOwner := len(pwSalt) == 16 && len(pwHash) == 32
+	// Updaters must respect the same unresolved outcomes as transfer admission,
+	// including older ambiguous failures and intents without a matching receipt.
 	var pending bool
-	if err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM ledger WHERE state IN ('reserved','broadcast','unknown'))`).Scan(&pending); err != nil {
+	if err := s.db.QueryRowContext(ctx, `SELECT
+		EXISTS(SELECT 1 FROM ledger WHERE state IN ('reserved','broadcast','unknown'))
+		OR EXISTS(SELECT 1 FROM evm_ledger WHERE `+unresolvedEVM+`)
+		OR EXISTS(`+orphanedTransfer+`)`).Scan(&pending); err != nil {
 		pending = true
 	}
 
@@ -1025,16 +1102,19 @@ func (s *Service) SetMainnetLiveEnabled(ctx context.Context, enabled bool, actor
 		action = "mainnet_live_enabled"
 		detail = "Enabled Mainnet live custody signing inside fased-signer vault"
 	}
-	if _, err := s.db.ExecContext(ctx,
-		`UPDATE signer_meta SET mainnet_live_enabled = ?, mainnet_live_updated_at = ? WHERE id = 1`,
-		val, nowSec,
-	); err != nil {
-		s.mu.Unlock()
+	if !enabled {
+		// Fail closed in memory even if storage has become unavailable.
+		s.mainnetLiveEnabled = false
+	}
+	err := s.writeControlLocked(ctx, !enabled, "*", action, firstStr(strings.TrimSpace(actor), "owner"), detail,
+		`UPDATE signer_meta SET mainnet_live_enabled = ?, mainnet_live_updated_at = ? WHERE id = 1`, val, nowSec)
+	if err == nil {
+		s.mainnetLiveEnabled = enabled
+	}
+	s.mu.Unlock()
+	if err != nil {
 		return SecurityStatus{}, err
 	}
-	s.mainnetLiveEnabled = enabled
-	_ = s.appendAuditLocked(ctx, "*", action, firstStr(strings.TrimSpace(actor), "owner"), detail, "")
-	s.mu.Unlock()
 	return s.SecurityStatus(ctx)
 }
 
@@ -1135,7 +1215,11 @@ func (s *Service) openBytes(aadLabel string, nonce, ct []byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	s.lastActivityAt = s.now().UTC()
+	// Background balance refreshes unseal RPC configuration. Only key
+	// operations count toward the signer activity deadline.
+	if !strings.HasPrefix(aadLabel, "custody-rpc:") && !strings.HasPrefix(aadLabel, "custody-evm-rpc:") && aadLabel != "fased-audit-hmac-key:v1" {
+		s.lastActivityAt = s.now().UTC()
+	}
 	return plain, nil
 }
 

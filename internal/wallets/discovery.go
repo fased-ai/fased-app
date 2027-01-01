@@ -461,34 +461,39 @@ func EVMDiscovery(ctx context.Context, svc custody.Backend) (map[string]any, err
 	}, nil
 }
 
-func (s *Service) BackupInventory(ctx context.Context) (count int, available bool, locked bool, passkeyEnabled bool) {
+func (s *Service) BackupInventory(ctx context.Context) (count int, available bool, locked bool, passkeyEnabled, complete bool) {
 	if s == nil {
-		return 0, false, false, false
+		return 0, false, false, false, false
 	}
 	cs, err := s.Backend()
 	if err != nil || cs == nil {
-		return 0, false, false, false
+		return 0, false, false, false, false
 	}
 	st, sErr := cs.SecurityStatus(ctx)
 	if sErr != nil {
-		return 0, false, false, false
+		return 0, false, false, false, false
 	}
 	available = true
 	locked = st.VaultLocked
 	passkeyEnabled = st.PasskeyCount > 0
-	if ws, wErr := listWallets(ctx, cs); wErr == nil {
-		count += len(ws)
+	// A partial count cannot establish that the last backup is current.
+	ws, err := listWallets(ctx, cs)
+	if err != nil {
+		return 0, available, locked, passkeyEnabled, false
 	}
-	if evms, eErr := listEVMWallets(ctx, cs); eErr == nil {
-		count += len(evms)
+	evms, err := listEVMWallets(ctx, cs)
+	if err != nil {
+		return 0, available, locked, passkeyEnabled, false
 	}
-	if hls, hErr := cs.ListHyperliquidAgentKeys(ctx); hErr == nil {
-		count += len(hls)
+	hls, err := cs.ListHyperliquidAgentKeys(ctx)
+	if err != nil {
+		return 0, available, locked, passkeyEnabled, false
 	}
-	if lts, lErr := cs.ListLighterAPIKeys(ctx); lErr == nil {
-		count += len(lts)
+	lts, err := cs.ListLighterAPIKeys(ctx)
+	if err != nil {
+		return 0, available, locked, passkeyEnabled, false
 	}
-	return count, available, locked, passkeyEnabled
+	return len(ws) + len(evms) + len(hls) + len(lts), available, locked, passkeyEnabled, true
 }
 
 type AggregateScope uint8

@@ -1,7 +1,7 @@
 // Use from a trusted checkout, never from the downloaded release directory.
 import { execFileSync } from "node:child_process";
 import { createHash, createPublicKey, randomBytes, verify } from "node:crypto";
-import { readFileSync, lstatSync } from "node:fs";
+import { readFileSync, lstatSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { signManifestBytes } from "./assemble-dual-track-release.mjs";
@@ -56,14 +56,18 @@ export function prove(policy, pin, key, next) {
   signManifestBytes(challenge, key, pin);
   if (reader !== pin) signManifestBytes(challenge, next, reader);
 }
-export function verifyOrigin(records, run) {
+export function verifyOrigin(records, run, sha256) {
   requireThat(
     /^[1-9]\d*\/attempts\/[1-9]\d*$/.test(run) &&
+      /^[0-9a-f]{64}$/.test(sha256) &&
       records.some(
         (r) =>
           r.verificationResult.statement.predicate.runDetails.metadata
             .invocationId ===
-          "https://github.com/" + repo + "/actions/runs/" + run,
+            "https://github.com/" + repo + "/actions/runs/" + run &&
+          r.verificationResult.statement.subject?.some(
+            (s) => s.digest?.sha256 === sha256,
+          ),
       ),
     "Unapproved packaging run",
   );
@@ -149,9 +153,10 @@ export function bootstrapFiles(target) {
     rpm: ["fased-app-linux-amd64.rpm", "fased-rpm-signing-key.asc"],
     AppImage: ["fased-app-linux-amd64.AppImage"],
   };
+  if (target === "linux-x64") return Object.values(targets).flat();
   requireThat(
     Object.hasOwn(targets, target),
-    "Expected cli, portable, deb, rpm or AppImage",
+    "Expected cli, portable, deb, rpm, AppImage or linux-x64",
   );
   return targets[target];
 }
@@ -183,12 +188,21 @@ function bootstrap(
   );
   const manifest = "desktop-release-manifest.json",
     files = new Map();
-  for (const name of [
+  const names = [
     manifest,
     manifest + ".sig",
     "SHA256SUMS.txt",
     ...bootstrapFiles(target),
-  ]) {
+  ];
+  if (target === "linux-x64") {
+    const entries = readdirSync(dir);
+    requireThat(
+      entries.length === names.length &&
+        names.every((name) => entries.includes(name)),
+      "Unexpected Linux candidate files",
+    );
+  }
+  for (const name of names) {
     const path = join(dir, name);
     requireThat(!path.startsWith("-"), "Use an absolute directory path");
     requireThat(lstatSync(path).isFile(), "Expected regular file");
@@ -204,6 +218,7 @@ function bootstrap(
           repo,
           "--signer-workflow",
           repo + "/.github/workflows/dual-track-package.yml",
+          "--deny-self-hosted-runners",
           "--source-ref",
           "refs/heads/main",
           "--source-digest",
@@ -214,7 +229,11 @@ function bootstrap(
         { encoding: "utf8", maxBuffer: 8 * 1024 * 1024 },
       ),
     );
-    verifyOrigin(records, run);
+    verifyOrigin(
+      records,
+      run,
+      createHash("sha256").update(bytes).digest("hex"),
+    );
     requireThat(
       bytes.equals(readFileSync(path)),
       "File changed during verification",
@@ -256,7 +275,18 @@ if (
   const [mode, ...args] = process.argv.slice(2);
   const env = process.env,
     pin = env.FASED_MANIFEST_PUBKEY_HEX?.trim().toLowerCase();
-  if (mode === "bootstrap") bootstrap(policy, args);
+  if (mode === "origin") {
+    const [file, run] = args;
+    requireThat(
+      args.length === 2 && lstatSync(file).isFile(),
+      "Expected a regular build input and run/attempts/N",
+    );
+    verifyOrigin(
+      JSON.parse(readFileSync(0, "utf8")),
+      run,
+      createHash("sha256").update(readFileSync(file)).digest("hex"),
+    );
+  } else if (mode === "bootstrap") bootstrap(policy, args);
   else if (mode === "recover-076") {
     const [fingerprint, ...download] = args;
     recovery076(policy, fingerprint, download[2]);
@@ -283,5 +313,7 @@ if (
     }
     console.log("Configured signing identities match reviewed policy");
   } else
-    throw Error("Expected bootstrap, recover-076, compare, reader or prove");
+    throw Error(
+      "Expected origin, bootstrap, recover-076, compare, reader or prove",
+    );
 }

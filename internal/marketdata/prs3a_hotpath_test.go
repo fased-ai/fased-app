@@ -1,10 +1,21 @@
 package marketdata
 
 import (
+	"bytes"
+	"compress/flate"
 	"context"
+	"encoding/json"
+	"fmt"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/coder/websocket"
 )
 
 func TestPRS3ACircularRingBufBinarySearchAndShardEviction(t *testing.T) {
@@ -93,7 +104,7 @@ func TestPRS3AL2BookCapDeferredSortAndUnsubscribeCleanup(t *testing.T) {
 	}
 
 	// 2. Verify adapter unsubscribe cleans up a.books map entries.
-	bybit := &bybitWSAdapter{books: map[string]*l2BookState{"BTCUSDT": b}}
+	bybit := &bybitWSAdapter{streamBooks: streamBooks{books: map[string]*l2BookState{"BTCUSDT": b}}}
 	bybit.unsubscribePayloads([]string{"BTCUSDT"})
 	bybit.mu.Lock()
 	remaining := len(bybit.books)
@@ -163,5 +174,244 @@ func TestPRS3ARecorderSingleTxBookSnapshotsAndPartitionListCache(t *testing.T) {
 	_, _, _, snapCount, _, _ := st.RecorderStorageStats(ctx)
 	if snapCount != 2 {
 		t.Fatalf("expected 2 recorded book snapshots from batch tx, got %d", snapCount)
+	}
+}
+
+func displayDepthFixture(levels int) *l2BookState {
+	state := newL2BookState()
+	for i := 1; i <= levels; i++ {
+		state.bids[10000-float64(i)] = float64(i)
+		state.asks[10000+float64(i)] = float64(i)
+	}
+	return state
+}
+
+func TestCompactDisplayDepth(t *testing.T) {
+	state := displayDepthFixture(400)
+	for _, depth := range []int{5, 25} {
+		b := state.snapshot(VenueLighter, "BTC", 1800000000000, depth)
+		if len(b.Bids) != depth || len(b.Asks) != depth || cap(b.Bids) > depth+2 || cap(b.Asks) > depth+2 {
+			t.Errorf("depth %d retained %d/%d", depth, cap(b.Bids), cap(b.Asks))
+		}
+		for i := range depth {
+			want := float64((i+1)*(i+2)) / 2
+			if b.Bids[i].Price != 9999-float64(i) || b.Asks[i].Price != 10001+float64(i) || b.Bids[i].Total != want || b.Asks[i].Total != want {
+				t.Fatal("changed price order or running volume")
+			}
+		}
+	}
+}
+
+func BenchmarkDisplayDepth(b *testing.B) {
+	for _, n := range []int{10, 200, 400} {
+		state := displayDepthFixture(n)
+		b.Run(fmt.Sprint(n), func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				state.snapshot(VenueLighter, "BTC", 1800000000000, 25)
+			}
+		})
+	}
+}
+
+// Compare payload encoding and modeled serialization time at 1 Mbit/s.
+// This excludes round trips, transport framing, queuing and client decoding.
+func BenchmarkDepthPayload(b *testing.B) {
+	for _, depth := range []int{5, 25} {
+		for _, compressed := range []bool{false, true} {
+			b.Run(fmt.Sprintf("levels%d/deflate%t", depth, compressed), func(b *testing.B) {
+				book := displayDepthFixture(200).snapshot(VenueLighter, "BTC", 1800000000000, depth)
+				var buf bytes.Buffer
+				w, err := flate.NewWriter(&buf, flate.BestSpeed)
+				if err != nil {
+					b.Fatal(err)
+				}
+				defer w.Close()
+				samples := make([]time.Duration, 0, 1024)
+				var size int
+				b.ReportAllocs()
+				for b.Loop() {
+					start := time.Now()
+					book.Time++
+					raw, err := json.Marshal(book)
+					if err != nil {
+						b.Fatal(err)
+					}
+					size = len(raw)
+					if compressed {
+						buf.Reset()
+						w.Reset(&buf)
+						if _, err = w.Write(raw); err != nil {
+							b.Fatal(err)
+						}
+						if err = w.Flush(); err != nil {
+							b.Fatal(err)
+						}
+						size = buf.Len()
+					}
+					if len(samples) < cap(samples) {
+						samples = append(samples, time.Since(start)+time.Duration(size)*8*time.Microsecond)
+					}
+				}
+				slices.Sort(samples)
+				b.ReportMetric(float64(size), "bytes/frame")
+				b.ReportMetric(float64(samples[len(samples)*99/100].Microseconds()), "model-p99-us")
+			})
+		}
+	}
+}
+
+func TestWrappedTradeRange(t *testing.T) {
+	fc := newFeedCache(time.Now)
+	r := newRingBuf[TradeTick](8)
+	fc.shard(VenueHyperliquid, "BTC", true).trades = r
+	// After wrapping, positions 7 and 8 share a timestamp across the boundary.
+	var ticks []TradeTick
+	for i := range 11 {
+		tick := TradeTick{Time: 100 + int64((i+1)/2)*10, ID: fmt.Sprint(i), Price: float64(i + 1)}
+		ticks = append(ticks, tick)
+		r.push(tick)
+	}
+	for _, tc := range []struct {
+		from, to int64
+		want     []TradeTick
+	}{
+		{110, 150, ticks[3:]},
+		{130, 140, ticks[5:9]},
+		{140, 140, ticks[7:9]},
+		{120, 120, ticks[3:5]},
+		{121, 129, []TradeTick{}},
+		{150, 160, ticks[9:]},
+		{151, 160, nil},
+		{150, 120, nil},
+	} {
+		got := fc.TradesInRange(VenueHyperliquid, "BTC", tc.from, tc.to)
+		if !slices.Equal(got, tc.want) || (got == nil) != (tc.want == nil) || cap(got) != len(got) {
+			t.Errorf("[%d,%d] got %v cap %d want %v", tc.from, tc.to, got, cap(got), tc.want)
+		}
+		if len(got) > 0 {
+			got[0].Price = -1
+		}
+	}
+	if !slices.Equal(r.tail(0), ticks[3:]) {
+		t.Fatal("display read mutated the tape")
+	}
+}
+
+func BenchmarkWrappedTradeRange(b *testing.B) {
+	fc := newFeedCache(time.Now)
+	r := fc.shard(VenueHyperliquid, "BTC", true).trades
+	for i := range maxRingTrades + maxRingTrades/2 {
+		r.push(TradeTick{Time: int64(i), Price: 100, Size: 1})
+	}
+	for _, count := range []int{6, 256, maxRingTrades} {
+		b.Run(fmt.Sprint(count), func(b *testing.B) {
+			from := int64(maxRingTrades - count/2)
+			to := from + int64(count) - 1
+			for b.Loop() {
+				if got := fc.TradesInRange(VenueHyperliquid, "BTC", from, to); len(got) != count {
+					b.Fatal(len(got))
+				}
+			}
+		})
+	}
+}
+
+// Pace actual server-to-client WebSocket bytes at 1 Mbit/s, excluding
+// upgrade headers. One outstanding message isolates serialization delay.
+type pacedMarketConn struct {
+	paced bool
+	net.Conn
+	received *atomic.Int64
+}
+
+func (c pacedMarketConn) Read(p []byte) (int, error) {
+	n, err := c.Conn.Read(p)
+	c.received.Add(int64(n))
+	if c.paced {
+		time.Sleep(time.Duration(n) * 8 * time.Microsecond)
+	}
+	return n, err
+}
+
+func marketWirePair(b testing.TB, depth int, compressed, paced bool) (context.Context, *websocket.Conn, *websocket.Conn, *atomic.Int64, Event) {
+	b.Helper()
+	peers := make(chan *websocket.Conn, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c, err := websocket.Accept(w, r, &websocket.AcceptOptions{CompressionMode: websocket.CompressionNoContextTakeover})
+		if err != nil {
+			b.Error(err)
+			return
+		}
+		peers <- c
+	}))
+	b.Cleanup(server.Close)
+	var received atomic.Int64
+	tr := &http.Transport{DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+		c, err := (&net.Dialer{}).DialContext(ctx, network, addr)
+		if err != nil {
+			return nil, err
+		}
+		return pacedMarketConn{paced, c, &received}, nil
+	}}
+	b.Cleanup(tr.CloseIdleConnections)
+	opts := websocket.DialOptions{HTTPClient: &http.Client{Transport: tr}}
+	if compressed {
+		opts.CompressionMode = websocket.CompressionNoContextTakeover
+	}
+	ctx, cancel := context.WithTimeout(b.Context(), 30*time.Second)
+	b.Cleanup(cancel)
+	reader, response, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(server.URL, "http"), &opts)
+	if err != nil {
+		b.Fatal(err)
+	}
+	b.Cleanup(func() { reader.CloseNow() })
+	if strings.Contains(response.Header.Get("Sec-WebSocket-Extensions"), "server_no_context_takeover") != compressed {
+		b.Fatal("unexpected WebSocket negotiation")
+	}
+	writer := <-peers
+	b.Cleanup(func() { writer.CloseNow() })
+	e := Event{Type: "trade", Venue: VenueLighter, Symbol: "BTC", Timestamp: 1800000000000, Payload: TradeTick{ID: "42", Price: 10000, Size: 1, Time: 1800000000000}}
+	if depth > 0 {
+		e.Type = "orderbook"
+		e.Payload = displayDepthFixture(200).snapshot(e.Venue, e.Symbol, e.Timestamp, depth)
+	}
+	return ctx, reader, writer, &received, e
+}
+
+func BenchmarkMarketWire(b *testing.B) {
+	for _, depth := range []int{0, 5, 25} {
+		for _, compressed := range []bool{false, true} {
+			b.Run(fmt.Sprintf("depth%d/negotiated%t", depth, compressed), func(b *testing.B) {
+				ctx, reader, writer, received, e := marketWirePair(b, depth, compressed, true)
+				samples := make([]time.Duration, 0, 1024)
+				received.Store(0)
+				var raw int64
+				b.ReportAllocs()
+				for b.Loop() {
+					start := time.Now()
+					e.Timestamp++
+					data, err := json.Marshal(e)
+					if err != nil {
+						b.Fatal(err)
+					}
+					raw += int64(len(data))
+					if err := writer.Write(ctx, websocket.MessageText, data); err != nil {
+						b.Fatal(err)
+					}
+					_, got, err := reader.Read(ctx)
+					if err != nil || !bytes.Equal(got, data) {
+						b.Fatalf("frame mismatch %v", err)
+					}
+					if len(samples) < cap(samples) {
+						samples = append(samples, time.Since(start))
+					}
+				}
+				slices.Sort(samples)
+				b.ReportMetric(float64(raw)/float64(b.N), "json-B/frame")
+				b.ReportMetric(float64(received.Load())/float64(b.N), "wire-B/frame")
+				b.ReportMetric(float64(samples[len(samples)*99/100].Microseconds()), "p99-us")
+			})
+		}
 	}
 }

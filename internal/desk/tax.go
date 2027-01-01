@@ -74,9 +74,10 @@ func (s *Sources) BuildTaxExportCSV(ctx context.Context, format, cluster string)
 	case "koinly":
 		_ = cw.Write([]string{"Date", "Sent Amount", "Sent Currency", "Received Amount", "Received Currency", "Fee Amount", "Fee Currency", "Label", "Description", "TxHash"})
 	default:
-		_ = cw.Write([]string{"TimestampUTC", "Source", "WalletOrAccount", "Operation", "Asset", "Amount", "Destination", "Status", "TxSignature", "Direction", "ReceivedAsset", "ReceivedAmount", "FeeSOL", "SpotUSD", "FeeAmount", "FeeAsset", "Cluster"})
+		_ = cw.Write([]string{"TimestampUTC", "Source", "WalletOrAccount", "Operation", "Asset", "Amount", "Destination", "Status", "TxSignature", "Direction", "ReceivedAsset", "ReceivedAmount", "FeeSOL", "SpotUSD", "FeeAmount", "FeeAsset", "Cluster", "PlanLink"})
 	}
 
+	var planLink string
 	writeRow := func(ts time.Time, source, account, op, direction, sentAmt, sentAsset, recvAmt, recvAsset, feeAmt, feeAsset, spotUSD, dest, status, txHash, ctTag, koinlyLabel string) {
 		switch fmtMode {
 		case "cointracker":
@@ -90,7 +91,7 @@ func (s *Sources) BuildTaxExportCSV(ctx context.Context, format, cluster string)
 			}
 			primaryAsset := nonEmpty(sentAsset, recvAsset)
 			primaryAmt := nonEmpty(sentAmt, recvAmt)
-			_ = cw.Write([]string{ts.Format(time.RFC3339), source, account, op, primaryAsset, primaryAmt, dest, status, txHash, direction, recvAsset, recvAmt, solFee, spotUSD, feeAmt, feeAsset, cluster})
+			_ = cw.Write([]string{ts.Format(time.RFC3339), source, account, op, primaryAsset, primaryAmt, dest, status, txHash, direction, recvAsset, recvAmt, solFee, spotUSD, feeAmt, feeAsset, cluster, planLink})
 		}
 	}
 
@@ -359,6 +360,10 @@ func (s *Sources) BuildTaxExportCSV(ctx context.Context, format, cluster string)
 			network = "testnet"
 		}
 		err = ts.VisitFills(ctx, network, func(e trade.Effect) {
+			planLink = ""
+			if e.PlanUnresolved {
+				planLink = "plan_unresolved"
+			}
 			at, source, account := time.UnixMilli(e.AtMS).UTC(), "trade:"+e.Ref.Venue, e.Ref.AccountID
 			var sent, from, received, to, fee, asset, usd string
 			for _, leg := range e.Postings {

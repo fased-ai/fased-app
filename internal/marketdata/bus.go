@@ -10,6 +10,7 @@ const subscriberBufferSize = 64
 type subscriber struct {
 	deliveryMu sync.Mutex
 	sequence   uint64
+	evicted    evictedPrints // Recorder only, protected by deliveryMu.
 	id         uint64
 	filters    []Filter
 	ch         chan Event
@@ -156,12 +157,21 @@ func (b *Bus) Subscribe(filter Filter) (<-chan Event, func()) {
 
 // SubscribeMulti registers a listener matching any of filters (or all events if filters is empty).
 func (b *Bus) SubscribeMulti(filters []Filter) (<-chan Event, func()) {
+	sub, cancel := b.subscribeMulti(filters)
+	return sub.ch, cancel
+}
+
+func (b *Bus) subscribeMulti(filters []Filter) (*subscriber, func()) {
+	return b.subscribeWithEvidence(filters, nil)
+}
+
+func (b *Bus) subscribeWithEvidence(filters []Filter, evicted evictedPrints) (*subscriber, func()) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.closed {
 		closedCh := make(chan Event)
 		close(closedCh)
-		return closedCh, func() {}
+		return &subscriber{ch: closedCh}, func() {}
 	}
 	b.nextID++
 	id := b.nextID
@@ -169,6 +179,7 @@ func (b *Bus) SubscribeMulti(filters []Filter) (<-chan Event, func()) {
 	copy(copied, filters)
 	sub := &subscriber{
 		id:      id,
+		evicted: evicted,
 		filters: copied,
 		ch:      make(chan Event, subscriberBufferSize),
 	}
@@ -183,7 +194,7 @@ func (b *Bus) SubscribeMulti(filters []Filter) (<-chan Event, func()) {
 			close(existing.ch)
 		}
 	}
-	return sub.ch, cancel
+	return sub, cancel
 }
 
 func matchesFilters(filters []Filter, evt Event) bool {
@@ -230,7 +241,10 @@ func (sub *subscriber) deliver(evt Event) {
 	case ch <- evt:
 	default:
 		select {
-		case <-ch:
+		case dropped := <-ch:
+			if sub.evicted != nil {
+				sub.evicted.recordEviction(dropped)
+			}
 			evt.Gap = true
 		default:
 		}
@@ -250,9 +264,12 @@ func (b *Bus) Publish(evt Event) {
 		return
 	}
 
-	// Empty Type/Venue/Symbol events can match broader filter buckets; fall back to full scan
-	// only when evt.Type == "" or evt.Venue == "" (rare control/test events).
-	if evt.Type == "" || (evt.Venue == "" && len(b.byTypeVenue)+len(b.byTypeVenueSym) > 0) {
+	venue := strings.ToLower(strings.TrimSpace(evt.Venue))
+	symbol := strings.TrimSpace(evt.Symbol)
+	// A venue-wide message can match several symbol buckets belonging
+	// to one listener. Visit each subscription once for broad events.
+	if evt.Type == "" || venue == "" && len(b.byTypeVenue)+len(b.byTypeVenueSym) > 0 ||
+		symbol == "" && len(b.byTypeVenueSym) > 0 {
 		for _, sub := range b.subs {
 			if matchesFilters(sub.filters, evt) {
 				sub.deliver(evt)
@@ -261,104 +278,36 @@ func (b *Bus) Publish(evt Event) {
 		return
 	}
 
-	vLow := strings.ToLower(strings.TrimSpace(evt.Venue))
-	symTrim := strings.TrimSpace(evt.Symbol)
-
-	// If evt.Symbol is empty (e.g. venue-wide allmids event), check exact venue + type + wildcard buckets.
-	var b1, b2, b3, b4 []*subscriber
-	b1 = b.wildcards
-	b2 = b.byType[evt.Type]
-	if vLow != "" {
-		b3 = b.byTypeVenue[busTypeVenueKey(evt.Type, vLow)]
-		if symTrim != "" {
-			canonSym := feedSymbol(vLow, symTrim)
-			b4 = b.byTypeVenueSym[busTypeVenueSymKey(evt.Type, vLow, canonSym)]
-		} else if len(b.byTypeVenueSym) > 0 {
-			// Empty event symbol can match symbol-specific filters on the same (type, venue).
-			prefix := busTypeVenueKey(evt.Type, vLow) + "\x00"
-			for k, list := range b.byTypeVenueSym {
-				if strings.HasPrefix(k, prefix) {
-					b4 = append(b4, list...)
-				}
-			}
-		}
-	}
-
-	nonEmptyBuckets := 0
-	if len(b1) > 0 {
-		nonEmptyBuckets++
-	}
-	if len(b2) > 0 {
-		nonEmptyBuckets++
-	}
-	if len(b3) > 0 {
-		nonEmptyBuckets++
-	}
-	if len(b4) > 0 {
-		nonEmptyBuckets++
-	}
-	if nonEmptyBuckets == 0 {
-		return
-	}
-
-	// Fast path: single active bucket (common steady-state) needs zero dedupe state.
-	if nonEmptyBuckets == 1 {
-		var only []*subscriber
-		switch {
-		case len(b4) > 0:
-			only = b4
-		case len(b3) > 0:
-			only = b3
-		case len(b2) > 0:
-			only = b2
-		default:
-			only = b1
-		}
-		for _, sub := range only {
-			if matchesFilters(sub.filters, evt) {
-				sub.deliver(evt)
-			}
-		}
-		return
-	}
-
-	// Multi-bucket path: stack-allocated small dedupe slice avoids heap allocs.
-	var seenStack [8]uint64
-	seenLen := 0
-	var seenOverflow map[uint64]struct{}
-	visit := func(list []*subscriber) {
+	// Each subscriber is indexed once per distinct bucket. Visit narrower
+	// buckets first and skip a listener if a narrower lookup already saw it.
+	// Only listeners with overlapping filters need a duplicate check.
+	var keys [bucketTypeVenueSym + 1]string
+	visit := func(kind busBucketKind, list []*subscriber) {
+	next:
 		for _, sub := range list {
-			dup := false
-			for i := 0; i < seenLen; i++ {
-				if seenStack[i] == sub.id {
-					dup = true
-					break
+			if kind != bucketTypeVenueSym && len(sub.buckets) > 1 {
+				for _, ref := range sub.buckets {
+					if ref.kind > kind && keys[ref.kind] == ref.key {
+						continue next
+					}
 				}
-			}
-			if !dup && seenOverflow != nil {
-				_, dup = seenOverflow[sub.id]
-			}
-			if dup {
-				continue
-			}
-			if seenLen < len(seenStack) {
-				seenStack[seenLen] = sub.id
-				seenLen++
-			} else {
-				if seenOverflow == nil {
-					seenOverflow = make(map[uint64]struct{}, 8)
-				}
-				seenOverflow[sub.id] = struct{}{}
 			}
 			if matchesFilters(sub.filters, evt) {
 				sub.deliver(evt)
 			}
 		}
 	}
-	visit(b4)
-	visit(b3)
-	visit(b2)
-	visit(b1)
+	if venue != "" {
+		if symbol != "" && len(b.byTypeVenueSym) > 0 {
+			keys[bucketTypeVenueSym] = busTypeVenueSymKey(evt.Type, venue, feedSymbol(venue, symbol))
+			visit(bucketTypeVenueSym, b.byTypeVenueSym[keys[bucketTypeVenueSym]])
+		}
+		keys[bucketTypeVenue] = busTypeVenueKey(evt.Type, venue)
+		visit(bucketTypeVenue, b.byTypeVenue[keys[bucketTypeVenue]])
+	}
+	keys[bucketType] = evt.Type
+	visit(bucketType, b.byType[evt.Type])
+	visit(bucketWildcard, b.wildcards)
 }
 
 // SubscriberCount reports active connected listeners.

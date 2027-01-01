@@ -24,6 +24,10 @@ func acquireVaultLock(dir string) (*os.File, error) {
 		}
 		return nil, err
 	}
+	if _, e := os.Lstat(filepath.Join(dir, "executor.retired")); !os.IsNotExist(e) {
+		releaseVaultLock(f)
+		return nil, errors.New("signer retirement marker present or unreadable; keep signer offline")
+	}
 	return f, nil
 }
 

@@ -168,7 +168,7 @@ export function TradeToolbar({
               }}
             />
           }
-          killSwitchActive={tradeInstruments.killActive}
+          killSwitchActive={session.trade?.killSwitchActive}
           tradeBusy={session.tradeBusy}
           coreReady={session.core.mode === "ready"}
           onSelectMarket={async (sel) => {

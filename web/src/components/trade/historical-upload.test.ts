@@ -3,6 +3,7 @@ import {
   buildCanonicalCsvTemplate,
   uploadCandlesChunked,
   parseHistoricalUploadText,
+  parseUploadTimestampSec,
 } from "./historical-upload";
 
 describe("historical-upload parser", () => {
@@ -123,4 +124,41 @@ it("stops conflicting duplicate times before the upload parser discards them", (
     parseHistoricalUploadText([row, "1800000000,10,10,10,10,2"].join("\n"))
       .error,
   ).toMatch(/conflicting/i);
+});
+
+it("keeps epoch units and repeated clock hours independent of device time", () => {
+  for (const stamp of [
+    "946684800",
+    "946684800000",
+    "946684800000000",
+    "946684800000000000",
+    946684800000,
+  ])
+    expect(parseUploadTimestampSec(stamp)).toBe(946684800);
+  expect(parseUploadTimestampSec("1795262400999999999")).toBe(1795262400);
+  expect(parseUploadTimestampSec("2026-11-01T01:30:00")).toBeNull();
+  expect(parseUploadTimestampSec("2026-02-30")).toBeNull();
+  expect(parseUploadTimestampSec("2026-11-01T01:30Z")).toBe(
+    Date.UTC(2026, 10, 1, 1, 30) / 1000,
+  );
+  expect(parseUploadTimestampSec("2026-03-08T02:30:00")).toBeNull();
+  expect(parseUploadTimestampSec("2026-11-01 01:30:00")).toBe(
+    Date.UTC(2026, 10, 1, 1, 30) / 1000,
+  );
+  const rows = parseHistoricalUploadText(
+    "2026-11-01T01:30:00-04:00,1,1,1,1\n2026-11-01T01:30:00-05:00,2,2,2,2",
+  );
+  expect(rows.candles[1].time - rows.candles[0].time).toBe(3600);
+});
+
+it("rejects ambiguous columns and accounts for malformed CSV rows", () => {
+  for (const text of [
+    "time,open,high,low,close,c\n1795262400,1,2,1,1,2",
+    "time,open,high,low,close,trades\n1795262400,1,1,1,1,oops",
+    "time,open,high,low,close,volume\n1795262400,1,1,1,1",
+  ]) {
+    const parsed = parseHistoricalUploadText(text);
+    expect(parsed.error).toBeDefined();
+    expect(parsed.candles).toHaveLength(0);
+  }
 });

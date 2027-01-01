@@ -33,6 +33,18 @@ func reportDesktopStartupError(dataDir, message string, err error) {
 }
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "--enable-device-protection" {
+		if len(os.Args) != 2 || enableDeviceProtection() != nil {
+			os.Exit(1)
+		}
+		return
+	}
+	if len(os.Args) > 1 && os.Args[1] == "--check-installed-version" {
+		if len(os.Args) != 2 || checkInstalledVersion() != nil {
+			os.Exit(1)
+		}
+		return
+	}
 	dir, err := core.DefaultDataDir()
 	if err != nil {
 		reportDesktopStartupError("", "Cannot locate Fased instance data", err)
@@ -63,6 +75,7 @@ func main() {
 		}
 		return
 	}
+	var recoveryWarning bool
 	var firstPackage string
 	var firstPackageUnsigned bool
 	if paths, err := localinstall.DefaultPaths(); err == nil && paths.Data == *state {
@@ -82,8 +95,9 @@ func main() {
 			if self, e := os.Executable(); e == nil {
 				packageDir := filepath.Dir(self)
 				if m, e := bundle.Verify(packageDir); e == nil && shouldAutoUpgradeDesktopBundle(installed, m) {
+					upgradeCtx, done := context.WithTimeout(context.Background(), 15*time.Minute)
 					pkgEngine := m.Files[localinstall.EngineName()].SHA256
-					if _, upErr := localinstall.Install(ctx, paths, localinstall.Options{
+					_, upErr := localinstall.Install(upgradeCtx, paths, localinstall.Options{
 						Engine:        filepath.Join(packageDir, localinstall.EngineName()),
 						EngineSHA256:  pkgEngine,
 						Desktop:       filepath.Join(packageDir, localinstall.DesktopName()),
@@ -92,15 +106,21 @@ func main() {
 						Autostart:     installed.Autostart,
 						Start:         true,
 						Upgrade:       true,
+						SelectBackup:  selectDesktopBackup,
 						Location:      installed.Location,
-					}); upErr != nil {
+					})
+					done()
+					if upErr != nil {
 						fmt.Fprintln(os.Stderr, "Local desktop core upgrade failed:", upErr)
+						if errors.Is(upErr, localinstall.ErrRecoveryRequired) {
+							recoveryWarning = true
+						}
 					} else {
 						startedUpgraded = true
 					}
 				}
 			}
-			if !startedUpgraded {
+			if !startedUpgraded && !recoveryWarning {
 				_ = localinstall.Start(ctx, paths)
 			}
 		} else {
@@ -110,6 +130,11 @@ func main() {
 	}
 	// This window owns no engine process. Closing it never stops the OS service.
 	options := window.Options(*state)
+	if recoveryWarning {
+		options.OnStartup = func(ctx context.Context) {
+			_, _ = wailsruntime.MessageDialog(ctx, wailsruntime.MessageDialogOptions{Type: wailsruntime.WarningDialog, Title: "Upgrade paused", Message: localinstall.ErrRecoveryRequired.Error()})
+		}
+	}
 	if firstPackage != "" {
 		options.OnStartup = func(ctx context.Context) {
 			// Linux and Windows question dialogs return Yes/No and ignore
@@ -136,13 +161,14 @@ func main() {
 						e = verifyErr
 					} else {
 						_, e = localinstall.Install(ctx, paths, localinstall.Options{
-							Engine:        filepath.Join(firstPackage, localinstall.EngineName()),
-							EngineSHA256:  verified.Files[localinstall.EngineName()].SHA256,
-							Desktop:       filepath.Join(firstPackage, localinstall.DesktopName()),
-							DesktopSHA256: verified.Files[localinstall.DesktopName()].SHA256,
-							Listen:        "127.0.0.1:7331",
-							Start:         true,
-							Location:      "local",
+							SetupProtection: desktopProtection,
+							Engine:          filepath.Join(firstPackage, localinstall.EngineName()),
+							EngineSHA256:    verified.Files[localinstall.EngineName()].SHA256,
+							Desktop:         filepath.Join(firstPackage, localinstall.DesktopName()),
+							DesktopSHA256:   verified.Files[localinstall.DesktopName()].SHA256,
+							Listen:          "127.0.0.1:7331",
+							Start:           true,
+							Location:        "local",
 						})
 					}
 				}

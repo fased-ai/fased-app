@@ -12,89 +12,47 @@ func (s *SocketServer) handleEVMDefaultRPC(w http.ResponseWriter, r *http.Reques
 	switch r.Method {
 	case http.MethodGet:
 		st, err := s.svc.GetDefaultEVMRPC(r.Context())
-		if err != nil {
-			writeSockErr(w, err)
-			return
-		}
-		writeSockJSON(w, http.StatusOK, st)
+		writeSockResult(w, st, err)
 	case http.MethodPut:
 		var req struct {
 			PrimaryURL  string `json:"primaryUrl"`
 			FallbackURL string `json:"fallbackUrl"`
 			Actor       string `json:"actor"`
 		}
-		if err := decodeSockBody(r, &req); err != nil {
-			writeSockErr(w, err)
-			return
-		}
-		if !s.requireOwnerProof(w, r, "default-rpc", "*") {
+		if !readSockBody(w, r, &req) || !s.requireOwnerProof(w, r, "default-rpc", "*") {
 			return
 		}
 		st, err := s.svc.SetDefaultEVMRPC(r.Context(), req.PrimaryURL, req.FallbackURL, req.Actor)
-		if err != nil {
-			writeSockErr(w, err)
-			return
-		}
-		writeSockJSON(w, http.StatusOK, st)
+		writeSockResult(w, st, err)
 	default:
 		w.WriteHeader(http.StatusMethodNotAllowed)
 	}
 }
 
 func (s *SocketServer) handleEVMWallets(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		w.WriteHeader(http.StatusMethodNotAllowed)
-		return
-	}
 	list, err := s.svc.ListEVMWallets(r.Context())
-	if err != nil {
-		writeSockErr(w, err)
-		return
-	}
-	writeSockJSON(w, http.StatusOK, map[string]any{"wallets": list})
+	writeSockResult(w, map[string]any{"wallets": list}, err)
 }
 
 func (s *SocketServer) handleEVMCreateWallet(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		w.WriteHeader(http.StatusMethodNotAllowed)
-		return
-	}
 	var req EVMCreateWalletRequest
-	if err := decodeSockBody(r, &req); err != nil {
-		writeSockErr(w, err)
+	if !readSockBody(w, r, &req) {
 		return
 	}
 	wallet, err := s.svc.CreateNativeEVMWallet(r.Context(), req)
-	if err != nil {
-		writeSockErr(w, err)
-		return
-	}
-	writeSockJSON(w, http.StatusOK, wallet)
+	writeSockResult(w, wallet, err)
 }
 
 func (s *SocketServer) handleEVMAttachWatch(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		w.WriteHeader(http.StatusMethodNotAllowed)
-		return
-	}
 	var req EVMAttachWatchRequest
-	if err := decodeSockBody(r, &req); err != nil {
-		writeSockErr(w, err)
+	if !readSockBody(w, r, &req) {
 		return
 	}
 	wallet, err := s.svc.AttachWatchEVMWallet(r.Context(), req)
-	if err != nil {
-		writeSockErr(w, err)
-		return
-	}
-	writeSockJSON(w, http.StatusOK, wallet)
+	writeSockResult(w, wallet, err)
 }
 
 func (s *SocketServer) handleEVMRestoreWallet(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		w.WriteHeader(http.StatusMethodNotAllowed)
-		return
-	}
 	var req struct {
 		Archive       json.RawMessage `json:"archive"`
 		Passphrase    string          `json:"passphrase"`
@@ -102,19 +60,11 @@ func (s *SocketServer) handleEVMRestoreWallet(w http.ResponseWriter, r *http.Req
 		Role          string          `json:"role"`
 		PrimaryRPCURL string          `json:"primaryRpcUrl"`
 	}
-	if err := decodeSockBody(r, &req); err != nil {
-		writeSockErr(w, err)
-		return
-	}
-	if !s.requireOwnerProof(w, r, "restore", "*") {
+	if !readSockBody(w, r, &req) || !s.requireOwnerProof(w, r, "restore", "*") {
 		return
 	}
 	wallet, err := s.svc.ImportEVMEncryptedRecovery(r.Context(), req.Archive, req.Passphrase, req.Name, req.Role, req.PrimaryRPCURL)
-	if err != nil {
-		writeSockErr(w, err)
-		return
-	}
-	writeSockJSON(w, http.StatusOK, wallet)
+	writeSockResult(w, wallet, err)
 }
 
 func (s *SocketServer) handleEVMWalletSubroute(w http.ResponseWriter, r *http.Request) {
@@ -134,36 +84,23 @@ func (s *SocketServer) handleEVMWalletSubroute(w http.ResponseWriter, r *http.Re
 		switch r.Method {
 		case http.MethodGet:
 			wp, err := s.svc.GetEVMWallet(r.Context(), walletID)
-			if err != nil {
-				writeSockErr(w, err)
-				return
-			}
-			writeSockJSON(w, http.StatusOK, wp)
+			writeSockResult(w, wp, err)
 		case http.MethodPatch:
 			var req struct {
 				Name  string `json:"name"`
 				Actor string `json:"actor"`
 			}
-			if err := decodeSockBody(r, &req); err != nil {
-				writeSockErr(w, err)
+			if !readSockBody(w, r, &req) {
 				return
 			}
 			wp, err := s.svc.RenameEVMWallet(r.Context(), walletID, req.Name, req.Actor)
-			if err != nil {
-				writeSockErr(w, err)
-				return
-			}
-			writeSockJSON(w, http.StatusOK, wp)
+			writeSockResult(w, wp, err)
 		case http.MethodDelete:
 			if !s.requireOwnerProof(w, r, "delete", walletID) {
 				return
 			}
 			deleted, err := s.svc.DeleteEVMWallet(r.Context(), walletID)
-			if err != nil {
-				writeSockErr(w, err)
-				return
-			}
-			writeSockJSON(w, http.StatusOK, map[string]bool{"deleted": deleted})
+			writeSockResult(w, map[string]bool{"deleted": deleted}, err)
 		default:
 			w.WriteHeader(http.StatusMethodNotAllowed)
 		}
@@ -177,8 +114,7 @@ func (s *SocketServer) handleEVMWalletSubroute(w http.ResponseWriter, r *http.Re
 
 	switch parts[1] {
 	case "balance":
-		if r.Method != http.MethodGet {
-			w.WriteHeader(http.StatusMethodNotAllowed)
+		if !socketVerb(w, r, http.MethodGet) {
 			return
 		}
 		var tokens []string
@@ -190,23 +126,14 @@ func (s *SocketServer) handleEVMWalletSubroute(w http.ResponseWriter, r *http.Re
 			}
 		}
 		bal, err := s.svc.FetchEVMBalance(r.Context(), walletID, tokens)
-		if err != nil {
-			writeSockErr(w, err)
-			return
-		}
-		writeSockJSON(w, http.StatusOK, bal)
+		writeSockResult(w, bal, err)
 	case "policy":
-		if r.Method != http.MethodPut {
-			w.WriteHeader(http.StatusMethodNotAllowed)
-			return
-		}
 		var req struct {
 			Policy        EVMPolicy `json:"policy"`
 			ConfirmLoosen bool      `json:"confirmLoosen"`
 			Actor         string    `json:"actor"`
 		}
-		if err := decodeSockBody(r, &req); err != nil {
-			writeSockErr(w, err)
+		if !socketVerb(w, r, http.MethodPut) || !readSockBody(w, r, &req) {
 			return
 		}
 		cur, gErr := s.svc.GetEVMWallet(r.Context(), walletID)
@@ -226,23 +153,14 @@ func (s *SocketServer) handleEVMWalletSubroute(w http.ResponseWriter, r *http.Re
 			req.ConfirmLoosen = true
 		}
 		wp, err := s.svc.UpdateEVMPolicy(r.Context(), walletID, req.Policy, req.ConfirmLoosen, req.Actor)
-		if err != nil {
-			writeSockErr(w, err)
-			return
-		}
-		writeSockJSON(w, http.StatusOK, wp)
+		writeSockResult(w, wp, err)
 	case "freeze":
-		if r.Method != http.MethodPost {
-			w.WriteHeader(http.StatusMethodNotAllowed)
-			return
-		}
 		var req struct {
 			Frozen bool   `json:"frozen"`
 			Reason string `json:"reason"`
 			Actor  string `json:"actor"`
 		}
-		if err := decodeSockBody(r, &req); err != nil {
-			writeSockErr(w, err)
+		if !socketVerb(w, r, http.MethodPost) || !readSockBody(w, r, &req) {
 			return
 		}
 		if !req.Frozen {
@@ -251,45 +169,27 @@ func (s *SocketServer) handleEVMWalletSubroute(w http.ResponseWriter, r *http.Re
 			}
 		}
 		wp, err := s.svc.SetEVMFreeze(r.Context(), walletID, req.Frozen, req.Reason, req.Actor)
-		if err != nil {
-			writeSockErr(w, err)
-			return
-		}
-		writeSockJSON(w, http.StatusOK, wp)
+		writeSockResult(w, wp, err)
 	case "rpc":
-		if r.Method != http.MethodPut {
-			w.WriteHeader(http.StatusMethodNotAllowed)
-			return
-		}
 		var req struct {
 			PrimaryURL  string `json:"primaryUrl"`
 			FallbackURL string `json:"fallbackUrl"`
 			Actor       string `json:"actor"`
 		}
-		if err := decodeSockBody(r, &req); err != nil {
-			writeSockErr(w, err)
+		if !socketVerb(w, r, http.MethodPut) || !readSockBody(w, r, &req) {
 			return
 		}
 		if !s.requireOwnerProof(w, r, "rpc", walletID) {
 			return
 		}
 		wp, err := s.svc.SetEVMWalletRPC(r.Context(), walletID, req.PrimaryURL, req.FallbackURL, req.Actor)
-		if err != nil {
-			writeSockErr(w, err)
-			return
-		}
-		writeSockJSON(w, http.StatusOK, wp)
+		writeSockResult(w, wp, err)
 	case "send":
-		if r.Method != http.MethodPost {
-			w.WriteHeader(http.StatusMethodNotAllowed)
-			return
-		}
 		var req struct {
 			Request EVMSendRequest `json:"request"`
 			Actor   string         `json:"actor"`
 		}
-		if err := decodeSockBody(r, &req); err != nil {
-			writeSockErr(w, err)
+		if !socketVerb(w, r, http.MethodPost) || !readSockBody(w, r, &req) {
 			return
 		}
 		if !req.Request.DryRun {
@@ -298,44 +198,26 @@ func (s *SocketServer) handleEVMWalletSubroute(w http.ResponseWriter, r *http.Re
 			}
 		}
 		entry, err := s.svc.SendEVMTransfer(r.Context(), walletID, req.Request, req.Actor)
-		if err != nil {
-			writeSockErr(w, err)
-			return
-		}
-		writeSockJSON(w, http.StatusOK, entry)
+		writeSockResult(w, entry, err)
 	case "sign-typed-data":
-		if r.Method != http.MethodPost {
-			w.WriteHeader(http.StatusMethodNotAllowed)
-			return
-		}
 		var req struct {
 			Request EVMSignTypedDataRequest `json:"request"`
 			Actor   string                  `json:"actor"`
 		}
-		if err := decodeSockBody(r, &req); err != nil {
-			writeSockErr(w, err)
+		if !socketVerb(w, r, http.MethodPost) || !readSockBody(w, r, &req) {
 			return
 		}
 		if !s.requireOwnerProofBound(w, r, "evm-sign", walletID, EVMSignTypedDataProofDigest(walletID, req.Request)) {
 			return
 		}
 		out, err := s.svc.SignEVMTypedData(r.Context(), walletID, req.Request, req.Actor)
-		if err != nil {
-			writeSockErr(w, err)
-			return
-		}
-		writeSockJSON(w, http.StatusOK, out)
+		writeSockResult(w, out, err)
 	case "polymarket-approve":
-		if r.Method != http.MethodPost {
-			w.WriteHeader(http.StatusMethodNotAllowed)
-			return
-		}
 		var req struct {
 			Request PolymarketApprovalRequest `json:"request"`
 			Actor   string                    `json:"actor"`
 		}
-		if err := decodeSockBody(r, &req); err != nil {
-			writeSockErr(w, err)
+		if !socketVerb(w, r, http.MethodPost) || !readSockBody(w, r, &req) {
 			return
 		}
 		if !req.Request.DryRun {
@@ -344,22 +226,13 @@ func (s *SocketServer) handleEVMWalletSubroute(w http.ResponseWriter, r *http.Re
 			}
 		}
 		out, err := s.svc.ApprovePolymarketContracts(r.Context(), walletID, req.Request, req.Actor)
-		if err != nil {
-			writeSockErr(w, err)
-			return
-		}
-		writeSockJSON(w, http.StatusOK, out)
+		writeSockResult(w, out, err)
 	case "polymarket-redeem":
-		if r.Method != http.MethodPost {
-			w.WriteHeader(http.StatusMethodNotAllowed)
-			return
-		}
 		var req struct {
 			Request PolymarketRedeemRequest `json:"request"`
 			Actor   string                  `json:"actor"`
 		}
-		if err := decodeSockBody(r, &req); err != nil {
-			writeSockErr(w, err)
+		if !socketVerb(w, r, http.MethodPost) || !readSockBody(w, r, &req) {
 			return
 		}
 		if !req.Request.DryRun {
@@ -368,14 +241,9 @@ func (s *SocketServer) handleEVMWalletSubroute(w http.ResponseWriter, r *http.Re
 			}
 		}
 		out, err := s.svc.RedeemPolymarketPosition(r.Context(), walletID, req.Request, req.Actor)
-		if err != nil {
-			writeSockErr(w, err)
-			return
-		}
-		writeSockJSON(w, http.StatusOK, out)
+		writeSockResult(w, out, err)
 	case "ledger":
-		if r.Method != http.MethodGet {
-			w.WriteHeader(http.StatusMethodNotAllowed)
+		if !socketVerb(w, r, http.MethodGet) {
 			return
 		}
 		limit := 30
@@ -385,33 +253,20 @@ func (s *SocketServer) handleEVMWalletSubroute(w http.ResponseWriter, r *http.Re
 			}
 		}
 		entries, err := s.svc.ListEVMLedger(r.Context(), walletID, limit)
-		if err != nil {
-			writeSockErr(w, err)
-			return
-		}
-		writeSockJSON(w, http.StatusOK, map[string]any{"entries": entries})
+		writeSockResult(w, map[string]any{"entries": entries}, err)
 	case "backup":
-		if r.Method != http.MethodPost {
-			w.WriteHeader(http.StatusMethodNotAllowed)
-			return
-		}
 		var req struct {
 			Passphrase string `json:"passphrase"`
 			Actor      string `json:"actor"`
 		}
-		if err := decodeSockBody(r, &req); err != nil {
-			writeSockErr(w, err)
+		if !socketVerb(w, r, http.MethodPost) || !readSockBody(w, r, &req) {
 			return
 		}
 		if !s.requireOwnerProof(w, r, "backup", walletID) {
 			return
 		}
 		archive, fp, err := s.svc.ExportEVMEncryptedRecovery(r.Context(), walletID, req.Passphrase, req.Actor)
-		if err != nil {
-			writeSockErr(w, err)
-			return
-		}
-		writeSockJSON(w, http.StatusOK, map[string]any{"archive": json.RawMessage(archive), "fingerprint": fp})
+		writeSockResult(w, map[string]any{"archive": json.RawMessage(archive), "fingerprint": fp}, err)
 	default:
 		w.WriteHeader(http.StatusNotFound)
 	}

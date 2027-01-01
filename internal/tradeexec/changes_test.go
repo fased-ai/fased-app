@@ -969,3 +969,179 @@ func TestTimedLighterOrderIdentity(t *testing.T) {
 		}
 	}
 }
+
+func TestChaseReviewRequiresBook(t *testing.T) {
+	for _, quote := range [][2]float64{{0, 0}, {101, 100}, {100, 101}} {
+		called := false
+		_, err := (&VenueServices{}).ReviewStrategy(t.Context(), tradeaccounts.VenueAccountPublic{}, trade.OrderRequest{Strategy: trade.StrategyChaseLimit, Side: trade.SideBuy, EntryPrice: 99}, ManualOrder{}, func(_ context.Context, m ManualOrder) (OrderReview, error) {
+			called = true
+			if m.Terms.Price != 100 {
+				t.Errorf("price %v", m.Terms.Price)
+			}
+			return OrderReview{}, nil
+		}, func() (float64, float64, bool) { return quote[0], quote[1], quote[0] != 0 })
+		if valid := quote[0] == 100; called != valid || (err == nil) != valid {
+			t.Errorf("quote %v called %v error %v", quote, called, err)
+		}
+	}
+}
+
+func TestBlock3LotsAndLimit(t *testing.T) {
+	m := hyperliquid.MarketMeta{Symbol: "BTC", SzDecimals: 5, MarkPrice: "45500"}
+	for _, q := range []float64{0.000296, 0.000304} {
+		req := OrderTerms{Symbol: "BTC", Side: "buy", Quantity: q, Price: 45500}
+		if _, e := PrepareHyperliquid(m, req, false); e == nil {
+			t.Error("accepted changed Hyperliquid quantity", q)
+		}
+		if _, e := ResolveLighterOrder(lighter.MarketMeta{SizeDecimals: 5, PriceDecimals: 1, MarkPrice: 45500}, req, 1000, 0); e == nil {
+			t.Error("accepted changed Lighter quantity", q)
+		}
+	}
+	for side, want := range map[string]string{"buy": "45500", "sell": "45501"} {
+		d, e := PrepareHyperliquid(m, OrderTerms{Symbol: "BTC", Side: side, Quantity: 0.00030, Price: 45500.61}, false)
+		if e != nil || d.Draft.LimitPrice != want || d.Draft.Size != "0.0003" {
+			t.Errorf("limit %s got %v: %v", side, d.Draft.LimitPrice, e)
+		}
+	}
+}
+
+func TestBlock3ModifyGrid(t *testing.T) {
+	for _, q := range []ModifyTerms{{Size: .0011, Price: 100}, {Size: .001, Price: 100.09}, {Size: .001, Price: 100, TriggerPrice: 99.99}} {
+		if _, e := ResolveLighterModify(lighter.MarketMeta{SizeDecimals: 3, PriceDecimals: 1}, q); e == nil {
+			t.Error("silently changed amendment", q.Size, q.Price, q.TriggerPrice)
+		}
+	}
+}
+
+func TestBlock3TriggerPrice(t *testing.T) {
+	for _, modify := range []bool{false, true} {
+		_, err := PrepareHyperliquid(hyperliquid.MarketMeta{Symbol: "BTC", SzDecimals: 5, MarkPrice: "45500"}, OrderTerms{Symbol: "BTC", Side: "buy", Quantity: .0003, Price: 45500, TPSL: "sl", TriggerPrice: 45499.99}, modify)
+		if err == nil {
+			t.Errorf("trigger silently rounded, modify=%v", modify)
+		}
+	}
+}
+
+func TestScaledBatchApprovedLots(t *testing.T) {
+	snap := hyperliquid.MarketSnapshot{Markets: []hyperliquid.MarketMeta{{Symbol: "BTC", SzDecimals: 2, MarkPrice: "1000"}}}
+	lookup := func(symbol string) (lighter.MarketMeta, bool) {
+		return lighter.MarketMeta{Symbol: symbol, SizeDecimals: 2, PriceDecimals: 1, MarkPrice: 1000}, true
+	}
+	check := func(trade.OrderRequest, float64) error { return nil }
+	for _, kind := range []string{"exact", "over", "under", "wrong leg", "fractional", "collapse", "mixed", "overflow", "legacy"} {
+		t.Run(kind, func(t *testing.T) {
+			var b OrderBatch
+			total := "1"
+			switch kind {
+			case "fractional":
+				total = "1.001"
+			case "overflow":
+				total = "999999999999999999999999"
+			}
+			if kind != "legacy" {
+				if err := json.Unmarshal([]byte(`{"grouping":"na","scaledQuantity":"`+total+`"}`), &b); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for i, q := range []float64{.17, .17, .17, .17, .16, .16} {
+				b.Orders = append(b.Orders, OrderTerms{Symbol: "BTC", Side: "buy", OrderType: "limit", Price: 1000 + float64(i), Quantity: q})
+			}
+			switch kind {
+			case "over", "legacy":
+				b.Orders[4].Quantity = .17
+				b.Orders[5].Quantity = .17
+			case "under":
+				b.Orders[0].Quantity = .16
+			case "wrong leg":
+				b.Orders[0].Quantity = .16
+				b.Orders[5].Quantity = .17
+			case "collapse":
+				b.Orders[1].Price = 1000.001
+			case "mixed":
+				b.Orders[2].Side = "sell"
+			}
+			if kind == "exact" {
+				alt := b
+				alt.ScaledQuantity = nil
+				if err := json.Unmarshal([]byte(`{"scaledQuantity":"1.01"}`), &alt); err != nil || alt.ReviewKey() == b.ReviewKey() {
+					t.Error("review key did not bind the entered total")
+				}
+			}
+			h, e := b.PrepareHyperliquid(snap, "testnet", 1, 10, check)
+			l, f := b.PrepareLighter(1000, lookup, func() int64 { return 1 }, check)
+			want := kind == "exact" || kind == "legacy"
+			if (e == nil) != want || (f == nil) != want {
+				t.Errorf("approved=%v HL=%v LT=%v", want, e, f)
+			}
+			if !want && (len(h.Orders.Orders) > 0 || len(l.Params) > 0) {
+				t.Error("partial batch escaped")
+			}
+		})
+	}
+}
+
+func TestLighterReviewUnits(t *testing.T) {
+	for _, tc := range []struct {
+		qty, price float64
+		decimals   int
+	}{{1e9, 1e9, 0}, {.0001, .0001, 4}} {
+		m := lighter.MarketMeta{SizeDecimals: tc.decimals, PriceDecimals: tc.decimals}
+		if _, err := ResolveLighterOrder(m, OrderTerms{Side: "buy", Price: tc.price, Quantity: tc.qty}, 1000, 0); err == nil {
+			t.Errorf("unrepresentable order accepted %v", tc)
+		}
+		if _, err := ResolveLighterModify(m, ModifyTerms{Price: tc.price, Size: tc.qty}); err == nil {
+			t.Errorf("unrepresentable modification accepted %v", tc)
+		}
+	}
+	for side, want := range map[string]uint64{"buy": 123000, "sell": 124000} {
+		p, err := ResolveLighterOrder(lighter.MarketMeta{SizeDecimals: 2, PriceDecimals: 1}, OrderTerms{Side: side, Price: 12.34, Quantity: .01}, 1000, 0)
+		if err != nil || p.EstimatedMicroUSD != want || p.BaseAmount != 1 || uint64(p.Price)*1000 != want {
+			t.Errorf("review mismatch %s %+v %v", side, p, err)
+		}
+	}
+}
+
+func TestLighterBatchReviewChangedTotal(t *testing.T) {
+	now := time.Now()
+	a := LighterAdapter{VenueServices: &VenueServices{Now: func() time.Time { return now }, Reviews: &Preparations{}}}
+	q := OrderBatch{PrepareID: "batch", ScaledQuantity: new("1"), Orders: []OrderTerms{{Symbol: "ETH", Price: 20}, {Symbol: "ETH", Price: 21}}}
+	a.Reviews.KeepLighter(now, &LighterAction{ID: q.PrepareID, SessionHash: "s", AccountID: "a", Kind: LTPrepKindBatchOrder, BindingDigest: "digest", RequestFingerprint: Fingerprint("a", q.ReviewKey()), ExpiresAt: now.Add(time.Minute)})
+	if _, ok := a.BatchReview("s", "a", OrderBatch{PrepareID: q.PrepareID, ScaledQuantity: new("2")}, "digest"); ok {
+		t.Fatal("changed total bypassed review")
+	}
+}
+
+type reviewLimit struct {
+	custody.Backend
+	limit uint64
+}
+
+func (p *reviewLimit) ListLighterAPIKeys(context.Context) ([]custody.LighterKeyPublic, error) {
+	return []custody.LighterKeyPublic{{AccountID: "one", AutoApproveMaxMicroUSD: p.limit}}, nil
+}
+func TestLighterBatchTotalApproval(t *testing.T) {
+	book := tradeaccounts.OpenBook(t.TempDir())
+	if err := book.Add(tradeaccounts.Record{VenueAccountPublic: tradeaccounts.VenueAccountPublic{ID: "one", Venue: "lighter", AccountType: "lighter_api", Network: "testnet", LighterAccountIndex: 7, LighterApiKeyIndex: 2, LighterPublicKeyHex: "test", CustodyV2Managed: true}}); err != nil {
+		t.Fatal(err)
+	}
+	key := &reviewLimit{limit: 20_000_000}
+	a := LighterAdapter{VenueServices: &VenueServices{Accounts: book, Now: time.Now, ProviderFixture: func() bool { return true }, VenueClients: &Clients{}, ActiveFeeTier: func(context.Context) string { return "" }, CustodyBackend: func() (custody.Backend, error) { return key, nil }}, IsExternalKillActiveForTrade: func(context.Context) bool { return false }}
+	b := OrderBatch{Grouping: "na", ScaledQuantity: new("0.2")}
+	for _, price := range []float64{100, 100.01} {
+		b.Orders = append(b.Orders, OrderTerms{Symbol: "ETH", OrderType: "limit", Quantity: .1, Side: "buy", Price: price, Leverage: 1})
+	}
+	prepare := func() (*LighterAction, error) {
+		return a.PrepareLighterBatchOrderAction(t.Context(), "s", "one", b, true)
+	}
+	if r, err := prepare(); !errors.Is(err, custody.ErrPolicyDenied) || r != nil {
+		t.Fatalf("over-limit batch approved: %v", err)
+	}
+	key.limit = 20_001_000
+	if r, err := prepare(); err != nil || len(r.BatchIntents) != 2 {
+		t.Fatalf("exact limit rejected: %v", err)
+	}
+	b.Orders = b.Orders[:1]
+	if _, err := prepare(); err == nil {
+		t.Fatal("single leg bypassed scaled validation")
+	}
+}

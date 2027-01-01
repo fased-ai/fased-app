@@ -15,6 +15,7 @@ import (
 type Config struct {
 	DataDir              string
 	FixtureMode          bool
+	IncludePaperExamples bool
 	Now                  func() time.Time
 	MaintainerPubKeys    []string
 	LocalAuthorPubKeyHex string
@@ -70,6 +71,12 @@ func NewService(cfg Config) (*Service, error) {
 	}
 	if cfg.FixtureMode {
 		if err := svc.seedDefaultPackages(context.Background()); err != nil {
+			_ = st.close()
+			return nil, err
+		}
+	}
+	if cfg.IncludePaperExamples {
+		if err := svc.seedBuiltins(context.Background(), paperExamples()); err != nil {
 			_ = st.close()
 			return nil, err
 		}
@@ -159,18 +166,6 @@ func generateEphemeralBuiltinKey() (ed25519.PrivateKey, error) {
 }
 
 func (s *Service) seedDefaultPackages(ctx context.Context) error {
-	existing, err := s.store.listPackages(ctx)
-	if err != nil {
-		return err
-	}
-	existingIDs := make(map[string]bool, len(existing))
-	for _, p := range existing {
-		existingIDs[p.ID] = true
-	}
-	priv, err := generateEphemeralBuiltinKey()
-	if err != nil {
-		return err
-	}
 	nowUnix := s.now().UTC().Unix()
 	samples := []Package{
 		{
@@ -263,9 +258,29 @@ plot("Lower Band", basis - mult * dev, "danger", "overlay");`,
 			CreatedAt:     nowUnix - 360,
 		},
 	}
+	return s.seedBuiltins(ctx, samples)
+}
+
+// Existing packages keep their local identity across cold opens. Only create
+// signing material when a bundled item is actually missing.
+func (s *Service) seedBuiltins(ctx context.Context, samples []Package) error {
+	var priv ed25519.PrivateKey
 	for i := range samples {
-		if existingIDs[samples[i].ID] {
+		_, err := s.store.getPackage(ctx, samples[i].ID)
+		if err == nil {
 			continue
+		}
+		if !errors.Is(err, ErrPackageNotFound) {
+			return err
+		}
+		if priv == nil {
+			priv, err = generateEphemeralBuiltinKey()
+			if err != nil {
+				return err
+			}
+		}
+		if samples[i].CreatedAt == 0 {
+			samples[i].CreatedAt = s.now().UTC().Unix()
 		}
 		if err := SignPackage(priv, &samples[i]); err != nil {
 			return err
@@ -293,6 +308,7 @@ func (s *Service) List(ctx context.Context) (ListView, error) {
 	}
 	for i := range pkgs {
 		s.applyDynamicTrust(&pkgs[i])
+		pkgs[i].PaperReplay = replayCompatibility(pkgs[i], nil)
 	}
 	return ListView{
 		WENHeld:     true,
@@ -376,7 +392,7 @@ func (s *Service) Install(ctx context.Context, packageID string) (Package, error
 	if err != nil {
 		return Package{}, err
 	}
-	if err := s.store.markInstalled(ctx, pkg.ID); err != nil {
+	if err := s.store.markInstalled(ctx, pkg); err != nil {
 		return Package{}, err
 	}
 	pkg.Installed = true
@@ -412,6 +428,7 @@ func (s *Service) GetVersion(ctx context.Context, packageID, version string) (Pa
 		return Package{}, err
 	}
 	s.applyDynamicTrust(&pkg)
+	pkg.PaperReplay = replayCompatibility(pkg, nil)
 	return pkg, nil
 }
 

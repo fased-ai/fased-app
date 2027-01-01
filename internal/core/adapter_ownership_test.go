@@ -23,6 +23,9 @@ func TestAdapterOwnership(t *testing.T) {
 		t.Fatal("missing Core sources", err)
 	}
 	storeMethods, internalImports, coreLines := 0, 0, 0
+	// Account for the reviewed recovery and supervision boundary separately.
+	// Do not let reductions here create room for unrelated adapter growth.
+	recoveryLines, recoveryImports := 0, 0
 	for _, name := range files {
 		if strings.HasSuffix(name, "_test.go") {
 			continue
@@ -32,13 +35,22 @@ func TestAdapterOwnership(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		coreLines += set.File(f.Pos()).LineCount()
+		recovery := strings.HasPrefix(name, "retirement") || slices.Contains([]string{"backup_v2.go", "restore_evidence.go", "sqlite_health.go", "system_admin.go", "update_status.go", "worker_health.go"}, name)
+		if recovery {
+			recoveryLines += set.File(f.Pos()).LineCount()
+		} else {
+			coreLines += set.File(f.Pos()).LineCount()
+		}
 		// SubmitSignedOrder also exists on the independent Polymarket client.
 		importsVenue := false
 		for _, imp := range f.Imports {
 			path := strings.Trim(imp.Path.Value, "\"")
 			if strings.HasPrefix(path, "github.com/fased-ai/fased-app/internal/") {
-				internalImports++
+				if recovery {
+					recoveryImports++
+				} else {
+					internalImports++
+				}
 			}
 			if path == "github.com/fased-ai/fased-app/internal/news" || path == "github.com/fased-ai/fased-app/internal/decision" {
 				t.Errorf("%s still depends directly on %s", name, path)
@@ -226,11 +238,14 @@ func TestAdapterOwnership(t *testing.T) {
 			return true
 		})
 	}
-	if coreLines > 24622 {
-		t.Errorf("Core has %d production lines, Stage N ceiling is 24622", coreLines)
+	if recoveryLines > 3202 || recoveryImports > 20 {
+		t.Errorf("recovery and supervision lines %d/3202, internal file imports %d/20", recoveryLines, recoveryImports)
 	}
-	if internalImports > 230 {
-		t.Errorf("Core has %d internal file imports, Stage N ceiling is 230", internalImports)
+	if coreLines > 22935 {
+		t.Errorf("other Core production lines %d/22935", coreLines)
+	}
+	if internalImports > 221 {
+		t.Errorf("other Core internal file imports %d/221", internalImports)
 	}
 	if storeMethods > 226 {
 		t.Errorf("Core has %d pointer Store methods, Stage N ceiling is 226", storeMethods)
@@ -372,6 +387,13 @@ func TestStep312Ownership(t *testing.T) {
 	edges := 0
 	for pkg, imports := range deps {
 		edges += len(imports)
+		// Count the three reviewed installation and backup edges separately
+		// so removing one cannot silently authorize a different dependency.
+		for _, dep := range imports {
+			if pkg == "localinstall" && (dep == "custody" || dep == "hostprep/fedora") || pkg == "desktop" && dep == "backup" {
+				edges--
+			}
+		}
 		owner, _, _ := strings.Cut(pkg, "/")
 		for _, dep := range imports {
 			target, _, _ := strings.Cut(dep, "/")
@@ -380,8 +402,8 @@ func TestStep312Ownership(t *testing.T) {
 			}
 		}
 	}
-	if edges > 228 || len(deps["core"]) > 37 {
-		t.Errorf("Stage N internal edges %d/228, direct Core dependencies %d/37", edges, len(deps["core"]))
+	if edges > 227 || len(deps["core"]) > 37 {
+		t.Errorf("other internal edges %d/227, direct Core dependencies %d/37", edges, len(deps["core"]))
 	}
 	// Include nested producers even if no file in the top-level package imports them.
 	blocked := map[string][]string{

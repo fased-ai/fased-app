@@ -2,12 +2,14 @@ package workflows
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
 	"strings"
 
+	"github.com/fased-ai/fased-app/internal/automation"
 	"github.com/fased-ai/fased-app/internal/marketdata"
 	"github.com/fased-ai/fased-app/internal/predictions"
 	"github.com/fased-ai/fased-app/internal/tasks"
@@ -26,7 +28,7 @@ func isNewsTriggerSubtype(sub string) bool {
 
 func isNewsDataSubtype(sub string) bool {
 	switch strings.ToLower(strings.TrimSpace(sub)) {
-	case tasks.SubtypeStoryCluster, tasks.SubtypePredictionBook, tasks.SubtypePortfolioExposure:
+	case tasks.SubtypePredictionBook, tasks.SubtypePortfolioExposure:
 		return true
 	default:
 		return false
@@ -185,10 +187,11 @@ func (s Runtime) evalNewsTriggerNode(ctx context.Context, node tasks.WorkflowNod
 		clusterOverride := configString(cfg, "clusterKey")
 		if wi != nil && wErr == nil {
 			if explicitStoryID != "" {
-				if st, found, gErr := wi.GetStory(ctx, explicitStoryID); gErr == nil && found {
+				if st, found, gErr := wi.GetStory(ctx, explicitStoryID); gErr == nil && found && automation.OriginalNewsStory(st) {
 					applyStoryToGraphContext(graphContext, st, nowMs, clusterOverride)
 					return true, st.Importance >= 75, fmt.Sprintf("News event [%s]: %s (cred=%d imp=%d pubs=%d)", st.Catalyst, truncateSummary(st.Title, 64), st.Credibility, st.Importance, st.UniquePublishers)
 				}
+				return false, false, "Story unavailable or revised"
 			}
 			stories, lErr := wi.ListStories(ctx, worldintel.StoryFilter{
 				Category:       configString(cfg, "category"),
@@ -200,17 +203,11 @@ func (s Runtime) evalNewsTriggerNode(ctx context.Context, node tasks.WorkflowNod
 				MinCredibility: int(math.Round(configFloat(cfg, "minCredibility", 0))),
 				Limit:          5,
 			})
-			if lErr == nil && len(stories) > 0 {
+			if lErr == nil && len(stories) > 0 && automation.OriginalNewsStory(stories[0]) {
 				st := stories[0]
 				applyStoryToGraphContext(graphContext, st, nowMs, clusterOverride)
 				return true, st.Importance >= 75, fmt.Sprintf("News event [%s]: %s (cred=%d imp=%d pubs=%d)", st.Catalyst, truncateSummary(st.Title, 64), st.Credibility, st.Importance, st.UniquePublishers)
 			}
-		}
-		if explicitStoryID != "" {
-			if clusterOverride != "" {
-				graphContext["clusterKey"] = clusterOverride
-			}
-			return true, false, fmt.Sprintf("News event payload hydrated (%s)", explicitStoryID)
 		}
 		return false, false, "News trigger: no matching canonical story"
 
@@ -263,39 +260,39 @@ func (s Runtime) evalNewsTriggerNode(ctx context.Context, node tasks.WorkflowNod
 	return true, false, fmt.Sprintf("Triggered via %s", nonEmpty(input.TriggerSource, string(task.ScheduleKind)))
 }
 
+func (s Runtime) evalStoryCluster(ctx context.Context, cfg, graphContext map[string]any) (available, threshold bool, summary string) {
+	nowMs := s.Now().UTC().UnixMilli()
+	wi, err := s.Intel()
+	if err != nil || wi == nil {
+		return false, false, "WorldIntel offline for story_cluster"
+	}
+	sid := nonEmpty(configString(cfg, "storyId"), contextString(graphContext, "storyId"))
+	var st worldintel.CanonicalStory
+	var found bool
+	if sid != "" {
+		st, found, _ = wi.GetStory(ctx, sid)
+	} else {
+		if list, lErr := wi.ListStories(ctx, worldintel.StoryFilter{
+			Category: configString(cfg, "category"),
+			Ticker:   nonEmpty(configString(cfg, "ticker"), contextString(graphContext, "symbol")),
+			Limit:    1,
+		}); lErr == nil && len(list) > 0 {
+			st = list[0]
+			found = true
+		}
+	}
+	if !found || !automation.OriginalNewsStory(st) {
+		return false, false, "Story cluster not found"
+	}
+	applyStoryToGraphContext(graphContext, st, nowMs, configString(cfg, "clusterKey"))
+	return true, st.UniquePublishers >= 2 || st.Velocity >= 1.5,
+		fmt.Sprintf("Cluster %s: %d publishers, velocity %.2f (%s), phase=%s", st.StoryID, st.UniquePublishers, st.Velocity, st.VelocityTrend, st.Phase)
+}
+
 func (s Runtime) evalNewsDataNode(ctx context.Context, node tasks.WorkflowNode, cfg map[string]any, task tasks.Task, graphContext map[string]any) (thrHit bool, summary string) {
 	sub := strings.ToLower(strings.TrimSpace(node.Subtype))
-	nowMs := s.Now().UTC().UnixMilli()
 
 	switch sub {
-	case tasks.SubtypeStoryCluster:
-		wi, err := s.Intel()
-		if err != nil || wi == nil {
-			return false, "WorldIntel offline for story_cluster"
-		}
-		sid := nonEmpty(configString(cfg, "storyId"), contextString(graphContext, "storyId"))
-		var st worldintel.CanonicalStory
-		var found bool
-		if sid != "" {
-			st, found, _ = wi.GetStory(ctx, sid)
-		}
-		if !found {
-			if list, lErr := wi.ListStories(ctx, worldintel.StoryFilter{
-				Category: configString(cfg, "category"),
-				Ticker:   nonEmpty(configString(cfg, "ticker"), contextString(graphContext, "symbol")),
-				Limit:    1,
-			}); lErr == nil && len(list) > 0 {
-				st = list[0]
-				found = true
-			}
-		}
-		if !found {
-			return false, "Story cluster not found"
-		}
-		applyStoryToGraphContext(graphContext, st, nowMs, configString(cfg, "clusterKey"))
-		return st.UniquePublishers >= 2 || st.Velocity >= 1.5,
-			fmt.Sprintf("Cluster %s: %d publishers, velocity %.2f (%s), phase=%s", st.StoryID, st.UniquePublishers, st.Velocity, st.VelocityTrend, st.Phase)
-
 	case tasks.SubtypePredictionBook:
 		wi, err := s.Intel()
 		if err != nil || wi == nil {
@@ -794,8 +791,19 @@ func (s Runtime) evalPolymarketOrderNode(ctx context.Context, node tasks.Workflo
 		return "", tasks.RejectRuleAudit, "unsupported prediction execution mode", nil
 	}
 
+	var paperIntent string
+	if execMode == "paper" {
+		if strings.TrimSpace(task.ID) == "" || strings.TrimSpace(input.RunID) == "" || strings.TrimSpace(node.ID) == "" {
+			return "", "", "", errors.New("Paper prediction requires task, run and node identity")
+		}
+		// The execution engine checks terms separately. Changing an amount
+		// must conflict with this intent, not create another order.
+		identity := fmt.Sprintf("%q:%q:%q", task.ID, input.RunID, node.ID)
+		paperIntent = fmt.Sprintf("workflow_%x", sha256.Sum256([]byte(identity)))
+	}
 	reqAudit := true
 	rec, oErr := s.Predict(ctx, predictions.OrderRequest{
+		PaperIntentID:    paperIntent,
 		MarketID:         marketID,
 		Slug:             slug,
 		Question:         contextString(graphContext, "predictionQuestion"),

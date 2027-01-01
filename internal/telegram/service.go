@@ -380,18 +380,22 @@ func (s *Service) SendTest(ctx context.Context) (ConfigView, error) {
 	return s.GetConfig(ctx)
 }
 
-// SimulateCommand executes a command against live owner allowlist and ControllerHooks without network access.
+// SimulateCommand previews routing only. A chat match is not evidence of a
+// live sender or action grant. Never consult controllers or write receipts.
 func (s *Service) SimulateCommand(ctx context.Context, chatID int64, text string) (CommandReply, error) {
 	rec := s.loadRecord(ctx)
-	reply := ExecuteCommand(ctx, s.getHooks(), rec.AllowedChatIDs, chatID, chatID, text, "")
-	s.appendReceipt(DeliveryReceipt{
-		Kind:      "command",
-		ChatID:    chatID,
-		Title:     "/" + reply.Command,
-		Status:    boolStatus(reply.Authorized),
-		CreatedAt: s.now().UTC().Unix(),
-	})
-	return reply, nil
+	cmd, _ := ParseCommand(text)
+	if !rec.Enabled || chatID == 0 || !slices.Contains(rec.AllowedChatIDs, chatID) {
+		return CommandReply{Text: "Preview unavailable for this chat."}, nil
+	}
+	switch cmd {
+	case "help", "start", "status", "brief", "positions", "pnl", "alerts", "approvals", "tasks", "task_logs":
+		return CommandReply{Authorized: true, Command: cmd, Text: "Preview of /" + cmd + ". No workspace data was read."}, nil
+	case "close", "approve", "reject", "pause", "resume", "kill", "unkill", "task_pause", "task_resume", "task_new":
+		return CommandReply{Authorized: true, Command: cmd, Text: "Preview of /" + cmd + ". No action was taken. Sender and action permissions are checked on delivery."}, nil
+	default:
+		return CommandReply{Text: "Preview unavailable. Enter a supported slash command."}, nil
+	}
 }
 
 func boolStatus(authorized bool) string {

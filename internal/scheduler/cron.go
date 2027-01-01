@@ -92,12 +92,51 @@ func ParseCron(expression string) (CronRule, error) {
 			}
 		}
 	}
+	// February in a leap year includes every possible month/day pair.
+	// A restricted weekday can still match via the standard OR rule.
+	if rule[2].Wild || rule[4].Wild {
+		for month := time.January; month <= time.December; month++ {
+			if rule[3].Has(int(month)) {
+				last := time.Date(2000, month+1, 0, 0, 0, 0, 0, time.UTC).Day()
+				if rule[2].Bits&((1<<(last+1))-1) != 0 {
+					return rule, nil
+				}
+			}
+		}
+		return rule, errors.New("cron has no possible calendar date")
+	}
 	return rule, nil
+}
+
+// NextUTC is for recurring UTC Tasks without a reviewed end date. Skip
+// whole dates, including the eight-year leap-day gap around non-leap centuries.
+func (r CronRule) NextUTC(after int64) int64 {
+	start := time.Unix(after, 0).UTC()
+	end := start.AddDate(8, 0, 1)
+	for d := start.Truncate(24 * time.Hour); d.Before(end); d = d.AddDate(0, 0, 1) {
+		if !r.matchesDate(d) {
+			continue
+		}
+		for h := 0; h < 24; h++ {
+			if !r[1].Has(h) {
+				continue
+			}
+			for m := 0; m < 60; m++ {
+				if at := d.Unix() + int64(h*3600+m*60); at > after && r[0].Has(m) {
+					return at
+				}
+			}
+		}
+	}
+	return 0
 }
 
 // Matches reports whether t satisfies this cron rule in t's attached location.
 func (r CronRule) Matches(t time.Time) bool {
-	if !r[0].Has(t.Minute()) || !r[1].Has(t.Hour()) || !r[3].Has(int(t.Month())) {
+	return r[0].Has(t.Minute()) && r[1].Has(t.Hour()) && r.matchesDate(t)
+}
+func (r CronRule) matchesDate(t time.Time) bool {
+	if !r[3].Has(int(t.Month())) {
 		return false
 	}
 	day, week := r[2].Has(t.Day()), r[4].Has(int(t.Weekday()))

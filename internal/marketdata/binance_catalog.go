@@ -209,17 +209,7 @@ func (s *Service) listBinanceInstruments(ctx context.Context) ([]Instrument, err
 	if s.fixtureMode {
 		return fixtureBinanceCatalog(nowSec), nil
 	}
-	if s.binanceCatalogCache != nil {
-		if hit, ok := s.binanceCatalogCache.get("binance:catalog"); ok && len(hit) > 0 {
-			return hit, nil
-		}
-	}
-	val, err := s.flight.Do(ctx, "binance:catalog", func(ctx context.Context) (any, error) {
-		if s.binanceCatalogCache != nil {
-			if hit, ok := s.binanceCatalogCache.get("binance:catalog"); ok && len(hit) > 0 {
-				return hit, nil
-			}
-		}
+	return s.binanceCatalogCache.load(ctx, s.flight, "binance:catalog", func(ctx context.Context) ([]Instrument, error) {
 		fCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
 
@@ -268,17 +258,10 @@ func (s *Service) listBinanceInstruments(ctx context.Context) ([]Instrument, err
 			}
 			return fixtureBinanceCatalog(nowSec), nil
 		}
-		if s.binanceCatalogCache != nil {
-			s.binanceCatalogCache.set("binance:catalog", combined, binanceCatalogTTL)
-		}
+		s.binanceCatalogCache.set("binance:catalog", combined, binanceCatalogTTL)
 		s.lighterStatsMu.Lock()
 		s.binanceLastGood = append([]Instrument(nil), combined...)
 		s.lighterStatsMu.Unlock()
 		return combined, nil
 	})
-	if err != nil {
-		return nil, err
-	}
-	out, _ := val.([]Instrument)
-	return out, nil
 }

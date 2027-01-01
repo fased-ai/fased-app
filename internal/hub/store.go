@@ -266,6 +266,21 @@ ON CONFLICT(package_id, version) DO UPDATE SET
 	if err != nil {
 		return false, err
 	}
+	// Catalog and version history must describe the same reviewed content.
+	// An ignored SQLite write can otherwise commit just half of the upgrade.
+	var matched int
+	err = tx.QueryRowContext(ctx, `SELECT 1 FROM hub_packages p
+JOIN hub_package_versions v ON v.package_id=p.id AND v.version=p.version
+WHERE p.id=? AND p.version=? AND p.author_pubkey_hex=? AND p.payload_sha256=? AND p.payload=?
+AND v.author_pubkey_hex=p.author_pubkey_hex AND v.payload_sha256=p.payload_sha256
+AND v.payload=p.payload AND v.manifest_json=?`,
+		pkg.ID, pkg.Version, pkg.AuthorPubKeyHex, pkg.PayloadSHA256, pkg.Payload, manifestJSON).Scan(&matched)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, ErrVersionConflict
+	}
+	if err != nil {
+		return false, err
+	}
 	return added, tx.Commit()
 }
 
@@ -386,16 +401,21 @@ FROM hub_package_versions WHERE package_id = ? AND version = ?
 	return ver, nil
 }
 
-func (s *store) markInstalled(ctx context.Context, id string) error {
+func (s *store) markInstalled(ctx context.Context, pkg Package) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	res, err := s.db.ExecContext(ctx, `UPDATE hub_packages SET installed = 1 WHERE id = ?`, id)
+	res, err := s.db.ExecContext(ctx, `UPDATE hub_packages SET installed = 1
+WHERE id = ? AND version = ? AND author_pubkey_hex = ? AND payload_sha256 = ?`,
+		pkg.ID, pkg.Version, pkg.AuthorPubKeyHex, pkg.PayloadSHA256)
 	if err != nil {
 		return err
 	}
-	affected, _ := res.RowsAffected()
-	if affected == 0 {
-		return ErrPackageNotFound
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if affected != 1 {
+		return ErrInstallHashMismatch
 	}
 	return nil
 }

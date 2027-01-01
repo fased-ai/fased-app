@@ -16,7 +16,15 @@ func desktopQuote(s string) string {
 	return "\"" + strings.NewReplacer("\\", "\\\\", "\"", "\\\"", "$", "\\$", "`", "\\`", "%", "%%").Replace(s) + "\""
 }
 func shortcutDefinition(p Paths) []byte {
-	return []byte("[Desktop Entry]\nType=Application\nName=Fased App\nComment=Private trading automation workspace\nExec=" + desktopQuote(filepath.Join(p.Root, engineName)) + " open --prefix " + desktopQuote(p.Root) + " --data-dir " + desktopQuote(p.Data) + " %u\nTerminal=false\nCategories=Finance;\nMimeType=x-scheme-handler/fased;\n")
+	release, _ := os.ReadFile("/etc/os-release")
+	return shortcutForRelease(p, string(release))
+}
+func shortcutForRelease(p Paths, release string) []byte {
+	entry := "[Desktop Entry]\nType=Application\nName=Fased App\nComment=Private trading automation workspace\nExec=" + desktopQuote(filepath.Join(p.Root, engineName)) + " open --prefix " + desktopQuote(p.Root) + " --data-dir " + desktopQuote(p.Data) + " %u\nTerminal=false\nCategories=Finance;\nMimeType=x-scheme-handler/fased;\n"
+	if strings.Contains(release, "\nID=fedora\n") && strings.Contains(release, "\nVERSION_ID=45\n") {
+		entry += "Actions=CheckVersion;DeviceProtection;\n\n[Desktop Action CheckVersion]\nName=Check installed version\nExec=" + desktopQuote(filepath.Join(p.Root, desktopName)) + " --check-installed-version\n\n[Desktop Action DeviceProtection]\nName=Advanced device protection (multiple administrator prompts)\nExec=" + desktopQuote(filepath.Join(p.Root, desktopName)) + " --enable-device-protection\n"
+	}
+	return []byte(entry)
 }
 func shortcutLink() (string, error) {
 	h, e := os.UserHomeDir()

@@ -176,3 +176,34 @@ func sortedKeys(m map[string]struct{}) []string {
 	sort.Strings(out)
 	return out
 }
+
+// ReplayCompatibility concerns the closed-bar Paper route only. No provider,
+// account, script store or market service is opened to classify a catalog.
+type ReplayCompatibility struct {
+	Status string `json:"status"`
+	Reason string `json:"reason"`
+}
+
+func replayCompatibility(pkg Package, bindings *InstallBindings) *ReplayCompatibility {
+	if pkg.Kind != KindTaskFlow {
+		return nil
+	}
+	if !pkg.Verified || pkg.PayloadSHA256 != HashPayload(pkg.Payload) {
+		return &ReplayCompatibility{"unsupported", "Verify this workflow version before review"}
+	}
+	draft, err := taskFlowDraft(pkg, bindings)
+	if err != nil || tasks.NormalizeAndValidate(&draft) != nil {
+		return &ReplayCompatibility{"unsupported", "Workflow draft failed validation"}
+	}
+	plan, err := draft.PaperReplayPlan()
+	switch {
+	case err != nil:
+		return &ReplayCompatibility{"unsupported", err.Error()}
+	case plan.Setup != "":
+		return &ReplayCompatibility{"setup_required", plan.Setup}
+	case len(plan.ScriptIDs) > 0:
+		return &ReplayCompatibility{"setup_required", "Verify the referenced strategy scripts locally"}
+	default:
+		return &ReplayCompatibility{"ready_for_review", "Replay requires fresh market data and owner review"}
+	}
+}

@@ -388,6 +388,11 @@ export async function buildLinuxDesktopPackages({
         desktopFile,
         iconFile,
       });
+      // Use the same fallback epoch as the CLI archive. Neither the build
+      // host nor the wall clock should change the unsigned package digest.
+      const epoch = process.env.SOURCE_DATE_EPOCH ?? "1704067200";
+      if (!/^(0|[1-9]\d{0,9})$/.test(epoch) || Number(epoch) > 0xffffffff)
+        throw new Error("Invalid RPM SOURCE_DATE_EPOCH");
       // Some RPM versions exit zero even when check-files fails to start.
       const build = spawnSync(
         "rpmbuild",
@@ -395,12 +400,20 @@ export async function buildLinuxDesktopPackages({
           "-bb",
           "--define",
           `_topdir ${rpmTopDir}`,
+          "--define",
+          "_buildhost localhost",
+          "--define",
+          "use_source_date_epoch_as_buildtime 1",
+          "--define",
+          "clamp_mtime_to_source_date_epoch 1",
+          "--define",
+          "build_mtime_policy clamp_to_source_date_epoch",
           "--target",
           stagedRpm.rpmArch,
           stagedRpm.specPath,
         ],
         {
-          env: { ...process.env, LC_ALL: "C" },
+          env: { ...process.env, LC_ALL: "C", SOURCE_DATE_EPOCH: epoch },
           encoding: "utf8",
           stdio: ["ignore", "inherit", "pipe"],
         },

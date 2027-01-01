@@ -14,6 +14,7 @@ import (
 )
 
 // The public fills identify gross proceeds but do not establish actual fees.
+const polymarketNet = "polymarket_verified_net"
 const polymarketRoundTrip = "polymarket_roundtrip"
 
 // collectPolymarketJournalEntries converts closed Polymarket trade round-trips (FIFO per tokenId)
@@ -42,25 +43,59 @@ func (s *Sources) collectPolymarketJournalEntries(ctx context.Context) ([]Journa
 
 		sort.SliceStable(trades, func(i, j int) bool { return trades[i].Timestamp < trades[j].Timestamp })
 		lotsByToken := make(map[string]accounting.Lots)
-		seen := map[string]bool{}
-		for _, tr := range trades {
+		unknown := make(map[string]accounting.Lots)
+		remainder := make(map[string]float64)
+		seen := map[string]int{}
+		for i, tr := range trades {
 			tokKey := tr.TokenID
 			// Preserve existing import IDs while using the original precision for FIFO.
 			key := fmt.Sprintf("%s|%s|%s|%s|%d|%g|%g", low, tokKey, tr.Side, tr.TransactionHash, tr.Timestamp, math.Round(tr.Price*1e4)/1e4, math.Round(tr.Size*1e4)/1e4)
-			if seen[key] {
+			// Hex case can change across pages. Never choose between two legacy
+			// import IDs for the same fill based on cursor order.
+			identity := strings.ToLower(key)
+			if prior, ok := seen[identity]; ok {
+				// A rounded import ID cannot decide between conflicting fills.
+				prev := trades[prior]
+				a, b := prev.FeeMicros, tr.FeeMicros
+				if prev.TransactionHash != tr.TransactionHash || prev.Price != tr.Price || prev.Size != tr.Size || !strings.EqualFold(prev.ConditionID, tr.ConditionID) ||
+					(a == nil) != (b == nil) || (a != nil && *a != *b) {
+					return nil, errors.New("conflicting Polymarket fill history")
+				}
 				continue
 			}
-			seen[key] = true
+			seen[identity] = i
 			tsMs := tr.Timestamp * 1000
 			book := lotsByToken[tokKey]
-			match := book.Apply(tr.Side, tr.Size, tr.Price, 0, tsMs, false)
+			// Track unknown costs through the same FIFO splits as known fees.
+			var fee, missing float64
+			if tr.FeeMicros == nil {
+				missing = tr.Size
+			} else {
+				fee = float64(*tr.FeeMicros)
+			}
+			mask := unknown[tokKey]
+			unpriced := mask.Apply(tr.Side, tr.Size, tr.Price, missing, tsMs, false)
+			unknown[tokKey] = mask
+			match := book.Apply(tr.Side, tr.Size, tr.Price, fee, tsMs, false)
 			lotsByToken[tokKey] = book
 			if match.Quantity == 0 || match.Remaining > 1e-9 {
 				continue
 			}
 			matched, entryPx, openMs := match.Quantity, match.Entry, match.OpenedMS
 			gross := match.Gross(tr.Price)
+			cycle, reason := polymarketRoundTrip, "Gross, fees unavailable · "
+			pnl, paid := math.Round(gross*100)/100, 0.0
 			outcome := classifyClosedOutcome(gross)
+			if unpriced.Fees == 0 {
+				cycle, reason = polymarketNet, "Net of exchange fees · "
+				alloc := match.Fees + remainder[tokKey]
+				paid = math.Round(alloc) / 1e6
+				remainder[tokKey] = alloc - math.Round(alloc)
+				pnl = (math.Round(gross*1e6) - math.Round(alloc)) / 1e6
+				outcome = classifyClosedOutcome(pnl * 1e6)
+			} else {
+				delete(remainder, tokKey)
+			}
 			sym := nonEmpty(tr.Slug, tr.Outcome)
 			if len(sym) > 36 {
 				sym = sym[:36]
@@ -68,7 +103,8 @@ func (s *Sources) collectPolymarketJournalEntries(ctx context.Context) ([]Journa
 			sum := sha256.Sum256([]byte(key))
 			out = append(out, JournalEntry{
 				ID:         "poly_" + hex.EncodeToString(sum[:6]),
-				CycleID:    polymarketRoundTrip,
+				CycleID:    cycle,
+				FeeUSD:     paid,
 				Seat:       SeatID("polymarket"),
 				Source:     "polymarket",
 				Venue:      "polymarket",
@@ -81,9 +117,9 @@ func (s *Sources) collectPolymarketJournalEntries(ctx context.Context) ([]Journa
 				EntryPrice: math.Round(entryPx*10000) / 10000,
 				ExitPrice:  tr.Price,
 				Quantity:   math.Round(matched*10000) / 10000,
-				PnLUSD:     math.Round(gross*100) / 100,
+				PnLUSD:     pnl,
 				SetupTag:   "polymarket",
-				Reason:     "Gross, fees unavailable · " + nonEmpty(tr.Title, "Polymarket CLOB close"),
+				Reason:     reason + nonEmpty(tr.Title, "Polymarket CLOB close"),
 				CreatedAt:  openMs,
 				ClosedAt:   tsMs,
 				UpdatedAt:  tsMs,
@@ -107,8 +143,12 @@ func (s *Sources) SyncPolymarketJournal(ctx context.Context) (map[string]any, er
 	if err != nil {
 		return nil, err
 	}
+	missing := false
+	for _, j := range entries {
+		missing = missing || j.CycleID == polymarketRoundTrip
+	}
 	return map[string]any{
-		"feesUnavailable": len(entries) > 0,
+		"feesUnavailable": missing,
 		"synced":          synced,
 		"skipped":         skipped,
 		"entries":         entries,

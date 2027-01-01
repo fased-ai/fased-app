@@ -95,7 +95,7 @@ func TestSchemaDriftPersistsAcrossRepeatedSyncUntilApprovedAndBlocksUnlisted(t *
 	}
 
 	// Explicit owner approval promotes PendingSchemaSHA256 and unblocks tool.
-	approved, err := svc.ApproveToolSchema(t.Context(), "drift-srv", "quote_lookup")
+	approved, err := svc.ApproveToolSchema(t.Context(), "drift-srv", SchemaReview{"quote_lookup", srv.URL, origHash, s3.Tools[0].PendingSchemaSHA256})
 	if err != nil {
 		t.Fatalf("ApproveToolSchema: %v", err)
 	}

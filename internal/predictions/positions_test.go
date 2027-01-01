@@ -93,6 +93,7 @@ func TestFetchUserPositionsTradesAndGammaSearch(t *testing.T) {
 								"active":          true,
 								"closed":          false,
 								"acceptingOrders": true,
+								"outcomes":        `["Yes","No"]`,
 								"outcomePrices":   `["0.34","0.66"]`,
 								"volume24hr":      790000,
 								"liquidityNum":    490000,

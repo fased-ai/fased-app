@@ -31,13 +31,15 @@ type Store struct {
 	mu               sync.RWMutex
 	db               *sql.DB
 	now              func() time.Time
-	onMutate         func(deletedTaskID string)
+	lastSignalPrune  int64
+	onBlocked        func(taskID, runID string)
+	onMutate         func(deletedTaskID string, indexUnchanged bool)
 	routineRunsMuted func() bool
 }
 
 // SetMutationHook registers an optional callback invoked after task mutations
 // commit (outside Store.mu). deletedTaskID is populated on DeleteTask.
-func (s *Store) SetMutationHook(fn func(deletedTaskID string)) {
+func (s *Store) SetMutationHook(fn func(deletedTaskID string, indexUnchanged bool)) {
 	if s == nil {
 		return
 	}
@@ -47,40 +49,69 @@ func (s *Store) SetMutationHook(fn func(deletedTaskID string)) {
 }
 
 func (s *Store) finishMutation(mutated bool, deletedTaskID string) {
+	s.finishChange(mutated, deletedTaskID, false)
+}
+
+func (s *Store) finishChange(mutated bool, deletedTaskID string, indexUnchanged bool) {
 	hook := s.onMutate
 	s.mu.Unlock()
 	if mutated && hook != nil {
-		hook(deletedTaskID)
+		hook(deletedTaskID, indexUnchanged)
 	}
 }
 
 // CountActiveTasks returns the counts of active tasks and active event-listening tasks.
-func (s *Store) CountActiveTasks(ctx context.Context) (activeTotal int, activeEvent int, err error) {
+func (s *Store) CountActiveTasks(ctx context.Context) (int, int, error) {
+	total, events, _, err := s.countActive(ctx, nil)
+	return total, events, err
+}
+
+func (s *Store) countActive(ctx context.Context, byFilter map[string][]string) (activeTotal int, activeEvent int, timed int, err error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	rows, err := s.db.QueryContext(ctx, `SELECT schedule_kind, schedule_spec_json FROM tasks WHERE status = ?`, string(StatusActive))
+	rows, err := s.db.QueryContext(ctx, `SELECT id, schedule_kind, schedule_spec_json,
+		CASE WHEN schedule_kind != ? OR next_run_at > 0 THEN 1
+		     WHEN json_valid(constraints_json) THEN COALESCE(json_extract(constraints_json,'$.expiresAt'),0)>0
+		     ELSE 1 END
+		FROM tasks WHERE status = ?`, string(ScheduleEvent), string(StatusActive))
 	if err != nil {
-		return 0, 0, err
+		return 0, 0, 0, err
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var kind, specJSON string
-		if sErr := rows.Scan(&kind, &specJSON); sErr != nil {
-			return 0, 0, sErr
+		var id, kind, specJSON string
+		var needsTimer int
+		if sErr := rows.Scan(&id, &kind, &specJSON, &needsTimer); sErr != nil {
+			return 0, 0, 0, sErr
 		}
 		activeTotal++
-		if ScheduleKind(kind) == ScheduleEvent {
-			activeEvent++
+		timed += needsTimer
+		if ScheduleKind(kind) != ScheduleEvent && ScheduleKind(kind) != ScheduleContinuous {
 			continue
 		}
-		if ScheduleKind(kind) == ScheduleContinuous && strings.TrimSpace(specJSON) != "" {
-			var spec ScheduleSpec
-			if json.Unmarshal([]byte(specJSON), &spec) == nil && strings.TrimSpace(spec.EventFilter) != "" {
-				activeEvent++
+		var spec ScheduleSpec
+		if json.Unmarshal([]byte(specJSON), &spec) != nil {
+			return 0, 0, 0, errors.New("invalid event schedule")
+		}
+		if ScheduleKind(kind) == ScheduleContinuous && strings.TrimSpace(spec.EventFilter) == "" {
+			continue
+		}
+		activeEvent++
+		if byFilter != nil {
+			raw := strings.ToLower(strings.TrimSpace(spec.EventFilter))
+			if raw == "" {
+				raw = "*"
+			}
+			for part := range strings.SplitSeq(raw, ",") {
+				key := strings.TrimSpace(part)
+				ids := byFilter[key]
+				if key != "" && (len(ids) == 0 || ids[len(ids)-1] != id) {
+					byFilter[key] = append(ids, id)
+				}
 			}
 		}
 	}
-	return activeTotal, activeEvent, rows.Err()
+	return activeTotal, activeEvent, timed, rows.Err()
 }
 
 func randomHexID(prefix string) string {
@@ -151,7 +182,8 @@ func (s *Store) Close() error {
 }
 
 // PruneRetention bounds per-task run and revision history so long-running deployments
-// do not accumulate unbounded telemetry. Loss evidence is financial history.
+// do not accumulate unbounded telemetry. Spend and loss caps read the original
+// receipts, so financial history must survive even after inbox acknowledgement.
 func (s *Store) PruneRetention(ctx context.Context, maxRunsPerTask, maxRevisionsPerTask int) (int64, error) {
 	if s == nil || s.db == nil {
 		return 0, nil
@@ -162,10 +194,11 @@ func (s *Store) PruneRetention(ctx context.Context, maxRunsPerTask, maxRevisions
 	if maxRunsPerTask > 0 {
 		res, err := s.db.ExecContext(ctx, `
 DELETE FROM task_runs
-WHERE status NOT IN ('uncertain','pending_approval') AND id IN (
+WHERE id IN (
 	SELECT id FROM (
 		SELECT id, ROW_NUMBER() OVER (PARTITION BY task_id ORDER BY started_at DESC, id DESC) AS rn
 		FROM task_runs WHERE trigger_source<>'pnl_settlement'
+		  AND cost_microusd=0 AND pnl_microusd=0 AND status NOT IN ('uncertain','pending_approval','running')
  ) WHERE rn > ?
 ) AND NOT EXISTS (SELECT 1 FROM task_signal_dedupe d WHERE d.task_id=task_runs.task_id AND d.node_id=? AND d.bar_time=1 AND d.signal_kind=task_runs.id)`, maxRunsPerTask, inboxNode)
 		if err != nil {
@@ -184,6 +217,13 @@ WHERE status NOT IN ('active', 'promoted') AND id IN (
 		FROM task_revisions
 		WHERE status NOT IN ('active', 'promoted')
 	) WHERE rn > ?
+)
+-- Proposals must not evict the baseline or the prior deployment.
+AND NOT EXISTS (
+ SELECT 1 FROM tasks t WHERE t.id=task_revisions.task_id AND t.goal_domain<>'mining'
+ AND task_revisions.status='superseded' AND (task_revisions.validation_kind='baseline'
+ OR task_revisions.id=(SELECT r.id FROM task_revisions r WHERE r.task_id=t.id
+ AND r.status='superseded' AND r.version<t.active_revision ORDER BY r.version DESC LIMIT 1))
 )`, maxRevisionsPerTask)
 		if err != nil {
 			return total, err
@@ -261,7 +301,12 @@ CREATE TABLE IF NOT EXISTS task_runs (
   result_json TEXT NOT NULL DEFAULT '',
   error TEXT NOT NULL DEFAULT ''
 );
+CREATE INDEX IF NOT EXISTS idx_task_runs_loss ON task_runs(task_id,started_at,pnl_microusd) WHERE ` + lossReceipt + `;
+CREATE INDEX IF NOT EXISTS idx_task_runs_spend ON task_runs(task_id,cost_microusd) WHERE ` + spendReceipt + `;
+CREATE INDEX IF NOT EXISTS idx_task_runs_uncertain ON task_runs(task_id) WHERE status='uncertain';
+CREATE INDEX IF NOT EXISTS idx_task_runs_running ON task_runs(task_id) WHERE status='running';
 CREATE INDEX IF NOT EXISTS idx_task_runs_task_started ON task_runs(task_id, started_at DESC);
+CREATE INDEX IF NOT EXISTS idx_task_runs_recent ON task_runs(started_at DESC, id DESC);
 
 CREATE TABLE IF NOT EXISTS task_logs (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -275,6 +320,8 @@ CREATE TABLE IF NOT EXISTS task_logs (
   meta_json TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_task_logs_task_id ON task_logs(task_id, id DESC);
+CREATE INDEX IF NOT EXISTS idx_task_logs_webhook_source ON task_logs(` + webhookLogSource + `,task_id) WHERE ` + webhookLog + `;
+DROP INDEX IF EXISTS idx_task_logs_trigger_source;
 
 CREATE TABLE IF NOT EXISTS task_personas (
   id TEXT PRIMARY KEY,
@@ -390,7 +437,12 @@ CREATE TABLE IF NOT EXISTS task_signal_dedupe (
   PRIMARY KEY (task_id, node_id, bar_time, signal_kind)
 );
 CREATE INDEX IF NOT EXISTS idx_tasks_status_next_run ON tasks(status, next_run_at);
-CREATE INDEX IF NOT EXISTS idx_task_signal_dedupe_ts ON task_signal_dedupe(claimed_at);`
+CREATE INDEX IF NOT EXISTS idx_tasks_active_expiry ON tasks(status, ` + taskExpirySQL + `)
+ WHERE status='active' AND ` + taskExpirySQL + `>=1;
+CREATE INDEX IF NOT EXISTS idx_task_signal_dedupe_ts ON task_signal_dedupe(claimed_at);
+CREATE INDEX IF NOT EXISTS idx_task_webhook_source ON task_signal_dedupe(node_id) WHERE node_id GLOB '@source:webhook:*';
+CREATE INDEX IF NOT EXISTS idx_pending_task_notices ON task_signal_dedupe(node_id,bar_time)
+ WHERE node_id='` + inboxNode + `' AND bar_time=1;`
 	if _, err := db.ExecContext(ctx, ddl); err != nil {
 		return fmt.Errorf("migrate tasks sqlite: %w", err)
 	}
@@ -459,7 +511,7 @@ func (s *Store) CreateTask(ctx context.Context, in Task) (Task, error) {
 			return Task{}, err
 		}
 	}
-	if in.Status == StatusActive && in.NextRunAt == 0 {
+	if in.Status == StatusActive && (in.NextRunAt == 0 || in.ScheduleKind == ScheduleCron) {
 		in.NextRunAt = computeNextRunAt(in, nowUnix, true)
 	}
 	if err := s.pinResearchDraft(ctx, &in); err != nil {
@@ -602,10 +654,29 @@ func (s *Store) ListTasks(ctx context.Context, f TaskFilter) ([]Task, error) {
 }
 
 func (s *Store) listMatchingTasks(ctx context.Context, f TaskFilter) ([]Task, error) {
+	return s.selectTasks(ctx, f, "")
+}
+
+const taskExpirySQL = `CASE WHEN json_valid(constraints_json) THEN json_extract(constraints_json,'$.expiresAt') END`
+
+// The OR form only used the status prefix and parsed every active task on
+// every tick. Search the two windows separately. IN visits a task once
+// even when its next run and expiry are both due.
+const dueTaskCondition = ` AND rowid IN (
+	SELECT rowid FROM tasks WHERE status='active' AND next_run_at BETWEEN 1 AND ?
+	UNION ALL
+	SELECT rowid FROM tasks WHERE status='active' AND ` + taskExpirySQL + `>=1 AND ` + taskExpirySQL + `<=?
+)`
+
+func (s *Store) dueTasks(ctx context.Context, at int64) ([]Task, error) {
+	// Expiry applies even to event-only subscriptions with no next run.
+	return s.selectTasks(ctx, TaskFilter{}, dueTaskCondition, at, at)
+}
+
+func (s *Store) selectTasks(ctx context.Context, f TaskFilter, condition string, args ...any) ([]Task, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	query := "SELECT " + taskSelectCols + " FROM tasks WHERE 1=1"
-	var args []any
+	query := "SELECT " + taskSelectCols + " FROM tasks WHERE 1=1" + condition
 	if f.GoalDomain != "" {
 		query += " AND goal_domain=?"
 		args = append(args, f.GoalDomain)
@@ -783,6 +854,10 @@ func (s *Store) setTaskStatus(ctx context.Context, id string, status TaskStatus,
 	nowUnix := s.now().Unix()
 	if status == StatusActive {
 		if t.GoalDomain != GoalMining {
+			reviewedResearch := reviewed != nil && reviewed.ownerPanel && t.GoalDomain == GoalResearch && t.ResearchGraph() && t.Constraints.MaxSpendUSD == 0
+			if err := s.checkPaidHold(ctx, id, reviewedResearch); err != nil {
+				return Task{}, err
+			}
 			strict, e := s.strictLocked(ctx)
 			if e != nil {
 				return Task{}, e
@@ -856,7 +931,13 @@ func (s *Store) setTaskStatus(ctx context.Context, id string, status TaskStatus,
 	if err != nil {
 		return Task{}, err
 	}
-	_, err = s.db.ExecContext(ctx, `UPDATE tasks SET status=?, next_run_at=?, last_error=?, updated_at=?,attachments_json=?,policy_hash=? WHERE id=?`, string(t.Status), t.NextRunAt, t.LastError, t.UpdatedAt, string(att), t.PolicyHash, t.ID)
+	const updateStatus = `UPDATE tasks SET status=?, next_run_at=?, last_error=?, updated_at=?,attachments_json=?,policy_hash=? WHERE id=?`
+	args := []any{string(t.Status), t.NextRunAt, t.LastError, t.UpdatedAt, string(att), t.PolicyHash, t.ID}
+	if status == StatusPaused && t.GoalDomain != GoalMining {
+		err = s.writeRecovery(ctx, "1", updateStatus, args...)
+	} else {
+		_, err = s.db.ExecContext(ctx, updateStatus, args...)
+	}
 	if err == nil {
 		delete(s.permits, id)
 		mutated = true
@@ -913,14 +994,30 @@ func (s *Store) DeleteTask(ctx context.Context, id string) error {
 	mutated := false
 	deletedID := ""
 	defer func() { s.finishMutation(mutated, deletedID) }()
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
 	var retained bool
-	if err := s.db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM mining_group_members WHERE task_id=?)", id).Scan(&retained); err != nil {
+	if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM mining_group_members WHERE task_id=?)", id).Scan(&retained); err != nil {
 		return err
 	}
 	if retained {
 		return errors.New("stop the mining task instead; its group retains the budget and receipt history")
 	}
-	res, err := s.db.ExecContext(ctx, `DELETE FROM tasks WHERE id=?`, id)
+	if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM task_runs WHERE task_id=? AND status IN ('uncertain','pending_approval','running'))`, id).Scan(&retained); err != nil {
+		return err
+	}
+	if retained {
+		return errors.New("resolve pending or uncertain runs before deleting the task")
+	}
+	// Cascading deletion must not erase malformed or overflowing charge evidence.
+	var total int64
+	if err = tx.QueryRowContext(ctx, taskCostSQL, id).Scan(&total); err != nil {
+		return errors.Join(errSpendUnknown, err)
+	}
+	res, err := tx.ExecContext(ctx, `DELETE FROM tasks WHERE id=?`, id)
 	if err != nil {
 		return err
 	}
@@ -928,8 +1025,15 @@ func (s *Store) DeleteTask(ctx context.Context, id string) error {
 	if n == 0 {
 		return sql.ErrNoRows
 	}
-	_, _ = s.db.ExecContext(ctx, `DELETE FROM mining_task_slots WHERE task_id=?`, id)
-	_, _ = s.db.ExecContext(ctx, `DELETE FROM task_signal_dedupe WHERE task_id=?`, id)
+	if _, err = tx.ExecContext(ctx, `DELETE FROM mining_task_slots WHERE task_id=?`, id); err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, `DELETE FROM task_signal_dedupe WHERE task_id=?`, id); err != nil {
+		return err
+	}
+	if err = tx.Commit(); err != nil {
+		return err
+	}
 	mutated = true
 	deletedID = id
 	return nil
@@ -1055,16 +1159,42 @@ func (s *Store) ListEdges(ctx context.Context, taskID string) ([]TaskEdge, error
 	return listEdges(ctx, s.db, taskID)
 }
 
+const taskEdgeSelect = `SELECT id, parent_task_id, child_task_id, condition, payload_map_json, created_at FROM task_edges`
+const dispatchEdgeSQL = taskEdgeSelect + " WHERE parent_task_id=? ORDER BY created_at ASC, rowid ASC"
+
+// Reviews include both directions. Dispatch only follows outgoing links,
+// using the existing unique (parent_task_id, child_task_id) index.
+func (s *Store) outgoingEdges(ctx context.Context, parentID string) ([]TaskEdge, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return readEdges(ctx, s.db, dispatchEdgeSQL, parentID)
+}
+
+func (s *Store) currentLink(ctx context.Context, edge TaskEdge, parentPolicy, childPolicy string) bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var one int
+	return s.db.QueryRowContext(ctx, `SELECT 1 FROM task_edges e
+        JOIN tasks p ON p.id=e.parent_task_id JOIN tasks c ON c.id=e.child_task_id
+        WHERE e.id=? AND e.parent_task_id=? AND e.child_task_id=?
+        AND e.condition=? AND e.payload_map_json=? AND e.created_at=?
+        AND p.status='active' AND p.policy_hash=? AND c.status='active' AND c.policy_hash=?`,
+		edge.ID, edge.ParentTaskID, edge.ChildTaskID, edge.Condition, edge.PayloadMapJSON, edge.CreatedAt, parentPolicy, childPolicy).Scan(&one) == nil
+}
+
 func listEdges(ctx context.Context, q taskQuery, taskID string) ([]TaskEdge, error) {
-	query := `SELECT id, parent_task_id, child_task_id, condition, payload_map_json, created_at FROM task_edges`
-	var args []any
+	if strings.TrimSpace(taskID) == "" {
+		return readEdges(ctx, q, taskEdgeSelect+" ORDER BY created_at ASC")
+	}
+	return readEdges(ctx, q, taskEdgeSelect+" WHERE parent_task_id=? OR child_task_id=? ORDER BY created_at ASC", taskID, taskID)
+}
+
+func readEdges(ctx context.Context, q taskQuery, query string, args ...any) ([]TaskEdge, error) {
 	var out []TaskEdge
-	if strings.TrimSpace(taskID) != "" {
-		query += " WHERE parent_task_id=? OR child_task_id=?"
-		args = []any{taskID, taskID}
+	if len(args) > 0 {
 		out = []TaskEdge{}
 	}
-	rows, err := q.QueryContext(ctx, query+" ORDER BY created_at ASC", args...)
+	rows, err := q.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -1107,16 +1237,30 @@ func (s *Store) RecordRun(ctx context.Context, run TaskRun, updatedHybridAt int6
 	return s.recordRun(ctx, run, updatedHybridAt, false, nil)
 }
 func (s *Store) recordRun(ctx context.Context, run TaskRun, updatedHybridAt int64, admitted bool, original *Task, logs ...*TaskLog) (Task, error) {
+	if run.CostMicroUSD < 0 {
+		return Task{}, errors.New("negative task charge")
+	}
 	s.mu.Lock()
 	mutated := false
-	defer func() { s.finishMutation(mutated, "") }()
 	t, err := s.getTaskLocked(ctx, run.TaskID)
+	// Use the locked row, not a potentially stale pre-run snapshot.
+	initialStatus, initialNext := t.Status, t.NextRunAt
+	defer func() {
+		// countActive always counts non-event schedules as timed. Advancing
+		// their deadline changes only the SQL due index, not subscriptions.
+		stableIndex := t.GoalDomain != GoalMining && t.Status == initialStatus &&
+			(t.ScheduleKind != ScheduleEvent || t.NextRunAt == initialNext)
+		s.finishChange(mutated, "", t.Status == StatusDraft || stableIndex)
+	}()
 	if err != nil {
 		return Task{}, err
 	}
 	discarded := original != nil && original.ResearchGraph() && admitted && (t.Status != StatusActive || t.PolicyHash != original.PolicyHash || s.checkResearchGrant(t) != nil)
 	if discarded {
-		run.Status, run.ResultJSON, run.DecisionSummary, run.Error = "failed", "", "", "research grant no longer valid"
+		if run.Status != "uncertain" {
+			run.Status = "failed"
+		}
+		run.ResultJSON, run.DecisionSummary, run.Error = "", "", "research grant no longer valid"
 	}
 	if run.ID == "" {
 		run.ID = randomHexID("run_")
@@ -1156,7 +1300,17 @@ func (s *Store) recordRun(ctx context.Context, run TaskRun, updatedHybridAt int6
 	}
 	defer tx.Rollback()
 	if admitted {
-		result, err := tx.ExecContext(ctx, `DELETE FROM task_runs WHERE id=? AND task_id=? AND status='uncertain' AND action_taken IN ('fill_admitted','schedule_admitted','paper_admitted','paper_routing') AND trigger_source=?`, run.ID, t.ID, run.TriggerSource)
+		// Bind a late result to its admitted deployment, even if the current
+		// task has been edited. Never replace unresolved usage evidence.
+		if original == nil || original.ID != run.TaskID || original.ActiveRevision != run.RevisionVersion {
+			return Task{}, errors.New("task result does not match its admission")
+		}
+		result, err := tx.ExecContext(ctx, `DELETE FROM task_runs
+ WHERE id=? AND task_id=? AND status='uncertain'
+ AND action_taken IN ('fill_admitted','schedule_admitted','run_admitted','paper_admitted','paper_routing')
+ AND trigger_source=? AND deployment_policy=? AND revision_version=?
+ AND `+bareAdmissionUsage+` AND `+validTaskCost+` AND cost_microusd<=?`,
+			run.ID, t.ID, run.TriggerSource, original.PolicyHash, original.ActiveRevision, run.CostMicroUSD)
 		if err != nil {
 			return Task{}, err
 		}
@@ -1168,7 +1322,7 @@ func (s *Store) recordRun(ctx context.Context, run TaskRun, updatedHybridAt int6
 	if original != nil {
 		policy = original.PolicyHash
 	}
-	if _, err := tx.ExecContext(ctx, `
+	result, err := tx.ExecContext(ctx, `
 INSERT INTO task_runs (
   id, task_id, parent_run_id, trigger_source, exec_mode, status, tainted,
   started_at, finished_at, duration_ms, tokens_in, tokens_out, cost_microusd,
@@ -1178,18 +1332,33 @@ INSERT INTO task_runs (
 		run.ID, run.TaskID, run.ParentRunID, run.TriggerSource, string(run.ExecMode), run.Status, taintedInt,
 		run.StartedAt, run.FinishedAt, run.DurationMs, run.TokensIn, run.TokensOut, run.CostMicroUSD,
 		run.PnLMicroUSD, run.SatEarnedAtoms, run.OutcomeKind, run.SlippageBps, run.RevisionVersion,
-		sigInt, thrInt, run.ActionTaken, run.DecisionSummary, run.ResultJSON, run.Error, policy); err != nil {
+		sigInt, thrInt, run.ActionTaken, run.DecisionSummary, run.ResultJSON, run.Error, policy)
+	if err != nil {
 		return Task{}, err
+	}
+	if n, err := result.RowsAffected(); err != nil || n != 1 {
+		return Task{}, errors.New("task run receipt was not recorded")
+	}
+	// Verify after every write, including counter, inbox and log triggers.
+	// Rollback restores the original admission if finalization changed it.
+	commitReceipt := func() error {
+		if run.CostMicroUSD != 0 || (admitted && run.Status == "uncertain") {
+			if err := verifyChargeReceipt(ctx, tx, run, policy); err != nil {
+				return err
+			}
+		}
+		return tx.Commit()
 	}
 	// Keep the original receipt, but never charge counters or route a notice
 	// through a different deployment's bindings.
-	if original != nil && original.GoalDomain != GoalMining && (t.Status != original.Status || ComputeTaskPolicyHash(t) != ComputeTaskPolicyHash(*original)) {
-		if err := tx.Commit(); err != nil {
+	if original != nil && original.GoalDomain != GoalMining && (t.Status != original.Status || !sameReceiptPolicy(t, *original)) {
+		if err := commitReceipt(); err != nil {
 			return Task{}, err
 		}
 		mutated = true
 		return t, errRunReplaced
 	}
+	previousErrors, previousMessage := t.ErrorCount, t.LastError
 	t.RunCount++
 	t.LastRunAt = run.FinishedAt
 	if t.LastRunAt == 0 {
@@ -1200,7 +1369,7 @@ INSERT INTO task_runs (
 	}
 	if t.Constraints.HasMiningLimits() && t.Status != StatusActive {
 		// A late scheduler result cannot erase a stop, skip or failure reason.
-	} else if run.Status == "failed" {
+	} else if run.Status == "failed" || (run.Status == "uncertain" && t.GoalDomain != GoalMining) {
 		t.ErrorCount++
 		t.LastError = run.Error
 	} else {
@@ -1208,7 +1377,10 @@ INSERT INTO task_runs (
 	}
 	previousStatus, previousNext := t.Status, t.NextRunAt
 	if t.Status == StatusActive {
-		if t.ResearchGraph() && run.Status != "completed" {
+		if run.Status == "uncertain" && t.GoalDomain != GoalMining {
+			// Quarantine alongside the receipt, even if the task has used its final run.
+			t.Status, t.NextRunAt = StatusPaused, 0
+		} else if t.ResearchGraph() && run.Status != "completed" {
 			t.Status = StatusPaused
 			t.NextRunAt = 0
 			if t.LastError == "" {
@@ -1230,14 +1402,26 @@ INSERT INTO task_runs (
 	}
 	t.UpdatedAt = s.now().Unix()
 	// Naming unchanged schedule columns still dirties the scheduler index in SQLite.
-	update := "UPDATE tasks SET last_run_at=?, last_hybrid_at=?, run_count=?, error_count=?, last_error=?, updated_at=?"
-	args := []any{t.LastRunAt, t.LastHybridAt, t.RunCount, t.ErrorCount, t.LastError, t.UpdatedAt}
+	update := "UPDATE tasks SET last_run_at=?, run_count=?, updated_at=?"
+	args := []any{t.LastRunAt, t.RunCount, t.UpdatedAt}
+	if updatedHybridAt > 0 {
+		update += ", last_hybrid_at=?"
+		args = append(args, updatedHybridAt)
+	}
+	if t.ErrorCount != previousErrors || t.LastError != previousMessage {
+		update += ", error_count=?, last_error=?"
+		args = append(args, t.ErrorCount, t.LastError)
+	}
 	if t.Status != previousStatus || t.NextRunAt != previousNext {
 		update += ", status=?, next_run_at=?"
 		args = append(args, string(t.Status), t.NextRunAt)
 	}
-	if _, err := tx.ExecContext(ctx, update+" WHERE id=?", append(args, t.ID)...); err != nil {
+	result, err = tx.ExecContext(ctx, update+" WHERE id=?", append(args, t.ID)...)
+	if err != nil {
 		return Task{}, err
+	}
+	if n, err := result.RowsAffected(); err != nil || n != 1 {
+		return Task{}, errors.New("task run counter was not recorded")
 	}
 	// Only a muted routine draft can omit the inbox marker and its later
 	// deletion. The receipt and both log entries still commit together.
@@ -1251,14 +1435,27 @@ INSERT INTO task_runs (
 	// Keep result telemetry visible with its receipt. A missing log must
 	// never discard the outcome of an operation that already ran.
 	if !discarded && len(logs) != 0 {
+		var newest int64
 		for _, entry := range logs {
 			if entry != nil {
 				*entry, _ = s.insertLog(ctx, tx, *entry)
+				newest = max(newest, entry.ID)
 			}
 		}
-		pruneLogs(ctx, tx, run.TaskID)
+		pruneLogs(ctx, tx, run.TaskID, newest)
 	}
-	if err = tx.Commit(); err != nil {
+	// RowsAffected cannot detect a trigger that restores an allowance. Check
+	// the final count after inbox and log writes for count-limited schedules.
+	if t.Constraints.MaxRuns > 0 || t.ScheduleKind == ScheduleOnce {
+		var intact bool
+		if err := tx.QueryRowContext(ctx, "SELECT typeof(run_count)='integer' AND run_count=? FROM tasks WHERE id=?", t.RunCount, t.ID).Scan(&intact); err != nil {
+			return Task{}, err
+		}
+		if !intact {
+			return Task{}, errors.New("task run counter changed during write")
+		}
+	}
+	if err = commitReceipt(); err != nil {
 		return Task{}, err
 	}
 	mutated = true
@@ -1268,101 +1465,228 @@ INSERT INTO task_runs (
 	return t, nil
 }
 
+// Leave headroom for startup frames and log pruning before SQLite's
+// 1000-frame foreground checkpoint. Only one tracked passive attempt
+// runs at a time. SQLite still handles heavy writes and busy readers.
+func (e *Engine) checkpointReceipts() {
+	if e.receiptsSinceCheckpoint.Add(1) == 40 && !e.spawnTracked(func(ctx context.Context) {
+		defer e.receiptsSinceCheckpoint.Store(0)
+		_ = sqliteutil.Maintain(ctx, e.store.db, "", sqliteutil.MaintainOptions{})
+	}) {
+		e.receiptsSinceCheckpoint.Store(0)
+	}
+}
+
 // Pending notices use the existing per-task identity table. Never infer
 // completion from missing events or re-send a historical task to its runner.
 const inboxNode = "@core:pending-inbox"
 
+type noticeKey struct {
+	stop bool
+	id   string
+}
+
+var errNoticeUnreadable = errors.New("task notice receipt unreadable")
+var errNoticeBusy = errors.New("task notice projection in progress")
+
 // DeliverNotices treats a live event only as an identity hint. A nil hint
 // drains committed pages after attachment or loss. Never acknowledge failed delivery.
 func (e *Engine) DeliverNotices(ctx context.Context, hint *TaskEvent, deliver func(context.Context, TaskEvent, bool) error) error {
-	if hint == nil || hint.Event == TasksKilled {
-		// Stops are independent of task lifetime, including when no task was active.
-		for {
-			var ev TaskEvent
-			ev.Event = TasksKilled
-			e.store.mu.RLock()
-			err := e.store.db.QueryRowContext(ctx, "SELECT id,reason,created_at FROM pending_stop_notices ORDER BY rowid LIMIT 1").Scan(&ev.StopID, &ev.Reason, &ev.Timestamp)
-			e.store.mu.RUnlock()
-			if errors.Is(err, sql.ErrNoRows) {
-				break
+	// An individual projection failure is retried on a later drain. Advance
+	// past it now so it cannot starve unrelated stop and run receipts.
+	var first error
+	project := func(ev TaskEvent) (err error) {
+		defer func() {
+			if recover() != nil {
+				err = errors.New("task notice projection interrupted")
 			}
-			if err != nil {
-				return err
-			}
-			if err := deliver(ctx, ev, hint == nil); err != nil {
-				return err
-			}
-			e.store.mu.Lock()
-			_, err = e.store.db.ExecContext(ctx, "DELETE FROM pending_stop_notices WHERE id=?", ev.StopID)
-			e.store.mu.Unlock()
-			if err != nil {
-				return err
-			}
-		}
-		if hint != nil {
-			return nil
+		}()
+		// Blocked events are local review evidence, even on a live wake.
+		return deliver(ctx, ev, hint == nil || ev.Run != nil && ev.Run.Status == "blocked")
+	}
+	retain := func(err error) {
+		if first == nil {
+			first = err
 		}
 	}
 	var taskID, runID string
-	if hint != nil {
+	if hint != nil && hint.Event != TasksKilled {
 		if hint.Event != RunCompleted || hint.Run == nil || hint.TaskID == "" || hint.Run.ID == "" || hint.Run.TaskID != hint.TaskID {
 			return nil
 		}
 		taskID, runID = hint.TaskID, hint.Run.ID
 	}
-	for ctx.Err() == nil {
-		page, err := e.store.pendingNotices(ctx, taskID, runID)
+	drain := func(stops bool, through int64) error {
+		var after int64
+		for {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			// Serialize the read and claim only. No lock is held across a
+			// callback. A competing bridge must retry if the owner fails.
+			e.noticeMu.Lock()
+			if runID != "" && e.projecting[noticeKey{id: runID}] {
+				e.noticeMu.Unlock()
+				return errNoticeBusy
+			}
+			var page []TaskEvent
+			var err error
+			if stops {
+				page, after, err = e.store.pendingStops(ctx, after, through)
+			} else {
+				page, after, err = e.store.pendingNotices(ctx, taskID, runID, after, through)
+			}
+			if err != nil || len(page) == 0 {
+				e.noticeMu.Unlock()
+				return err
+			}
+			if e.projecting == nil {
+				e.projecting = make(map[noticeKey]bool)
+			}
+			var keys [noticePageSize]noticeKey
+			for i, ev := range page {
+				// An unreadable row still occupies its page slot. Leave it
+				// pending without claiming it or exposing its stored value.
+				if ev.Event == "" {
+					retain(errNoticeUnreadable)
+					continue
+				}
+				key := noticeKey{stop: stops, id: ev.StopID}
+				if !stops {
+					key.id = ev.Run.ID
+				}
+				if e.projecting[key] {
+					retain(errNoticeBusy)
+					continue
+				}
+				e.projecting[key] = true
+				keys[i] = key
+			}
+			e.noticeMu.Unlock()
+			for i, ev := range page {
+				key := keys[i]
+				if key.id == "" || ctx.Err() != nil {
+					continue
+				}
+				if err := project(ev); err != nil {
+					retain(err)
+					continue
+				}
+				if stops {
+					e.store.mu.Lock()
+					_, err = e.store.db.ExecContext(ctx, "DELETE FROM pending_stop_notices WHERE id=?", key.id)
+					e.store.mu.Unlock()
+				} else {
+					err = e.store.acknowledgeNotice(ctx, ev.TaskID, key.id)
+				}
+				if err != nil {
+					retain(err)
+				}
+			}
+			e.noticeMu.Lock()
+			for _, key := range keys[:len(page)] {
+				delete(e.projecting, key)
+			}
+			e.noticeMu.Unlock()
+			if after >= through || len(page) < noticePageSize {
+				return ctx.Err()
+			}
+		}
+	}
+	var runEnd int64
+	if hint == nil || hint.Event == TasksKilled {
+		// Bound both queues before invoking callbacks. New arrivals have their
+		// own wakeups and must not keep this pass in the bridge indefinitely.
+		var stopEnd int64
+		e.store.mu.RLock()
+		err := e.store.db.QueryRowContext(ctx, `SELECT
+			COALESCE((SELECT MAX(rowid) FROM pending_stop_notices),0),
+			COALESCE((SELECT MAX(rowid) FROM task_signal_dedupe WHERE node_id='`+inboxNode+`' AND bar_time=1),0)`).Scan(&stopEnd, &runEnd)
+		e.store.mu.RUnlock()
 		if err != nil {
 			return err
 		}
-		for _, ev := range page {
-			id := ev.Run.ID
-			if err := deliver(ctx, ev, hint == nil); err != nil {
-				return err
-			}
-			if err := e.store.acknowledgeNotice(ctx, ev.TaskID, id); err != nil {
+		if stopEnd > 0 {
+			if err := drain(true, stopEnd); err != nil {
 				return err
 			}
 		}
-		if hint != nil || len(page) < noticePageSize {
-			return nil
+		if hint != nil || runEnd == 0 {
+			return first
 		}
 	}
-	return ctx.Err()
+	if err := drain(false, runEnd); err != nil {
+		return err
+	}
+	return first
 }
 
 const noticePageSize = 64
 
-func (s *Store) pendingNotices(ctx context.Context, taskID, runID string) ([]TaskEvent, error) {
+// Read a bounded page and close the cursor before projection and acknowledgement.
+func (s *Store) pendingStops(ctx context.Context, after, through int64) ([]TaskEvent, int64, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	rows, err := s.db.QueryContext(ctx, `SELECT rowid,id,reason,created_at FROM pending_stop_notices
+		WHERE rowid>? AND rowid<=? ORDER BY rowid LIMIT ?`, after, through, noticePageSize)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+	var page []TaskEvent
+	for rows.Next() {
+		ev := TaskEvent{Event: TasksKilled}
+		previous := after
+		if err = rows.Scan(&after, &ev.StopID, &ev.Reason, &ev.Timestamp); err != nil || ev.StopID == "" {
+			if after <= previous {
+				return nil, 0, errNoticeUnreadable
+			}
+			ev = TaskEvent{}
+		}
+		page = append(page, ev)
+	}
+	return page, after, rows.Err()
+}
+
+func (s *Store) pendingNotices(ctx context.Context, taskID, runID string, after, through int64) ([]TaskEvent, int64, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	query := `
- SELECT t.id,t.name,t.goal_domain,r.id,r.status,r.finished_at,r.revision_version,r.decision_summary,r.error,r.threshold_hit,(r.tainted OR t.tainted)
+ SELECT d.rowid,t.id,t.name,t.goal_domain,r.id,r.status,r.finished_at,r.revision_version,r.decision_summary,r.error,r.threshold_hit,(r.tainted OR t.tainted)
  FROM task_signal_dedupe d JOIN task_runs r ON r.id=d.signal_kind AND r.task_id=d.task_id
  JOIN tasks t ON t.id=r.task_id
- WHERE d.node_id=? AND d.bar_time=1`
-	args := []any{inboxNode}
+ WHERE d.node_id='` + inboxNode + `' AND d.bar_time=1 AND d.rowid>?`
+	args := []any{after}
+	if through > 0 {
+		query += " AND d.rowid<=?"
+		args = append(args, through)
+	}
 	if taskID != "" {
 		query += " AND d.task_id=? AND d.signal_kind=?"
 		args = append(args, taskID, runID)
 	}
-	rows, err := s.db.QueryContext(ctx, query+" ORDER BY d.claimed_at,r.rowid LIMIT ?", append(args, noticePageSize)...)
+	rows, err := s.db.QueryContext(ctx, query+" ORDER BY d.rowid LIMIT ?", append(args, noticePageSize)...)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	defer rows.Close()
 	var result []TaskEvent
 	for rows.Next() {
 		var t Task
 		var r TaskRun
-		if err := rows.Scan(&t.ID, &t.Name, &t.GoalDomain, &r.ID, &r.Status, &r.FinishedAt, &r.RevisionVersion, &r.DecisionSummary, &r.Error, &r.ThresholdHit, &r.Tainted); err != nil {
-			return nil, err
+		previous := after
+		if err := rows.Scan(&after, &t.ID, &t.Name, &t.GoalDomain, &r.ID, &r.Status, &r.FinishedAt, &r.RevisionVersion, &r.DecisionSummary, &r.Error, &r.ThresholdHit, &r.Tainted); err != nil || t.ID == "" || r.ID == "" {
+			if after <= previous {
+				return nil, 0, errNoticeUnreadable
+			}
+			result = append(result, TaskEvent{})
+			continue
 		}
 		t.Tainted = r.Tainted
 		r.TaskID = t.ID
 		result = append(result, TaskEvent{Event: RunCompleted, TaskID: t.ID, Task: &t, Run: &r, Timestamp: r.FinishedAt})
 	}
-	return result, rows.Err()
+	return result, after, rows.Err()
 }
 
 // RunNoticeChannels resolves a committed run against its still-current task.
@@ -1393,13 +1717,7 @@ func (s *Store) acknowledgeNotice(ctx context.Context, taskID, runID string) err
 	return err
 }
 
-// ListRecentPulses returns recent runs across tasks paired with task metadata for Live Pulses UI.
-func (s *Store) ListRecentPulses(ctx context.Context, goal string, limit int) ([]TaskPulse, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	if limit <= 0 || limit > 100 {
-		limit = 30
-	}
+func recentPulsesQuery(goal string, limit int) (string, []any) {
 	q := `
 SELECT r.id, r.task_id, r.parent_run_id, r.trigger_source, r.exec_mode, r.status, r.tainted,
   r.started_at, r.finished_at, r.duration_ms, r.tokens_in, r.tokens_out, r.cost_microusd,
@@ -1415,6 +1733,17 @@ JOIN tasks t ON t.id = r.task_id`
 	}
 	q += ` ORDER BY r.started_at DESC, r.id DESC LIMIT ?`
 	args = append(args, limit)
+	return q, args
+}
+
+// ListRecentPulses returns recent runs across tasks paired with task metadata for Live Pulses UI.
+func (s *Store) ListRecentPulses(ctx context.Context, goal string, limit int) ([]TaskPulse, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if limit <= 0 || limit > 100 {
+		limit = 30
+	}
+	q, args := recentPulsesQuery(goal, limit)
 	rows, err := s.db.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, err
@@ -1464,18 +1793,37 @@ func (e *Engine) CheckPendingOrder(ctx context.Context, t Task, runID, id string
 	if !OrderReviewCurrent(created, e.now().Unix()) {
 		return errors.New("workflow order review expired or revoked")
 	}
-	return e.CheckReviewBinding(ctx, t, runID, id)
+	if err := e.CheckReviewBinding(ctx, t, runID, id); err != nil {
+		return err
+	}
+	if !OrderReviewCurrent(created, e.now().Unix()) {
+		return errors.New("workflow order review expired or revoked")
+	}
+	return nil
 }
 func (e *Engine) CheckReviewBinding(ctx context.Context, t Task, runID, id string) error {
+	// Review and evidence refresh also call this outside ClaimOrder.
+	ctx, done, err := e.workContext(ctx)
+	if err != nil {
+		return err
+	}
+	defer done()
 	if err := e.checkRunRisk(ctx, t, e.now().UTC(), false); err != nil {
 		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	// The stop probe can block while the owner revokes a deployment.
+	// Read the binding after that probe, then check the deadline.
+	if e.killBlocked(ctx) {
+		return errors.New("workflow order review expired or revoked")
 	}
 	var hit int
 	if err := e.store.db.QueryRowContext(ctx, "SELECT 1 FROM task_runs"+waitingOrder, t.ID, runID, "pending_approval", id, t.PolicyHash).Scan(&hit); err != nil {
 		return err
 	}
-	now := e.now().Unix()
-	if e.killBlocked(ctx) || t.expired(now) {
+	if e.killed.Load() || t.expired(e.now().Unix()) {
 		return errors.New("workflow order review expired or revoked")
 	}
 	return ctx.Err()
@@ -1484,6 +1832,12 @@ func (e *Engine) CheckReviewBinding(ctx context.Context, t Task, runID, id strin
 // ClaimOrder checks the saved review again after account and risk reads. The
 // conditional write is the dispatch boundary. A crash leaves an uncertain run.
 func (e *Engine) ClaimOrder(ctx context.Context, taskID, runID, id, policy string, created int64) error {
+	// Keep the risk reader and final write in the same engine generation.
+	ctx, done, err := e.workContext(ctx)
+	if err != nil {
+		return err
+	}
+	defer done()
 	t, err := e.ActiveGrant(ctx, taskID, policy)
 	if err != nil {
 		return err
@@ -1491,14 +1845,25 @@ func (e *Engine) ClaimOrder(ctx context.Context, taskID, runID, id, policy strin
 	if err = e.CheckPendingOrder(ctx, t, runID, id, created); err != nil {
 		return err
 	}
-	result, err := e.store.db.ExecContext(ctx, `UPDATE task_runs SET status='uncertain',decision_summary='Approved. Reconcile before retry.'`+waitingOrder, taskID, runID, "pending_approval", id, policy)
+	tx, err := e.store.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	result, err := tx.ExecContext(ctx, `UPDATE task_runs SET status='uncertain',decision_summary='Approved. Reconcile before retry.'`+waitingOrder, taskID, runID, "pending_approval", id, policy)
 	if err != nil {
 		return err
 	}
 	if n, err := result.RowsAffected(); err != nil || n != 1 {
 		return errors.New("workflow order already claimed or grant revoked")
 	}
-	return nil
+	// Acquiring the writer can itself consume the last seconds of a
+	// review. Roll back the claim before exposing dispatch authority.
+	now := e.now().Unix()
+	if !OrderReviewCurrent(created, now) || t.expired(now) || e.killed.Load() {
+		return errors.New("workflow order review expired or revoked")
+	}
+	return tx.Commit()
 }
 
 func OrderReviewCurrent(created, now int64) bool {
@@ -1529,8 +1894,8 @@ func (e *Engine) ResolveOrder(ctx context.Context, taskID, runID, id, status, su
 // must never complete a replacement deployment or overwrite a pause.
 func (s *Store) resolveOrder(ctx context.Context, taskID, runID, id, from, status, summary string) error {
 	s.mu.Lock()
-	changed := false
-	defer func() { s.finishMutation(changed, "") }()
+	changed, completed := false, false
+	defer func() { s.finishChange(changed, "", !completed) }()
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -1549,12 +1914,16 @@ func (s *Store) resolveOrder(ctx context.Context, taskID, runID, id, from, statu
 		return err
 	}
 	if t.Status == StatusActive && t.GoalDomain != GoalMining && t.runLimitReached() {
-		_, err = tx.ExecContext(ctx, `UPDATE tasks SET status='completed',next_run_at=0,updated_at=?
+		res, err = tx.ExecContext(ctx, `UPDATE tasks SET status='completed',next_run_at=0,updated_at=?
  WHERE id=? AND policy_hash=(SELECT deployment_policy FROM task_runs WHERE id=?)
  AND NOT EXISTS(SELECT 1 FROM task_runs WHERE task_id=tasks.id AND deployment_policy=tasks.policy_hash AND status IN ('pending_approval','uncertain'))`, s.now().Unix(), taskID, runID)
 		if err != nil {
 			return err
 		}
+		// Other pending reviews may still keep a final deployment active.
+		// Only a committed status change affects timers and subscriptions.
+		n, countErr := res.RowsAffected()
+		completed = countErr != nil || n != 0
 	}
 	err = tx.Commit()
 	changed = err == nil
@@ -1580,47 +1949,66 @@ func (e *Engine) RecordPaperSettlement(ctx context.Context, v PaperSettlement) e
 	s := e.store
 	s.mu.Lock()
 	mutated := false
-	defer func() { s.finishMutation(mutated, "") }()
+	// A closed leg updates risk history only, never task scheduling.
+	defer func() { s.finishChange(mutated, "", true) }()
 	runID := "pnl_paper_" + v.PositionID
-	var same bool
-	err = s.db.QueryRowContext(ctx, "SELECT task_id=? AND started_at=? AND pnl_microusd=? AND trigger_source='pnl_settlement' FROM task_runs WHERE id=?", v.TaskID, v.ClosedAt, v.MicroUSD, runID).Scan(&same)
-	if err == nil {
-		if !same {
-			return errors.New("conflicting paper settlement")
-		}
-		return nil
+	// A break-even close consumes its identity too. Otherwise a contradictory
+	// replay could turn it into a loss after restart.
+	outcome := "neutral"
+	if v.MicroUSD < 0 {
+		outcome = "loss"
+	} else if v.MicroUSD > 0 {
+		outcome = "win"
 	}
-	if !errors.Is(err, sql.ErrNoRows) {
-		return err
-	}
-	if v.MicroUSD == 0 {
-		return nil
-	}
-	t, err := s.getTaskLocked(ctx, v.TaskID)
-	if errors.Is(err, ErrTaskNotFound) {
-		return nil
-	} // Deleted tasks cannot be recreated by replay.
+	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
-	outcome := "win"
-	if v.MicroUSD < 0 {
-		outcome = "loss"
-	}
-	_, err = s.db.ExecContext(ctx, `
+	defer tx.Rollback()
+	// Select the attribution and claim the leg in the same write. A concurrent
+	// replay must prove the existing receipt, never replace it.
+	result, err := tx.ExecContext(ctx, `
 INSERT INTO task_runs (
   id, task_id, parent_run_id, trigger_source, exec_mode, status, tainted,
   started_at, finished_at, duration_ms, tokens_in, tokens_out, cost_microusd,
   pnl_microusd, sat_earned_atoms, outcome_kind, slippage_bps, revision_version,
   signal_emitted, threshold_hit, action_taken, decision_summary, result_json, error
-) VALUES (?, ?, '', 'pnl_settlement', ?, 'completed', ?, ?, ?, 0, 0, 0, 0, ?, 0, ?, 0, ?, 0, 0, 'pnl_settlement', ?, '{}', '')`,
-		runID, t.ID, string(t.ExecMode), t.Tainted,
-		v.ClosedAt, v.ClosedAt, v.MicroUSD, outcome, t.ActiveRevision, strings.TrimSpace(v.Summary),
-	)
+)
+SELECT ?, id, '', 'pnl_settlement', exec_mode, 'completed', tainted, ?, ?, 0, 0, 0, 0, ?, 0, ?, 0, active_revision, 0, 0, 'pnl_settlement', ?, '{}', ''
+FROM tasks WHERE id=? AND NOT EXISTS(SELECT 1 FROM task_runs WHERE id=?1)`, runID, v.ClosedAt, v.ClosedAt, v.MicroUSD, outcome, strings.TrimSpace(v.Summary), v.TaskID)
 	if err != nil {
 		return err
 	}
-	mutated = true
+	n, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	var same bool
+	err = tx.QueryRowContext(ctx, `SELECT task_id=? AND started_at=? AND finished_at=? AND pnl_microusd=?
+ AND trigger_source='pnl_settlement' AND action_taken='pnl_settlement' AND status='completed' AND outcome_kind=?
+ FROM task_runs WHERE id=?`, v.TaskID, v.ClosedAt, v.ClosedAt, v.MicroUSD, outcome, runID).Scan(&same)
+	if errors.Is(err, sql.ErrNoRows) && n == 0 {
+		// A deleted task has no projection. An ignored insert for an existing
+		// task must remain retryable by the close journal.
+		var exists bool
+		if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM tasks WHERE id=?)", v.TaskID).Scan(&exists); err != nil {
+			return err
+		}
+		if !exists {
+			return nil
+		}
+		return errors.New("paper settlement was not recorded")
+	}
+	if err != nil {
+		return err
+	}
+	if !same {
+		return errors.New("conflicting paper settlement")
+	}
+	if err = tx.Commit(); err != nil {
+		return err
+	}
+	mutated = n == 1
 	return nil
 }
 
@@ -1673,7 +2061,7 @@ func (s *Store) AppendLog(ctx context.Context, entry TaskLog) (TaskLog, error) {
 	defer s.mu.Unlock()
 	saved, err := s.insertLog(ctx, s.db, entry)
 	if err == nil {
-		pruneLogs(ctx, s.db, entry.TaskID)
+		pruneLogs(ctx, s.db, entry.TaskID, saved.ID)
 	}
 	return saved, err
 }
@@ -1697,7 +2085,11 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
 }
 
 // Use the per-task index once per batch. No cutoff row means nothing to prune.
-func pruneLogs(ctx context.Context, db taskWriter, taskID string) {
+func pruneLogs(ctx context.Context, db taskWriter, taskID string, newest int64) {
+	// The global AUTOINCREMENT id bounds every individual task's log count.
+	if newest > 0 && newest <= maxLogsPerTask {
+		return
+	}
 	_, _ = db.ExecContext(ctx, `
 DELETE FROM task_logs WHERE task_id=? AND id <= (
  SELECT id FROM task_logs WHERE task_id=? ORDER BY id DESC LIMIT 1 OFFSET ?
@@ -1742,49 +2134,36 @@ FROM task_logs WHERE task_id=? ORDER BY id DESC LIMIT ?`, taskID, limit)
 
 // ListLibraries returns all seeded + custom personas, skills, and task templates.
 func (s *Store) ListLibraries(ctx context.Context) (TaskLibraries, error) {
+	return s.readLibraries(ctx, nil)
+}
+
+// A governor needs only its selected instructions. Keep the same visibility
+// rules and ordering as the library without reading unrelated templates.
+func (s *Store) readLibraries(ctx context.Context, selected *TaskAttachments) (TaskLibraries, error) {
+	if selected != nil && selected.PersonaID == "" && len(selected.SkillIDs) == 0 {
+		return TaskLibraries{}, nil
+	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	var libs TaskLibraries
-	libs.Personas = []TaskPersona{}
-	libs.Skills = []TaskSkill{}
-	libs.Templates = []TaskTemplate{}
-
-	pRows, err := s.db.QueryContext(ctx, `SELECT id, name, role, goal_domains_json, system_prompt, risk_profile, builtin, created_at FROM task_personas ORDER BY builtin DESC, name ASC`)
-	if err != nil {
-		return libs, err
+	if selected == nil {
+		libs.Personas = []TaskPersona{}
+		libs.Skills = []TaskSkill{}
+		libs.Templates = []TaskTemplate{}
 	}
-	for pRows.Next() {
-		var p TaskPersona
-		var domJSON string
-		var bi int
-		if err := pRows.Scan(&p.ID, &p.Name, &p.Role, &domJSON, &p.SystemPrompt, &p.RiskProfile, &bi, &p.CreatedAt); err != nil {
-			_ = pRows.Close()
+	if selected == nil || selected.PersonaID != "" {
+		if err := s.readPersonas(ctx, &libs, selected); err != nil {
 			return libs, err
 		}
-		p.BuiltIn = bi != 0
-		_ = json.Unmarshal([]byte(domJSON), &p.GoalDomains)
-		libs.Personas = append(libs.Personas, p)
 	}
-	_ = pRows.Close()
-
-	sRows, err := s.db.QueryContext(ctx, `SELECT id, name, goal_domain, instructions, allowed_tools_json, source, sha256, builtin, created_at FROM task_skills WHERE builtin=0 OR id NOT IN ('sec-form4-cluster','prediction-odds-divergence') ORDER BY builtin DESC, goal_domain ASC, name ASC`)
-	if err != nil {
-		return libs, err
-	}
-	for sRows.Next() {
-		var sk TaskSkill
-		var gd, toolsJSON string
-		var bi int
-		if err := sRows.Scan(&sk.ID, &sk.Name, &gd, &sk.Instructions, &toolsJSON, &sk.Source, &sk.SHA256, &bi, &sk.CreatedAt); err != nil {
-			_ = sRows.Close()
+	if selected == nil || len(selected.SkillIDs) > 0 {
+		if err := s.readSkills(ctx, &libs, selected); err != nil {
 			return libs, err
 		}
-		sk.GoalDomain = GoalDomain(gd)
-		sk.BuiltIn = bi != 0
-		_ = json.Unmarshal([]byte(toolsJSON), &sk.AllowedTools)
-		libs.Skills = append(libs.Skills, sk)
 	}
-	_ = sRows.Close()
+	if selected != nil {
+		return libs, nil
+	}
 
 	tRows, err := s.db.QueryContext(ctx, `SELECT id, name, description, goal_domain, exec_mode, default_task_json, builtin, created_at FROM task_templates ORDER BY builtin DESC, goal_domain ASC, name ASC`)
 	if err != nil {
@@ -1806,6 +2185,63 @@ func (s *Store) ListLibraries(ctx context.Context) (TaskLibraries, error) {
 	}
 	_ = tRows.Close()
 	return libs, nil
+}
+
+func (s *Store) readPersonas(ctx context.Context, libs *TaskLibraries, selected *TaskAttachments) error {
+	query := `SELECT id, name, role, goal_domains_json, system_prompt, risk_profile, builtin, created_at FROM task_personas`
+	var args []any
+	if selected != nil {
+		query += " WHERE id=?"
+		args = []any{selected.PersonaID}
+	}
+	pRows, err := s.db.QueryContext(ctx, query+" ORDER BY builtin DESC, name ASC", args...)
+	if err != nil {
+		return err
+	}
+	defer pRows.Close()
+	for pRows.Next() {
+		var p TaskPersona
+		var domJSON string
+		var bi int
+		if err := pRows.Scan(&p.ID, &p.Name, &p.Role, &domJSON, &p.SystemPrompt, &p.RiskProfile, &bi, &p.CreatedAt); err != nil {
+			return err
+		}
+		p.BuiltIn = bi != 0
+		_ = json.Unmarshal([]byte(domJSON), &p.GoalDomains)
+		libs.Personas = append(libs.Personas, p)
+	}
+	return pRows.Err()
+}
+
+func (s *Store) readSkills(ctx context.Context, libs *TaskLibraries, selected *TaskAttachments) error {
+	query := `SELECT id, name, goal_domain, instructions, allowed_tools_json, source, sha256, builtin, created_at FROM task_skills WHERE (builtin=0 OR id NOT IN ('sec-form4-cluster','prediction-odds-divergence'))`
+	var args []any
+	if selected != nil {
+		ids, err := json.Marshal(selected.SkillIDs)
+		if err != nil {
+			return err
+		}
+		query += " AND id IN (SELECT value FROM json_each(?))"
+		args = []any{string(ids)}
+	}
+	sRows, err := s.db.QueryContext(ctx, query+" ORDER BY builtin DESC, goal_domain ASC, name ASC", args...)
+	if err != nil {
+		return err
+	}
+	defer sRows.Close()
+	for sRows.Next() {
+		var sk TaskSkill
+		var gd, toolsJSON string
+		var bi int
+		if err := sRows.Scan(&sk.ID, &sk.Name, &gd, &sk.Instructions, &toolsJSON, &sk.Source, &sk.SHA256, &bi, &sk.CreatedAt); err != nil {
+			return err
+		}
+		sk.GoalDomain = GoalDomain(gd)
+		sk.BuiltIn = bi != 0
+		_ = json.Unmarshal([]byte(toolsJSON), &sk.AllowedTools)
+		libs.Skills = append(libs.Skills, sk)
+	}
+	return sRows.Err()
 }
 
 // GetTemplate loads a template by ID.
@@ -1904,16 +2340,58 @@ func (s *Store) ClaimTaskSignal(ctx context.Context, taskID, nodeID string, barT
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	nowUnix := s.now().Unix()
-	_, _ = s.db.ExecContext(ctx, `DELETE FROM task_signal_dedupe WHERE claimed_at < ? AND node_id<>? AND node_id NOT GLOB '@source:trade.fill:*'`, nowUnix-30*86400, inboxNode)
-	res, err := s.db.ExecContext(ctx, `
+	// All claims in this second have the same retention cutoff. Only
+	// reuse a successful sweep, and rescan if the clock moves backwards.
+	if nowUnix != s.lastSignalPrune {
+		_, pruneErr := s.db.ExecContext(ctx, `DELETE FROM task_signal_dedupe AS d WHERE claimed_at < ? AND node_id<>? AND node_id NOT GLOB '@source:trade.fill:*' AND node_id NOT GLOB '@source:webhook:*'
+ AND (d.task_id<>'@research' OR d.node_id<>'daily' OR NOT EXISTS (
+ SELECT 1 FROM task_runs WHERE status='uncertain' AND `+researchClaimMatch+`))
+ AND (d.node_id NOT GLOB '@source:schedule:*' OR NOT EXISTS (
+ SELECT 1 FROM task_runs WHERE status='uncertain' AND `+researchSourceMatch+`))
+ AND (node_id NOT GLOB '@source:dag:*' OR NOT EXISTS (
+ SELECT 1 FROM task_runs WHERE id=substr(d.node_id,length('@source:dag:')+1)))`, nowUnix-30*86400, inboxNode)
+		if pruneErr == nil {
+			s.lastSignalPrune = nowUnix
+		}
+	}
+	taskID, nodeID = strings.TrimSpace(taskID), strings.TrimSpace(nodeID)
+	signalKind = strings.TrimSpace(strings.ToLower(signalKind))
+	var writer taskWriter = s.db
+	var tx *sql.Tx
+	if taskID == "@observation" && signalKind == "withheld" {
+		var err error
+		tx, err = s.db.BeginTx(ctx, nil)
+		if err != nil {
+			return false, err
+		}
+		defer tx.Rollback()
+		writer = tx
+	}
+	res, err := writer.ExecContext(ctx, `
 INSERT OR IGNORE INTO task_signal_dedupe (task_id, node_id, bar_time, signal_kind, claimed_at)
-VALUES (?, ?, ?, ?, ?)`,
-		strings.TrimSpace(taskID), strings.TrimSpace(nodeID), barTime, strings.TrimSpace(strings.ToLower(signalKind)), nowUnix,
-	)
+VALUES (?, ?, ?, ?, ?)`, taskID, nodeID, barTime, signalKind, nowUnix)
 	if err != nil {
 		return false, err
 	}
-	n, _ := res.RowsAffected()
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	if tx != nil {
+		// An ignored insertion is safe only if the original veto exists.
+		// A reported insertion can also be replaced by a trigger.
+		var claimedAt int64
+		if err := tx.QueryRowContext(ctx, `SELECT claimed_at FROM task_signal_dedupe
+ WHERE task_id=? AND node_id=? AND bar_time=? AND signal_kind=?`, taskID, nodeID, barTime, signalKind).Scan(&claimedAt); err != nil {
+			return false, err
+		}
+		if n != 0 && claimedAt != nowUnix {
+			return false, errors.New("observation marker changed during write")
+		}
+		if err := tx.Commit(); err != nil {
+			return false, err
+		}
+	}
 	return n > 0, nil
 }
 
@@ -1938,19 +2416,11 @@ func computeNextRunAt(t Task, nowUnix int64, activating bool) int64 {
 		}
 		return nowUnix + sec
 	case ScheduleCron:
-		expr := strings.TrimSpace(t.ScheduleSpec.CronExpr)
-		if expr != "" {
-			cal := &scheduler.TaskCalendar{
-				Version:    "cron-v1",
-				Expression: expr,
-				TimeZone:   "UTC",
-				Until:      nowUnix + 366*86400,
-			}
-			if next := scheduler.NextCron(cal, nowUnix); next > 0 {
-				return next
-			}
+		rule, err := scheduler.ParseCron(t.ScheduleSpec.CronExpr)
+		if err != nil {
+			return 0
 		}
-		return nowUnix + 60
+		return rule.NextUTC(max(nowUnix, t.LastRunAt))
 	case ScheduleOnce:
 		if t.ScheduleSpec.RunAt > 0 {
 			return t.ScheduleSpec.RunAt
@@ -2017,4 +2487,22 @@ func (e *Engine) ReplacePendingReview(ctx context.Context, t Task, run, oldID, n
 		return ErrReviewRequired
 	}
 	return nil
+}
+
+// Separate probes let SQLite use each partial index even when neither
+// status is present. Unopened older databases still support both reads.
+const restartBusySQL = `SELECT EXISTS(SELECT 1 FROM task_runs WHERE status='uncertain')
+ OR EXISTS(SELECT 1 FROM task_runs WHERE status='running') OR ` + brokenCharge
+
+// RestartReady checks execution, unresolved admissions and charge identity.
+func (e *Engine) RestartReady(ctx context.Context, dir string) bool {
+	if e != nil {
+		e.runMu.Lock()
+		busy := len(e.inFlight) > 0 || len(e.researchBusy) > 0
+		e.runMu.Unlock()
+		if busy {
+			return false
+		}
+	}
+	return sqliteutil.NoRows(ctx, filepath.Join(dir, "tasks", "tasks.sqlite"), restartBusySQL)
 }

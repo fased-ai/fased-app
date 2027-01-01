@@ -167,3 +167,42 @@ export function computeRiskPositionSize(
     exceedsMaxOrder: maxOrd > 0 && positionNotionalUsd > maxOrd,
   };
 }
+
+// Keep the entered decimal exact until the quantity is an integer lot count.
+// The venue validates the same allocation against its own market metadata.
+export function scaledOrderLots(
+  raw: string,
+  levels: number,
+  market?: { szDecimals?: number; lotSize?: number },
+) {
+  const d = market?.szDecimals ?? (market?.lotSize === 1 ? 0 : -1);
+  if (
+    !Number.isInteger(levels) ||
+    levels < 2 ||
+    levels > 20 ||
+    !Number.isInteger(d) ||
+    d < 0 ||
+    d > 12 ||
+    raw.length > 48 ||
+    !/^\d*\.?\d+$/.test(raw)
+  )
+    return null;
+  const factor = 10 ** d;
+  if (market?.lotSize !== undefined && market.lotSize !== 1 / factor)
+    return null;
+  const [whole, tail = ""] = raw.split(".");
+  const fraction = tail.replace(/0+$/, "");
+  if (fraction.length > d || whole.length > 18) return null;
+  const count = Number(whole + fraction.padEnd(d, "0"));
+  if (!Number.isSafeInteger(count) || count < levels) return null;
+  const extra = count % levels;
+  const each = (count - extra) / levels;
+  const quantities = Array.from(
+    { length: levels },
+    (_, i) => (each + Number(i < extra)) / factor,
+  );
+  return {
+    scaledQuantity: (whole || "0") + (fraction ? "." + fraction : ""),
+    quantities,
+  };
+}

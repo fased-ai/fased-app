@@ -436,9 +436,9 @@ func (s *Service) recordNotification(ctx context.Context, n Notification, outbou
 	s.publishNotification(saved)
 
 	if outbound && pErr == nil && saved.TriggerID == "" && saved.Kind != "kill_switch" && saved.Kind != "approval" {
-		s.deliverNotification(ctx, &saved, true, true, nil)
+		err = s.deliverNotification(ctx, &saved, true, true, nil)
 	}
-	return saved, nil
+	return saved, err
 }
 
 // RecordTestNotification records and broadcasts an explicit user-triggered test notification
@@ -489,13 +489,10 @@ func (s *Service) RecordTestNotification(ctx context.Context, n Notification) (N
 				current, err := s.GetNotificationPreferences(ctx)
 				return err == nil && current.Engines[saved.Source].Channels.Webhook
 			}
-			if status := s.dispatchOutbound(ctx, saved, enginePref.Channels.Telegram, enginePref.Channels.Webhook, stillEnabled); status != "" {
-				saved.DeliveryStatus = status
-				_ = s.store.updateNotificationDelivery(ctx, saved.ID, status)
-			}
+			err = s.dispatchRecorded(ctx, &saved, enginePref.Channels.Telegram, enginePref.Channels.Webhook, stillEnabled)
 		}
 	}
-	return saved, nil
+	return saved, err
 }
 
 // NotifyApproval records a guarded approval notification and dispatches outbound Telegram alerts when enabled.
@@ -527,9 +524,9 @@ func (s *Service) NotifyApproval(ctx context.Context, title, body, metadataJSON 
 		return Notification{}, err
 	}
 	if ntf.ID != "" {
-		s.deliverNotification(ctx, &ntf, true, false, nil)
+		err = s.deliverNotification(ctx, &ntf, true, false, nil)
 	}
-	return ntf, nil
+	return ntf, err
 }
 
 // GetWebhookConfig returns the masked outbound webhook status and settings.
@@ -1027,7 +1024,7 @@ func (s *Service) finalizeTriggerMatch(ctx context.Context, tr Trigger, ev condi
 	if tr.OneShot {
 		s.notifyTriggersChanged()
 	}
-	s.deliverNotification(ctx, &ntf, tr.Action.SendTelegram, tr.Action.SendWebhook, &tr)
+	deliveryErr := s.deliverNotification(ctx, &ntf, tr.Action.SendTelegram, tr.Action.SendWebhook, &tr)
 
 	if tr.Action.Type == ActionAgentPrompt || tr.Action.Type == ActionPaperAlert {
 		prompt := s.buildAgentPrompt(tr, ntf)
@@ -1053,7 +1050,7 @@ func (s *Service) finalizeTriggerMatch(ctx context.Context, tr Trigger, ev condi
 
 	res.Fired = true
 	res.Notification = &ntf
-	return res, nil
+	return res, deliveryErr
 }
 
 // Delivery and manual retries share the same current grants. An explicit
@@ -1096,16 +1093,35 @@ func (s *Service) allowedChannels(ctx context.Context, n Notification, fired *Tr
 	return c
 }
 
-func (s *Service) deliverNotification(ctx context.Context, n *Notification, telegram, webhook bool, fired *Trigger) {
+func (s *Service) deliverNotification(ctx context.Context, n *Notification, telegram, webhook bool, fired *Trigger) error {
 	if !telegram && !webhook {
-		return
+		return nil
 	}
 	c := s.allowedChannels(ctx, *n, fired)
 	stillAllowed := func() bool { return s.allowedChannels(ctx, *n, fired).Webhook }
-	if status := s.dispatchOutbound(ctx, *n, telegram && c.Telegram, webhook && c.Webhook, stillAllowed); status != "" {
-		n.DeliveryStatus = status
-		_ = s.store.updateNotificationDelivery(ctx, n.ID, status)
+	return s.dispatchRecorded(ctx, n, telegram && c.Telegram, webhook && c.Webhook, stillAllowed)
+}
+
+func (s *Service) dispatchRecorded(ctx context.Context, n *Notification, telegram, webhook bool, stillAllowed func() bool) error {
+	if !telegram && !webhook {
+		return nil
 	}
+	if err := s.store.claimNotificationDelivery(ctx, n.ID); err != nil {
+		return err
+	}
+	status := s.dispatchOutbound(ctx, *n, telegram, webhook, stillAllowed)
+	n.DeliveryStatus = "unknown"
+	if status == "" && ctx.Err() != nil {
+		return ctx.Err()
+	}
+	// Cancellation stops outbound work, but cannot erase its acknowledgement.
+	ack, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+	defer cancel()
+	if err := s.store.updateNotificationDelivery(ack, n.ID, status); err != nil {
+		return err
+	}
+	n.DeliveryStatus = status
+	return nil
 }
 
 func (s *Service) dispatchOutbound(ctx context.Context, ntf Notification, wantTelegram, wantWebhook bool, stillAllowed func() bool) string {
@@ -1403,6 +1419,9 @@ func (s *Service) evaluateCondition(ctx context.Context, tr Trigger, dryRun, ign
 		var best *worldintel.IntelEvent
 		for i := range events {
 			ev := events[i]
+			if !OriginalNewsEvent(ev) {
+				continue
+			}
 			if tr.LastFiredAt > 0 && !dryRun && !ignoreCooldown && ev.PublishedAt > 0 && ev.PublishedAt <= tr.LastFiredAt {
 				continue
 			}

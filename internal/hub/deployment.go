@@ -124,10 +124,11 @@ func (s *Deployment) Install(ctx context.Context, req InstallRequest) (Package, 
 	if err != nil {
 		return Package{}, err
 	}
-	if err := rt.store.markInstalled(ctx, verifiedPkg.ID); err != nil {
+	if err := rt.store.markInstalled(ctx, verifiedPkg); err != nil {
 		return Package{}, err
 	}
 	verifiedPkg.Installed = true
+	verifiedPkg.PaperReplay = replayCompatibility(verifiedPkg, req.Bindings)
 	verifiedPkg.DeployedTarget = target
 	verifiedPkg.DeployedSummary = summary
 	return verifiedPkg, nil
@@ -666,8 +667,7 @@ func (s *Deployment) deploy(ctx context.Context, result *Package, req InstallReq
 // The task commit precedes catalog marking or fork export. The Tasks primary
 // key admits one writer even across retries. Never replace an edited draft.
 func (eng TaskAccess) importDraft(ctx context.Context, pkg Package, draft tasks.Task, asCopy bool) (tasks.Task, error) {
-	key := fmt.Sprintf("%s|%s|%s|%s|%s|%t|%s", pkg.ID, pkg.Version, pkg.AuthorPubKeyHex, pkg.PayloadSHA256, draft.CreatedVia, asCopy, draft.Name)
-	draft.ID = "tsk_" + HashPayload(key)[:24]
+	draft.ID = importedTaskID(pkg, draft, asCopy)
 	existing, err := eng.GetTask(ctx, draft.ID)
 	if errors.Is(err, tasks.ErrTaskNotFound) {
 		return eng.CreateTask(ctx, draft)
@@ -752,6 +752,28 @@ func taskFlowDraft(pkg Package, bindings *InstallBindings) (tasks.Task, error) {
 			con.DailyLossCapUSD = bindings.DailyLossCapUSD
 		}
 	}
+	graph := SanitizeWorkflowGraphForExport(flow.WorkflowGraph)
+	if graph != nil && bindings != nil {
+		// Only replace copies of the original default. Independent markets
+		// require a separate edit, never silently redirect a second leg.
+		for _, binding := range []struct{ key, before, after string }{
+			{"venue", flow.Venue, boundVenue}, {"symbol", flow.Symbol, boundSymbol},
+		} {
+			if binding.before == binding.after {
+				continue
+			}
+			for _, node := range graph.Nodes {
+				v := node.Config[binding.key]
+				if v == nil || v == "" || v == binding.after {
+					continue
+				}
+				if v != binding.before {
+					return tasks.Task{}, fmt.Errorf("review independent %s on node %s before rebinding", binding.key, node.ID)
+				}
+				node.Config[binding.key] = binding.after
+			}
+		}
+	}
 	// Third-party Hub visual task flows always install as Paper + manual Draft + Tainted so the owner reviews before activating.
 	return tasks.Task{
 		Name:           cmp.Or(strings.TrimSpace(flow.Name), pkg.Name),
@@ -769,9 +791,37 @@ func taskFlowDraft(pkg Package, bindings *InstallBindings) (tasks.Task, error) {
 		Attachments:      att,
 		Constraints:      con,
 		ReflectionPolicy: ref,
-		WorkflowGraph:    SanitizeWorkflowGraphForExport(flow.WorkflowGraph),
+		WorkflowGraph:    graph,
 		TemplateID:       pkg.ID,
 		Status:           tasks.StatusDraft,
 		Tainted:          true,
 		CreatedVia:       "hub"}, nil
+}
+
+func importedTaskID(pkg Package, draft tasks.Task, asCopy bool) string {
+	key := fmt.Sprintf("%s|%s|%s|%s|%s|%t|%s", pkg.ID, pkg.Version, pkg.AuthorPubKeyHex, pkg.PayloadSHA256, draft.CreatedVia, asCopy, draft.Name)
+	return "tsk_" + HashPayload(key)[:24]
+}
+
+// VerifiedSignalSource accepts only an unchanged local import of the current
+// signed flow. The script is checked independently against its installed bytes.
+func (s *Service) VerifiedSignalSource(ctx context.Context, task tasks.Task) (string, error) {
+	pkg, err := s.GetVerified(ctx, task.TemplateID)
+	if err != nil || pkg.Kind != KindTaskFlow || !pkg.Installed {
+		return "", ErrInstallHashMismatch
+	}
+	draft, err := taskFlowDraft(pkg, nil)
+	if err != nil || draft.WorkflowGraph == nil || len(draft.WorkflowGraph.Nodes) != 5 {
+		return "", ErrInstallHashMismatch
+	}
+	draft.ID = importedTaskID(pkg, draft, false)
+	if draft.ID != task.ID || tasks.NormalizeAndValidate(&draft) != nil || draft.PolicyHash != tasks.ComputeTaskPolicyHash(task) {
+		return "", ErrInstallHashMismatch
+	}
+	id, _ := draft.WorkflowGraph.Nodes[2].Config["scriptId"].(string)
+	script, err := s.GetVerified(ctx, id)
+	if err != nil || script.Kind != KindFasedScript || script.ID != id || !script.Installed {
+		return "", errors.New("install the matching verified Hub script before preview")
+	}
+	return script.Payload, nil
 }

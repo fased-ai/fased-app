@@ -12,7 +12,33 @@ import (
 
 	"github.com/fased-ai/fased-app/internal/agents"
 	"github.com/fased-ai/fased-app/internal/marketdata"
+	"github.com/fased-ai/fased-app/internal/telegram"
 )
+
+// Exercise the controller directly with local fixtures. The preview endpoint
+// must never acquire these hooks, even for read-only commands.
+func fixtureTelegramCommand(t *testing.T, s *Store, chat int64, text string) telegram.CommandReply {
+	t.Helper()
+	a, err := s.automationService()
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := &telegram.Workspace{
+		Automation: a, Approvals: s.History.TelegramApprovals, Accounts: s.accounts.List, InstanceID: func() string { return s.instanceID },
+		Trade: func() telegram.Paper {
+			if svc := s.loadedOrExistingTradeService(); svc != nil {
+				return svc
+			}
+			return nil
+		},
+		LoadedTasks: func() telegram.TaskLossReader { return nil }, Decide: s.Turns.ResolveTelegramApproval,
+		Kill: func(ctx context.Context, reason, actor string) error {
+			_, err := s.syncGlobalKill(ctx, true, reason, actor)
+			return err
+		},
+	}
+	return telegram.ExecuteCommand(t.Context(), h, []int64{chat}, chat, chat, text, "")
+}
 
 func TestAutomationTelegramAndMCPIntegration(t *testing.T) {
 	t.Parallel()
@@ -141,24 +167,40 @@ func TestAutomationTelegramAndMCPIntegration(t *testing.T) {
 	if auth, _ := sim(999999, "/status"); auth {
 		t.Fatal("expected unauthorized chat 999999 rejected")
 	}
-	if auth, txt := sim(777001, "/approvals"); !auth || !strings.Contains(txt, memAp.ID) {
+	for _, text := range []string{"/approvals", "/approve " + memAp.ID, "/kill volatility", "/unkill CONFIRM"} {
+		if auth, txt := sim(777001, text); !auth || !strings.HasPrefix(txt, "Preview") || strings.Contains(txt, memAp.ID) {
+			t.Fatal("unexpected preview", txt)
+		}
+	}
+	a, err := s.automationService()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state, err := a.GetState(t.Context()); err != nil || state.KillSwitchActive {
+		t.Fatal("preview changed stop", err)
+	}
+	route := func(text string) (bool, string) {
+		r := fixtureTelegramCommand(t, s, 777001, text)
+		return r.Authorized, r.Text
+	}
+	if auth, txt := route("/approvals"); !auth || !strings.Contains(txt, memAp.ID) {
 		t.Fatalf("expected pending approvals listing, got auth=%v txt=%q", auth, txt)
 	}
-	if auth, txt := sim(777001, "/approve "+secAp.ID); !auth || !strings.Contains(txt, "cannot be submitted over Telegram") {
+	if auth, txt := route("/approve " + secAp.ID); !auth || !strings.Contains(txt, "cannot be submitted over Telegram") {
 		t.Fatalf("expected request_secret approval refused over Telegram, got %q", txt)
 	}
-	if auth, txt := sim(777001, "/approve "+memAp.ID+" ok"); !auth || !strings.Contains(txt, "marked approved") {
+	if auth, txt := route("/approve " + memAp.ID + " ok"); !auth || !strings.Contains(txt, "marked approved") {
 		t.Fatalf("expected save_memory approval resolved over Telegram, got %q", txt)
 	}
 
 	// Telegram /kill activates kill switch; /unkill over Telegram is refused fail-closed (requires local UI step-up).
-	if auth, txt := sim(777001, "/kill volatility"); !auth || !strings.Contains(txt, "KILL SWITCH ACTIVE") {
+	if auth, txt := route("/kill volatility"); !auth || !strings.Contains(txt, "KILL SWITCH ACTIVE") {
 		t.Fatalf("expected /kill success, got %q", txt)
 	}
-	if auth, txt := sim(777001, "/resume"); !auth || !strings.Contains(txt, "Refused") && !strings.Contains(txt, "refused") {
+	if auth, txt := route("/resume"); !auth || !strings.Contains(txt, "Refused") && !strings.Contains(txt, "refused") {
 		t.Fatalf("expected /resume refused while killed, got %q", txt)
 	}
-	if auth, txt := sim(777001, "/unkill CONFIRM"); !auth || !strings.Contains(txt, "requires owner step-up in the local UI") {
+	if auth, txt := route("/unkill CONFIRM"); !auth || !strings.Contains(txt, "requires owner step-up in the local UI") {
 		t.Fatalf("expected /unkill CONFIRM refused over Telegram, got %q", txt)
 	}
 
@@ -345,29 +387,25 @@ func TestTelegramDeskApprovalBriefPositionsAndWebhookTest(t *testing.T) {
 		t.Fatalf("POST /api/v1/trade/orders paper = %d: %s", ordResp.StatusCode, ordRaw)
 	}
 
-	// Telegram /brief reports unified Paper account summary.
-	briefResp := doV2JSONRequest(t, http.MethodPost, ts.URL+"/api/v1/automation/telegram/simulate", ts.URL, token, csrf, `{"chatId":777001,"text":"/brief"}`, "application/json")
-	briefRaw, _ := io.ReadAll(briefResp.Body)
-	briefResp.Body.Close()
-	if briefResp.StatusCode != http.StatusOK || !strings.Contains(string(briefRaw), "Paper: Equity") {
-		t.Fatalf("Telegram /brief = %d: %s", briefResp.StatusCode, briefRaw)
+	for _, cmd := range []string{"/brief", "/positions", "/approve appr-kill-check"} {
+		body, _ := json.Marshal(map[string]any{"chatId": 777001, "text": cmd})
+		resp := doV2JSONRequest(t, http.MethodPost, ts.URL+"/api/v1/automation/telegram/simulate", ts.URL, token, csrf, string(body), "application/json")
+		raw, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK || !strings.Contains(string(raw), "Preview") || strings.Contains(string(raw), "BTC") {
+			t.Fatalf("unexpected preview %s", raw)
+		}
 	}
-
-	posResp := doV2JSONRequest(t, http.MethodPost, ts.URL+"/api/v1/automation/telegram/simulate", ts.URL, token, csrf, `{"chatId":777001,"text":"/positions"}`, "application/json")
-	posRaw, _ := io.ReadAll(posResp.Body)
-	posResp.Body.Close()
-	if posResp.StatusCode != http.StatusOK || !strings.Contains(string(posRaw), "Open Paper Positions") || !strings.Contains(string(posRaw), "BTC") {
-		t.Fatalf("Telegram /positions = %d: %s", posResp.StatusCode, posRaw)
+	if r := fixtureTelegramCommand(t, s, 777001, "/brief"); !strings.Contains(r.Text, "Paper: Equity") {
+		t.Fatal(r.Text)
 	}
-
-	// Kill switch refuses /approve before looking up or approving any action.
+	if r := fixtureTelegramCommand(t, s, 777001, "/positions"); !strings.Contains(r.Text, "Open Paper Positions") || !strings.Contains(r.Text, "BTC") {
+		t.Fatal(r.Text)
+	}
 	killResp := doV2JSONRequest(t, http.MethodPost, ts.URL+"/api/v1/automation/state", ts.URL, token, csrf, `{"action":"kill","reason":"safety test"}`, "application/json")
 	killResp.Body.Close()
-	refuseResp := doV2JSONRequest(t, http.MethodPost, ts.URL+"/api/v1/automation/telegram/simulate", ts.URL, token, csrf, `{"chatId":777001,"text":"/approve appr-kill-check"}`, "application/json")
-	refuseRaw, _ := io.ReadAll(refuseResp.Body)
-	refuseResp.Body.Close()
-	if refuseResp.StatusCode != http.StatusOK || !strings.Contains(string(refuseRaw), "kill switch is active") {
-		t.Fatalf("expected kill switch refusal on /approve, got %d: %s", refuseResp.StatusCode, refuseRaw)
+	if r := fixtureTelegramCommand(t, s, 777001, "/approve appr-kill-check"); !strings.Contains(r.Text, "kill switch is active") {
+		t.Fatal(r.Text)
 	}
 }
 

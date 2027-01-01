@@ -87,12 +87,35 @@ func (s *Service) ListWallets(ctx context.Context) ([]WalletPublic, error) {
 		return nil, errors.New("custody store closed")
 	}
 
+	return s.listWalletsLocked(ctx)
+}
+
+func (s *Service) listWalletsLocked(ctx context.Context) ([]WalletPublic, error) {
+	return s.walletRowsLocked(ctx, "", 0, -1)
+}
+
+func (s *Service) walletRowsLocked(ctx context.Context, root string, offset, limit int) ([]WalletPublic, error) {
 	defRPC, defRPCErr := s.getDefaultRPCStatusLocked(ctx)
 	hasDefRPC := defRPCErr == nil && defRPC.Configured
 
-	rows, err := s.db.QueryContext(ctx, `
-SELECT id, handle, name, custody, role, public_key, hd_root_id, derivation_path, policy_json, policy_acknowledged, connections_json, rpc_status_json, created_at, updated_at
-FROM wallets ORDER BY created_at ASC, id ASC`)
+	query := `SELECT id, handle, name, custody, role, public_key, hd_root_id, derivation_path, policy_json, policy_acknowledged, connections_json, rpc_status_json, created_at, updated_at FROM wallets `
+	order := "ORDER BY created_at, id"
+	filter := ""
+	args := []any{}
+	if root != "" {
+		// Fixed Solana path with one unpadded decimal component.
+		filter = "WHERE hd_root_id=? "
+		order = "ORDER BY length(derivation_path),derivation_path,id"
+		args = append(args, root)
+	}
+	if limit >= 0 {
+		// Sort only the row identifiers and order keys for skipped wallets.
+		// Fetch the policy, connections and RPC projection for this page only.
+		query += "WHERE rowid IN (SELECT rowid FROM wallets " + filter + order + " LIMIT ? OFFSET ?) " + order
+	} else {
+		query += filter + order + " LIMIT ? OFFSET ?"
+	}
+	rows, err := s.db.QueryContext(ctx, query, append(args, limit, offset)...)
 	if err != nil {
 		return nil, err
 	}
@@ -893,7 +916,15 @@ func (s *Service) ImportEncryptedRecovery(ctx context.Context, archiveRaw []byte
 	if err != nil {
 		return WalletPublic{}, err
 	}
-	return s.insertWalletRecord(ctx, targetName, CustodyNativeSigner, targetRole, derivedPub, seed, rpcStatus, canonRPC, "", "owner-restore")
+	return s.insertWalletRecordWithState(ctx, targetName, CustodyNativeSigner, targetRole, derivedPub, seed, rpcStatus, canonRPC, "", "owner-restore", recoveredPolicy(targetRole), DefaultConnections())
+}
+
+// Recovering a key does not restore authority to spend.
+func recoveredPolicy(role string) WalletPolicy {
+	pol := DefaultBaselinePolicy(role)
+	pol.Frozen = true
+	pol.PolicyHash = ComputePolicyHash(pol)
+	return pol
 }
 
 // ImportSolanaKeypairFile is strictly for native Local owner/CLI use: reads a 0o600 regular

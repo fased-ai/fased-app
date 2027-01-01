@@ -57,18 +57,12 @@ func computeAuditAnchorMAC(hmacKey []byte, count int, headHash string) string {
 	return hex.EncodeToString(mac.Sum(nil))
 }
 
-func (s *Service) appendAuditExecLocked(ctx context.Context, q sqlExecQuerier, walletID, action, actor, summary, policyHash string) error {
+const insertAuditSQL = `INSERT INTO audit_log(id, wallet_id, payload_json, timestamp) VALUES (?, ?, ?, ?)`
+
+func (s *Service) makeAuditEntry(prevHash, walletID, action, actor, summary, policyHash string) (AuditEntry, string, error) {
 	id, err := randomHexID("aud", 8)
 	if err != nil {
-		return err
-	}
-	var prevHash string
-	var prevRaw string
-	if err := q.QueryRowContext(ctx, `SELECT payload_json FROM audit_log ORDER BY rowid DESC LIMIT 1`).Scan(&prevRaw); err == nil && prevRaw != "" {
-		var prev AuditEntry
-		if json.Unmarshal([]byte(prevRaw), &prev) == nil && prev.EntryHash != "" {
-			prevHash = prev.EntryHash
-		}
+		return AuditEntry{}, "", err
 	}
 	entry := AuditEntry{
 		ID:         id,
@@ -86,29 +80,56 @@ func (s *Service) appendAuditExecLocked(ctx context.Context, q sqlExecQuerier, w
 		entry.EntryHash = computeAuditEntryHashV1(prevHash, entry)
 	}
 	raw, err := json.Marshal(entry)
+	return entry, string(raw), err
+}
+
+func (s *Service) writeAuditAnchor(ctx context.Context, q sqlExecQuerier, nextCount int, head string) error {
+	anchorMAC := ""
+	if len(s.auditHMACKey) == 32 {
+		anchorMAC = computeAuditAnchorMAC(s.auditHMACKey, nextCount, head)
+	}
+	result, err := q.ExecContext(ctx,
+		`UPDATE signer_meta SET audit_head_hash = ?, audit_count = ?, audit_anchor_mac = ? WHERE id = 1`,
+		head, nextCount, anchorMAC,
+	)
+	return requireSignerRow(result, err)
+}
+
+func requireSignerRow(result sql.Result, err error) error {
 	if err != nil {
 		return err
 	}
-	if _, err := q.ExecContext(ctx,
-		`INSERT INTO audit_log(id, wallet_id, payload_json, timestamp) VALUES (?, ?, ?, ?)`,
-		entry.ID, entry.WalletID, string(raw), entry.Timestamp,
-	); err != nil {
+	n, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n != 1 {
+		return errors.New("expected one signer row to be written")
+	}
+	return nil
+}
+
+func (s *Service) appendAuditExecLocked(ctx context.Context, q sqlExecQuerier, walletID, action, actor, summary, policyHash string) error {
+	var prevHash string
+	var prevRaw string
+	if err := q.QueryRowContext(ctx, `SELECT payload_json FROM audit_log ORDER BY rowid DESC LIMIT 1`).Scan(&prevRaw); err == nil && prevRaw != "" {
+		var prev AuditEntry
+		if json.Unmarshal([]byte(prevRaw), &prev) == nil && prev.EntryHash != "" {
+			prevHash = prev.EntryHash
+		}
+	}
+	entry, raw, err := s.makeAuditEntry(prevHash, walletID, action, actor, summary, policyHash)
+	if err != nil {
+		return err
+	}
+	if err := requireSignerRow(q.ExecContext(ctx, insertAuditSQL, entry.ID, entry.WalletID, raw, entry.Timestamp)); err != nil {
 		return err
 	}
 	var curCount int
 	if err := q.QueryRowContext(ctx, `SELECT audit_count FROM signer_meta WHERE id = 1`).Scan(&curCount); err != nil {
 		return fmt.Errorf("read signer audit count: %w", err)
 	}
-	nextCount := curCount + 1
-	anchorMAC := ""
-	if len(s.auditHMACKey) == 32 {
-		anchorMAC = computeAuditAnchorMAC(s.auditHMACKey, nextCount, entry.EntryHash)
-	}
-	_, err = q.ExecContext(ctx,
-		`UPDATE signer_meta SET audit_head_hash = ?, audit_count = ?, audit_anchor_mac = ? WHERE id = 1`,
-		entry.EntryHash, nextCount, anchorMAC,
-	)
-	return err
+	return s.writeAuditAnchor(ctx, q, curCount+1, entry.EntryHash)
 }
 
 func (s *Service) appendAuditLocked(ctx context.Context, walletID, action, actor, summary, policyHash string) error {
@@ -124,6 +145,10 @@ func (s *Service) VerifyAuditChain(ctx context.Context) (int, error) {
 	if s.closed || s.db == nil {
 		return 0, errors.New("custody store closed")
 	}
+	return s.verifyAuditChainLocked(ctx)
+}
+
+func (s *Service) verifyAuditChainLocked(ctx context.Context) (int, error) {
 	var expectedHead string
 	var expectedCount int
 	var anchorMAC string

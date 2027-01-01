@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -148,9 +149,14 @@ func (st *store) close() error {
 	return st.db.Close()
 }
 
+// Version numbers restart on recreation. The autoincrement row ID does not.
+// Legacy custom records can be edited once before they acquire a history ID.
+const scriptRevisionSQL = `COALESCE((SELECT CAST(v.id AS TEXT) FROM script_versions v
+ WHERE v.script_id=scripts.id ORDER BY v.version DESC LIMIT 1),'legacy')`
+
 func (st *store) listScripts(ctx context.Context) ([]ScriptRecord, error) {
 	rows, err := st.db.QueryContext(ctx,
-		`SELECT id, name, category, description, source, built_in, untrusted_hub, inputs_json, created_at, updated_at
+		`SELECT id, name, category, description, source, built_in, untrusted_hub, inputs_json, created_at, updated_at, `+scriptRevisionSQL+`
 		 FROM scripts ORDER BY built_in DESC, updated_at DESC, id ASC`,
 	)
 	if err != nil {
@@ -163,10 +169,11 @@ func (st *store) listScripts(ctx context.Context) ([]ScriptRecord, error) {
 		var rec ScriptRecord
 		var builtInInt, untrustedInt int
 		var inJSON string
-		if err := rows.Scan(&rec.ID, &rec.Name, &rec.Category, &rec.Description, &rec.Source, &builtInInt, &untrustedInt, &inJSON, &rec.CreatedAt, &rec.UpdatedAt); err != nil {
+		if err := rows.Scan(&rec.ID, &rec.Name, &rec.Category, &rec.Description, &rec.Source, &builtInInt, &untrustedInt, &inJSON, &rec.CreatedAt, &rec.UpdatedAt, &rec.Revision); err != nil {
 			return nil, err
 		}
 		rec.BuiltIn = builtInInt != 0
+		rec.SourceDigest = fasedscript.SourceDigest(rec.Source)
 		rec.UntrustedHub = untrustedInt != 0
 		_ = json.Unmarshal([]byte(inJSON), &rec.Inputs)
 		out = append(out, rec)
@@ -183,9 +190,9 @@ func (st *store) getScript(ctx context.Context, id string) (ScriptRecord, bool, 
 	var builtInInt, untrustedInt int
 	var inJSON string
 	err = st.db.QueryRowContext(ctx,
-		`SELECT id, name, category, description, source, built_in, untrusted_hub, inputs_json, created_at, updated_at
+		`SELECT id, name, category, description, source, built_in, untrusted_hub, inputs_json, created_at, updated_at, `+scriptRevisionSQL+`
 		 FROM scripts WHERE id=?`, safeID,
-	).Scan(&rec.ID, &rec.Name, &rec.Category, &rec.Description, &rec.Source, &builtInInt, &untrustedInt, &inJSON, &rec.CreatedAt, &rec.UpdatedAt)
+	).Scan(&rec.ID, &rec.Name, &rec.Category, &rec.Description, &rec.Source, &builtInInt, &untrustedInt, &inJSON, &rec.CreatedAt, &rec.UpdatedAt, &rec.Revision)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ScriptRecord{}, false, nil
 	}
@@ -193,6 +200,7 @@ func (st *store) getScript(ctx context.Context, id string) (ScriptRecord, bool, 
 		return ScriptRecord{}, false, err
 	}
 	rec.BuiltIn = builtInInt != 0
+	rec.SourceDigest = fasedscript.SourceDigest(rec.Source)
 	rec.UntrustedHub = untrustedInt != 0
 	_ = json.Unmarshal([]byte(inJSON), &rec.Inputs)
 	return rec, true, nil
@@ -227,11 +235,17 @@ func (st *store) saveScript(ctx context.Context, in ScriptInput) (ScriptRecord, 
 	st.mu.Lock()
 	defer st.mu.Unlock()
 
+	tx, err := st.db.BeginTx(ctx, nil)
+	if err != nil {
+		return ScriptRecord{}, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
 	var builtInInt int
 	var existingCreated int64
-	var prior string
+	var prior, revision string
 	exists := false
-	err = st.db.QueryRowContext(ctx, `SELECT built_in, created_at,source FROM scripts WHERE id=?`, id).Scan(&builtInInt, &existingCreated, &prior)
+	err = tx.QueryRowContext(ctx, `SELECT built_in, created_at,source,`+scriptRevisionSQL+` FROM scripts WHERE id=?`, id).Scan(&builtInInt, &existingCreated, &prior, &revision)
 	if err == nil {
 		exists = true
 		if builtInInt != 0 {
@@ -241,12 +255,20 @@ func (st *store) saveScript(ctx context.Context, in ScriptInput) (ScriptRecord, 
 		return ScriptRecord{}, err
 	}
 
+	if in.ExpectedRevision != nil {
+		if !exists {
+			revision = "0"
+		}
+		if *in.ExpectedRevision != revision {
+			return ScriptRecord{}, errors.New("strategy changed, reload the script before saving")
+		}
+	}
 	if in.ExpectedSource != nil && (!exists || prior != *in.ExpectedSource) {
 		return ScriptRecord{}, errors.New("strategy changed, request fresh approval")
 	}
 	if !exists {
 		var customCount int
-		if err := st.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM scripts WHERE built_in=0`).Scan(&customCount); err != nil {
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM scripts WHERE built_in=0`).Scan(&customCount); err != nil {
 			return ScriptRecord{}, err
 		}
 		if customCount >= maxScripts {
@@ -275,18 +297,13 @@ func (st *store) saveScript(ctx context.Context, in ScriptInput) (ScriptRecord, 
 		Category:     category,
 		Description:  desc,
 		Source:       in.Source,
+		SourceDigest: fasedscript.SourceDigest(in.Source),
 		BuiltIn:      false,
 		UntrustedHub: in.UntrustedHub,
 		Inputs:       prog.Inputs,
 		CreatedAt:    created,
 		UpdatedAt:    nowSec,
 	}
-
-	tx, err := st.db.BeginTx(ctx, nil)
-	if err != nil {
-		return ScriptRecord{}, err
-	}
-	defer func() { _ = tx.Rollback() }()
 
 	err = tx.QueryRowContext(ctx,
 		`INSERT INTO scripts(id, name, category, description, source, built_in, untrusted_hub, inputs_json, created_at, updated_at)
@@ -312,13 +329,15 @@ func (st *store) saveScript(ctx context.Context, in ScriptInput) (ScriptRecord, 
 	}
 
 	var maxVer int
-	_ = tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(version), 0) FROM script_versions WHERE script_id=?`, rec.ID).Scan(&maxVer)
+	if err = tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(version), 0) FROM script_versions WHERE script_id=?`, rec.ID).Scan(&maxVer); err != nil {
+		return ScriptRecord{}, err
+	}
 	nextVer := maxVer + 1
-	if _, err := tx.ExecContext(ctx,
+	if err := tx.QueryRowContext(ctx,
 		`INSERT INTO script_versions(script_id, version, name, category, description, source, inputs_json, note, created_at)
-		 VALUES(?,?,?,?,?,?,?,?,?)`,
+		 VALUES(?,?,?,?,?,?,?,?,?) RETURNING id`,
 		rec.ID, nextVer, rec.Name, rec.Category, rec.Description, rec.Source, string(inJSON), note, nowSec,
-	); err != nil {
+	).Scan(&rec.Revision); err != nil {
 		return ScriptRecord{}, err
 	}
 	if _, err := tx.ExecContext(ctx,
@@ -368,7 +387,7 @@ func (st *store) listScriptVersions(ctx context.Context, scriptID string, limit 
 	return out, rows.Err()
 }
 
-func (st *store) restoreScriptVersion(ctx context.Context, scriptID string, version int) (ScriptRecord, error) {
+func (st *store) restoreScriptVersion(ctx context.Context, scriptID string, version int, expected *string) (ScriptRecord, error) {
 	safeID, err := ValidateSafeID(scriptID)
 	if err != nil {
 		return ScriptRecord{}, err
@@ -377,27 +396,38 @@ func (st *store) restoreScriptVersion(ctx context.Context, scriptID string, vers
 		return ScriptRecord{}, errors.New("version must be positive")
 	}
 	var sv ScriptVersion
+	var untrusted int
+	var current string
 	err = st.db.QueryRowContext(ctx,
-		`SELECT name, category, description, source FROM script_versions WHERE script_id=? AND version=?`,
+		`SELECT history.name, history.category, history.description, history.source, scripts.untrusted_hub, `+scriptRevisionSQL+`
+		 FROM script_versions history JOIN scripts ON scripts.id=history.script_id
+		 WHERE history.script_id=? AND history.version=?`,
 		safeID, version,
-	).Scan(&sv.Name, &sv.Category, &sv.Description, &sv.Source)
+	).Scan(&sv.Name, &sv.Category, &sv.Description, &sv.Source, &untrusted, &current)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ScriptRecord{}, os.ErrNotExist
 	}
 	if err != nil {
 		return ScriptRecord{}, err
 	}
+	if expected != nil && *expected != current {
+		return ScriptRecord{}, errors.New("strategy changed, reload the script before restoring")
+	}
+	// Recheck the same snapshot in saveScript's write transaction. Even a
+	// legacy restore must not recreate a deleted script or replace a new edit.
 	return st.saveScript(ctx, ScriptInput{
-		ID:          safeID,
-		Name:        sv.Name,
-		Category:    sv.Category,
-		Description: sv.Description,
-		Source:      sv.Source,
-		Note:        fmt.Sprintf("Restored v%d", version),
+		ExpectedRevision: &current,
+		UntrustedHub:     untrusted != 0,
+		ID:               safeID,
+		Name:             sv.Name,
+		Category:         sv.Category,
+		Description:      sv.Description,
+		Source:           sv.Source,
+		Note:             fmt.Sprintf("Restored v%d", version),
 	})
 }
 
-func (st *store) deleteScript(ctx context.Context, id string) (bool, error) {
+func (st *store) deleteScript(ctx context.Context, id string, expected *string) (bool, error) {
 	safeID, err := ValidateSafeID(id)
 	if err != nil {
 		return false, err
@@ -405,8 +435,14 @@ func (st *store) deleteScript(ctx context.Context, id string) (bool, error) {
 	st.mu.Lock()
 	defer st.mu.Unlock()
 
+	tx, err := st.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
 	var builtInInt int
-	err = st.db.QueryRowContext(ctx, `SELECT built_in FROM scripts WHERE id=?`, safeID).Scan(&builtInInt)
+	var current string
+	err = tx.QueryRowContext(ctx, `SELECT built_in,`+scriptRevisionSQL+` FROM scripts WHERE id=?`, safeID).Scan(&builtInInt, &current)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
@@ -416,13 +452,24 @@ func (st *store) deleteScript(ctx context.Context, id string) (bool, error) {
 	if builtInInt != 0 {
 		return false, errors.New("built-in FasedScript templates cannot be deleted")
 	}
-	res, err := st.db.ExecContext(ctx, `DELETE FROM scripts WHERE id=? AND built_in=0`, safeID)
+	if expected != nil && *expected != current {
+		return false, errors.New("strategy changed, reload the script before deleting")
+	}
+	res, err := tx.ExecContext(ctx, `DELETE FROM scripts WHERE id=? AND built_in=0`, safeID)
 	if err != nil {
 		return false, err
 	}
-	n, _ := res.RowsAffected()
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
 	if n > 0 {
-		_, _ = st.db.ExecContext(ctx, `DELETE FROM script_versions WHERE script_id=?`, safeID)
+		if _, err = tx.ExecContext(ctx, `DELETE FROM script_versions WHERE script_id=?`, safeID); err != nil {
+			return false, err
+		}
+	}
+	if err = tx.Commit(); err != nil {
+		return false, err
 	}
 	return n > 0, nil
 }
@@ -453,22 +500,46 @@ func (st *store) insertRun(ctx context.Context, rec ValidationRunRecord) (Valida
 		promoInt = 1
 	}
 
-	_, err = st.db.ExecContext(ctx,
+	tx, err := st.db.BeginTx(ctx, nil)
+	if err != nil {
+		return ValidationRunRecord{}, err
+	}
+	defer tx.Rollback()
+	var insertedID string
+	err = tx.QueryRowContext(ctx,
 		`INSERT INTO validation_runs(id, script_id, script_name, venue, symbol, interval, grade, gates_passed, promotion_ready, total_return_pct, sharpe, duration_ms, config_json, report_json, created_at)
-		 VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		 VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING id`,
 		rec.ID, rec.ScriptID, rec.ScriptName, rec.Config.Venue, rec.Config.Symbol, rec.Config.Interval,
 		rec.Report.Grade, rec.Report.GatesPassed, promoInt,
 		rec.Report.BaselineMetrics.TotalReturnPct, rec.Report.BaselineMetrics.AnnualizedSharpe,
 		rec.DurationMs, string(cfgJSON), string(repJSON), rec.CreatedAt,
-	)
+	).Scan(&insertedID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ValidationRunRecord{}, errors.New("validation run was not inserted")
+	}
 	if err != nil {
 		return ValidationRunRecord{}, err
 	}
 
-	_, _ = st.db.ExecContext(ctx,
-		`DELETE FROM validation_runs WHERE id NOT IN (SELECT id FROM validation_runs ORDER BY created_at DESC, id DESC LIMIT ?)`,
+	// CreatedAt has second precision. Within a second retain the latest
+	// insertion, regardless of the random suffix on its public ID.
+	if _, err = tx.ExecContext(ctx,
+		`DELETE FROM validation_runs WHERE rowid IN (SELECT rowid FROM validation_runs ORDER BY created_at DESC, rowid DESC LIMIT -1 OFFSET ?)`,
 		maxRunsRetained,
-	)
+	); err != nil {
+		return ValidationRunRecord{}, err
+	}
+	// A clock rollback must not acknowledge an immediately evicted run.
+	var retained bool
+	if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM validation_runs WHERE id=?)`, insertedID).Scan(&retained); err != nil {
+		return ValidationRunRecord{}, err
+	}
+	if !retained {
+		return ValidationRunRecord{}, errors.New("validation run was not retained")
+	}
+	if err = tx.Commit(); err != nil {
+		return ValidationRunRecord{}, err
+	}
 	return rec, nil
 }
 
@@ -478,7 +549,7 @@ func (st *store) listRuns(ctx context.Context, limit int) ([]ValidationRunSummar
 	}
 	rows, err := st.db.QueryContext(ctx,
 		`SELECT id, script_id, script_name, venue, symbol, interval, grade, gates_passed, promotion_ready, total_return_pct, sharpe, duration_ms, created_at
-		 FROM validation_runs ORDER BY created_at DESC, id DESC LIMIT ?`,
+		 FROM validation_runs ORDER BY created_at DESC, rowid DESC LIMIT ?`,
 		limit,
 	)
 	if err != nil {
@@ -520,7 +591,21 @@ func (st *store) getRun(ctx context.Context, id string) (ValidationRunRecord, bo
 	if err != nil {
 		return ValidationRunRecord{}, false, err
 	}
-	_ = json.Unmarshal([]byte(cfgJSON), &rec.Config)
-	_ = json.Unmarshal([]byte(repJSON), &rec.Report)
+	if err := json.Unmarshal([]byte(cfgJSON), &rec.Config); err != nil || rec.Config.HoldoutPct <= 0 {
+		return ValidationRunRecord{}, false, errors.New("invalid validation run configuration")
+	}
+	// Zero trades and zero returns are valid outcomes. Missing or null
+	// evidence must not decode as those outcomes.
+	r := &rec.Report
+	r.Gate3.HoldoutTrades = -1
+	r.Gate3.HoldoutReturnPct, r.Gate3.HoldoutSharpe = math.NaN(), math.NaN()
+	if err := json.Unmarshal([]byte(repJSON), r); err != nil ||
+		r.Gate1.TestedCells < 1 || r.Gate1.TestedCells != len(r.Gate1.Cells) ||
+		r.Gate2.Iterations != rec.Config.Permutations || r.Gate2.Iterations < 1 ||
+		r.Gate3.HoldoutBars < 1 || r.Gate3.HoldoutTrades < 0 ||
+		math.IsNaN(r.Gate3.HoldoutReturnPct) || math.IsNaN(r.Gate3.HoldoutSharpe) ||
+		r.Gate4.Iterations != rec.Config.WFPermutations || r.Gate4.Iterations < 1 {
+		return ValidationRunRecord{}, false, errors.New("invalid validation run report")
+	}
 	return rec, true, nil
 }

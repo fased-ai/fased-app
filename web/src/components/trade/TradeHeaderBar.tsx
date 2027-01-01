@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   Check,
   ChevronDown,
@@ -45,9 +45,77 @@ import {
 } from "../../wallets";
 import { TokenAvatar } from "../wallets/TokenAvatar";
 import { shortAddress } from "../wallets/wallet-helpers";
-import { useLivePrice } from "../../live-price-store";
+import {
+  livePriceStore,
+  useLivePrice,
+  type LivePriceEntry,
+} from "../../live-price-store";
 import { MarketPickerPopover } from "./MarketPickerPopover";
 import { SolanaTokenAuditPanel } from "./SolanaTokenAuditPanel";
+
+function PriceAge({
+  quote,
+  t,
+}: {
+  quote?: LivePriceEntry;
+  t: (key: string) => string;
+}) {
+  const [, tick] = useState(0);
+  useEffect(() => {
+    const update = () => tick((n) => n + 1);
+    const timer = window.setInterval(update, 1000);
+    window.addEventListener("offline", update);
+    window.addEventListener("online", update);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener("offline", update);
+      window.removeEventListener("online", update);
+    };
+  }, []);
+  const locale =
+    typeof document === "undefined"
+      ? undefined
+      : document.documentElement.lang || undefined;
+  const relative = useMemo(
+    () => new Intl.RelativeTimeFormat(locale, { style: "narrow" }),
+    [locale],
+  );
+  const offline =
+    typeof navigator !== "undefined" && navigator.onLine === false;
+  const observation = quote && livePriceStore.observation(quote);
+  const now = Date.now();
+  const valid =
+    observation &&
+    Number.isSafeInteger(observation.at) &&
+    observation.at > 0 &&
+    observation.at <= now;
+  const seconds = valid ? Math.floor((now - observation.at) / 1000) : 0;
+  const [unit, scale] =
+    seconds >= 86400
+      ? (["day", 86400] as const)
+      : seconds >= 3600
+        ? (["hour", 3600] as const)
+        : seconds >= 60
+          ? (["minute", 60] as const)
+          : (["second", 1] as const);
+  const label = valid
+    ? observation.clock === "source"
+      ? t("Source")
+      : t("Received")
+    : t("Observed");
+  return (
+    <span
+      className="trd-ms-stat mono"
+      data-testid="trade-price-age"
+      data-clock={valid ? observation.clock : "unknown"}
+      data-offline={offline}
+    >
+      {offline ? t("Offline") + " · " : ""}
+      {label}{" "}
+      {valid ? relative.format(-Math.floor(seconds / scale), unit) : "—"}
+    </span>
+  );
+}
 
 export function TradeHeaderBar({
   t,
@@ -121,7 +189,7 @@ export function TradeHeaderBar({
   workspaceBarOpen?: boolean;
   onToggleWorkspaceBar?: () => void;
   workspaceMenu?: ReactNode;
-  killSwitchActive: boolean;
+  killSwitchActive: boolean | undefined;
   tradeBusy: boolean;
   coreReady: boolean;
   onSelectMarket?: (sel: {
@@ -216,6 +284,12 @@ export function TradeHeaderBar({
         ? activeSolanaMeta?.priceUsd
         : activeInstrument?.markPrice;
 
+  const stopped = killSwitchActive === true;
+  const killLabel = stopped
+    ? t("Resume trading")
+    : killSwitchActive === false
+      ? t("Emergency stop")
+      : `${t("Trading status unknown")} · ${t("Emergency stop")}`;
   return (
     <header className="wt-subbar trd-subbar trd-unified-bar">
       <div className="wt-subbar-left trd-subbar-left">
@@ -270,7 +344,13 @@ export function TradeHeaderBar({
                         : "trade-hl-testnet-pill"
                     }
                   >
-                    {isLighter ? t("Testnet (300)") : t("Testnet")}
+                    {`${t("Market")} · ${t("Testnet")}`}
+                  </span>
+                )}
+                {((isHl && hlNetwork === "mainnet") ||
+                  (isLighter && lighterNetwork === "mainnet")) && (
+                  <span className="wt-role-chip">
+                    {t("Market")} · {t("Mainnet")}
                   </span>
                 )}
                 {isSol && activeSolanaMeta?.verified && (
@@ -332,6 +412,7 @@ export function TradeHeaderBar({
                   : formatMarketPrice(displayPrice)}
               </strong>
             ) : null}
+            <PriceAge quote={liveQuote} t={t} />
             {typeof changePct === "number" && Number.isFinite(changePct) && (
               <span
                 className={`trd-ms-chg mono ${changePct >= 0 ? "wt-pos" : "wt-neg"}`}
@@ -629,9 +710,9 @@ export function TradeHeaderBar({
           type="button"
           className={`f-icon-btn trd-feeds-icon-btn ${feedsActive ? "is-live" : "is-off"}`}
           data-testid="trade-feeds-toggle-btn"
-          aria-label={t(feedsActive ? "Stop Data" : "Start Data")}
+          aria-label={t(feedsActive ? "Pause quotes" : "Resume quotes")}
           aria-pressed={feedsActive}
-          title={t(feedsActive ? "Stop Data" : "Start Data")}
+          title={t(feedsActive ? "Pause quotes" : "Resume quotes")}
           disabled={feedsBusy || !coreReady}
           onClick={() => onToggleFeeds(!feedsActive)}
         >
@@ -642,33 +723,26 @@ export function TradeHeaderBar({
           )}
         </button>
 
-        {killSwitchActive ? (
-          <button
-            type="button"
-            className="f-icon-btn trd-kill-icon-btn is-halted"
-            data-testid="trade-kill-toggle-btn"
-            aria-label={t("Resume trading")}
-            aria-pressed={true}
-            title={t("Resume trading")}
-            disabled={tradeBusy || !coreReady}
-            onClick={() => onToggleKill(false)}
-          >
+        <button
+          type="button"
+          className={`f-icon-btn trd-kill-icon-btn${stopped ? " is-halted" : ""}`}
+          key={stopped ? "resume" : "stop"}
+          data-testid="trade-kill-toggle-btn"
+          aria-label={killLabel}
+          aria-pressed={
+            typeof killSwitchActive === "boolean" ? stopped : undefined
+          }
+          title={killLabel}
+          disabled={tradeBusy || !coreReady}
+          onClick={() => onToggleKill(!stopped)}
+        >
+          {stopped ? (
             <ShieldAlert size={14} aria-hidden="true" />
-          </button>
-        ) : (
-          <button
-            type="button"
-            className="f-icon-btn trd-kill-icon-btn"
-            data-testid="trade-kill-toggle-btn"
-            aria-label={t("Emergency stop")}
-            aria-pressed={false}
-            title={t("Emergency stop")}
-            disabled={tradeBusy || !coreReady}
-            onClick={() => onToggleKill(true)}
-          >
+          ) : (
             <Shield size={14} aria-hidden="true" />
-          </button>
-        )}
+          )}
+          <span>{stopped ? t("Resume trading") : t("Emergency stop")}</span>
+        </button>
       </div>
     </header>
   );

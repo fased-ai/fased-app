@@ -8,10 +8,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"strings"
 
 	"github.com/fased-ai/fased-app/internal/agents"
+	"github.com/fased-ai/fased-app/internal/permissions"
 )
 
 type Route agents.Route
@@ -221,8 +223,9 @@ func streamAdmitted(ctx context.Context, s *Connections, target Route, prompt ag
 		return runFixtureProviderV2(ctx, prompt, cb)
 	}
 	var (
-		res Result
-		err error
+		meter *paidAttempt
+		res   Result
+		err   error
 	)
 	if target.AuthMethod == "cli" {
 		if !s.cliSubscriptionsAvailable() {
@@ -236,6 +239,12 @@ func streamAdmitted(ctx context.Context, s *Connections, target Route, prompt ag
 		baseRT := s.AgentV2TransportOverride()
 		if baseRT == nil {
 			baseRT = s.ProviderRuntimeTransport()
+		}
+		if target.Provider != "local" && !membershipQuota(target.Provider) && (target.AuthMethod == "api-key" || target.AuthMethod == "oauth") {
+			m, _ := s.usageModel(target.Provider, target.Model)
+			meter = &paidAttempt{book: s.Quotas, provider: target.Provider, model: m, next: baseRT}
+			defer meter.settle(Result{}, false)
+			baseRT = meter
 		}
 		rt := AuthenticatedAITransport{
 			Store: s,
@@ -261,15 +270,26 @@ func streamAdmitted(ctx context.Context, s *Connections, target Route, prompt ag
 			res, err = CallResponsesV2(ctx, client, target, prompt, cb)
 		}
 	}
-	if err == nil && s != nil && target.Provider != "" {
-		if target.Provider != "local" && !membershipQuota(target.Provider) && (target.AuthMethod == "api-key" || target.AuthMethod == "oauth") {
-			cost, known := s.EstimateCost(target.Provider, target.Model, res.InputTokens, res.CachedTokens, res.OutputTokens)
-			if !known {
-				// Preserve the quota estimate for providers without published USD pricing.
-				cost = res.InputTokens*3 + res.OutputTokens*15
-			}
-			res.CostMicroUSD = cost
+	if meter != nil {
+		if meter.denied != nil {
+			return Result{}, meter.denied
 		}
+		if meter.finish != nil {
+			// An interrupted reader can return a complete metering receipt.
+			// Never turn the interrupted answer into a successful response.
+			res.CostMicroUSD = meter.charge(res)
+			settleErr := meter.settle(res, res.CostMicroUSD > 0)
+			if prompt.Purpose == string(aiTaskGovernor) && (res.CostMicroUSD == 0 || err != nil || settleErr != nil) {
+				return Result{CostMicroUSD: res.CostMicroUSD}, permissions.ErrPaidAttemptUnresolved
+			}
+			if settleErr != nil {
+				return Result{}, errors.Join(err, settleErr)
+			}
+			if err != nil {
+				return Result{}, err
+			}
+		}
+	} else if err == nil && target.Provider != "" {
 		s.RecordServiceUsage(ctx, target.Provider, float64(res.CostMicroUSD)/1_000_000, res.InputTokens+res.OutputTokens)
 	}
 	return res, err
@@ -390,7 +410,7 @@ func CallResponsesV2(ctx context.Context, client *http.Client, target Route, pro
 		payload["response_format"] = map[string]any{"type": "json_schema", "json_schema": map[string]any{"name": "research", "strict": true, "schema": schema}}
 	}
 	if target.AuthMethod != "sign-in" {
-		payload["max_output_tokens"] = 4096
+		payload["max_output_tokens"] = streamOutputLimit
 	}
 	raw, err := json.Marshal(payload)
 	if err != nil {
@@ -416,6 +436,20 @@ func CallResponsesV2(ctx context.Context, client *http.Client, target Route, pro
 	return ParseResponsesV2SSE(resp.Body, cb)
 }
 
+var errStreamReceipt = errors.New("incomplete or conflicting provider usage evidence")
+
+// A reset after the terminal delimiter does not invalidate an already
+// received usage record. Never forward a partial answer, tools or reasoning.
+func interruptedUsage(r Result, err error, complete bool) Result {
+	if err != errStreamReset && err != io.ErrUnexpectedEOF {
+		return Result{}
+	}
+	if !complete || strings.TrimSpace(r.ResponseID) == "" || r.ReportedModel == "" {
+		return Result{}
+	}
+	return Result{ResponseID: r.ResponseID, ReportedModel: r.ReportedModel, InputTokens: r.InputTokens, CachedTokens: r.CachedTokens, OutputTokens: r.OutputTokens}
+}
+
 func ParseResponsesV2SSE(body io.Reader, cb agents.Callbacks) (Result, error) {
 	scanner := bufio.NewScanner(body)
 	scanner.Buffer(make([]byte, 8192), 2*1024*1024)
@@ -427,7 +461,8 @@ func ParseResponsesV2SSE(body io.Reader, cb agents.Callbacks) (Result, error) {
 	byItemID := map[string]*providerToolCall{}
 	eventName := ""
 	var dataLines []string
-	seenTerminal := false
+	var seenTerminal, terminalID bool
+	var initialModel string
 
 	ensureIndex := func(idx int) *providerToolCall {
 		if tc, ok := byIndex[idx]; ok {
@@ -466,7 +501,7 @@ func ParseResponsesV2SSE(body io.Reader, cb agents.Callbacks) (Result, error) {
 			} `json:"error"`
 		}
 		if json.Unmarshal([]byte(rawData), &frame) != nil {
-			return nil
+			return errStreamReceipt
 		}
 		kind := frame.Type
 		if kind == "" {
@@ -474,12 +509,11 @@ func ParseResponsesV2SSE(body io.Reader, cb agents.Callbacks) (Result, error) {
 		}
 		switch kind {
 		case "response.created":
-			var r struct {
-				ID string `json:"id"`
+			var r struct{ ID, Model string }
+			if seenTerminal || out.ResponseID != "" || initialModel != "" || !uniqueReceipt(rawData) || json.Unmarshal(frame.Response, &r) != nil {
+				return errStreamReceipt
 			}
-			if json.Unmarshal(frame.Response, &r) == nil && r.ID != "" {
-				out.ResponseID = r.ID
-			}
+			out.ResponseID, initialModel = r.ID, r.Model
 		case "response.output_text.delta":
 			if frame.Delta != "" {
 				textBuf.WriteString(frame.Delta)
@@ -547,6 +581,9 @@ func ParseResponsesV2SSE(body io.Reader, cb agents.Callbacks) (Result, error) {
 				tc.ArgsJSON = frame.Arguments
 			}
 		case "response.completed", "response.incomplete":
+			if seenTerminal || !uniqueReceipt(rawData) {
+				return errStreamReceipt
+			}
 			seenTerminal = true
 			var r struct {
 				Model  string `json:"model"`
@@ -571,47 +608,51 @@ func ParseResponsesV2SSE(body io.Reader, cb agents.Callbacks) (Result, error) {
 					} `json:"input_tokens_details"`
 				} `json:"usage"`
 			}
-			if json.Unmarshal(frame.Response, &r) == nil {
-				if r.ID != "" {
-					out.ResponseID = r.ID
+			if json.Unmarshal(frame.Response, &r) != nil ||
+				(out.ResponseID != "" && r.ID != "" && r.ID != out.ResponseID) ||
+				(initialModel != "" && r.Model != "" && r.Model != initialModel) {
+				return errStreamReceipt
+			}
+			terminalID = r.ID != ""
+			if r.ID != "" {
+				out.ResponseID = r.ID
+			}
+			out.ReportedModel = r.Model
+			if kind == "response.incomplete" {
+				out.FinishReason = "incomplete"
+			} else if r.Status != "" {
+				out.FinishReason = r.Status
+			}
+			if r.Usage != nil {
+				out.InputTokens = r.Usage.InputTokens
+				out.OutputTokens = r.Usage.OutputTokens
+				if r.Usage.InputTokensDetails != nil {
+					out.CachedTokens = r.Usage.InputTokensDetails.CachedTokens
 				}
-				out.ReportedModel = r.Model
-				if kind == "response.incomplete" {
-					out.FinishReason = "incomplete"
-				} else if r.Status != "" {
-					out.FinishReason = r.Status
-				}
-				if r.Usage != nil {
-					out.InputTokens = r.Usage.InputTokens
-					out.OutputTokens = r.Usage.OutputTokens
-					if r.Usage.InputTokensDetails != nil {
-						out.CachedTokens = r.Usage.InputTokensDetails.CachedTokens
+			}
+			for idx, item := range r.Output {
+				if item.Type == "function_call" && item.Name != "" {
+					tc := byItemID[item.ID]
+					if tc == nil {
+						tc = ensureIndex(idx)
 					}
-				}
-				for idx, item := range r.Output {
-					if item.Type == "function_call" && item.Name != "" {
-						tc := byItemID[item.ID]
-						if tc == nil {
-							tc = ensureIndex(idx)
-						}
-						if item.ID != "" {
-							tc.ItemID = item.ID
-							byItemID[item.ID] = tc
-						}
-						if item.CallID != "" {
-							tc.CallID = item.CallID
-						}
-						tc.Name = item.Name
-						if item.Arguments != "" {
-							tc.ArgsJSON = item.Arguments
-						}
-					} else if item.Type == "message" && textBuf.Len() == 0 {
-						for _, part := range item.Content {
-							if part.Text != "" {
-								textBuf.WriteString(part.Text)
-								if cb.OnTextDelta != nil {
-									cb.OnTextDelta(part.Text)
-								}
+					if item.ID != "" {
+						tc.ItemID = item.ID
+						byItemID[item.ID] = tc
+					}
+					if item.CallID != "" {
+						tc.CallID = item.CallID
+					}
+					tc.Name = item.Name
+					if item.Arguments != "" {
+						tc.ArgsJSON = item.Arguments
+					}
+				} else if item.Type == "message" && textBuf.Len() == 0 {
+					for _, part := range item.Content {
+						if part.Text != "" {
+							textBuf.WriteString(part.Text)
+							if cb.OnTextDelta != nil {
+								cb.OnTextDelta(part.Text)
 							}
 						}
 					}
@@ -658,7 +699,7 @@ func ParseResponsesV2SSE(body io.Reader, cb agents.Callbacks) (Result, error) {
 		}
 	}
 	if err := scanner.Err(); err != nil {
-		return Result{}, err
+		return interruptedUsage(out, err, seenTerminal && len(dataLines) == 0 && eventName == "" && terminalID), err
 	}
 	if err := flush(); err != nil {
 		return Result{}, err
@@ -775,7 +816,7 @@ func CallAnthropicV2(ctx context.Context, client *http.Client, target Route, pro
 	}
 	payload := map[string]any{
 		"model":      target.Model,
-		"max_tokens": 4096,
+		"max_tokens": streamOutputLimit,
 		"system":     prompt.Instructions,
 		"messages":   wireMsgs,
 		"stream":     true,
@@ -826,6 +867,8 @@ func ParseAnthropicV2SSE(body io.Reader, cb agents.Callbacks) (Result, error) {
 	toolOrder := []int{}
 	eventName := ""
 	var dataLines []string
+	var started, stopped, metered bool
+	var initialOutput int64
 
 	flush := func() error {
 		if len(dataLines) == 0 {
@@ -844,9 +887,11 @@ func ParseAnthropicV2SSE(body io.Reader, cb agents.Callbacks) (Result, error) {
 			Index   int    `json:"index"`
 			Message *struct {
 				ID    string `json:"id"`
+				Model string `json:"model"`
 				Usage *struct {
 					InputTokens  int64 `json:"input_tokens"`
 					CacheRead    int64 `json:"cache_read_input_tokens"`
+					CacheWrite   int64 `json:"cache_creation_input_tokens"`
 					OutputTokens int64 `json:"output_tokens"`
 				} `json:"usage"`
 			} `json:"message"`
@@ -863,27 +908,46 @@ func ParseAnthropicV2SSE(body io.Reader, cb agents.Callbacks) (Result, error) {
 				StopReason  string `json:"stop_reason"`
 			} `json:"delta"`
 			Usage *struct {
-				OutputTokens int64 `json:"output_tokens"`
+				InputTokens  *int64 `json:"input_tokens"`
+				CacheRead    *int64 `json:"cache_read_input_tokens"`
+				CacheWrite   int64  `json:"cache_creation_input_tokens"`
+				OutputTokens int64  `json:"output_tokens"`
 			} `json:"usage"`
 			Error *struct {
 				Message string `json:"message"`
 			} `json:"error"`
 		}
 		if json.Unmarshal([]byte(rawData), &frame) != nil {
-			return nil
+			return errStreamReceipt
 		}
 		kind := frame.Type
 		if kind == "" {
 			kind = ev
 		}
+		if stopped && kind != "ping" || frame.Usage != nil && kind != "message_delta" {
+			return errStreamReceipt
+		}
 		switch kind {
+		case "message_stop":
+			if !started || !uniqueReceipt(rawData) {
+				return errStreamReceipt
+			}
+			stopped = true
 		case "message_start":
-			if frame.Message != nil {
-				out.ResponseID = frame.Message.ID
-				if frame.Message.Usage != nil {
-					out.InputTokens = frame.Message.Usage.InputTokens + frame.Message.Usage.CacheRead
-					out.CachedTokens = frame.Message.Usage.CacheRead
+			if started || frame.Message == nil || !uniqueReceipt(rawData) {
+				return errStreamReceipt
+			}
+			started = true
+			out.ResponseID = frame.Message.ID
+			out.ReportedModel = frame.Message.Model
+			if u := frame.Message.Usage; u != nil {
+				// Cache creation has a separate tariff. Never settle it as ordinary input.
+				if u.CacheWrite != 0 || u.InputTokens < 0 || u.CacheRead < 0 || u.InputTokens > math.MaxInt64-u.CacheRead || u.OutputTokens < 0 {
+					return errors.New("unverified provider input charges")
 				}
+				out.InputTokens = u.InputTokens + u.CacheRead
+				out.CachedTokens = u.CacheRead
+				initialOutput = u.OutputTokens
 			}
 		case "content_block_start":
 			if frame.ContentBlock != nil {
@@ -921,11 +985,22 @@ func ParseAnthropicV2SSE(body io.Reader, cb agents.Callbacks) (Result, error) {
 				}
 			}
 		case "message_delta":
+			if !started || !uniqueReceipt(rawData) {
+				return errStreamReceipt
+			}
+			if u := frame.Usage; u != nil {
+				// A delta may omit or null the opening counters. Repeated values
+				// must agree before either budget releases its reservation.
+				if metered || u.CacheWrite != 0 || u.OutputTokens < initialOutput ||
+					u.InputTokens != nil && *u.InputTokens != out.InputTokens-out.CachedTokens ||
+					u.CacheRead != nil && *u.CacheRead != out.CachedTokens {
+					return errStreamReceipt
+				}
+				metered = true
+				out.OutputTokens = u.OutputTokens
+			}
 			if frame.Delta != nil && frame.Delta.StopReason != "" {
 				out.FinishReason = frame.Delta.StopReason
-			}
-			if frame.Usage != nil && frame.Usage.OutputTokens > 0 {
-				out.OutputTokens = frame.Usage.OutputTokens
 			}
 		case "error":
 			if frame.Error != nil && frame.Error.Message != "" {
@@ -956,10 +1031,13 @@ func ParseAnthropicV2SSE(body io.Reader, cb agents.Callbacks) (Result, error) {
 		}
 	}
 	if err := scanner.Err(); err != nil {
-		return Result{}, err
+		return interruptedUsage(out, err, stopped && len(dataLines) == 0 && eventName == ""), err
 	}
 	if err := flush(); err != nil {
 		return Result{}, err
+	}
+	if !stopped {
+		return Result{}, errStreamReceipt
 	}
 	out.Text = textBuf.String()
 	out.Reasoning = reasonBuf.String()
@@ -1064,7 +1142,7 @@ func CallCompatibleV2(ctx context.Context, client *http.Client, target Route, pr
 	payload := map[string]any{
 		"model":          remoteModel,
 		"messages":       msgs,
-		"max_tokens":     4096,
+		"max_tokens":     streamOutputLimit,
 		"stream":         true,
 		"stream_options": map[string]bool{"include_usage": true},
 	}
@@ -1112,7 +1190,7 @@ func ParseCompatibleV2SSE(body io.Reader, cb agents.Callbacks) (Result, error) {
 	scanner.Buffer(make([]byte, 8192), 2*1024*1024)
 
 	var out Result
-	var mixedModels bool
+	var done, delimited, metered, usageID bool
 	var textBuf, reasonBuf strings.Builder
 	byIndex := map[int]*providerToolCall{}
 	order := []int{}
@@ -1129,6 +1207,9 @@ func ParseCompatibleV2SSE(body io.Reader, cb agents.Callbacks) (Result, error) {
 
 	for scanner.Scan() {
 		line := strings.TrimSuffix(scanner.Text(), "\r")
+		if done && line == "" {
+			delimited = true
+		}
 		if line == "" || strings.HasPrefix(line, ":") {
 			continue
 		}
@@ -1136,7 +1217,14 @@ func ParseCompatibleV2SSE(body io.Reader, cb agents.Callbacks) (Result, error) {
 			continue
 		}
 		raw := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
-		if raw == "" || raw == "[DONE]" {
+		if raw == "" {
+			continue
+		}
+		if done {
+			return Result{}, errStreamReceipt
+		}
+		if raw == "[DONE]" {
+			done = true
 			continue
 		}
 		var frame struct {
@@ -1170,25 +1258,29 @@ func ParseCompatibleV2SSE(body io.Reader, cb agents.Callbacks) (Result, error) {
 			} `json:"error"`
 		}
 		if json.Unmarshal([]byte(raw), &frame) != nil {
-			continue
+			return Result{}, errStreamReceipt
 		}
 		if frame.Error != nil && frame.Error.Message != "" {
 			return Result{}, fmt.Errorf("provider stream error: %s", SanitizeDiagValue(frame.Error.Message, 240))
 		}
 		if frame.Model != "" {
 			if out.ReportedModel != "" && out.ReportedModel != frame.Model {
-				mixedModels = true
+				return Result{}, errStreamReceipt
 			}
-			if !mixedModels {
-				out.ReportedModel = frame.Model
-			} else {
-				out.ReportedModel = ""
-			}
+			out.ReportedModel = frame.Model
 		}
 		if frame.ID != "" {
+			if out.ResponseID != "" && out.ResponseID != frame.ID {
+				return Result{}, errStreamReceipt
+			}
 			out.ResponseID = frame.ID
 		}
 		if frame.Usage != nil {
+			if metered || !uniqueReceipt(raw) {
+				return Result{}, errStreamReceipt
+			}
+			metered = true
+			usageID = frame.ID != ""
 			out.InputTokens = frame.Usage.PromptTokens
 			out.OutputTokens = frame.Usage.CompletionTokens
 			if frame.Usage.PromptTokensDetails != nil {
@@ -1230,7 +1322,10 @@ func ParseCompatibleV2SSE(body io.Reader, cb agents.Callbacks) (Result, error) {
 		}
 	}
 	if err := scanner.Err(); err != nil {
-		return Result{}, err
+		return interruptedUsage(out, err, delimited && metered && usageID), err
+	}
+	if metered && !done {
+		return Result{}, errStreamReceipt
 	}
 	out.Text = textBuf.String()
 	out.Reasoning = reasonBuf.String()

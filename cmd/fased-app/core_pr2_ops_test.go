@@ -132,7 +132,7 @@ func TestCorePR2DoctorCustodyDiskAndFallbackHealth(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/api/v1/health" {
 			w.WriteHeader(http.StatusOK)
-			_, _ = w.Write([]byte(`{"ok":true}`))
+			_, _ = w.Write([]byte(`{"status":"ok","version":"0.7.7","instanceId":"doctor"}`))
 			return
 		}
 		http.NotFound(w, r)
@@ -160,7 +160,7 @@ func TestCorePR2DoctorCustodyDiskAndFallbackHealth(t *testing.T) {
 	if !rep.ServerConfig {
 		t.Fatalf("expected ServerConfig=true")
 	}
-	if !rep.DaemonRunning || rep.DaemonURL != "http://"+listenAddr {
+	if !rep.DaemonRunning || rep.DaemonURL != "http://"+listenAddr || rep.Installation.RunningVersion != "0.7.7" {
 		t.Fatalf("expected fallback DaemonRunning=true at %s, got running=%v url=%q", listenAddr, rep.DaemonRunning, rep.DaemonURL)
 	}
 	if rep.DiskFreeBytes == 0 {
@@ -189,7 +189,8 @@ func TestCorePR2BackupCustodyNoticeAndIncludeCustodyRestore(t *testing.T) {
 	}
 	_ = store.Close()
 
-	cs, err := custody.NewService(custody.Config{DataDir: srcDir, AllowInsecureDevKEK: true})
+	cfg := custody.Config{DataDir: srcDir, KEKSource: backupTestKeyring{}, RequireOSKEK: true}
+	cs, err := custody.NewService(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -230,7 +231,24 @@ func TestCorePR2BackupCustodyNoticeAndIncludeCustodyRestore(t *testing.T) {
 	dstDir := filepath.Join(t.TempDir(), "dst")
 	dstSignerDir := filepath.Join(t.TempDir(), "dst-signer")
 	out.Reset()
-	if err := (backupCLI{}).runStateRestore([]string{"--data-dir", dstDir, "--signer-data-dir", dstSignerDir, "--from", fullArchive, "--json"}, dstDir, &out, &errOut); err != nil {
+	cli := backupCLI{signer: cfg}
+	restore := func() error {
+		out.Reset()
+		return cli.runStateRestore([]string{"--data-dir", dstDir, "--signer-data-dir", dstSignerDir, "--from", fullArchive, "--json"}, dstDir, &out, &errOut)
+	}
+	// Plain legacy archives require the original, separately retained seal.
+	if err := restore(); err == nil || !strings.Contains(err.Error(), "existing signer master key missing") {
+		t.Fatalf("missing seal: %v", err)
+	}
+	seal := filepath.Join("signer-vault", "signer-master.key.sealed")
+	data, err := os.ReadFile(filepath.Join(srcDir, seal))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dstSignerDir, seal), data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := restore(); err != nil {
 		t.Fatalf("full restore: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(dstDir, "core.sqlite")); err != nil {

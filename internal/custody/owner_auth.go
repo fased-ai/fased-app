@@ -20,6 +20,7 @@ import (
 
 	"github.com/fased-ai/fased-app/internal/backup"
 	"github.com/fased-ai/fased-app/internal/onchain"
+	"github.com/fased-ai/fased-app/internal/sqliteutil"
 	"github.com/fased-ai/fased-app/internal/vault"
 )
 
@@ -322,7 +323,8 @@ WHERE id = 1`,
 		return err
 	}
 	s.proofMu.Lock()
-	clear(s.ownerProofs)
+	s.clearApprovalsLocked()
+	s.vaultEpoch++
 	s.proofMu.Unlock()
 	_ = s.appendAuditExecLocked(ctx, s.db, "*", "signer_owner_auth_rotated", "owner", "Rotated Argon2id owner credential inside signer", "")
 	return nil
@@ -378,6 +380,9 @@ func RecoverOwnersOffline(ctx context.Context, dirs []string, newPassword string
 		return false, errors.New("signer database unavailable for recovery")
 	}
 
+	if err := sqliteutil.CheckWALCoverage(dbPath); err != nil {
+		return false, errors.New("signer WAL evidence incomplete; preserve the vault for offline recovery")
+	}
 	dsn := sqliteURI(dbPath) + signerDBOptions + "&mode=rw"
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
@@ -531,6 +536,23 @@ FROM signer_meta WHERE id = 1`).Scan(&salt, &hash, &tParam, &mParam, &pParam)
 	return true, nil
 }
 
+// Caller holds proofMu. A wall clock reversal invalidates the entire set:
+// checking just the presented proof could revive a different expired grant.
+func (s *Service) proofNowLocked() time.Time {
+	now := s.now().UTC()
+	if now.Before(s.proofClock) {
+		s.clearApprovalsLocked()
+	}
+	s.proofClock = now
+	return now
+}
+
+func (s *Service) clearApprovalsLocked() {
+	clear(s.ownerProofs)
+	clear(s.passkeyChallenges)
+	clear(s.batchManifests)
+}
+
 func (s *Service) mintOwnerProof(act, wid, bindingDigest string) (string, time.Time, error) {
 	raw := make([]byte, 32)
 	if _, err := rand.Read(raw); err != nil {
@@ -539,9 +561,9 @@ func (s *Service) mintOwnerProof(act, wid, bindingDigest string) (string, time.T
 	proof := base64.RawURLEncoding.EncodeToString(raw)
 	clear(raw)
 
-	now := s.now().UTC()
-	exp := now.Add(ownerProofTTL)
 	s.proofMu.Lock()
+	now := s.proofNowLocked()
+	exp := now.Add(ownerProofTTL)
 	if s.ownerProofs == nil {
 		s.ownerProofs = make(map[string]ownerProofEntry)
 	}
@@ -665,7 +687,7 @@ func (s *Service) checkOwnerProof(action, walletID, digest, proof string, consum
 	key := hashOwnerProof(strings.TrimSpace(proof))
 	s.proofMu.Lock()
 	defer s.proofMu.Unlock()
-	entry, err := s.ownerProofLocked(key, s.now().UTC())
+	entry, err := s.ownerProofLocked(key, s.proofNowLocked())
 	if err != nil {
 		return err
 	}
@@ -687,7 +709,7 @@ func (s *Service) ConsumeOwnerProofAnyWallet(action string, allowedWalletIDs []s
 	key := hashOwnerProof(strings.TrimSpace(proof))
 	s.proofMu.Lock()
 	defer s.proofMu.Unlock()
-	entry, err := s.ownerProofLocked(key, s.now().UTC())
+	entry, err := s.ownerProofLocked(key, s.proofNowLocked())
 	if err != nil {
 		return err
 	}
@@ -796,8 +818,8 @@ func (s *Service) RegisterBatchManifest(ctx context.Context, actor string, items
 	s.mu.Unlock()
 
 	digest := ComputeBatchManifestDigest(actorClean, resolved)
-	now := s.now().UTC()
 	s.proofMu.Lock()
+	now := s.proofNowLocked()
 	defer s.proofMu.Unlock()
 	if s.batchManifests == nil {
 		s.batchManifests = make(map[string]registeredBatchManifest)
@@ -847,9 +869,8 @@ func (s *Service) ConsumeBatchManifestOwnerProof(proof, actor, walletID, reviewI
 	}
 
 	key := hashOwnerProof(clean)
-	now := s.now().UTC()
-
 	s.proofMu.Lock()
+	now := s.proofNowLocked()
 	defer s.proofMu.Unlock()
 	for k, v := range s.batchManifests {
 		if !now.Before(v.expiresAt) || len(v.remaining) == 0 {
@@ -893,7 +914,7 @@ func ownerProofScope(act string) (target, global bool) {
 	switch act {
 	case "execute", "policy", "unfreeze", "connections", "rpc", "backup", "delete", "trigger-order", "mining-claim-all", "hyperliquid-key", "hyperliquid-sign", "lighter-key", "lighter-sign", "evm-send", "evm-sign", "polymarket-approve", "polymarket-redeem":
 		return true, false
-	case "restore", "passkey-register", "passkey-delete", "execute-batch", "unfreeze-cluster", "wallet-create", "vault-unlock", "vault-policy", "default-rpc", "custody-mainnet-toggle", "system-backup", "system-restore":
+	case "restore-preview", "restore", "passkey-register", "passkey-delete", "execute-batch", "unfreeze-cluster", "wallet-create", "vault-unlock", "vault-policy", "default-rpc", "custody-mainnet-toggle", "system-backup", "system-restore":
 		return false, true
 	}
 	return false, false

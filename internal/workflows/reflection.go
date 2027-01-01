@@ -33,15 +33,11 @@ func (s Runtime) Reflect(ctx context.Context, taskID string) (ReflectionEvalResp
 	if err != nil {
 		return ReflectionEvalResponse{}, err
 	}
-	t, err := eng.GetTask(ctx, taskID)
+	sample, err := eng.ReadReflectionSample(ctx, taskID)
 	if err != nil {
 		return ReflectionEvalResponse{}, err
 	}
-	runs, err := eng.ListRuns(ctx, taskID, 30)
-	if err != nil {
-		return ReflectionEvalResponse{}, err
-	}
-	existingLessons, _ := eng.ListLessons(ctx, taskID, 10)
+	t := sample.Task
 
 	var (
 		totalEvaluated int
@@ -55,7 +51,7 @@ func (s Runtime) Reflect(ctx context.Context, taskID string) (ReflectionEvalResp
 		revLosses      int
 		revPnLMicro    int64
 	)
-	for _, r := range runs {
+	for _, r := range sample.Runs {
 		totalEvaluated++
 		netPnLMicro += r.PnLMicroUSD
 		if r.SlippageBps > 0 {
@@ -310,7 +306,7 @@ func (s Runtime) Reflect(ctx context.Context, taskID string) (ReflectionEvalResp
 			validationSummary = fmt.Sprintf("Tightened cooldown to %ds after %d error(s) in %d runs", candSnap.CooldownSec, errorsCount, totalEvaluated)
 		} else {
 			validationPassed = totalEvaluated >= t.ReflectionPolicy.MinRunsForEval
-			validationSummary = fmt.Sprintf("Healthy across %d runs (%.1f%% success, %d lessons retained)", totalEvaluated, winRatePct, len(existingLessons))
+			validationSummary = fmt.Sprintf("Healthy across %d runs (%.1f%% success, %d lessons retained)", totalEvaluated, winRatePct, sample.LessonCount)
 		}
 		diagnosis = fmt.Sprintf("Evaluated %d %s runs (%.1f%% success, %d errors).", totalEvaluated, t.GoalDomain, winRatePct, errorsCount)
 		recommendation = validationSummary
@@ -318,29 +314,34 @@ func (s Runtime) Reflect(ctx context.Context, taskID string) (ReflectionEvalResp
 
 	// Record durable negative/operational lessons when issues or slippage appear.
 	if errorsCount > 0 {
-		lsn, _ := eng.Store().AddLesson(ctx, tasks.TaskLesson{
+		newLessons = append(newLessons, tasks.TaskLesson{
 			TaskID:          t.ID,
 			Category:        "risk",
 			Severity:        "warn",
 			Lesson:          fmt.Sprintf("%d failed run(s) observed under v%d; enforce stricter pre-checks and cooldown", errorsCount, t.ActiveRevision),
 			RevisionVersion: t.ActiveRevision,
 		})
-		newLessons = append(newLessons, lsn)
 	}
 	if avgSlip > 25 {
-		lsn, _ := eng.Store().AddLesson(ctx, tasks.TaskLesson{
+		newLessons = append(newLessons, tasks.TaskLesson{
 			TaskID:          t.ID,
 			Category:        "slippage",
 			Severity:        "warn",
 			Lesson:          fmt.Sprintf("Elevated average slippage (%.1fbps) under v%d; prefer limit/post-only orders or tighter spread checks", avgSlip, t.ActiveRevision),
 			RevisionVersion: t.ActiveRevision,
 		})
-		newLessons = append(newLessons, lsn)
+	}
+
+	if t.GoalDomain == tasks.GoalMining {
+		// Keep independent mining observations on their existing path.
+		for i, lesson := range newLessons {
+			newLessons[i], _ = eng.Store().AddLesson(ctx, lesson)
+		}
 	}
 
 	snapB, _ := json.Marshal(candSnap)
 	diffB, _ := json.Marshal(diffMap)
-	rev, rErr := eng.Store().CreateRevision(ctx, tasks.TaskRevision{
+	rev := tasks.TaskRevision{
 		TaskID:               t.ID,
 		Status:               "proposed",
 		ProposedBy:           "reflection",
@@ -351,40 +352,45 @@ func (s Runtime) Reflect(ctx context.Context, taskID string) (ReflectionEvalResp
 		ValidationPassed:     validationPassed,
 		ValidationSummary:    validationSummary,
 		ValidationReportJSON: validationReportJS,
-	})
-	if rErr != nil {
-		return ReflectionEvalResponse{}, rErr
 	}
-
-	autoPromoted := false
-	// Preserve the independent mining policy. Strategy revisions require explicit review,
-	// even when a stored policy predates the owner-review requirement.
-	if t.GoalDomain == tasks.GoalMining && validationPassed && t.ReflectionPolicy.AutoPromote && t.ApprovalPolicy == tasks.ApprovalAuto && !t.Tainted {
-		if promotedT, promotedRev, pErr := eng.Store().PromoteRevision(ctx, t.ID, rev.ID); pErr == nil {
-			t = promotedT
-			rev = promotedRev
-			autoPromoted = true
+	ref := tasks.TaskReflection{
+		TaskID:          t.ID,
+		RevisionVersion: t.ActiveRevision,
+		RunsEvaluated:   totalEvaluated,
+		WinRatePct:      winRatePct,
+		NetPnLMicroUSD:  netPnLMicro,
+		AvgSlippageBps:  avgSlip,
+		Diagnosis:       diagnosis,
+		Recommendation:  recommendation,
+	}
+	if t.GoalDomain != tasks.GoalMining {
+		rev, ref, newLessons, err = eng.RecordReflectionProposal(ctx, t, rev, ref, newLessons)
+	} else {
+		rev, err = eng.Store().CreateRevision(ctx, rev)
+		if err != nil {
+			return ReflectionEvalResponse{}, err
 		}
-	}
 
-	ref, err := eng.Store().RecordReflection(ctx, tasks.TaskReflection{
-		TaskID:             t.ID,
-		RevisionVersion:    t.ActiveRevision,
-		RunsEvaluated:      totalEvaluated,
-		WinRatePct:         winRatePct,
-		NetPnLMicroUSD:     netPnLMicro,
-		AvgSlippageBps:     avgSlip,
-		Diagnosis:          diagnosis,
-		Recommendation:     recommendation,
-		ProposedRevisionID: rev.ID,
-		AutoPromoted:       autoPromoted,
-	})
+		// Preserve the independent mining policy. Strategy revisions require explicit review,
+		// even when a stored policy predates the owner-review requirement.
+		if validationPassed && t.ReflectionPolicy.AutoPromote && t.ApprovalPolicy == tasks.ApprovalAuto && !t.Tainted {
+			if promotedT, promotedRev, pErr := eng.Store().PromoteRevision(ctx, t.ID, rev.ID); pErr == nil {
+				t = promotedT
+				rev = promotedRev
+				ref.AutoPromoted = true
+			}
+		}
+
+		ref.ProposedRevisionID = rev.ID
+		ref.RevisionVersion = t.ActiveRevision
+		ref, err = eng.Store().RecordReflection(ctx, ref)
+	}
 	if err != nil {
 		return ReflectionEvalResponse{}, err
 	}
 	_, _ = eng.Store().AppendLog(ctx, tasks.TaskLog{
 		TaskID: t.ID, Level: "info", Stage: "reflection",
-		Message: fmt.Sprintf("Reflection complete (%s, passed=%v, autoPromoted=%v): %s", validationKind, validationPassed, autoPromoted, validationSummary),
+		Message: fmt.Sprintf("Reflection complete (%s, passed=%v, autoPromoted=%v): %s", validationKind, validationPassed, ref.AutoPromoted, validationSummary),
 	})
 
 	return ReflectionEvalResponse{

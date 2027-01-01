@@ -21,7 +21,7 @@ func mockEVMJSONRPCServer(t *testing.T, initialBalances map[string]*big.Int) (*h
 	t.Helper()
 	var mu sync.Mutex
 	broadcasted := make([]string, 0)
-	nonces := make(map[string]uint64)
+	var nonce uint64
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
@@ -52,7 +52,7 @@ func mockEVMJSONRPCServer(t *testing.T, initialBalances map[string]*big.Int) (*h
 			var addr string
 			_ = json.Unmarshal(req.Params[0], &addr)
 			mu.Lock()
-			n := nonces[strings.ToLower(addr)]
+			n := nonce
 			mu.Unlock()
 			result = "0x" + big.NewInt(int64(n)).Text(16)
 		case "eth_maxPriorityFeePerGas":
@@ -73,8 +73,13 @@ func mockEVMJSONRPCServer(t *testing.T, initialBalances map[string]*big.Int) (*h
 			txHash := venuecrypto.Keccak256(rawBytes)
 			mu.Lock()
 			broadcasted = append(broadcasted, rawHex)
+			nonce++
 			mu.Unlock()
 			result = "0x" + hex.EncodeToString(txHash[:])
+		case "eth_getTransactionReceipt":
+			var hash string
+			_ = json.Unmarshal(req.Params[0], &hash)
+			result = map[string]string{"transactionHash": hash, "status": "0x1"}
 		default:
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(map[string]any{
@@ -229,7 +234,7 @@ func TestEVMWalletsCustodyLifecycleCapsAndSocket(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SendEVMTransfer: %v", err)
 	}
-	if entry.State != "broadcast" || entry.ToAddress != vaultW.Address || len(*broadcasted) != 1 {
+	if entry.State != "confirmed" || entry.ToAddress != vaultW.Address || len(*broadcasted) != 1 {
 		t.Fatalf("unexpected broadcast entry: %+v broadcasted=%d", entry, len(*broadcasted))
 	}
 
@@ -605,9 +610,15 @@ func TestP4EVMERC20DecimalsOnChainAndFailClosed(t *testing.T) {
 			mu.Lock()
 			broadcasts++
 			mu.Unlock()
-			_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": "0x1111111111111111111111111111111111111111111111111111111111111111"})
+			var raw string
+			_ = json.Unmarshal(req.Params[0], &raw)
+			data, _ := hex.DecodeString(strings.TrimPrefix(raw, "0x"))
+			hash := venuecrypto.Keccak256(data)
+			_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": "0x" + hex.EncodeToString(hash[:])})
 		case "eth_getTransactionReceipt":
-			_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": nil})
+			var received string
+			_ = json.Unmarshal(req.Params[0], &received)
+			_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": map[string]string{"status": "0x1", "transactionHash": received}})
 		case "eth_call":
 			var callObj struct {
 				To   string `json:"to"`

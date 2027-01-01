@@ -306,6 +306,9 @@ CREATE INDEX IF NOT EXISTS idx_messages_role_created ON messages(role, created_a
 `); err != nil {
 		return nil, fmt.Errorf("init agent taint tables: %w", err)
 	}
+	if err := installFinancialReceipts(ctx, db); err != nil {
+		return nil, fmt.Errorf("financial approval history: %w", err)
+	}
 	_ = sqliteutil.EnsureIncrementalVacuum(ctx, db, dbPath, sqliteutil.SafeAutoVacuumMaxBytes)
 	sqliteutil.RegisterDB(dbPath, db)
 	v2 := &Database{DB: db}
@@ -333,4 +336,71 @@ func SuspendRestoredApprovals(ctx context.Context, tx *sql.Tx) error {
 		return err
 	}
 	return sqliteutil.ExecIfPresent(ctx, tx, "tool_calls", "UPDATE tool_calls SET status='rejected' WHERE status IN ('pending','awaiting_approval')")
+}
+
+// Decision evidence outlives Chat, but cannot be used by DecideApproval.
+// Keep only internal identifiers, decision and time. A result can arrive
+// separately, or never arrive if dispatch was interrupted.
+func installFinancialReceipts(ctx context.Context, db *sql.DB) error {
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	const tools = "('draft_trade_order','workflow_trade_order','draft_live_trade_order','draft_trade_modify','draft_trade_cancel','draft_position_close','draft_hl_leverage','draft_kill_switch','draft_swap')"
+	_, err = tx.ExecContext(ctx, `
+CREATE TABLE IF NOT EXISTS financial_approval_receipts(
+ approval_id TEXT PRIMARY KEY, tool_call_id TEXT NOT NULL, tool_name TEXT NOT NULL,
+ status TEXT NOT NULL, decided_at INTEGER NOT NULL, plan_id TEXT NOT NULL DEFAULT ''
+);
+CREATE TRIGGER IF NOT EXISTS financial_keep BEFORE DELETE ON financial_approval_receipts
+BEGIN SELECT RAISE(ABORT,'immutable financial decision'); END;
+CREATE TRIGGER IF NOT EXISTS financial_fixed BEFORE UPDATE ON financial_approval_receipts
+WHEN OLD.plan_id<>'' OR (OLD.approval_id,OLD.tool_call_id,OLD.tool_name,OLD.status,OLD.decided_at)
+ IS NOT (NEW.approval_id,NEW.tool_call_id,NEW.tool_name,NEW.status,NEW.decided_at)
+ OR NOT EXISTS(SELECT 1 FROM financial_paper_links WHERE approval_id=OLD.approval_id AND plan_id=NEW.plan_id)
+BEGIN SELECT RAISE(ABORT,'immutable financial decision'); END;
+CREATE TRIGGER IF NOT EXISTS financial_decision AFTER UPDATE OF status ON approvals
+WHEN NEW.status IN ('approved','rejected') AND NEW.tool_name IN `+tools+`
+BEGIN
+ INSERT INTO financial_approval_receipts(approval_id,tool_call_id,tool_name,status,decided_at)
+ VALUES(NEW.id,NEW.tool_call_id,NEW.tool_name,NEW.status,NEW.decided_at);
+ SELECT CASE WHEN changes()<>1 THEN RAISE(ABORT,'missing financial decision') END;
+END;
+CREATE VIEW IF NOT EXISTS financial_paper_links AS
+ SELECT a.id AS approval_id,t.id AS tool_call_id,
+ CASE WHEN json_valid(t.result_json) THEN json_extract(t.result_json,'$.id') END AS plan_id
+ FROM approvals a JOIN tool_calls t ON t.id=a.tool_call_id AND t.thread_id=a.thread_id AND t.message_id=a.message_id
+ WHERE a.status='approved' AND a.tool_name='draft_trade_order' AND t.tool_name=a.tool_name AND t.status='completed'
+ AND length(plan_id)=19 AND plan_id GLOB 'tr-*' AND substr(plan_id,4) NOT GLOB '*[^0-9a-f]*';
+CREATE TRIGGER IF NOT EXISTS financial_link AFTER UPDATE OF status,result_json ON tool_calls
+WHEN NEW.status='completed' AND NEW.tool_name='draft_trade_order'
+BEGIN
+ UPDATE financial_approval_receipts SET plan_id=l.plan_id FROM financial_paper_links l
+ WHERE financial_approval_receipts.approval_id=l.approval_id AND l.tool_call_id=NEW.id
+ AND financial_approval_receipts.plan_id='';
+END;
+INSERT INTO financial_approval_receipts(approval_id,tool_call_id,tool_name,status,decided_at)
+ SELECT id,tool_call_id,tool_name,status,decided_at FROM approvals a
+ WHERE status IN ('approved','rejected') AND tool_name IN `+tools+`
+ AND NOT EXISTS(SELECT 1 FROM financial_approval_receipts r WHERE r.approval_id=a.id);
+UPDATE financial_approval_receipts SET plan_id=l.plan_id FROM financial_paper_links l
+ WHERE financial_approval_receipts.approval_id=l.approval_id AND financial_approval_receipts.plan_id='';
+`)
+	if err != nil {
+		return err
+	}
+	var incomplete bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(
+ SELECT 1 FROM approvals a LEFT JOIN financial_approval_receipts r ON r.approval_id=a.id
+ WHERE a.status IN ('approved','rejected') AND a.tool_name IN `+tools+`
+ AND (r.tool_call_id,r.tool_name,r.status,r.decided_at) IS NOT (a.tool_call_id,a.tool_name,a.status,a.decided_at)
+ UNION ALL SELECT 1 FROM financial_paper_links l JOIN financial_approval_receipts r USING(approval_id)
+ WHERE r.plan_id<>l.plan_id)`).Scan(&incomplete); err != nil {
+		return err
+	}
+	if incomplete {
+		return errors.New("incomplete financial approval migration")
+	}
+	return tx.Commit()
 }

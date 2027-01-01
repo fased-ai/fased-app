@@ -2,6 +2,7 @@ package core
 
 import (
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -43,7 +44,13 @@ func TestSessionAutoLockHTTPValidationPersistenceAndNeverExpiry(t *testing.T) {
 	}
 
 	// 2. Reject invalid durations (< 5 non-zero, > 1440).
-	for _, badBody := range []string{`{"idleMinutes":3}`, `{"idleMinutes":-1}`, `{"idleMinutes":1441}`} {
+	for _, badBody := range []string{
+		`{}`, `{"idleMinutes":15}`, `{"expectedIdleMinutes":120,"idleMinutes":null}`,
+		`{"expectedIdleMinutes":120,"idleMinutes":0}`, `{"expectedIdleMinutes":null,"idleMinutes":15}`,
+		`{"expectedIdleMinutes":120,"idleMinutes":15,"idleMinutes":60}`,
+		`{"expectedIdleMinutes":120,"IdleMinutes":15}`,
+		`{"expectedIdleMinutes":120,"idleMinutes":3}`, `{"expectedIdleMinutes":120,"idleMinutes":-1}`, `{"expectedIdleMinutes":120,"idleMinutes":1441}`,
+	} {
 		putReq := httptest.NewRequest(http.MethodPut, "http://127.0.0.1:7331/api/v1/auth/session-lock", strings.NewReader(badBody))
 		putReq.Header.Set("Origin", "http://127.0.0.1:7331")
 		putReq.Header.Set("Content-Type", "application/json")
@@ -58,7 +65,7 @@ func TestSessionAutoLockHTTPValidationPersistenceAndNeverExpiry(t *testing.T) {
 	}
 
 	// 3. Set to 15m -> verify auth/state reports 15m, and advancing +16m idle expires the session.
-	put15 := httptest.NewRequest(http.MethodPut, "http://127.0.0.1:7331/api/v1/auth/session-lock", strings.NewReader(`{"idleMinutes":15}`))
+	put15 := httptest.NewRequest(http.MethodPut, "http://127.0.0.1:7331/api/v1/auth/session-lock", strings.NewReader(`{"idleMinutes":15,"expectedIdleMinutes":120}`))
 	put15.Header.Set("Origin", "http://127.0.0.1:7331")
 	put15.Header.Set("Content-Type", "application/json")
 	put15.Header.Set("Authorization", "Bearer "+tok)
@@ -70,16 +77,25 @@ func TestSessionAutoLockHTTPValidationPersistenceAndNeverExpiry(t *testing.T) {
 		t.Fatalf("expected 200 idleMinutes=15, got %d %s", put15W.Code, put15W.Body.String())
 	}
 
+	stale := put15.Clone(t.Context())
+	stale.Body = io.NopCloser(strings.NewReader(`{"expectedIdleMinutes":120,"idleMinutes":0,"confirmNever":true}`))
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, stale)
+	if w.Code != http.StatusConflict || s.SessionAutoLockMinutes(t.Context()) != 15 {
+		t.Fatal("stale session change", w.Code)
+	}
+
 	stateReq := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:7331/api/v1/auth/state", nil)
 	stateReq.Header.Set("Authorization", "Bearer "+tok)
 	stateW := httptest.NewRecorder()
 	h.ServeHTTP(stateW, stateReq)
 	var stateOut struct {
-		Authenticated           bool  `json:"authenticated"`
-		SessionAutoLockMinutes  int   `json:"sessionAutoLockMinutes"`
-		SessionIdleRemainingSec int64 `json:"sessionIdleRemainingSec"`
+		SessionID               string `json:"sessionId"`
+		Authenticated           bool   `json:"authenticated"`
+		SessionAutoLockMinutes  int    `json:"sessionAutoLockMinutes"`
+		SessionIdleRemainingSec int64  `json:"sessionIdleRemainingSec"`
 	}
-	if err := json.Unmarshal(stateW.Body.Bytes(), &stateOut); err != nil || !stateOut.Authenticated || stateOut.SessionAutoLockMinutes != 15 || stateOut.SessionIdleRemainingSec <= 0 {
+	if err := json.Unmarshal(stateW.Body.Bytes(), &stateOut); err != nil || !stateOut.Authenticated || stateOut.SessionID != sessionPublicID(tokenHash(tok)) || stateOut.SessionAutoLockMinutes != 15 || stateOut.SessionIdleRemainingSec <= 0 {
 		s.Close()
 		t.Fatalf("unexpected auth/state payload: %+v err=%v", stateOut, err)
 	}

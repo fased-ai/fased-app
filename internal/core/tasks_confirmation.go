@@ -31,5 +31,5 @@ func (c taskHTTP) confirmation(ctx context.Context) {
 			return
 		}
 	}
-	c.result(200, body, c.eng.SetConfirmation(ctx, body.Mode))
+	writeInputResult(c.w, 200, body, c.eng.SetConfirmation(ctx, body.Mode))
 }

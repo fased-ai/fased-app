@@ -41,11 +41,7 @@ func (h *HTTPHandler) mcpTokensAPI(w http.ResponseWriter, r *http.Request, token
 			return
 		}
 		fullTok, view, err := h.store.Tokens.Issue(r.Context(), req)
-		if err != nil {
-			writeError(w, 400, err.Error())
-			return
-		}
-		writeJSON(w, 200, map[string]any{"token": fullTok, "meta": view})
+		writeInputResult(w, 200, map[string]any{"token": fullTok, "meta": view}, err)
 	case rel != "" && !strings.Contains(rel, "/") && r.Method == http.MethodDelete:
 		if !h.v2Mutation(w, r, token, false) {
 			return

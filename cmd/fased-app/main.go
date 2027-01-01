@@ -11,7 +11,6 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"runtime"
@@ -59,6 +58,16 @@ Core commands:
   update      Check for and apply verified updates (including 'update self')
   uninstall   Remove the Fased service and binaries (--purge deletes state)
   version     Print installed Fased version (--json)
+  backup retirement-policy --keep-engine <path> --deny-engine <sha256>=<path>
+              Print draft Linux fapolicyd rules only. Repeat flags for each engine.
+  backup retire-binary --binary <absolute-path> --expect-sha256 <trusted-digest>
+              Remove execute permission from one stopped older Fased engine (Linux)
+  backup reserve-copy --data-dir <new-absolute-path>
+              Create an empty offline copy destination with both startup paths blocked (Linux)
+  backup retire-source --data-dir <absolute-path> [--signer-data-dir <absolute-root>]
+              [--copy-data-dir <path>] [--copy-signer-data-dir <root>]
+              Alternative to copy flags: --scan-dir <private-tree> [--expect-inventory <sha256>]
+              Scan alone previews. Approval permanently blocks selected stopped sources.
 
 Additional commands:
   open, status, doctor, pair, connect, server, backup, restore, wallet, tasks, mining, signer-daemon
@@ -544,12 +553,12 @@ func serveInstalledRuntimeWithStage4(installationRoot, dir, listen, publicOrigin
 	server.StartBackground()
 	restartCh := make(chan string, 1)
 	if !fixture && !qa8.Enabled {
-		configureServerSelfUpdate(server, dir, restartCh)
+		configureServerSelfUpdate(server, dir, restartCh, strings.TrimSpace(custodySocket) != "")
 	}
 	return serveStartedWithRestart(server, restartCh, cleanupSigner, out)
 }
 
-func configureServerSelfUpdate(server *core.Server, dataDir string, restartCh chan<- string) {
+func configureServerSelfUpdate(server *core.Server, dataDir string, restartCh chan<- string, separateSigner bool) {
 	exePath, err := os.Executable()
 	if err != nil {
 		return
@@ -584,6 +593,7 @@ func configureServerSelfUpdate(server *core.Server, dataDir string, restartCh ch
 		}
 	}
 	server.ConfigureSelfUpdate(core.SelfUpdateConfig{
+		SeparateSigner:      separateSigner,
 		ExecutablePath:      exePath,
 		TargetDir:           targetDir,
 		DataDir:             resolvedData,
@@ -604,11 +614,6 @@ func configureServerSelfUpdate(server *core.Server, dataDir string, restartCh ch
 				}
 			}
 			syncSiblingLibexecBinCopy(exePath, targetDir)
-			if runtime.GOOS == "linux" && os.Geteuid() != 0 {
-				uCtx, uCancel := context.WithTimeout(context.Background(), 5*time.Second)
-				_ = exec.CommandContext(uCtx, "systemctl", "--user", "try-restart", "fased-signer.service", "fased-server-signer.service").Run()
-				uCancel()
-			}
 			return nil
 		},
 		OnRestart: func(nextExe string) {

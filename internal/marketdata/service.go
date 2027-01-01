@@ -8,7 +8,7 @@ import (
 	"hash/fnv"
 	"math"
 	"net/http"
-	"sort"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -27,8 +27,7 @@ type Config struct {
 	SolanaPollInterval     time.Duration     // Tests only.
 	EnabledProviders       func() Providers
 	ProviderKeyFunc        func(providerID string) (string, bool)
-	QuotaCheckFunc         func(serviceID, source string) error
-	QuotaRecordFunc        func(serviceID, source, host string, count int)
+	AdmitAttempt           func(serviceID, source, host string, weight int64) error
 	SolanaSupplyFunc       func(ctx context.Context, mint string) (supply, mcapUSD float64, ok bool)
 	SolanaPriceFunc        func(ctx context.Context, mint string) (priceUSD float64, ok bool)
 	SolanaMintResolverFunc func(ctx context.Context, symbol string) (mint string, ok bool)
@@ -45,14 +44,13 @@ type Service struct {
 	cache               *FeedCache
 	hub                 *FeedHub
 	flight              *callGroup
-	candleCache         *ttlCache[[]Candle]
-	hlCatalogCache      *ttlCache[[]Instrument]
+	candleCache         *ttlCache[chartPage]
+	hlCatalogCache      *ttlCache[hlCatalog]
 	lighterCatalogCache *ttlCache[[]Instrument]
 	binanceCatalogCache *ttlCache[[]Instrument]
 	yahooCatalogCache   *ttlCache[[]Instrument]
 	poolListCache       *ttlCache[[]SolanaPoolInfo]
 	dexPoolCache        *ttlCache[[]MultiChainDEXPool]
-	bookCache           *ttlCache[OrderBookSnapshot]
 	tradeCache          *ttlCache[[]TradeTick]
 	cohortCache         *ttlCache[CohortSnapshot]
 	macroCache          *ttlCache[[]MacroPoint]
@@ -99,11 +97,16 @@ func NewService(cfg Config) (*Service, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := store.beginRecorderSession(nil, nowFn().Unix()); err != nil {
+		store.Close()
+		return nil, err
+	}
 	store.canWriteHistory = cfg.CanWriteHistory
 	bus := NewBus()
 	cache := newFeedCache(nowFn)
 	client := newUpstreamClient(cfg.HTTPTransport)
 	client.now = nowFn
+	client.admit = cfg.AdmitAttempt
 	client.telemetry = newVenueTelemetryStore(nowFn)
 	client.poolCache = newTTLCache[string](256, nowFn)
 	svc := &Service{
@@ -113,14 +116,13 @@ func NewService(cfg Config) (*Service, error) {
 		client:              client,
 		cache:               cache,
 		flight:              newCallGroup(),
-		candleCache:         newTTLCache[[]Candle](128, nowFn),
-		hlCatalogCache:      newTTLCache[[]Instrument](16, nowFn),
+		candleCache:         newTTLCache[chartPage](128, nowFn),
+		hlCatalogCache:      newTTLCache[hlCatalog](16, nowFn),
 		lighterCatalogCache: newTTLCache[[]Instrument](4, nowFn),
 		binanceCatalogCache: newTTLCache[[]Instrument](4, nowFn),
 		yahooCatalogCache:   newTTLCache[[]Instrument](4, nowFn),
 		poolListCache:       newTTLCache[[]SolanaPoolInfo](256, nowFn),
 		dexPoolCache:        newTTLCache[[]MultiChainDEXPool](64, nowFn),
-		bookCache:           newTTLCache[OrderBookSnapshot](128, nowFn),
 		tradeCache:          newTTLCache[[]TradeTick](128, nowFn),
 		cohortCache:         newTTLCache[CohortSnapshot](16, nowFn),
 		macroCache:          newTTLCache[[]MacroPoint](64, nowFn),
@@ -150,6 +152,8 @@ func NewService(cfg Config) (*Service, error) {
 		fixtureMode:         cfg.FixtureMode,
 		now:                 nowFn,
 	}
+	// 128 slots of 1,000 candles bound chart backing arrays to 9.77 MiB.
+	svc.candleCache.weight = func(p chartPage) int { return max(1, (cap(p.bars)+999)/1000) }
 	price := cfg.SolanaPriceFunc
 	if price != nil {
 		price = func(ctx context.Context, sym string) (float64, bool) {
@@ -171,7 +175,8 @@ func NewService(cfg Config) (*Service, error) {
 			return svc.resolveHyperliquidCoinForVenue(hCtx, venue, sym)
 		},
 		hlDexNamesFn: func(hCtx context.Context, venue string) []string {
-			return svc.listHyperliquidPerpDexNames(hCtx, venue)
+			names, _ := svc.listHyperliquidPerpDexNames(hCtx, venue)
+			return names
 		},
 		lighterMarketIDFn: func(lCtx context.Context, venue, sym string) (int, error) {
 			if svc.client == nil {
@@ -200,17 +205,15 @@ func NewService(cfg Config) (*Service, error) {
 			}
 			return svc.client.fetchBinanceDepthSnapshot(dCtx, sym, 100, futures, svc.now().UTC().UnixMilli())
 		},
-		onReconnect: func(rCtx context.Context, venue string, syms []string, discAt time.Time) {
-			svc.healReconnectGap(rCtx, venue, syms, discAt)
-		},
+		onReconnect: svc.healReconnectGap,
 	})
 	svc.syncer = newSyncWorker(svc)
 	// Zero-by-default: only auto-resume recorder if the owner previously enabled it in meta.sqlite.
 	if rCfg, err := store.GetRecorderConfig(context.Background()); err == nil && rCfg.active() {
 		if err := svc.checkRecorderSources(rCfg); err != nil {
 			svc.rec.lastError = err.Error()
-		} else {
-			svc.startRecorderLoop(rCfg)
+		} else if err := svc.startRecorderLoop(rCfg); err != nil {
+			svc.rec.lastError = err.Error()
 		}
 	}
 	return svc, nil
@@ -259,6 +262,7 @@ func (s *Service) SeedDefaultWatchlists(ctx context.Context) error {
 
 // Close stops the sync worker, recorder, upstream feeds, releases the pub/sub bus, and closes all SQLite partitions cleanly.
 func (s *Service) Close() error {
+	s.cache.booksClosed.Store(true)
 	s.topics.mu.Lock()
 	s.topics.closed = true
 	for _, topic := range s.topics.active {
@@ -326,8 +330,8 @@ func (s *Service) AcquireAllMids(venue string) func() {
 	return s.hub.AcquireAllMids(venue)
 }
 
-// GetAllMids returns a full mid-price snapshot for Hyperliquid mainnet or testnet,
-// serving from FeedCache when fresh (< 5s) or fetching via singleflight REST /info allMids.
+// GetAllMids returns a venue snapshot. A live delta or incomplete provider
+// response can supply prices without declaring full coverage.
 func (s *Service) GetAllMids(ctx context.Context, rawVenue string) (AllMidsPayload, error) {
 	v, err := s.enabledVenue(rawVenue)
 	if err != nil {
@@ -337,10 +341,36 @@ func (s *Service) GetAllMids(ctx context.Context, rawVenue string) (AllMidsPaylo
 		return AllMidsPayload{}, fmt.Errorf("allMids unsupported for venue %q", rawVenue)
 	}
 	nowMs := s.now().UTC().UnixMilli()
-	if s.cache != nil {
-		if mids, updatedMs, ok := s.cache.GetAllMids(v); ok && len(mids) > 0 && nowMs-updatedMs < 5000 {
-			return AllMidsPayload{Venue: v, Full: true, Mids: mids, Timestamp: updatedMs}, nil
+	if s.cache == nil {
+		return AllMidsPayload{}, errors.New("mid-price cache unavailable")
+	}
+	cached, version := s.cache.midsSnapshot(v, nowMs)
+	if len(cached.Mids) > 0 {
+		return cached, nil
+	}
+	store := func(mids map[string]float64, ts int64, full bool) error {
+		if _, ok := s.cache.mergeMids(v, mids, ts, &version, full); !ok {
+			return errors.New("mid prices unavailable or invalidated during refresh")
 		}
+		return nil
+	}
+	// Build an independent view for each waiter after the shared write.
+	// Include intervening live observations without exposing the seed map.
+	current := func(err error) (AllMidsPayload, error) {
+		if ctx.Err() != nil {
+			return AllMidsPayload{}, ctx.Err()
+		}
+		snap, _ := s.cache.midsSnapshot(v, 0)
+		if len(snap.Mids) > 0 {
+			if err != nil {
+				snap.Full = false
+			}
+			return snap, nil
+		}
+		if err == nil {
+			err = errors.New("mid prices unavailable after refresh")
+		}
+		return AllMidsPayload{}, err
 	}
 	if v == VenueBinance || v == VenueLighter || v == VenueLighterTestnet {
 		var items []Instrument
@@ -359,10 +389,7 @@ func (s *Service) GetAllMids(ctx context.Context, rawVenue string) (AllMidsPaylo
 				mids[inst.Symbol] = inst.MarkPrice
 			}
 		}
-		if s.cache != nil && len(mids) > 0 {
-			s.cache.UpdateAllMids(v, mids, nowMs)
-		}
-		return AllMidsPayload{Venue: v, Full: true, Mids: mids, Timestamp: nowMs}, nil
+		return current(store(mids, nowMs, true))
 	}
 	if s.fixtureMode {
 		mids := make(map[string]float64, 16)
@@ -376,14 +403,23 @@ func (s *Service) GetAllMids(ctx context.Context, rawVenue string) (AllMidsPaylo
 				}
 			}
 		}
-		if s.cache != nil {
-			s.cache.UpdateAllMids(v, mids, nowMs)
-		}
-		return AllMidsPayload{Venue: v, Full: true, Mids: mids, Timestamp: nowMs}, nil
+		return current(store(mids, nowMs, true))
 	}
-	val, fErr := s.flight.Do(ctx, "allmids:"+v, func(ctx context.Context) (any, error) {
+	_, fErr := s.flight.Do(ctx, fmt.Sprintf("allmids:%s:%d", v, version.generation), func(ctx context.Context) (any, error) {
 		infoURL := hlInfoURLForVenue(v)
-		dexes := s.listHyperliquidPerpDexNames(ctx, v)
+		u, err := validateUpstreamURL(infoURL)
+		if err != nil {
+			return nil, err
+		}
+		// Avoid starting discovery and one worker per market during a known
+		// cooldown. Admission still checks every actual request.
+		if err := s.client.checkCooldown(u.Hostname()); err != nil {
+			return nil, err
+		}
+		dexes, discovered := s.listHyperliquidPerpDexNames(ctx, v)
+		if err := s.client.checkCooldown(u.Hostname()); err != nil {
+			return nil, err
+		}
 		var (
 			mainRaw []byte
 			mainErr error
@@ -417,110 +453,85 @@ func (s *Service) GetAllMids(ctx context.Context, rawVenue string) (AllMidsPaylo
 			}(i, d)
 		}
 		wg.Wait()
-		if mainErr != nil {
-			return nil, mainErr
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		// A disconnected feed cannot use this response. Skip decoding it,
+		// but keep transport cooldowns and the final generation check in mergeMids.
+		if !s.cache.currentMidsGeneration(v, version) {
+			if err := s.client.checkCooldown(u.Hostname()); err != nil {
+				return nil, err
+			}
+			return nil, errors.New("mid prices invalidated during refresh")
 		}
 		var rawMap map[string]string
-		if uErr := json.Unmarshal(mainRaw, &rawMap); uErr != nil {
-			return nil, uErr
+		if mainErr == nil {
+			mainErr = json.Unmarshal(mainRaw, &rawMap)
 		}
 		parsed := make(map[string]float64, len(rawMap)+160)
-		for coin, pxStr := range rawMap {
-			if px, ok := parseFloatStrict(pxStr); ok && px > 0 && strings.TrimSpace(coin) != "" {
+		add := func(prices map[string]string) bool {
+			complete := len(prices) > 0
+			for coin, raw := range prices {
+				px, ok := parseFloatStrict(raw)
+				if !ok || !isFinitePositive(px) || strings.TrimSpace(coin) == "" {
+					complete = false
+					continue
+				}
 				parsed[coin] = px
 			}
+			return complete
 		}
-		for _, dexRaw := range dexRaws {
-			if len(dexRaw) == 0 {
-				continue
-			}
-			var dexMap map[string]string
-			if json.Unmarshal(dexRaw, &dexMap) == nil {
-				for coin, pxStr := range dexMap {
-					if px, ok := parseFloatStrict(pxStr); ok && px > 0 && strings.TrimSpace(coin) != "" {
-						parsed[coin] = px
-					}
-				}
+		full := mainErr == nil && add(rawMap) && discovered
+		for _, raw := range dexRaws {
+			var prices map[string]string
+			if json.Unmarshal(raw, &prices) != nil || !add(prices) {
+				full = false
 			}
 		}
-		ts := s.now().UTC().UnixMilli()
-		if s.cache != nil && len(parsed) > 0 {
-			s.cache.UpdateAllMids(v, parsed, ts)
+		if len(parsed) == 0 {
+			if err := s.client.checkCooldown(u.Hostname()); err != nil {
+				return nil, err
+			}
+			if mainErr != nil {
+				return nil, mainErr
+			}
 		}
-		return AllMidsPayload{Venue: v, Full: true, Mids: parsed, Timestamp: ts}, nil
+		// A slow sibling must not start another five-second freshness
+		// window for incomplete coverage after a provider cooldown.
+		observed := nowMs
+		if full {
+			observed = s.now().UnixMilli()
+		}
+		return nil, store(parsed, observed, full)
 	})
-	if fErr != nil {
-		if s.cache != nil {
-			if mids, updatedMs, ok := s.cache.GetAllMids(v); ok && len(mids) > 0 {
-				return AllMidsPayload{Venue: v, Full: true, Mids: mids, Timestamp: updatedMs}, nil
-			}
-		}
-		return AllMidsPayload{}, fErr
-	}
-	return val.(AllMidsPayload), nil
+	return current(fErr)
 }
 
-func (s *Service) healReconnectGap(ctx context.Context, venue string, symbols []string, disconnectedAt time.Time) {
-	if s == nil || s.fixtureMode || s.client == nil || len(symbols) == 0 {
-		return
+// Restore only closed bars in [from, until). Partial results must not clear the gap.
+func (s *Service) healReconnectGap(ctx context.Context, venue, sym string, from, until int64) bool {
+	count := int((until - from) / 60)
+	if s.fixtureMode || s.client == nil || count < 1 || count > 120 || !s.historySpace(count) {
+		return false
 	}
-	now := s.now().UTC()
-	nowSec := now.Unix()
-	nowMs := now.UnixMilli()
-	fromSec := nowSec - 900
-	if !disconnectedAt.IsZero() && disconnectedAt.Unix()-120 < fromSec {
-		fromSec = disconnectedAt.Unix() - 120
+	rows, err := s.client.fetchCandles(ctx, venue, sym, "1m", from, until-1, count)
+	if err != nil {
+		return false
 	}
-	if fromSec < nowSec-7200 {
-		fromSec = nowSec - 7200
+	bars, err := DecisionCandles(rows, "1m", from, until, count, true)
+	if err != nil || len(bars) != count || bars[0].Time != from || bars[count-1].Time+60 != until || ctx.Err() != nil {
+		return false
 	}
-	for _, sym := range symbols {
-		if ctx.Err() != nil {
-			return
-		}
-		if candles, err := s.client.fetchCandles(ctx, venue, sym, "1m", fromSec, nowSec, 120); err == nil && len(candles) > 0 {
-			if clean, sErr := sanitizeCandles(candles); sErr == nil && len(clean) > 0 {
-				var merged []Candle
-				if s.cache != nil {
-					merged = s.cache.UpsertCandles(venue, sym, "1m", clean)
-				}
-				if s.store != nil {
-					_ = s.store.UpsertCandles(ctx, venue, sym, "1m", clean)
-				}
-				tip := clean[len(clean)-1]
-				if len(merged) > 0 {
-					tip = merged[len(merged)-1]
-				}
-				s.bus.Publish(Event{
-					Type:      "candle",
-					Venue:     venue,
-					Symbol:    sym,
-					Interval:  "1m",
-					Style:     StyleStandard,
-					Timestamp: nowMs,
-					Payload:   tip,
-				})
-			}
-		}
-		if ticks, err := s.client.fetchTrades(ctx, venue, sym, 100); err == nil && len(ticks) > 0 && s.cache != nil {
-			s.cache.AppendTrades(venue, sym, ticks)
-		}
-		if book, err := s.client.fetchOrderBook(ctx, venue, sym, 25, nowMs); err == nil && (len(book.Bids) > 0 || len(book.Asks) > 0) {
-			if s.cache != nil {
-				s.cache.SetOrderBook(venue, sym, book)
-			}
-			s.bus.Publish(Event{
-				Type:      "orderbook",
-				Venue:     venue,
-				Symbol:    sym,
-				Timestamp: nowMs,
-				Payload:   book,
-			})
-		}
+	if s.store != nil && s.store.UpsertCandles(ctx, venue, sym, "1m", bars) != nil {
+		return false
 	}
+	merged := s.cache.UpsertCandles(venue, sym, "1m", bars)
+	if len(merged) > 0 {
+		s.bus.Publish(Event{Type: "candle", Venue: venue, Symbol: sym, Interval: "1m", Style: StyleStandard, Timestamp: s.now().UnixMilli(), Payload: merged[len(merged)-1]})
+	}
+	return true
 }
 
-// ActiveFeedConnections returns the number of active upstream WebSocket workers.
+// ActiveFeedConnections returns the number of open upstream WebSockets.
 func (s *Service) ActiveFeedConnections() int {
 	if s == nil || s.hub == nil {
 		return 0
@@ -581,6 +592,19 @@ func (s *Service) MaintainHistory(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	for _, cache := range []interface{ expire() }{
+		s.candleCache, s.hlCatalogCache, s.lighterCatalogCache, s.binanceCatalogCache,
+		s.yahooCatalogCache, s.poolListCache, s.dexPoolCache, s.tradeCache,
+		s.cohortCache, s.macroCache, s.secCache, s.compositeCache,
+		s.hlIntelCache, s.defiLlamaCache, s.calendarCache, s.perpsMatrixCache,
+		s.screenerCache, s.liqMapCache, s.seasonalityCache, s.cotCache,
+		s.treasuryCache, s.etfFlowCache, s.btcOnchainCache, s.okxLiqCache,
+		s.okxCtValCache, s.gateLiqCache, s.gateMultCache, s.deribitLiqCache,
+		s.krakenTickersCache, s.lighterFundingCache, s.client.poolCache,
+	} {
+		cache.expire()
+	}
+	s.cache.EvictIdleShards(defaultShardIdleMaxAge)
 	_, monthly := s.store.PruneOldPartitions(ctx, 365)
 	_, daily := s.PruneRecorderPartitions(ctx)
 	return errors.Join(monthly, daily)
@@ -694,6 +718,9 @@ func (s *Service) listInstruments(ctx context.Context, wantVenue string) ([]Inst
 
 // GetOrderBook returns top-of-book L2 depth for a symbol.
 func (s *Service) GetOrderBook(ctx context.Context, venue, symbol string, limit int) (OrderBookSnapshot, error) {
+	if s.cache.booksClosed.Load() {
+		return OrderBookSnapshot{}, context.Canceled
+	}
 	v, err := s.enabledVenue(venue)
 	if err != nil {
 		return OrderBookSnapshot{}, err
@@ -708,28 +735,30 @@ func (s *Service) GetOrderBook(ctx context.Context, venue, symbol string, limit 
 	nowMs := s.now().UTC().UnixMilli()
 	if s.fixtureMode {
 		book := generateSyntheticOrderBook(v, sym, nowMs, limit)
-		s.Publish(Event{Type: "orderbook", Venue: v, Symbol: sym, Payload: book})
+		s.bus.publishBook(v, sym, s.now().UnixMilli(), book)
 		return book, nil
 	}
-	if s.cache != nil {
-		if snap, updatedMs, ok := s.cache.GetOrderBook(v, sym, limit); ok && (nowMs-updatedMs) < 3000 {
-			return snap, nil
-		}
+	display := ctx.Value(displayRead{}) == true
+	decision := !display && (v == VenueHyperliquid || v == VenueHyperliquidTestnet || v == VenueLighter || v == VenueLighterTestnet)
+	cached := func(limit int) (OrderBookSnapshot, bool) {
+		snap, updated, ok := s.cache.getOrderBook(v, sym, limit, decision)
+		age := s.now().UnixMilli() - updated
+		return snap, ok && age >= 0 && age < 3000
 	}
-	cacheKey := fmt.Sprintf("book:%s:%s:%d", v, venueQuerySymbol(v, sym), limit)
-	var epoch uint64
-	if s.cache != nil {
-		epoch = s.cache.bookEpoch(v, sym)
-		if epoch > 0 {
-			cacheKey += fmt.Sprintf(":resync:%s:%d", sym, epoch)
-		}
+	if snap, ok := cached(limit); ok {
+		return snap.detached(), nil
 	}
-	if hit, ok := s.bookCache.get(cacheKey); ok {
-		return hit, nil
+	epoch := s.cache.bookEpoch(v, sym)
+	// Hyperliquid returns a fixed page for l2Book. Keep provider-dependent
+	// limits, request priority and the subscription generation isolated.
+	pageLimit := limit
+	if v == VenueHyperliquid || v == VenueHyperliquidTestnet {
+		pageLimit = 100
 	}
+	cacheKey := fmt.Sprintf("book:%s:%s:%d:%d:%t", v, sym, pageLimit, epoch, display)
 	res, err := s.flight.Do(ctx, cacheKey, func(ctx context.Context) (any, error) {
-		if hit, ok := s.bookCache.get(cacheKey); ok {
-			return hit, nil
+		if snap, ok := cached(pageLimit); ok {
+			return snap, nil
 		}
 		fetchCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
@@ -737,22 +766,28 @@ func (s *Service) GetOrderBook(ctx context.Context, venue, symbol string, limit 
 		if v == VenueHyperliquid || v == VenueHyperliquidTestnet {
 			fetchSym = s.resolveHyperliquidCoinForVenue(fetchCtx, v, sym)
 		}
-		book, fetchErr := s.client.fetchOrderBook(fetchCtx, v, fetchSym, limit, nowMs)
+		book, fetchErr := s.client.fetchOrderBook(fetchCtx, v, fetchSym, pageLimit, nowMs)
 		if fetchErr != nil {
 			return OrderBookSnapshot{}, fetchErr
 		}
-		if s.cache != nil && !s.cache.setBook(v, sym, book, &epoch) {
+		if err := fetchCtx.Err(); err != nil {
+			return nil, err
+		}
+		book.AvailableAtMs = s.now().UnixMilli()
+		if book.Time > book.AvailableAtMs {
+			return nil, errors.New("order book timestamp after receipt")
+		}
+		if !s.cache.setBook(v, sym, book, &epoch, max(pageLimit, min(len(book.Bids), len(book.Asks)))) {
 			return nil, errors.New("order book invalidated during refresh")
 		}
-		s.bookCache.set(cacheKey, book, time.Second)
-		s.Publish(Event{Type: "orderbook", Venue: v, Symbol: sym, Payload: book})
+		s.bus.publishBook(v, sym, s.now().UnixMilli(), book)
 		return book, nil
 	})
 	if err != nil {
 		return OrderBookSnapshot{}, err
 	}
 	book, _ := res.(OrderBookSnapshot)
-	return book, nil
+	return book.limited(limit).detached(), nil
 }
 
 // GetTrades returns recent trades for a venue and symbol.
@@ -778,19 +813,20 @@ func (s *Service) GetTradesWithPool(ctx context.Context, venue, symbol, pool str
 	if s.fixtureMode {
 		return generateSyntheticTicks(v, sym, nowMs, limit), nil
 	}
-	if cleanPool == "" && s.cache != nil && s.ActiveFeedConnections() > 0 {
-		if liveTicks, updatedMs, ok := s.cache.RecentTrades(v, sym, limit); ok && len(liveTicks) > 0 && (nowMs-updatedMs) < 5000 {
+	if cleanPool == "" && s.cache != nil && s.hub.live(v, sym, nowMs) {
+		if liveTicks, updatedMs, ok := s.cache.RecentTrades(v, sym, limit); ok && len(liveTicks) > 0 && nowMs >= updatedMs && nowMs-updatedMs < defaultWSFreshnessWindow.Milliseconds() {
 			return liveTicks, nil
 		}
 	}
-	cacheKey := fmt.Sprintf("trades:%s:%s:%s:%d", v, venueQuerySymbol(v, sym), cleanPool, limit)
-	if hit, ok := s.tradeCache.get(cacheKey); ok {
-		return hit, nil
+	// Hyperliquid recentTrades has no limit on the wire. Share its bounded
+	// page across display windows, then give each reader a private tail.
+	pageLimit := limit
+	sharedPage := v == VenueHyperliquid || v == VenueHyperliquidTestnet
+	if sharedPage {
+		pageLimit = 200
 	}
-	res, err := s.flight.Do(ctx, cacheKey, func(ctx context.Context) (any, error) {
-		if hit, ok := s.tradeCache.get(cacheKey); ok {
-			return hit, nil
-		}
+	cacheKey := fmt.Sprintf("trades:%s:%s:%s:%d", v, venueQuerySymbol(v, sym), cleanPool, pageLimit)
+	page, err := s.tradeCache.load(ctx, s.flight, cacheKey, func(ctx context.Context) ([]TradeTick, error) {
 		fetchCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
 		var (
@@ -814,24 +850,16 @@ func (s *Service) GetTradesWithPool(ctx context.Context, venue, symbol, pool str
 				}
 			}
 			if poolAddr != "" {
-				if s.cfg.QuotaCheckFunc != nil {
-					if qErr := s.cfg.QuotaCheckFunc("geckoterminal", "trades"); qErr != nil {
-						return nil, qErr
-					}
-				}
 				trades, fetchErr = s.client.fetchSolanaPoolTrades(fetchCtx, poolAddr, tokenSide, limit)
-				if fetchErr == nil && s.cfg.QuotaRecordFunc != nil {
-					s.cfg.QuotaRecordFunc("geckoterminal", "trades", "api.geckoterminal.com", 1)
-				}
 			} else {
 				trades, fetchErr = s.client.fetchTrades(fetchCtx, v, sym, limit)
 			}
 		} else {
 			fetchSym := sym
-			if v == VenueHyperliquid || v == VenueHyperliquidTestnet {
+			if sharedPage {
 				fetchSym = s.resolveHyperliquidCoinForVenue(fetchCtx, v, sym)
 			}
-			trades, fetchErr = s.client.fetchTrades(fetchCtx, v, fetchSym, limit)
+			trades, fetchErr = s.client.fetchTrades(fetchCtx, v, fetchSym, pageLimit)
 		}
 		if fetchErr != nil {
 			if SolanaRateLimited(v, fetchErr) {
@@ -843,21 +871,44 @@ func (s *Service) GetTradesWithPool(ctx context.Context, venue, symbol, pool str
 			}
 			return nil, fetchErr
 		}
-		if s.cache != nil && len(trades) > 0 && cleanPool == "" {
-			s.cache.AppendTrades(v, sym, trades)
+		received := s.now().UnixMilli()
+		for _, t := range trades {
+			if !validTrade(t, received) {
+				return nil, errors.New("invalid provider trade")
+			}
+		}
+		// Reject contradictory provider rows before trimming a caller's window
+		// or letting one arbitrary version seed the shared tape.
+		slices.SortStableFunc(trades, compareTrades)
+		page := trades[:0]
+		for _, t := range trades {
+			if n := len(page); n > 0 && compareTrades(page[n-1], t) == 0 {
+				if conflictingPrints(page[n-1], t) {
+					return nil, errConflictingTrade
+				}
+				continue
+			}
+			page = append(page, t)
+		}
+		if s.cache != nil && len(page) > 0 && cleanPool == "" {
+			if err := s.cache.appendOrderedTrades(v, sym, page, received); err != nil {
+				return nil, err
+			}
+		}
+		if len(page) < len(trades) || len(page) > pageLimit {
+			page = slices.Clone(page[max(0, len(page)-pageLimit):])
 		}
 		ttl := 1500 * time.Millisecond
 		if v == VenueSolana {
 			ttl = 15 * time.Second
 		}
-		s.tradeCache.set(cacheKey, trades, ttl)
-		return trades, nil
+		s.tradeCache.set(cacheKey, page, ttl)
+		return page, nil
 	})
-	if err != nil {
-		return nil, err
+	if err != nil || !sharedPage {
+		return page, err
 	}
-	trades, _ := res.([]TradeTick)
-	return trades, nil
+	return slices.Clone(page[max(0, len(page)-limit):]), nil
 }
 
 // GetFootprint computes orderflow footprint bars, delta, CVD, VPOC, VAH, and VAL.
@@ -940,30 +991,9 @@ func (s *Service) GetFootprintWithTickMult(ctx context.Context, venue, symbol, i
 }
 
 func mergeUniqueTrades(a, b []TradeTick) []TradeTick {
-	seen := make(map[string]bool, len(a)+len(b))
-	out := make([]TradeTick, 0, len(a)+len(b))
-	add := func(list []TradeTick) {
-		for _, t := range list {
-			key := fmt.Sprintf("%s|%d", t.ID, t.Time)
-			if t.ID == "" || t.ID == "0" {
-				key = fmt.Sprintf("%s|%g|%g|%s", key, t.Price, t.Size, t.Side)
-			}
-			if seen[key] {
-				continue
-			}
-			seen[key] = true
-			out = append(out, t)
-		}
-	}
-	add(a)
-	add(b)
-	sort.SliceStable(out, func(i, j int) bool {
-		if out[i].Time == out[j].Time {
-			return out[i].ID < out[j].ID
-		}
-		return out[i].Time < out[j].Time
-	})
-	return out
+	out := slices.Concat(a, b)
+	slices.SortStableFunc(out, compareTrades)
+	return slices.CompactFunc(out, func(a, b TradeTick) bool { return compareTrades(a, b) == 0 })
 }
 
 // GetMacroSeries returns FRED observations, cached in meta.sqlite.
@@ -1039,13 +1069,7 @@ func (s *Service) GetSECFilings(ctx context.Context, cik string, limit int) ([]S
 		return generateSyntheticSECFilings(padded, limit), nil
 	}
 	cacheKey := fmt.Sprintf("sec:%s:%d", padded, limit)
-	if hit, ok := s.secCache.get(cacheKey); ok {
-		return hit, nil
-	}
-	res, err := s.flight.Do(ctx, cacheKey, func(ctx context.Context) (any, error) {
-		if hit, ok := s.secCache.get(cacheKey); ok {
-			return hit, nil
-		}
+	return s.secCache.load(ctx, s.flight, cacheKey, func(ctx context.Context) ([]SECFiling, error) {
 		fetchCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
 		defer cancel()
 		filings, fetchErr := s.client.fetchSECFilings(fetchCtx, padded, limit)
@@ -1055,11 +1079,6 @@ func (s *Service) GetSECFilings(ctx context.Context, cik string, limit int) ([]S
 		s.secCache.set(cacheKey, filings, 5*time.Minute)
 		return filings, nil
 	})
-	if err != nil {
-		return nil, err
-	}
-	filings, _ := res.([]SECFiling)
-	return filings, nil
 }
 
 // GetCohorts returns ranked trader cohorts for a venue and window.
@@ -1073,13 +1092,7 @@ func (s *Service) GetCohorts(ctx context.Context, window string) (CohortSnapshot
 		return generateSyntheticCohorts(w, nowSec), nil
 	}
 	cacheKey := "cohorts:" + w
-	if hit, ok := s.cohortCache.get(cacheKey); ok {
-		return hit, nil
-	}
-	res, err := s.flight.Do(ctx, cacheKey, func(ctx context.Context) (any, error) {
-		if hit, ok := s.cohortCache.get(cacheKey); ok {
-			return hit, nil
-		}
+	return s.cohortCache.load(ctx, s.flight, cacheKey, func(ctx context.Context) (CohortSnapshot, error) {
 		fetchCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
 		defer cancel()
 		snap, fetchErr := s.client.fetchCohorts(fetchCtx, w, nowSec)
@@ -1089,11 +1102,6 @@ func (s *Service) GetCohorts(ctx context.Context, window string) (CohortSnapshot
 		s.cohortCache.set(cacheKey, snap, 60*time.Second)
 		return snap, nil
 	})
-	if err != nil {
-		return CohortSnapshot{}, err
-	}
-	snap, _ := res.(CohortSnapshot)
-	return snap, nil
 }
 
 // ListWatchlists lists saved watchlists.
@@ -1319,7 +1327,7 @@ func (s *Service) IngestCustomCandles(ctx context.Context, req IngestCandlesRequ
 		}
 	}
 	if s.candleCache != nil {
-		s.candleCache.deletePrefix(fmt.Sprintf("candles:%s:", targetVenue))
+		s.invalidateCharts(fmt.Sprintf("candles:%s:", targetVenue))
 	}
 	latest := candles[len(candles)-1]
 	summary := CustomFeedSummary{Verified: req.Verify, RequestedSymbol: strings.TrimSpace(req.Symbol),

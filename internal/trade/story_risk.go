@@ -5,9 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"math"
 	"strings"
-	"time"
 )
 
 const storyRiskWindowSec = 24 * 3600
@@ -64,25 +62,21 @@ CREATE INDEX IF NOT EXISTS idx_story_risk_cluster ON story_risk_allocations (clu
 }
 
 func (st *store) storyAllocatedUSD(ctx context.Context, storyID string, sinceSec int64, environment string) (float64, error) {
-	if strings.TrimSpace(storyID) == "" {
-		return 0, nil
-	}
-	st.mu.RLock()
-	defer st.mu.RUnlock()
-	if st.closed || st.db == nil {
-		return 0, errors.New("trade store closed")
-	}
-	var sum float64
-	err := st.readerDB().QueryRowContext(ctx, `
-SELECT COALESCE(SUM(notional_usd), 0)
-FROM (SELECT notional_usd FROM story_risk_allocations WHERE story_id = ?1 AND created_at >= ?2 AND environment IN (?3,'') UNION ALL SELECT amount FROM trade_reservations WHERE story = ?1 AND kind IN ('plan','prediction','amend') AND (`+reservationEnvironmentSQL+`) IN (?3,'','-testnet'))
-`, strings.TrimSpace(storyID), sinceSec, environment).Scan(&sum)
-	return roundUSD(sum), err
+	return st.allocatedUSD(ctx, storyID, sinceSec, environment, false)
 }
 
 func (st *store) clusterAllocatedUSD(ctx context.Context, clusterKey string, sinceSec int64, environment string) (float64, error) {
-	if strings.TrimSpace(clusterKey) == "" {
+	return st.allocatedUSD(ctx, clusterKey, sinceSec, environment, true)
+}
+
+func (st *store) allocatedUSD(ctx context.Context, key string, sinceSec int64, environment string, cluster bool) (float64, error) {
+	key = strings.TrimSpace(key)
+	if key == "" {
 		return 0, nil
+	}
+	column, hold := "story_id", "story"
+	if cluster {
+		column, hold = "cluster_key", "cluster"
 	}
 	st.mu.RLock()
 	defer st.mu.RUnlock()
@@ -90,11 +84,10 @@ func (st *store) clusterAllocatedUSD(ctx context.Context, clusterKey string, sin
 		return 0, errors.New("trade store closed")
 	}
 	var sum float64
-	err := st.readerDB().QueryRowContext(ctx, `
-SELECT COALESCE(SUM(notional_usd), 0)
-FROM (SELECT notional_usd FROM story_risk_allocations WHERE cluster_key = ?1 AND created_at >= ?2 AND environment IN (?3,'') UNION ALL SELECT amount FROM trade_reservations WHERE cluster = ?1 AND kind IN ('plan','prediction','amend') AND (`+reservationEnvironmentSQL+`) IN (?3,'','-testnet'))
-`, strings.TrimSpace(clusterKey), sinceSec, environment).Scan(&sum)
-	return roundUSD(sum), err
+	err := st.readerDB().QueryRowContext(ctx, `SELECT `+riskSumSQL+` FROM (
+ SELECT notional_usd AS amount FROM story_risk_allocations WHERE `+column+`=?1 AND created_at>=?2 AND environment IN (?3,'')
+ UNION ALL SELECT amount FROM trade_reservations WHERE `+hold+`=?1 AND kind IN ('plan','prediction','amend') AND (`+reservationEnvironmentSQL+`) IN (?3,'','-testnet'))`, key, sinceSec, environment).Scan(&sum)
+	return sum, err
 }
 
 const addAllocationSQL = `
@@ -102,42 +95,6 @@ INSERT INTO story_risk_allocations
 	(id, story_id, cluster_key, task_id, plan_id, venue, symbol, side, notional_usd, created_at,environment)
 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 `
-
-func (st *store) recordStoryAllocation(ctx context.Context, alloc StoryRiskAllocation, nowSec int64) error {
-	if strings.TrimSpace(alloc.StoryID) == "" && strings.TrimSpace(alloc.ClusterKey) == "" {
-		return nil
-	}
-	if alloc.NotionalUSD <= 0 || math.IsNaN(alloc.NotionalUSD) || math.IsInf(alloc.NotionalUSD, 0) {
-		return nil
-	}
-	st.mu.RLock()
-	defer st.mu.RUnlock()
-	if st.closed || st.db == nil {
-		return errors.New("trade store closed")
-	}
-	if alloc.ID == "" {
-		id, err := newPlanID()
-		if err != nil {
-			alloc.ID = fmt.Sprintf("sra_%d", time.Now().UnixNano())
-		} else {
-			alloc.ID = "sra_" + id
-		}
-	}
-	if alloc.CreatedAt <= 0 {
-		alloc.CreatedAt = nowSec
-	}
-	st.writeMu.Lock()
-	defer st.writeMu.Unlock()
-	_, err := st.db.ExecContext(ctx, addAllocationSQL, alloc.ID, strings.TrimSpace(alloc.StoryID), strings.TrimSpace(alloc.ClusterKey),
-		strings.TrimSpace(alloc.TaskID), strings.TrimSpace(alloc.PlanID),
-		alloc.Venue, alloc.Symbol, alloc.Side, roundUSD(alloc.NotionalUSD), alloc.CreatedAt, alloc.Environment)
-	if err != nil {
-		return err
-	}
-	// Prune allocations older than 7 days to keep trade.sqlite lean.
-	_, _ = st.db.ExecContext(ctx, `DELETE FROM story_risk_allocations WHERE created_at < ?`, nowSec-7*24*3600)
-	return nil
-}
 
 func (st *store) listStoryAllocations(ctx context.Context, storyID, clusterKey string, sinceSec int64, limit int) ([]StoryRiskAllocation, error) {
 	st.mu.RLock()
@@ -198,7 +155,7 @@ func (s *Service) checkStoryRiskLocked(ctx context.Context, pol RiskPolicy, envi
 		if err != nil {
 			return err
 		}
-		if used+notional > pol.MaxNotionalPerStoryUSD+1e-6 {
+		if exceedsRiskUSD(pol.MaxNotionalPerStoryUSD, used, notional) {
 			return fmt.Errorf("%w: story %s notional $%.2f + $%.2f exceeds cap $%.2f",
 				ErrStoryRiskRejected, sid, used, notional, pol.MaxNotionalPerStoryUSD)
 		}
@@ -208,7 +165,7 @@ func (s *Service) checkStoryRiskLocked(ctx context.Context, pol RiskPolicy, envi
 		if err != nil {
 			return err
 		}
-		if used+notional > pol.MaxCorrelatedClusterExposureUSD+1e-6 {
+		if exceedsRiskUSD(pol.MaxCorrelatedClusterExposureUSD, used, notional) {
 			return fmt.Errorf("%w: cluster %s exposure $%.2f + $%.2f exceeds cap $%.2f",
 				ErrStoryRiskRejected, ck, used, notional, pol.MaxCorrelatedClusterExposureUSD)
 		}

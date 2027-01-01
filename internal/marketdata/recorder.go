@@ -32,58 +32,49 @@ type recorderRuntime struct {
 	done        chan struct{}
 }
 
+// Serialize with gap handoff so a read sees either the pending or durable row.
+func (s *Service) recordingGaps(ctx context.Context, limit int) (recordingGaps, error) {
+	s.rec.gapFlush.Lock()
+	defer s.rec.gapFlush.Unlock()
+	gaps, err := s.store.recorderGaps(ctx, limit)
+	s.rec.mu.Lock()
+	defer s.rec.mu.Unlock()
+	if err != nil || len(s.rec.gaps) == 0 {
+		return gaps, err
+	}
+	merged := make(gapSet)
+	for _, g := range gaps {
+		merged.add(g)
+	}
+	for _, g := range s.rec.gaps {
+		merged.add(g)
+	}
+	return merged.list(limit), nil
+}
+
 // RecorderStatus returns the current opt-in recorder configuration, runtime state, and disk usage.
 func (s *Service) RecorderStatus(ctx context.Context) (RecorderStatus, error) {
 	cfg, err := s.store.GetRecorderConfig(ctx)
 	if err != nil {
 		return RecorderStatus{}, err
 	}
-	s.rec.gapFlush.Lock()
-	gaps, err := s.store.recorderGaps(ctx)
-	if err == nil {
-		s.rec.mu.Lock()
-		if len(s.rec.gaps) > 0 {
-			merged := make(gapSet)
-			for _, g := range gaps {
-				merged.add(g)
-			}
-			for _, g := range s.rec.gaps {
-				merged.add(g)
-			}
-			gaps = merged.list()
-		}
-		s.rec.mu.Unlock()
-	}
-	s.rec.gapFlush.Unlock()
+	gaps, err := s.recordingGaps(ctx, 128)
 	if err != nil {
 		return RecorderStatus{}, err
 	}
-	parts, diskBytes, trades, snaps, derivs, liqs := s.store.RecorderStorageStats(ctx)
+	st, err := s.store.recorderStorageStats(ctx)
+	if err != nil {
+		return RecorderStatus{}, err
+	}
 
+	st.Gaps, st.Config = gaps, cfg
+	st.Enabled, st.TrackedSymbols = cfg.Enabled, len(cfg.Symbols)
 	s.rec.mu.Lock()
-	running := s.rec.running
-	startedAt := s.rec.startedAt
-	lastFlushAt := s.rec.lastFlushAt
-	lastPruneAt := s.rec.lastPruneAt
-	lastError := s.rec.lastError
-	s.rec.mu.Unlock()
-
-	return RecorderStatus{
-		Gaps: gaps, Enabled: cfg.Enabled,
-		Running:           running,
-		StartedAt:         startedAt,
-		TrackedSymbols:    len(cfg.Symbols),
-		PartitionsCount:   parts,
-		DiskUsageBytes:    diskBytes,
-		TotalTrades:       trades,
-		TotalSnapshots:    snaps,
-		TotalDerivatives:  derivs,
-		TotalLiquidations: liqs,
-		LastFlushAt:       lastFlushAt,
-		LastPruneAt:       lastPruneAt,
-		LastError:         lastError,
-		Config:            cfg,
-	}, nil
+	defer s.rec.mu.Unlock()
+	st.Running, st.StartedAt = s.rec.running, s.rec.startedAt
+	st.LastFlushAt, st.LastPruneAt = s.rec.lastFlushAt, s.rec.lastPruneAt
+	st.LastError = s.rec.lastError
+	return st, nil
 }
 
 // UpdateRecorderConfig saves the recorder configuration and starts/restarts or stops the background daemon.
@@ -104,7 +95,9 @@ func (s *Service) UpdateRecorderConfig(ctx context.Context, cfg RecorderConfig) 
 	}
 	s.stopRecorder()
 	if saved.active() {
-		s.startRecorderLoop(saved)
+		if err := s.startRecorderLoop(saved); err != nil {
+			return RecorderStatus{}, err
+		}
 	}
 	return s.RecorderStatus(ctx)
 }
@@ -187,10 +180,27 @@ func (s *Service) stopRecorder() {
 	}
 	if done != nil {
 		<-done
+		// A failed gap flush must leave the durable interruption marker.
+		s.rec.mu.Lock()
+		pending := len(s.rec.gaps) > 0
+		s.rec.mu.Unlock()
+		if !pending {
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			if err := requireRecorderEvidence(s.store.metaDB.ExecContext(ctx, `DELETE FROM recorder_session WHERE id=1`)); err != nil {
+				s.rec.mu.Lock()
+				s.rec.lastError = err.Error()
+				s.rec.mu.Unlock()
+			}
+		}
 	}
 }
 
-func (s *Service) startRecorderLoop(cfg RecorderConfig) {
+func (s *Service) startRecorderLoop(cfg RecorderConfig) error {
+	started := s.now().Unix()
+	if err := s.store.beginRecorderSession(&cfg, started); err != nil {
+		return err
+	}
 	s.rec.active = cfg
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
@@ -199,7 +209,7 @@ func (s *Service) startRecorderLoop(cfg RecorderConfig) {
 	s.rec.cancel = cancel
 	s.rec.done = done
 	s.rec.running = true
-	s.rec.startedAt = s.now().UTC().Unix()
+	s.rec.startedAt = started
 	s.rec.lastError = ""
 	s.rec.mu.Unlock()
 
@@ -230,10 +240,12 @@ func (s *Service) startRecorderLoop(cfg RecorderConfig) {
 		}
 		recFilters = append(recFilters, liquidations...)
 	}
+	var source *subscriber
 	var evCh <-chan Event
 	var unsub func()
 	if len(recFilters) > 0 {
-		evCh, unsub = s.SubscribeMulti(recFilters)
+		source, unsub = s.bus.subscribeWithEvidence(recFilters, make(evictedPrints))
+		evCh = source.ch
 	}
 
 	go func() {
@@ -266,6 +278,29 @@ func (s *Service) startRecorderLoop(cfg RecorderConfig) {
 		pruneTicker := time.NewTicker(1 * time.Hour)
 		defer pruneTicker.Stop()
 
+		// Pruning preserves the newest partition, so it cannot stop a busy
+		// day growing by itself. Reserve across the three writer goroutines
+		// and count all days, including partitions pinned by replay readers.
+		var reserved atomic.Int64
+		reserve := func(rows int, days map[int64]struct{}) (func(), string) {
+			// A delayed batch can create more than one database and WAL.
+			bytes := int64(len(days))<<20 + int64(rows)*512
+			pending := reserved.Add(bytes)
+			release := func() { reserved.Add(-bytes) }
+			if s.cfg.CanWriteHistory != nil && !s.cfg.CanWriteHistory(uint64(pending)) {
+				release()
+				return nil, errHistorySpace.Error()
+			}
+			if cfg.MaxDiskMB > 0 {
+				usage, err := s.store.scanRecorderFiles(recorderTotal)
+				if err != nil || usage.total > (int64(cfg.MaxDiskMB)<<20)-pending {
+					release()
+					return nil, "recorder disk budget unavailable"
+				}
+			}
+			return release, ""
+		}
+
 		type recFlushBatch struct {
 			trades []RecordedTrade
 			liqs   []LiquidationEvent
@@ -279,76 +314,45 @@ func (s *Service) startRecorderLoop(cfg RecorderConfig) {
 			var retryTrades []RecordedTrade
 			var retryLiqs []LiquidationEvent
 			for batch := range flushCh {
-				if len(batch.trades) > 0 {
-					retryTrades = append(retryTrades, batch.trades...)
-				}
-				if len(batch.liqs) > 0 {
-					retryLiqs = append(retryLiqs, batch.liqs...)
-				}
+				retryTrades = append(retryTrades, batch.trades...)
+				retryLiqs = append(retryLiqs, batch.liqs...)
 				s.flushRecordingGaps()
 				if len(retryTrades) == 0 && len(retryLiqs) == 0 {
 					flushHasRetry.Store(false)
 					continue
 				}
 				fCtx, fCancel := context.WithTimeout(context.Background(), 4*time.Second)
-				flushed := false
-				var lastErrMsg string
-				if !s.historySpace(len(retryTrades) + len(retryLiqs)) {
-					s.noteRecordingGap("", "", "feed", errHistorySpace.Error())
+				days := make(map[int64]struct{})
+				for _, tr := range retryTrades {
+					days[tr.TimeMs/86400000] = struct{}{}
+				}
+				for _, liq := range retryLiqs {
+					days[liq.Time/86400000] = struct{}{}
+				}
+				release, reason := reserve(len(retryTrades)+len(retryLiqs), days)
+				if release == nil {
+					s.noteTradeLoss(retryTrades, reason)
+					s.noteLiquidationLoss(retryLiqs, reason)
 					retryTrades = nil
 					retryLiqs = nil
 					flushHasRetry.Store(false)
 					fCancel()
 					continue
 				}
-				if len(retryTrades) > 0 {
-					if err := s.store.InsertRecordedTrades(fCtx, retryTrades); err == nil {
-						flushed = true
-						retryTrades = retryTrades[:0]
-					} else if err == errConflictingTrade {
-						// Independent rows have committed. Never replay a contradictory batch.
-						lastErrMsg = err.Error()
-						s.noteRecordingGap("", "", "trade", lastErrMsg)
-						retryTrades = retryTrades[:0]
-					} else {
-						s.noteRecordingGap("", "", "feed", "write failure")
-						lastErrMsg = err.Error()
-						if len(retryTrades) > maxPendingRecTrades {
-							s.noteRecordingGap("", "", "trade", "queue overflow")
-							retryTrades = append([]RecordedTrade(nil), retryTrades[len(retryTrades)-maxPendingRecTrades:]...)
-						}
-					}
-				}
-				if len(retryLiqs) > 0 {
-					if err := s.store.InsertRecordedLiquidations(fCtx, retryLiqs); err == nil {
-						flushed = true
-						retryLiqs = retryLiqs[:0]
-					} else {
-						if lastErrMsg == "" {
-							s.noteRecordingGap("", "", "feed", "write failure")
-							lastErrMsg = err.Error()
-						}
-						if len(retryLiqs) > maxPendingRecLiqs {
-							s.noteRecordingGap("", "", "liquidation", "queue overflow")
-							retryLiqs = append([]LiquidationEvent(nil), retryLiqs[len(retryLiqs)-maxPendingRecLiqs:]...)
-						}
-					}
-				}
+				var tradeErr, liqErr error
+				retryTrades, tradeErr = flushRecording(fCtx, retryTrades, maxPendingRecTrades, s.store.InsertRecordedTrades, s.noteTradeLoss)
+				retryLiqs, liqErr = flushRecording(fCtx, retryLiqs, maxPendingRecLiqs, s.store.InsertRecordedLiquidations, s.noteLiquidationLoss)
+				release()
 				fCancel()
 				flushHasRetry.Store(len(retryTrades) > 0 || len(retryLiqs) > 0)
-				if flushed || lastErrMsg != "" {
-					s.rec.mu.Lock()
-					if flushed {
-						s.rec.lastFlushAt = s.now().UTC().Unix()
-						if lastErrMsg == "" {
-							s.rec.lastError = ""
-						}
-					}
-					if lastErrMsg != "" {
-						s.rec.lastError = lastErrMsg
-					}
-					s.rec.mu.Unlock()
+				s.rec.mu.Lock()
+				if err := errors.Join(tradeErr, liqErr); err != nil {
+					s.rec.lastError = err.Error()
+				} else {
+					s.rec.lastFlushAt = s.now().UTC().Unix()
+					s.rec.lastError = ""
 				}
+				s.rec.mu.Unlock()
 			}
 		}()
 
@@ -382,15 +386,7 @@ func (s *Service) startRecorderLoop(cfg RecorderConfig) {
 					pendingLiqs = make([]LiquidationEvent, 0, min(max(len(batch.liqs), 16), 128))
 				}
 			default:
-				// Backpressure: keep accumulating bounded in-memory buffers until worker drains.
-				if len(pendingTrades) > maxPendingRecTrades {
-					s.noteRecordingGap("", "", "trade", "queue overflow")
-					pendingTrades = append([]RecordedTrade(nil), pendingTrades[len(pendingTrades)-maxPendingRecTrades:]...)
-				}
-				if len(pendingLiqs) > maxPendingRecLiqs {
-					s.noteRecordingGap("", "", "liquidation", "queue overflow")
-					pendingLiqs = append([]LiquidationEvent(nil), pendingLiqs[len(pendingLiqs)-maxPendingRecLiqs:]...)
-				}
+				// Pending batches are bounded on input. Retry at the next flush.
 			}
 		}
 
@@ -431,10 +427,16 @@ func (s *Service) startRecorderLoop(cfg RecorderConfig) {
 					snapBatch = append(snapBatch, book)
 				}
 				if len(snapBatch) > 0 {
-					if !s.historySpace(len(snapBatch) * 32) {
-						s.noteRecordingGap("", "", "depth", errHistorySpace.Error())
+					days := make(map[int64]struct{})
+					for _, row := range snapBatch {
+						days[row.Time/86400000] = struct{}{}
+					}
+					release, reason := reserve(len(snapBatch)*32, days)
+					if release == nil {
+						s.noteRecordingGap("", "", "depth", reason)
 						return
 					}
+					defer release()
 					// Stop cancels provider requests. Drain captured rows within the same
 					// bounded write window as the trade recorder before closing SQLite.
 					writeCtx, cancelWrite := context.WithTimeout(context.Background(), 4*time.Second)
@@ -496,10 +498,16 @@ func (s *Service) startRecorderLoop(cfg RecorderConfig) {
 					}
 				}
 				if len(derivBatch) > 0 && cfg.RecordDerivatives {
-					if !s.historySpace(len(derivBatch)) {
-						s.noteRecordingGap("", "", "derivatives", errHistorySpace.Error())
+					days := make(map[int64]struct{})
+					for _, row := range derivBatch {
+						days[row.Time/86400] = struct{}{}
+					}
+					release, reason := reserve(len(derivBatch), days)
+					if release == nil {
+						s.noteRecordingGap("", "", "derivatives", reason)
 						return
 					}
+					defer release()
 					writeCtx, cancelWrite := context.WithTimeout(context.Background(), 4*time.Second)
 					defer cancelWrite()
 					if err := s.store.InsertRecordedDerivatives(writeCtx, derivBatch); err == nil {
@@ -519,6 +527,7 @@ func (s *Service) startRecorderLoop(cfg RecorderConfig) {
 
 		stop := ctx.Done()
 		var previous uint64
+		var spare evictedPrints
 		for {
 			select {
 			case <-stop:
@@ -533,6 +542,13 @@ func (s *Service) startRecorderLoop(cfg RecorderConfig) {
 					return
 				}
 				if ev.Gap || ev.Delivery != previous+1 {
+					spare = s.drainEvictions(source, spare)
+				}
+				withheld := ev.Gap && ev.Type == "trade" && ev.Payload == nil
+				if withheld {
+					s.noteGap(tradeGap(RecordedTrade{Venue: ev.Venue, Symbol: ev.Symbol, TimeMs: ev.withheldTradeMs}, "stale or conflicting trade", s.now().Unix()))
+				}
+				if ev.Gap && !withheld || ev.Delivery != previous+1 {
 					// This subscription multiplexes targets. The evicted event
 					// may belong to a different instrument from the next arrival.
 					s.noteRecordingGap("", "", "feed", "delivery gap")
@@ -551,24 +567,25 @@ func (s *Service) startRecorderLoop(cfg RecorderConfig) {
 						continue
 					}
 					received := s.now().UnixMilli()
-					appendTrade := func(tr TradeTick) {
-						pendingTrades = append(pendingTrades, RecordedTrade{
-							Venue: ev.Venue, Symbol: ev.Symbol, Base: NormalizeBaseAsset(ev.Symbol),
-							TimeMs: tr.Time, AvailableAtMs: received, TradeID: tr.ID, Price: tr.Price, Size: tr.Size,
-							NotionalUSD: tr.Price * tr.Size, Side: tr.Side,
-						})
-					}
-					switch trades := ev.Payload.(type) {
+					var ticks []TradeTick
+					switch payload := ev.Payload.(type) {
 					case TradeTick:
-						appendTrade(trades)
+						ticks = []TradeTick{payload}
 					case []TradeTick:
-						for _, tr := range trades {
-							appendTrade(tr)
-						}
+						ticks = payload
 					}
-					if len(pendingTrades) > maxPendingRecTrades {
-						s.noteRecordingGap("", "", "trade", "queue overflow")
-						pendingTrades = append([]RecordedTrade(nil), pendingTrades[len(pendingTrades)-maxPendingRecTrades:]...)
+					if excess := len(pendingTrades) + len(ticks) - maxPendingRecTrades; excess > 0 {
+						skip := min(excess, len(pendingTrades))
+						s.noteTradeLoss(pendingTrades[:skip], "queue overflow")
+						for _, tick := range ticks[:excess-skip] {
+							s.noteGap(tradeGap(RecordedTrade{Venue: ev.Venue, Symbol: ev.Symbol, TimeMs: tick.Time}, "queue overflow", received/1000))
+						}
+						pendingTrades = pendingTrades[:copy(pendingTrades, pendingTrades[skip:])]
+						ticks = ticks[excess-skip:]
+					}
+					for _, tr := range ticks {
+						pendingTrades = append(pendingTrades, RecordedTrade{Venue: ev.Venue, Symbol: ev.Symbol, Base: NormalizeBaseAsset(ev.Symbol),
+							TimeMs: tr.Time, AvailableAtMs: received, TradeID: tr.ID, Price: tr.Price, Size: tr.Size, NotionalUSD: tr.Price * tr.Size, Side: tr.Side})
 					}
 					if len(pendingTrades) >= 200 {
 						enqueueFlush(false)
@@ -581,7 +598,7 @@ func (s *Service) startRecorderLoop(cfg RecorderConfig) {
 						liq.AvailableAtMs = s.now().UnixMilli()
 						pendingLiqs = append(pendingLiqs, liq)
 						if len(pendingLiqs) > maxPendingRecLiqs {
-							s.noteRecordingGap("", "", "liquidation", "queue overflow")
+							s.noteLiquidationLoss(pendingLiqs[:len(pendingLiqs)-maxPendingRecLiqs], "queue overflow")
 							pendingLiqs = append([]LiquidationEvent(nil), pendingLiqs[len(pendingLiqs)-maxPendingRecLiqs:]...)
 						}
 						if len(pendingLiqs) >= 50 {
@@ -604,6 +621,27 @@ func (s *Service) startRecorderLoop(cfg RecorderConfig) {
 			}
 		}
 	}()
+	return nil
+}
+
+func flushRecording[T any](ctx context.Context, rows []T, limit int, write func(context.Context, []T) error, loss func([]T, string)) ([]T, error) {
+	if len(rows) == 0 {
+		return rows, nil
+	}
+	err := write(ctx, rows)
+	switch err {
+	case nil:
+		return rows[:0], nil
+	case errConflictingTrade:
+		// Independent rows committed. Never retry a contradictory batch.
+		return rows[:0], err
+	}
+	loss(rows, "write failure")
+	if len(rows) > limit {
+		loss(rows[:len(rows)-limit], "queue overflow")
+		rows = slices.Clone(rows[len(rows)-limit:])
+	}
+	return rows, err
 }
 
 // Use the same UTC day and stream identity as recorder_gaps on disk.
@@ -612,6 +650,75 @@ type gapKey struct {
 	stream [4]string
 }
 type gapSet map[gapKey]RecordingGap
+
+// Bound pending evidence to one conservative interval per instrument,
+// even if replacement gap events are themselves evicted across midnight.
+type evictedPrints map[[3]string]RecordingGap
+
+// Swap buffers under the delivery lock. Only the recorder touches the detached
+// buffer until it hands it back, so persistence never holds up a publisher.
+func (s *Service) drainEvictions(sub *subscriber, spare evictedPrints) evictedPrints {
+	sub.deliveryMu.Lock()
+	if len(sub.evicted) == 0 {
+		sub.deliveryMu.Unlock()
+		return spare
+	}
+	if spare == nil {
+		spare = make(evictedPrints)
+	}
+	lost := sub.evicted
+	sub.evicted = spare
+	sub.deliveryMu.Unlock()
+	for _, g := range lost {
+		s.noteGap(g)
+	}
+	clear(lost)
+	return lost
+}
+
+// Called under deliveryMu, without recorder locks, I/O or payload retention.
+func (set evictedPrints) recordEviction(ev Event) {
+	if ev.Venue == "" || ev.Symbol == "" {
+		return
+	}
+	venue, symbol := ev.Venue, ev.Symbol
+	if ev.Type == "liquidation" {
+		liq, ok := ev.Payload.(LiquidationEvent)
+		if !ok || liq.Venue != ev.Venue || liq.Base != ev.Symbol {
+			return
+		}
+		venue, symbol = liquidationIdentity(liq)
+	} else if ev.Type != "trade" {
+		return
+	}
+	key := [3]string{ev.Type, venue, symbol}
+	g := set[key]
+	add := func(ms int64) {
+		at := ms / 1000
+		if at <= 0 || at > maxRecorderSecond || ev.Timestamp > 0 && ms > ev.Timestamp {
+			return
+		}
+		if g.First == 0 {
+			g = RecordingGap{Venue: venue, Symbol: symbol, Stream: ev.Type, Reason: "delivery gap", First: at}
+		}
+		g.First, g.Last = min(g.First, at), max(g.Last, at)
+	}
+	switch ticks := ev.Payload.(type) {
+	case LiquidationEvent:
+		add(ticks.Time)
+	case TradeTick:
+		add(ticks.Time)
+	case []TradeTick:
+		for _, tick := range ticks {
+			add(tick.Time)
+		}
+	case nil:
+		add(ev.withheldTradeMs)
+	}
+	if g.First != 0 {
+		set[key] = g
+	}
+}
 
 func (set gapSet) add(g RecordingGap) {
 	key := gapKey{g.First / 86400, [4]string{g.Venue, g.Symbol, g.Stream, g.Reason}}
@@ -622,7 +729,7 @@ func (set gapSet) add(g RecordingGap) {
 	set[key] = g
 }
 
-func (set gapSet) list() []RecordingGap {
+func (set gapSet) list(limit int) []RecordingGap {
 	out := make([]RecordingGap, 0, len(set))
 	for _, g := range set {
 		out = append(out, g)
@@ -630,17 +737,71 @@ func (set gapSet) list() []RecordingGap {
 	slices.SortFunc(out, func(a, b RecordingGap) int {
 		return cmp.Or(cmp.Compare(b.Last, a.Last), cmp.Compare(a.Venue, b.Venue), cmp.Compare(a.Symbol, b.Symbol), cmp.Compare(a.Stream, b.Stream), cmp.Compare(a.Reason, b.Reason))
 	})
-	return out[:min(len(out), 128)]
+	if limit < 0 {
+		return out
+	}
+	return out[:min(len(out), limit)]
 }
 
-func (s *Service) noteRecordingGap(venue, symbol, stream, reason string) {
+// A delayed flush can cross a candle or UTC partition boundary.
+func tradeGap(tr RecordedTrade, reason string, now int64) RecordingGap {
+	at := tr.TimeMs / 1000
+	if at <= 0 || at > now {
+		at = now
+	}
+	return RecordingGap{Venue: tr.Venue, Symbol: tr.Symbol, Stream: "trade", Reason: reason, First: at, Last: at}
+}
+
+// The subscription uses the base asset, but replay filters on the full symbol.
+func liquidationIdentity(liq LiquidationEvent) (string, string) {
+	if symbol, err := NormalizeSymbol(liq.Symbol); err == nil && symbol == liq.Symbol {
+		return liq.Venue, symbol
+	}
+	return "", ""
+}
+
+func (s *Service) noteLiquidationLoss(rows []LiquidationEvent, reason string) {
+	if len(rows) == 0 {
+		return
+	}
+	now := s.now().Unix()
+	for _, liq := range rows {
+		venue, symbol := liquidationIdentity(liq)
+		at := liq.Time / 1000
+		if at <= 0 || at > now {
+			at = now
+		}
+		s.noteGap(RecordingGap{Venue: venue, Symbol: symbol, Stream: "liquidation", Reason: reason, First: at, Last: at})
+	}
+}
+
+func (s *Service) noteTradeLoss(trades []RecordedTrade, reason string) {
+	if len(trades) == 0 {
+		return
+	}
 	now := s.now().Unix()
 	s.rec.mu.Lock()
 	defer s.rec.mu.Unlock()
 	if s.rec.gaps == nil {
 		s.rec.gaps = make(gapSet)
 	}
-	s.rec.gaps.add(RecordingGap{Venue: venue, Symbol: symbol, Stream: stream, Reason: reason, First: now, Last: now})
+	for _, tr := range trades {
+		s.rec.gaps.add(tradeGap(tr, reason, now))
+	}
+}
+
+func (s *Service) noteRecordingGap(venue, symbol, stream, reason string) {
+	now := s.now().Unix()
+	s.noteGap(RecordingGap{Venue: venue, Symbol: symbol, Stream: stream, Reason: reason, First: now, Last: now})
+}
+
+func (s *Service) noteGap(g RecordingGap) {
+	s.rec.mu.Lock()
+	defer s.rec.mu.Unlock()
+	if s.rec.gaps == nil {
+		s.rec.gaps = make(gapSet)
+	}
+	s.rec.gaps.add(g)
 }
 
 // Fold repeated failures off the feed path. Retain evidence for a later flush

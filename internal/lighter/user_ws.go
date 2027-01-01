@@ -52,8 +52,8 @@ func ParseUserWSFrame(raw []byte, snap MarketSnapshot) (UserWSEvent, bool) {
 	ev := UserWSEvent{
 		Channel:    ch,
 		IsSnapshot: strings.HasPrefix(typ, "subscribed/"),
-		Collateral: parseFlexibleFloat(env.Collateral),
-		Available:  parseFlexibleFloat(env.Available),
+		Collateral: optionalBalance(env.Collateral),
+		Available:  optionalBalance(env.Available),
 		Raw:        append([]byte(nil), raw...),
 	}
 	switch {

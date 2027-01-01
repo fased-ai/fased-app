@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import {
   gridPanesOverlap,
   TERMINAL_GRID_VIEWPORT_ROWS,
@@ -105,6 +106,8 @@ import {
   searchPolymarketMarkets,
   syncPolymarketJournal,
   syncPolymarketOrders,
+  submitPaperOrder,
+  submitPolymarketOrder,
 } from "./predictions";
 
 const sampleEvents: IntelEvent[] = [
@@ -320,6 +323,136 @@ describe("news helpers and API wrappers", () => {
       ["lab/news-event-study", "POST"],
       ["intel/outcomes?limit=25", "GET"],
     ]);
+  });
+
+  function paperTab() {
+    const rows = new Map<string, string>();
+    vi.stubGlobal("sessionStorage", {
+      getItem: (key: string) => rows.get(key) ?? null,
+      setItem: (key: string, value: string) => rows.set(key, value),
+      removeItem: (key: string) => rows.delete(key),
+    });
+    return rows;
+  }
+
+  it("recovers a Paper ticket after reload and rejects unrelated filled receipts", async ({
+    onTestFinished,
+  }) => {
+    onTestFinished(() => {
+      vi.unstubAllGlobals();
+    });
+    const rows = paperTab();
+    const sent: string[] = [];
+    const req = {
+      marketId: "private-market",
+      side: "buy",
+      outcome: "YES",
+      executionMode: "paper",
+      notionalUsd: 25,
+    } as const;
+    const core = {
+      mode: "ready",
+      instanceId: "private-core",
+      stream: vi.fn(async () => {}),
+      request: async <T>(_path: string, _method?: string, body?: unknown) => {
+        const id = (body as { paperIntentId: string }).paperIntentId;
+        sent.push(id);
+        if (sent.length === 1) throw new Error("reply lost");
+        if (sent.length === 3)
+          return { order: { id: "incomplete", executionMode: "paper" } } as T;
+        return {
+          order: {
+            ...req,
+            status: "filled_paper",
+            id:
+              "pm_" +
+              createHash("sha256")
+                .update(sent.length === 2 ? "other" : id)
+                .digest("hex"),
+          },
+        } as T;
+      },
+    };
+    await expect(submitPaperOrder(core, req)).rejects.toThrow("reply lost");
+    const { marketId, ...rest } = req;
+    await expect(submitPaperOrder(core, { ...rest, marketId })).rejects.toThrow(
+      "Missing Paper order receipt",
+    );
+    expect(sent[1]).toEqual(sent[0]);
+    expect([...rows.values()]).toEqual([sent[0]]);
+    expect([...rows.keys()].join("")).not.toContain("private-");
+    await expect(submitPaperOrder(core, req)).rejects.toThrow(
+      "Missing Paper order receipt",
+    );
+    await submitPaperOrder(core, req);
+    expect(sent.slice(1, 4)).toEqual([sent[0], sent[0], sent[0]]);
+    expect(rows.size).toBe(0);
+    await submitPaperOrder(core, req);
+    expect(sent[4]).not.toBe(sent[0]);
+    expect(sent[0]).toMatch(/^[a-f0-9-]{36}$/);
+    expect(req).not.toHaveProperty("paperIntentId");
+    vi.stubGlobal("sessionStorage", {
+      getItem: () => null,
+      setItem: () => {
+        throw Error("full");
+      },
+    });
+    await expect(submitPaperOrder(core, req)).rejects.toThrow("full");
+    expect(sent).toHaveLength(5);
+  });
+
+  it("isolates unresolved Paper orders by terms, tab and Core without changing live requests", async ({
+    onTestFinished,
+  }) => {
+    onTestFinished(() => {
+      vi.unstubAllGlobals();
+    });
+    paperTab();
+    const request = vi.fn(
+      async (
+        _path: string,
+        _method?: string,
+        _body?: unknown,
+        _signal?: AbortSignal,
+        _headers?: Record<string, string>,
+      ): Promise<never> => {
+        throw new Error("offline");
+      },
+    );
+    const core = {
+      mode: "ready",
+      instanceId: "local",
+      stream: vi.fn(async () => {}),
+      request,
+    };
+    const order = {
+      marketId: "m1",
+      outcome: "YES",
+      side: "buy",
+      executionMode: "paper",
+      notionalUsd: 25,
+    } as const;
+    await expect(submitPaperOrder(core, order)).rejects.toThrow("offline");
+    const edited = { ...order, notionalUsd: 26 };
+    await expect(submitPaperOrder(core, edited)).rejects.toThrow("offline");
+    await expect(
+      submitPaperOrder({ ...core, instanceId: "remote" }, edited),
+    ).rejects.toThrow("offline");
+    paperTab();
+    await expect(submitPaperOrder(core, order)).rejects.toThrow("offline");
+    expect(
+      new Set(
+        request.mock.calls.map(
+          (call) => (call[2] as { paperIntentId: string }).paperIntentId,
+        ),
+      ).size,
+    ).toBe(4);
+    const live = { ...order, executionMode: "live" as const };
+    await expect(submitPolymarketOrder(core, live, "proof")).rejects.toThrow(
+      "offline",
+    );
+    expect(request.mock.calls[4][2]).toEqual(live);
+    expect(request.mock.calls[4][4]).toEqual({ "X-Fased-Step-Up": "proof" });
   });
 
   it("calls PR 6B.2 Polymarket L2 status, derive, cancel, and sync APIs with step-up headers", async () => {

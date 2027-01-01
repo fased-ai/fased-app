@@ -396,7 +396,7 @@ func TestExternalLossSplitReplay(t *testing.T) {
 	if err := lossFill(t, s, "A", "testnet", 77, 11, lossTestTime.Add(-time.Second), 2, true); err != nil {
 		t.Fatal(err)
 	}
-	checkLoss(t, s, 0)
+	checkLoss(t, s, 2)
 	replay()
 	checkLoss(t, s, 5)
 	replay()
@@ -951,4 +951,26 @@ func TestExternalLossHyperliquidNetOfBothFees(t *testing.T) {
 	if _, loss, err := ts.VenueUsage(t.Context(), ref.AccountID, ref.Network); err != nil || loss != .00762 {
 		t.Fatalf("net loss %v: %v", loss, err)
 	}
+}
+
+func TestBlock3SnapshotRestoresLoss(t *testing.T) {
+	s := lossFixture(t, fixtureDir(t), lossTestTime)
+	for _, snapshot := range []bool{true, false} {
+		if err := lossFill(t, s, "A", "testnet", 77, 11, lossTestTime, 12, snapshot); err != nil {
+			t.Fatal(err)
+		}
+		checkLoss(t, s, 12)
+		if err := s.Close(); err != nil {
+			t.Fatal(err)
+		}
+		s = lossFixture(t, s.dir, lossTestTime)
+		ts, e := s.tradeService()
+		if e != nil {
+			t.Fatal(e)
+		}
+		if _, loss, e := ts.VenueUsage(t.Context(), "venue:A", "testnet"); e != nil || loss != 12 {
+			t.Errorf("after restart account loss %v %v", loss, e)
+		}
+	}
+	s.Close()
 }

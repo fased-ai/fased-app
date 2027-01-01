@@ -5,7 +5,7 @@ import {
   createAnchoredVWAPState,
   stepAnchoredVWAP,
 } from "./components/trade/drawing-tools";
-import type { Candle, Instrument } from "./market-data";
+import { fetchAllMids, type Candle, type Instrument } from "./market-data";
 
 describe("LivePriceStore", () => {
   beforeEach(() => {
@@ -136,6 +136,54 @@ describe("LivePriceStore", () => {
     expect(
       livePriceStore.getEntry("hyperliquid", "BTC")?.change24hPct,
     ).toBeCloseTo(10, 6);
+  });
+
+  it("keeps newer streamed prices when a delayed HTTP response fills other symbols", async () => {
+    const venue = "hyperliquid";
+    const client = {
+      mode: "ready",
+      streamGet: async () => {},
+      request: async <T>() => {
+        livePriceStore.applyAllMids(venue, { BTC: 110 }, 3000);
+        return {
+          venue,
+          full: false,
+          mids: { BTC: 99, ETH: 55 },
+          timestamp: 2000,
+        } as T;
+      },
+    };
+    await fetchAllMids(client, { venue, force: true });
+    expect(livePriceStore.getPrice(venue, "ETH")).toBe(55);
+    expect(livePriceStore.getPrice(venue, "BTC-PERP")).toBe(110);
+  });
+
+  it("remembers an unchanged mid without a redraw and accepts a new epoch after reset", () => {
+    const venue = "lighter";
+    let draws = 0;
+    const off = livePriceStore.subscribeKey(venue, "BTC", () => draws++);
+    livePriceStore.applyAllMids(venue, { BTC: 110 }, 1000);
+    livePriceStore.applyAllMids(venue, { BTC: 110 }, 3000);
+    livePriceStore.applyAllMids(venue, { "BTC-PERP": 99 }, 2000);
+    livePriceStore.applyAllMids(venue, { BTC: 33 }, 2000, "testnet");
+    expect(livePriceStore.getPrice(venue, "BTC", { network: "testnet" })).toBe(
+      33,
+    );
+    expect(draws).toBe(1);
+    expect(livePriceStore.getPrice(venue, "BTC")).toBe(110);
+    off();
+    livePriceStore.reset();
+    livePriceStore.applyAllMids(venue, { BTC: 97 }, 1500);
+    expect(livePriceStore.getPrice(venue, "BTC")).toBe(97);
+  });
+
+  it("rejects invalid mid timestamps without blocking later valid observations", () => {
+    for (const timestamp of [0, -1, NaN, Infinity, 1.5]) {
+      livePriceStore.applyAllMids("binance", { BTCUSDT: 999 }, timestamp);
+    }
+    expect(livePriceStore.getPrice("binance", "BTCUSDT")).toBe(0);
+    livePriceStore.applyAllMids("binance", { BTCUSDT: 105 }, 5000);
+    expect(livePriceStore.getPrice("binance", "BTCUSDT")).toBe(105);
   });
 
   it("notifies only listeners subscribed to the updated symbol", () => {

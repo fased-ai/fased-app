@@ -9,9 +9,9 @@ import (
 	"github.com/fased-ai/fased-app/internal/marketdata"
 )
 
-func makeFlatCandles(n int, price, low, high float64) []marketdata.Candle {
+func makeFlatCandles(now time.Time, n int, price, low, high float64) []marketdata.Candle {
 	out := make([]marketdata.Candle, 0, n)
-	base := int64(1_700_000_000)
+	base := now.Unix() - int64(n-1)*3600
 	for i := 0; i < n; i++ {
 		out = append(out, marketdata.Candle{
 			Time:   base + int64(i)*3600,
@@ -29,7 +29,7 @@ func TestSprint6BLiveStrategiesExitsAndCancel(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	now := time.Unix(1_750_000_000, 0).UTC()
-	curCandles := makeFlatCandles(20, 100, 99, 101)
+	curCandles := makeFlatCandles(now, 20, 100, 99, 101)
 	var execCalls []OrderRequest
 	var cancelCalls []OrderPlan
 	var execErr error
@@ -90,7 +90,7 @@ func TestSprint6BLiveStrategiesExitsAndCancel(t *testing.T) {
 	}
 
 	// Trigger stop loss -> if LiveExecutor fails, plan MUST stay active with LastError (never fake exit).
-	curCandles = makeFlatCandles(20, 94, 93, 96)
+	curCandles = makeFlatCandles(now, 20, 94, 93, 96)
 	execErr = errors.New("exchange unavailable")
 	if _, err := svc.EvaluateActive(ctx); err != nil {
 		t.Fatalf("EvaluateActive(fail): %v", err)
@@ -112,7 +112,7 @@ func TestSprint6BLiveStrategiesExitsAndCancel(t *testing.T) {
 	}
 
 	// 2. Live DCA: SubmitOrder executes ONLY first slice (1/4), EvaluateActive executes slice 2.
-	curCandles = makeFlatCandles(20, 100, 99, 101)
+	curCandles = makeFlatCandles(now, 20, 100, 99, 101)
 	execCalls = nil
 	dca, err := svc.SubmitOrder(ctx, OrderRequest{
 		Venue:           marketdata.VenueBinance,

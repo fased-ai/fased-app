@@ -143,7 +143,7 @@ func TestExecutionBoundaryPredictionReplay(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer risk.Close()
-	o := PredictionOrder{WalletID: "w", Address: "0x1111111111111111111111111111111111111111", Record: predictions.OrderRecord{MarketID: "x", NotionalUSD: 10, ExecutionMode: "live", StoryID: "s"}, Intent: venuecrypto.PolymarketOrderIntent{ChainID: 137}, Domain: venuecrypto.EIP712Domain{Name: "fixture", Version: "1", ChainID: big.NewInt(137), VerifyingContract: predictions.MainnetCTFExchange}}
+	o := PredictionOrder{fixture: true, WalletID: "w", Address: "0x1111111111111111111111111111111111111111", Record: predictions.OrderRecord{MarketID: "x", NotionalUSD: 10, ExecutionMode: "live", StoryID: "s"}, Intent: venuecrypto.PolymarketOrderIntent{ChainID: 137}, Domain: venuecrypto.EIP712Domain{Name: "fixture", Version: "1", ChainID: big.NewInt(137), VerifyingContract: predictions.MainnetCTFExchange}}
 	checks, signs, calls := 0, 0, 0
 	check := func(context.Context, bool) error { checks++; return nil }
 	sign := func(context.Context, string, custody.EVMSignTypedDataRequest, string) (custody.EVMSignedTypedData, error) {
@@ -554,4 +554,52 @@ func TestE3PredictionPartialCancel(t *testing.T) {
 			t.Errorf("unrelated observation %+v", row)
 		}
 	}
+}
+
+func TestBlock3LighterInheritedProtection(t *testing.T) {
+	m := lighter.MarketMeta{Symbol: "BTC", MarketID: 4096, SizeDecimals: 5, PriceDecimals: 1, MarkPrice: 48200, Status: "active"}
+	q := trade.OrderRequest{Venue: "lighter", Symbol: "BTC", Side: "buy", Quantity: .0003, TargetPrice: 49535, StopPrice: 47360, Leverage: 1}
+	legs := ProtectionBatch(q, q.Quantity, 48520, "limit", "ioc", "")
+	var id int64
+	prepare := func() (LighterBatch, error) {
+		return legs.PrepareLighter(1798600000000, func(string) (lighter.MarketMeta, bool) { return m, true }, func() int64 { id++; return id }, func(trade.OrderRequest, float64) error { return nil })
+	}
+	b, e := prepare()
+	if e != nil {
+		t.Fatal(e)
+	}
+	if b.GroupType != venuecrypto.LighterGroupingOTOCO || len(b.Group) != 3 || b.Group[0].BaseAmount != 30 || b.Group[1].BaseAmount != 0 || b.Group[2].BaseAmount != 0 {
+		t.Errorf("bad sizes %+v", b.Group)
+	}
+	native := NativeGroupedLegs(venuecrypto.LighterGroupedOrdersIntent{Orders: b.Group, GroupingType: b.GroupType}, m)
+	if native[1].BaseAmount != 30 || native[2].BaseAmount != 30 {
+		t.Error("review quantity lost")
+	}
+	legs.Orders[2].Quantity = .0002
+	if _, e = prepare(); e == nil {
+		t.Error("silently widened stop size")
+	}
+}
+func TestBlock3HLGroupedAck(t *testing.T) {
+	intent := venuecrypto.HyperliquidBatchOrderIntent{Grouping: "normalTpsl", Orders: []venuecrypto.HyperliquidOrderIntent{{Asset: "BTC", Size: "0.0003", IsBuy: true}, {Asset: "BTC", Size: "0.0003", ClientOrderID: "stop", ReduceOnly: true, Trigger: &venuecrypto.HyperliquidOrderTrigger{TriggerPrice: "47298", TPSL: "sl", IsMarket: true}}}}
+	res := hyperliquid.BatchOrderSubmissionResult{Statuses: []hyperliquid.ExchangeSubmissionResult{{State: "filled", OrderID: 101, FilledSize: "0.0003", AvgPrice: "48275"}, {State: "pending"}}}
+	order := hyperliquid.OpenOrder{ClientOrderID: "stop", OrderID: 105, Side: "A", Symbol: "BTC", Size: "0.00030", ReduceOnly: true, IsTrigger: true, TriggerPrice: "47298.0", OrderType: "Stop Market"}
+	check := func(rows []hyperliquid.OpenOrder, want bool) {
+		t.Helper()
+		copyRes := res
+		copyRes.Statuses = append([]hyperliquid.ExchangeSubmissionResult(nil), res.Statuses...)
+		resolveHLTriggers(intent, copyRes, rows)
+		r, err := HyperliquidBatchReceipt(intent, copyRes, 0, nil)
+		if want && (err != nil || !r.Immediate || r.StopOrderID != "105" || r.VenueOrderID != "101") || !want && !errors.Is(err, trade.ErrExecutionUncertain) {
+			t.Fatalf("receipt %+v %v", r, err)
+		}
+	}
+	check(nil, false)
+	check([]hyperliquid.OpenOrder{order}, true)
+	for _, change := range []func(*hyperliquid.OpenOrder){func(o *hyperliquid.OpenOrder) { o.ClientOrderID = "other" }, func(o *hyperliquid.OpenOrder) { o.ReduceOnly = false }, func(o *hyperliquid.OpenOrder) { o.TriggerPrice = "2" }, func(o *hyperliquid.OpenOrder) { o.Size = "0.0002" }, func(o *hyperliquid.OpenOrder) { o.Symbol = "ETH" }, func(o *hyperliquid.OpenOrder) { o.Side = "B" }, func(o *hyperliquid.OpenOrder) { o.OrderType = "Take Profit Market" }} {
+		bad := order
+		change(&bad)
+		check([]hyperliquid.OpenOrder{bad}, false)
+	}
+	check([]hyperliquid.OpenOrder{order, order}, false)
 }

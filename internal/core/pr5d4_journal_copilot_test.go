@@ -30,14 +30,14 @@ func TestPR5D4_HyperliquidRoundTripsAndCloseShortNetPnL(t *testing.T) {
 	nowMs := int64(1735000000000)
 	fills := []hyperliquid.UserFill{
 		// Short ETH entry @ 3000 with 1.20 entry fee (should NOT emit a flat entry row).
-		{Coin: "ETH", Side: "A", Dir: "Open Short", Px: "3000", Sz: "1.0", Fee: "1.20", ClosedPnl: "0", Time: 1735000001000, Oid: 101},
+		{Coin: "ETH", Side: "A", Dir: "Open Short", Px: "3000", Sz: "1.0", FeeToken: "USDC", Fee: "1.20", ClosedPnl: "0", Time: 1735000001000, Oid: 101, Tid: 101},
 		// Short ETH close @ 2900 with -0.30 maker rebate -> ClosedPnl 100 - (1.20 + (-0.30)) = 99.10 net PnL.
 		// Side MUST reflect closed position direction ("SELL" short), NOT Buy fill direction.
-		{Coin: "ETH", Side: "B", Dir: "Close Short", Px: "2900", Sz: "1.0", Fee: "-0.30", ClosedPnl: "100.0", Time: 1735000010000, Oid: 102},
+		{Coin: "ETH", Side: "B", Dir: "Close Short", Px: "2900", Sz: "1.0", FeeToken: "USDC", Fee: "-0.30", ClosedPnl: "100.0", Time: 1735000010000, Oid: 102, Tid: 102},
 		// Long SOL entry + Flip Long > Short: 2.0 closed + 1.0 remains short, then closed short.
-		{Coin: "SOL", Side: "B", Dir: "Open Long", Px: "150", Sz: "2.0", Fee: "0.40", ClosedPnl: "0", Time: 1735000020000, Oid: 201},
-		{Coin: "SOL", Side: "A", Dir: "Long > Short", Px: "160", Sz: "3.0", Fee: "0.90", ClosedPnl: "20.0", Time: 1735000030000, Oid: 202},
-		{Coin: "SOL", Side: "B", Dir: "Close Short", Px: "165", Sz: "1.0", Fee: "0.20", ClosedPnl: "-5.0", Time: 1735000040000, Oid: 203},
+		{Coin: "SOL", Side: "B", Dir: "Open Long", Px: "150", Sz: "2.0", FeeToken: "USDC", Fee: "0.40", ClosedPnl: "0", Time: 1735000020000, Oid: 201, Tid: 201},
+		{Coin: "SOL", Side: "A", Dir: "Long > Short", Px: "160", Sz: "3.0", FeeToken: "USDC", Fee: "0.90", ClosedPnl: "20.0", Time: 1735000030000, Oid: 202, Tid: 202},
+		{Coin: "SOL", Side: "B", Dir: "Close Short", Px: "165", Sz: "1.0", FeeToken: "USDC", Fee: "0.20", ClosedPnl: "-5.0", Time: 1735000040000, Oid: 203, Tid: 203},
 	}
 
 	entries := desk.MatchHyperliquidRoundTrips("venue_hl_1", "mainnet", tradeexec.HyperliquidJournal(fills, nil, nowMs))
@@ -290,7 +290,7 @@ func TestPR5D4_AgentV2VisionValidationAndProviders(t *testing.T) {
 	antClient := &http.Client{Transport: rtFunc(func(r *http.Request) (*http.Response, error) {
 		body, _ := io.ReadAll(r.Body)
 		_ = json.Unmarshal(body, &antPayload)
-		sse := "event: content_block_delta\ndata: {\"delta\":{\"type\":\"text_delta\",\"text\":\"ok\"}}\n\nevent: message_stop\ndata: {}\n\n"
+		sse := "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":5}}}\n\nevent: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"ok\"}}\n\nevent: message_delta\ndata: {\"type\":\"message_delta\",\"usage\":{\"output_tokens\":1}}\n\nevent: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
 		return &http.Response{
 			StatusCode: 200,
 			Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
@@ -310,7 +310,7 @@ func TestPR5D4_AgentV2VisionValidationAndProviders(t *testing.T) {
 	compatClient := &http.Client{Transport: rtFunc(func(r *http.Request) (*http.Response, error) {
 		body, _ := io.ReadAll(r.Body)
 		_ = json.Unmarshal(body, &compatPayload)
-		sse := "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"
+		sse := "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":5,\"completion_tokens\":1}}\n\ndata: [DONE]\n\n"
 		return &http.Response{
 			StatusCode: 200,
 			Header:     http.Header{"Content-Type": []string{"text/event-stream"}},

@@ -60,7 +60,10 @@ func (s *Service) reserveNative(ctx context.Context, scope AccountScope, orders 
 		p.VenueAccountIndex = n.AccountIndex
 		p.ClientOrderID = n.ClientID
 		p.ReservedPrice = n.RiskPrice
-		total += amount
+		total, err = riskSumUSD(total, amount)
+		if err != nil {
+			return nil, err
+		}
 		if err := s.checkAccountUsage(ctx, p, scope, total); err != nil {
 			return nil, err
 		}

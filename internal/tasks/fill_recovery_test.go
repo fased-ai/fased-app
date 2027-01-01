@@ -2,6 +2,7 @@ package tasks
 
 import (
 	"context"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -101,7 +102,7 @@ func TestFillAdmissionCrashAndRetry(t *testing.T) {
 	if err != nil || task.RunCount != 1 {
 		t.Fatal(task.RunCount, err)
 	}
-	if _, err = st.admitTrigger(ctx, task, "trade.fill:"+verifiedReceipt("two", stamp).Key(), stamp, "", false); err != nil {
+	if _, err = st.admitTrigger(ctx, task, "trade.fill:"+verifiedReceipt("two", stamp).Key(), stamp, "", "event:trade.fill"); err != nil {
 		t.Fatal(err)
 	}
 	eng.Close()
@@ -332,7 +333,13 @@ func TestStep312AdmissionDrain(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer e.Close()
-			_, err = e.CreateTask(ctx, Task{Name: "Monitor", GoalDomain: GoalMonitoring, GoalObjective: "Watch ticks", ScheduleKind: ScheduleEvent, ScheduleSpec: ScheduleSpec{EventFilter: "market.tick"}, Status: StatusActive})
+			// Give the timer path real expiry work. The observation path must
+			// still drain its policy check without a timer.
+			monitor := Task{Name: "Monitor", GoalDomain: GoalMonitoring, GoalObjective: "Watch ticks", ScheduleKind: ScheduleEvent, ScheduleSpec: ScheduleSpec{EventFilter: "market.tick"}, Status: StatusActive}
+			if path == "tick" {
+				monitor.Constraints.ExpiresAt = time.Now().Add(time.Minute).Unix()
+			}
+			_, err = e.CreateTask(ctx, monitor)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -546,5 +553,1116 @@ func TestStep312PaperSettlement(t *testing.T) {
 	}
 	if err = record("pp-1", -4000000); err == nil {
 		t.Error("accepted contradictory settlement")
+	}
+}
+
+func TestCompetingFillCanOnlyRecordBlocked(t *testing.T) {
+	ctx := t.Context()
+	now := time.Unix(1900000000, 0)
+	var calls atomic.Int32
+	e, err := NewEngine(Config{DataDir: t.TempDir(), Now: func() time.Time { return now }, DomainRunner: func(context.Context, Task, RunInput) (RunOutput, error) {
+		calls.Add(1)
+		return RunOutput{Status: "completed"}, nil
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	job, err := e.CreateTask(ctx, Task{Name: "One fill", Status: StatusActive, GoalDomain: GoalMonitoring, ScheduleKind: ScheduleEvent, ScheduleSpec: ScheduleSpec{EventFilter: "trade.fill"}, ExecMode: ExecStandalone, Constraints: TaskConstraints{MaxRuns: 1}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := e.store.admitTrigger(ctx, job, "trade.fill:first", now.UnixMilli(), "", "event:trade.fill")
+	if err != nil || id == "" {
+		t.Fatal(err)
+	}
+	events, detach := e.Subscribe()
+	defer detach()
+	if n, err := e.AcceptFill(ctx, verifiedReceipt("competing", now.UnixMilli())); err != nil || n != 0 {
+		t.Errorf("blocked admission spawned work: %d %v", n, err)
+	}
+	e.wg.Wait()
+	checkBlockedNotice(t, e, events, job.ID)
+	runs, err := e.store.ListRuns(ctx, job.ID, 3)
+	if err != nil || len(runs) != 2 || calls.Load() != 0 {
+		t.Fatal("blocked fill took effect", calls.Load(), err)
+	}
+	if err = e.store.DeleteTask(ctx, job.ID); err == nil {
+		t.Error("lost unresolved receipt")
+	}
+}
+
+func TestObservationRiskRefusalBeforeDispatch(t *testing.T) {
+	ctx := t.Context()
+	e, err := NewEngine(Config{DataDir: t.TempDir(), DomainRunner: func(context.Context, Task, RunInput) (RunOutput, error) {
+		t.Error("ran without risk evidence")
+		return RunOutput{}, nil
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	job, err := e.CreateTask(ctx, Task{Name: "Risk", Status: StatusActive, GoalDomain: GoalTrading, ScheduleKind: ScheduleEvent, ScheduleSpec: ScheduleSpec{EventFilter: "market.trade"}, ExecMode: ExecStandalone, Constraints: TaskConstraints{DailyLossCapUSD: 5}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	events, detach := e.Subscribe()
+	defer detach()
+	if e.Observe(ctx, Observation{Topic: "market.trade", Source: "market:1", Timestamp: 100, Payload: []byte("{}")}) != 1 {
+		t.Fatal("not admitted")
+	}
+	e.wg.Wait()
+	checkBlockedNotice(t, e, events, job.ID)
+	runs, err := e.store.ListRuns(ctx, job.ID, 3)
+	if err != nil || len(runs) != 1 || runs[0].Status != "blocked" || runs[0].ActionTaken != "trigger_blocked" {
+		t.Fatal(runs, err)
+	}
+	cur, err := e.store.GetTask(ctx, job.ID)
+	if err != nil || cur.RunCount != 0 {
+		t.Fatal(cur.RunCount, err)
+	}
+}
+
+func TestDeleteRollsBackWhenClaimCleanupFails(t *testing.T) {
+	ctx := t.Context()
+	e, err := NewEngine(Config{DataDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	a, err := e.CreateTask(ctx, Task{Name: "Preserve", Status: StatusDraft, GoalDomain: GoalMonitoring})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := e.store.ClaimTaskSignal(ctx, a.ID, "condition", 1, "signal"); err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	if _, err = e.store.db.Exec("CREATE TRIGGER reject_cleanup BEFORE DELETE ON task_signal_dedupe BEGIN SELECT RAISE(ABORT,'fault'); END"); err != nil {
+		t.Fatal(err)
+	}
+	if err = e.DeleteTask(ctx, a.ID); err == nil {
+		t.Fatal("partial cleanup reported success")
+	}
+	if _, err = e.GetTask(ctx, a.ID); err != nil {
+		t.Fatal("lost task", err)
+	}
+	if ok, err := e.store.ClaimTaskSignal(ctx, a.ID, "condition", 1, "signal"); err != nil || ok {
+		t.Fatal("lost claim", ok, err)
+	}
+}
+
+func TestBroadcastAccountsForBusyAndFailedSubscribers(t *testing.T) {
+	ctx := t.Context()
+	var effects atomic.Int32
+	cfg := Config{DataDir: t.TempDir(), DomainRunner: func(context.Context, Task, RunInput) (RunOutput, error) {
+		effects.Add(1)
+		return RunOutput{Status: "completed"}, nil
+	}}
+	e, err := NewEngine(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	create := func(name string) Task {
+		task, err := e.CreateTask(ctx, Task{Name: name, GoalDomain: GoalMonitoring, Status: StatusActive,
+			ScheduleKind: ScheduleEvent, ScheduleSpec: ScheduleSpec{EventFilter: "webhook.tradingview"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return task
+	}
+	create("ready")
+	busy, fault := create("busy"), create("fault")
+	e.runMu.Lock()
+	e.inFlight[busy.ID] = func() {}
+	e.runMu.Unlock()
+	if _, err = e.store.db.Exec("CREATE TRIGGER fail_one BEFORE INSERT ON task_runs WHEN NEW.task_id='" + fault.ID + "' BEGIN SELECT RAISE(ABORT,'private fault'); END"); err != nil {
+		t.Fatal(err)
+	}
+	const payload = `{"source":"tradingview","alertId":"fanout-1"}`
+	if _, n, err := e.DispatchWebhook(ctx, "", payload); err == nil || n != 1 {
+		t.Errorf("partial admission reported success: %d %v", n, err)
+	}
+	e.wg.Wait()
+	if _, err = e.store.db.Exec("DROP TRIGGER fail_one"); err != nil {
+		t.Fatal(err)
+	}
+	if err = e.Close(); err != nil {
+		t.Fatal(err)
+	}
+	e, err = NewEngine(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	rows, err := e.store.ListRuns(ctx, busy.ID, 2)
+	if err != nil || len(rows) != 1 || rows[0].Status != "blocked" || rows[0].ActionTaken != "trigger_blocked" || rows[0].DecisionSummary == "" {
+		t.Error("missing busy decision", rows, err)
+	}
+	if _, n, err := e.DispatchWebhook(ctx, "", payload); err != nil || n != 1 {
+		t.Error("retry should admit only the failed write", n, err)
+	}
+	e.wg.Wait()
+	if effects.Load() != 2 {
+		t.Error("effects after replay", effects.Load())
+	}
+}
+
+func TestLinkedTaskAdmissionRechecksParent(t *testing.T) {
+	for _, mode := range []string{"removed", "replaced", "paused", "expired", "calendar unlink", "calendar pause", "calendar expiry", "replay", "receipt fault"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx := t.Context()
+			now := time.Unix(1900000000, 0)
+			clock := func() time.Time { return now }
+			var e *Engine
+			var parent, child Task
+			var edge TaskEdge
+			var calls atomic.Int32
+			var checked atomic.Bool
+			cfg := Config{DataDir: t.TempDir(), Now: clock, DomainRunner: func(_ context.Context, job Task, _ RunInput) (RunOutput, error) {
+				if job.ID == child.ID {
+					calls.Add(1)
+				}
+				return RunOutput{Status: "completed"}, nil
+			}, IsMacroWindow: func(context.Context, int, int, []string) (bool, string) {
+				switch mode {
+				case "calendar unlink":
+					if err := e.store.DeleteEdge(ctx, parent.ID, edge.ID); err != nil {
+						t.Error(err)
+					}
+				case "calendar pause":
+					if _, err := e.Pause(ctx, parent.ID, "revoked"); err != nil {
+						t.Error(err)
+					}
+				case "calendar expiry":
+					now = now.Add(time.Minute)
+				}
+				return false, ""
+			}, ReadPaperExposure: func(c context.Context, id string) (PaperExposure, error) {
+				if id == child.ID && checked.CompareAndSwap(false, true) {
+					switch mode {
+					case "removed", "replaced":
+						if err := e.store.DeleteEdge(ctx, parent.ID, edge.ID); err != nil {
+							t.Error(err)
+						}
+						if mode == "replaced" {
+							altered := edge
+							altered.PayloadMapJSON = `{"source":"changed"}`
+							if _, err := e.store.AddEdge(ctx, altered); err != nil {
+								t.Error(err)
+							}
+						}
+					case "expired":
+						now = now.Add(time.Minute)
+					case "paused":
+						if _, err := e.Pause(ctx, parent.ID, "revoked"); err != nil {
+							t.Error(err)
+						}
+					}
+				}
+				return flatPaperExposure(clock)(c, id)
+			}}
+			var err error
+			e, err = NewEngine(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer e.Close()
+			create := func(name string) Task {
+				limits := TaskConstraints{DailyLossCapUSD: 10}
+				if name == "Child" {
+					limits.MacroBlackoutMin = 30
+				}
+				if mode == "expired" || mode == "calendar expiry" {
+					limits.ExpiresAt = now.Unix() + 60
+				}
+				job, err := e.CreateTask(ctx, Task{Name: name, GoalDomain: GoalTrading, Status: StatusActive, ExecMode: ExecStandalone, ScheduleKind: ScheduleInterval, ScheduleSpec: ScheduleSpec{IntervalSec: 60}, Constraints: limits})
+				if err != nil {
+					t.Fatal(err)
+				}
+				return job
+			}
+			parent, child = create("Parent"), create("Child")
+			edge, err = e.store.AddEdge(ctx, TaskEdge{ParentTaskID: parent.ID, ChildTaskID: child.ID, Condition: EdgeOnSuccess})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if mode == "receipt fault" {
+				if _, err = e.store.db.Exec(`CREATE TRIGGER fail_child BEFORE INSERT ON task_runs
+				WHEN NEW.status='completed' AND NEW.trigger_source LIKE 'dag:%' BEGIN SELECT RAISE(ABORT,'fault'); END`); err != nil {
+					t.Fatal(err)
+				}
+			}
+			run, err := e.RunTaskNow(ctx, parent.ID, RunInput{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			e.wg.Wait()
+			if !checked.Load() {
+				t.Fatal("child never reached risk check")
+			}
+			if mode == "receipt fault" {
+				rows, err := e.ListRuns(ctx, child.ID, 2)
+				if err != nil || len(rows) != 1 || rows[0].Status != "uncertain" || rows[0].ParentRunID != run.ID || calls.Load() != 1 {
+					t.Fatal("lost interrupted child identity", rows, err)
+				}
+				return
+			}
+			if mode == "calendar unlink" || mode == "calendar pause" || mode == "calendar expiry" {
+				rows, err := e.ListRuns(ctx, child.ID, 2)
+				if err != nil || len(rows) != 1 || rows[0].Status != "skipped" || rows[0].ParentRunID != run.ID || calls.Load() != 0 {
+					t.Fatal("expected one skipped linked receipt", calls.Load(), rows, err)
+				}
+				return
+			}
+			if mode != "replay" {
+				if calls.Load() != 0 {
+					t.Fatal("dispatched after link or parent changed")
+				}
+				return
+			}
+			if calls.Load() != 1 {
+				t.Fatal("missing first dispatch")
+			}
+			if err = e.Close(); err != nil {
+				t.Fatal(err)
+			}
+			now = now.Add(31 * 24 * time.Hour)
+			e, err = NewEngine(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer e.Close()
+			if _, err = e.store.ClaimTaskSignal(ctx, child.ID, "bar", 1, "close"); err != nil {
+				t.Fatal(err)
+			}
+			e.dispatchChildren(ctx, parent, run, RunOutput{}, 1)
+			e.wg.Wait()
+			if calls.Load() != 1 {
+				t.Fatal("replayed parent receipt", calls.Load())
+			}
+			if _, err = e.RunTaskNow(ctx, parent.ID, RunInput{}); err != nil {
+				t.Fatal(err)
+			}
+			e.wg.Wait()
+			if calls.Load() != 2 {
+				t.Fatal("new parent receipt suppressed")
+			}
+		})
+	}
+}
+
+func checkBlockedNotice(t *testing.T, e *Engine, events <-chan TaskEvent, taskID string) {
+	t.Helper()
+	hints, projections := 0, 0
+	for len(events) > 0 {
+		hint := <-events
+		if hint.Event != RunCompleted {
+			continue
+		}
+		hints++
+		if hint.TaskID != taskID || hint.Run == nil || hint.Run.Status != "blocked" {
+			t.Fatal("wrong blocked hint")
+		}
+		// The committed status must determine delivery, even with a stale hint.
+		hint.Run.Status = "completed"
+		for range 2 {
+			err := e.DeliverNotices(t.Context(), &hint, func(_ context.Context, ev TaskEvent, recovery bool) error {
+				projections++
+				if !recovery || ev.Run.Status != "blocked" || ev.Run.ID != hint.Run.ID || ev.Run.DecisionSummary == "" {
+					t.Error("blocked receipt was not inbox-only")
+				}
+				return nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if hints != 1 || projections != 1 {
+		t.Fatalf("blocked receipt hints=%d projections=%d", hints, projections)
+	}
+}
+
+func TestPaperSettlementReceiptRecovery(t *testing.T) {
+	ctx := t.Context()
+	cfg := Config{DataDir: t.TempDir()}
+	e, err := NewEngine(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	job, err := e.CreateTask(ctx, Task{Name: "Settlement", GoalDomain: GoalMonitoring, Status: StatusDraft, ExecMode: ExecStandalone})
+	if err != nil {
+		t.Fatal(err)
+	}
+	leg := PaperSettlement{TaskID: job.ID, PositionID: "position-partial-1", ClosedAt: 1700000000, MicroUSD: -31}
+	for _, fault := range []string{
+		"BEFORE INSERT ON task_runs BEGIN SELECT RAISE(IGNORE); END",
+		"BEFORE INSERT ON task_runs BEGIN SELECT RAISE(ABORT,'failed write'); END",
+		"AFTER INSERT ON task_runs BEGIN UPDATE task_runs SET pnl_microusd=0 WHERE id=NEW.id; END",
+	} {
+		if _, err = e.store.db.Exec("CREATE TRIGGER miss_close " + fault); err != nil {
+			t.Fatal(err)
+		}
+		if err = e.RecordPaperSettlement(ctx, leg); err == nil {
+			t.Error("missing or altered loss acknowledged", fault)
+		}
+		if _, err = e.store.db.Exec("DROP TRIGGER miss_close"); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := e.ListRuns(ctx, job.ID, 10); err != nil || len(got) != 0 {
+			t.Fatal("bad settlement committed", len(got), err)
+		}
+	}
+	if err = e.Close(); err != nil {
+		t.Fatal(err)
+	}
+	e, err = NewEngine(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	// Simultaneous redeliveries after a missed receipt, then a lost acknowledgement.
+	results := make(chan error, 100)
+	start := make(chan struct{})
+	for range cap(results) {
+		go func() { <-start; results <- e.RecordPaperSettlement(ctx, leg) }()
+	}
+	close(start)
+	for range cap(results) {
+		if err := <-results; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err = e.Close(); err != nil {
+		t.Fatal(err)
+	}
+	e, err = NewEngine(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	if _, err = e.store.db.Exec("CREATE TRIGGER fail_new BEFORE INSERT ON task_runs BEGIN SELECT RAISE(ABORT,'duplicate insert'); END"); err != nil {
+		t.Fatal(err)
+	}
+	if err = e.RecordPaperSettlement(ctx, leg); err != nil {
+		t.Fatal(err)
+	}
+	if rows, err := e.ListRuns(ctx, job.ID, 10); err != nil || len(rows) != 1 {
+		t.Fatal("duplicate close", len(rows), err)
+	}
+	if n, err := e.DailyLossMicroUSD(ctx, job.ID, leg.ClosedAt); err != nil || n != 31 {
+		t.Fatal("missing or repeated loss", n, err)
+	}
+	if n, err := e.DailyLossMicroUSD(ctx, job.ID, leg.ClosedAt+1); err != nil || n != 0 {
+		t.Fatal("loss moved", n, err)
+	}
+}
+
+func TestPaperSettlementZeroIdentity(t *testing.T) {
+	ctx := t.Context()
+	cfg := Config{DataDir: t.TempDir()}
+	e, err := NewEngine(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	job, err := e.CreateTask(ctx, Task{Name: "Flat", GoalDomain: GoalMonitoring, Status: StatusDraft, ExecMode: ExecStandalone})
+	if err != nil {
+		t.Fatal(err)
+	}
+	leg := PaperSettlement{TaskID: job.ID, PositionID: "flat", ClosedAt: 1700000000}
+	if err = e.RecordPaperSettlement(ctx, leg); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = e.store.PruneRetention(ctx, 1, 1); err != nil {
+		t.Fatal(err)
+	}
+	if err = e.Close(); err != nil {
+		t.Fatal(err)
+	}
+	e, err = NewEngine(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	if err = e.RecordPaperSettlement(ctx, leg); err != nil {
+		t.Fatal(err)
+	}
+	leg.MicroUSD = -7
+	if err = e.RecordPaperSettlement(ctx, leg); err == nil {
+		t.Error("flat close replayed as loss")
+	}
+	if loss, err := e.DailyLossMicroUSD(ctx, job.ID, 0); err != nil || loss != 0 {
+		t.Fatal(loss, err)
+	}
+}
+
+func TestFillIgnoredClaimRecovery(t *testing.T) {
+	ctx := t.Context()
+	now := time.Unix(1700000000, 0)
+	e, err := NewEngine(Config{DataDir: t.TempDir(), Now: func() time.Time { return now }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	job, err := e.CreateTask(ctx, Task{Name: "Claims", GoalDomain: GoalMonitoring, ScheduleKind: ScheduleEvent, ScheduleSpec: ScheduleSpec{EventFilter: "trade.fill"}, ExecMode: ExecStandalone, Status: StatusActive})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Outside the current window, so a blocked receipt is required.
+	event := verifiedReceipt("replay", now.UnixMilli()+1)
+	for _, fault := range []string{
+		"BEFORE INSERT ON task_signal_dedupe WHEN NEW.signal_kind='event' BEGIN SELECT RAISE(IGNORE); END",
+		"AFTER INSERT ON task_runs BEGIN DELETE FROM task_runs WHERE id=NEW.id; END",
+		"BEFORE INSERT ON task_signal_dedupe WHEN NEW.signal_kind!='event' BEGIN SELECT RAISE(IGNORE); END",
+	} {
+		if _, err = e.store.db.Exec("CREATE TRIGGER drop_claim " + fault); err != nil {
+			t.Fatal(err)
+		}
+		if _, err = e.AcceptFill(ctx, event); err == nil {
+			t.Error("missing fill evidence acknowledged", fault)
+		}
+		if _, err = e.store.db.Exec("DROP TRIGGER drop_claim"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	results := make(chan error, 100)
+	start := make(chan struct{})
+	for range cap(results) {
+		go func() {
+			<-start
+			n, err := e.AcceptFill(ctx, event)
+			if n != 0 {
+				t.Error("dispatched blocked fill", n)
+			}
+			results <- err
+		}()
+	}
+	close(start)
+	for range cap(results) {
+		if err := <-results; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if rows, err := e.ListRuns(ctx, job.ID, 5); err != nil || len(rows) != 1 || rows[0].Status != "blocked" {
+		t.Fatal("missing blocked disposition", len(rows), err)
+	}
+}
+
+func TestWebhookReplayEvidence(t *testing.T) {
+	for _, mode := range []string{"lost claim", "lost receipt", "lost log", "completed", "blocked"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx := t.Context()
+			now := time.Unix(1900000000, 0)
+			var calls atomic.Int32
+			cfg := Config{DataDir: t.TempDir(), Now: func() time.Time { return now }, DomainRunner: func(context.Context, Task, RunInput) (RunOutput, error) {
+				calls.Add(1)
+				return RunOutput{Status: "completed"}, nil
+			}}
+			e, err := NewEngine(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer e.Close()
+			job, err := e.CreateTask(ctx, Task{Name: "Replay", GoalDomain: GoalMonitoring, Status: StatusActive, ExecMode: ExecStandalone, ScheduleKind: ScheduleEvent, ScheduleSpec: ScheduleSpec{EventFilter: "webhook.tradingview"}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			const payload = `{"source":"tradingview","alertId":"alert-A"}`
+			const remove = `DELETE FROM task_signal_dedupe WHERE node_id GLOB '@source:webhook:*'`
+			fault := map[string]string{
+				"lost claim":   "AFTER INSERT ON task_logs BEGIN " + remove + "; END",
+				"lost receipt": "AFTER INSERT ON task_logs BEGIN DELETE FROM task_runs WHERE id=NEW.run_id; END",
+				"lost log":     "BEFORE INSERT ON task_logs BEGIN SELECT RAISE(IGNORE); END",
+			}[mode]
+			if fault != "" {
+				if _, err = e.store.db.Exec("CREATE TRIGGER lose_identity " + fault); err != nil {
+					t.Fatal(err)
+				}
+				if _, _, err = e.DispatchWebhook(ctx, job.ID, payload); err == nil || calls.Load() != 0 {
+					t.Fatal("dispatched without identity", calls.Load(), err)
+				}
+				if _, err = e.store.db.Exec("DROP TRIGGER lose_identity"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			want := int32(1)
+			if mode == "blocked" {
+				want = 0
+				e.runMu.Lock()
+				e.inFlight[job.ID] = func() {}
+				e.runMu.Unlock()
+				_, n, err := e.DispatchWebhook(ctx, "", payload)
+				e.runMu.Lock()
+				delete(e.inFlight, job.ID)
+				e.runMu.Unlock()
+				if err == nil || n != 0 {
+					t.Fatal("expected blocked broadcast", n, err)
+				}
+			} else if _, _, err = e.DispatchWebhook(ctx, job.ID, payload); err != nil {
+				t.Fatal(err)
+			}
+			if calls.Load() != want {
+				t.Fatal("first delivery", calls.Load())
+			}
+			if _, err = e.store.db.Exec(remove); err != nil {
+				t.Fatal(err)
+			}
+			if mode == "completed" {
+				// Reopen an older store with only the task-first log index.
+				if _, err = e.store.db.Exec(`DROP INDEX idx_task_logs_webhook_source; DROP INDEX idx_task_webhook_source; CREATE INDEX idx_task_logs_trigger_source ON task_logs(task_id, ` + webhookLogSource + `) WHERE ` + webhookLog + `;`); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err = e.Close(); err != nil {
+				t.Fatal(err)
+			}
+			now = now.Add(time.Hour)
+			e, err = NewEngine(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer e.Close()
+			if mode == "completed" {
+				var a, b, c int
+				var plan string
+				if err = e.store.db.QueryRowContext(ctx, "EXPLAIN QUERY PLAN "+webhookEvidenceSQL, job.ID, "webhook:tradingview:a", "run", "{}").Scan(&a, &b, &c, &plan); err != nil || !strings.Contains(plan, "SEARCH task_logs USING INDEX idx_task_logs_webhook_source") {
+					t.Fatal("webhook identity lookup", plan, err)
+				}
+				t.Log(plan)
+				rows, err := e.store.db.QueryContext(ctx, "EXPLAIN QUERY PLAN "+priorWebhookSQL, "@source:webhook:tradingview:a", "webhook:tradingview:a")
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer rows.Close()
+				var probes string
+				for rows.Next() {
+					if err = rows.Scan(&a, &b, &c, &plan); err != nil {
+						t.Fatal(err)
+					}
+					probes += plan + " "
+				}
+				t.Log(probes)
+				if err = rows.Err(); err != nil || !strings.Contains(probes, "idx_task_webhook_source") || !strings.Contains(probes, "idx_task_logs_webhook_source") || strings.Contains(probes, "SCAN task_") {
+					t.Fatal("missing source lookup", err)
+				}
+			}
+			target := ""
+			if mode == "blocked" {
+				target = job.ID
+			}
+			_, n, err := e.DispatchWebhook(ctx, target, `{"source":"tradingview","alertId":"alert-A","price":42}`)
+			e.wg.Wait()
+			if err == nil || n != 0 || calls.Load() != want {
+				t.Fatal("lost marker allowed replay", n, calls.Load(), err)
+			}
+			if _, _, err = e.DispatchWebhook(ctx, job.ID, `{"source":"tradingview","alertId":"alert-B"}`); err != nil || calls.Load() != want+1 {
+				t.Fatal("new alert blocked", calls.Load(), err)
+			}
+		})
+	}
+}
+
+func TestWebhookRetryGrantBinding(t *testing.T) {
+	ctx := t.Context()
+	var calls atomic.Int32
+	e, err := NewEngine(Config{DataDir: t.TempDir(), DomainRunner: func(context.Context, Task, RunInput) (RunOutput, error) {
+		calls.Add(1)
+		return RunOutput{Status: "completed"}, nil
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	j, err := e.CreateTask(ctx, Task{Name: "Grant", Status: StatusActive, GoalDomain: GoalMonitoring, ExecMode: ExecStandalone, ScheduleKind: ScheduleEvent, ScheduleSpec: ScheduleSpec{EventFilter: "webhook.tradingview"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const payload = `{"source":"tradingview","alertId":"private-alert","message":"private-message"}`
+	db := e.store.db
+	if _, err = db.Exec(`CREATE TRIGGER skip_binding BEFORE INSERT ON task_signal_dedupe WHEN NEW.task_id='' BEGIN SELECT RAISE(IGNORE); END`); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err = e.DispatchWebhook(ctx, j.ID, payload); err == nil || calls.Load() != 0 {
+		t.Fatal("dispatched without audience", err)
+	}
+	if _, err = db.Exec(`DROP TRIGGER skip_binding; CREATE TRIGGER fail_task BEFORE INSERT ON task_runs BEGIN SELECT RAISE(ABORT,'fault'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err = e.DispatchWebhook(ctx, j.ID, payload); err == nil || calls.Load() != 0 {
+		t.Fatal("dispatched without receipt", err)
+	}
+	if _, err = db.Exec("DROP TRIGGER fail_task"); err != nil {
+		t.Fatal(err)
+	}
+	var stored string
+	if err = db.QueryRow("SELECT node_id||signal_kind FROM task_signal_dedupe WHERE task_id=''").Scan(&stored); err != nil || strings.Contains(stored, "private") || strings.Contains(stored, j.ID) {
+		t.Fatal("missing or unredacted binding", err)
+	}
+	if _, err = e.Pause(ctx, j.ID, "review"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = e.Activate(ctx, j.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err = e.DispatchWebhook(ctx, j.ID, payload); err != ErrWebhookDuplicate || calls.Load() != 0 {
+		t.Fatal("old alert reached fresh grant", err)
+	}
+}
+
+func TestWebhookBindingDuringRetry(t *testing.T) {
+	for _, targeted := range []bool{true, false} {
+		name := "broadcast"
+		if targeted {
+			name = "targeted"
+		}
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			var calls atomic.Int32
+			e, err := NewEngine(Config{DataDir: t.TempDir(), DomainRunner: func(context.Context, Task, RunInput) (RunOutput, error) {
+				calls.Add(1)
+				return RunOutput{Status: "completed"}, nil
+			}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer e.Close()
+			job, err := e.CreateTask(ctx, Task{Name: "Binding", Status: StatusActive, GoalDomain: GoalMonitoring, ExecMode: ExecStandalone, ScheduleKind: ScheduleEvent, ScheduleSpec: ScheduleSpec{EventFilter: "webhook.tradingview"}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			target := ""
+			if targeted {
+				target = job.ID
+			}
+			send := func() error {
+				_, _, err := e.DispatchWebhook(ctx, target, `{"source":"tradingview","alertId":"retry","side":"buy"}`)
+				e.wg.Wait()
+				return err
+			}
+			db := e.store.db
+			if _, err = db.Exec("CREATE TRIGGER fail_once BEFORE INSERT ON task_runs BEGIN SELECT RAISE(ABORT,'fault'); END"); err != nil {
+				t.Fatal(err)
+			}
+			if err = send(); err == nil || calls.Load() != 0 {
+				t.Fatal("initial admission", err)
+			}
+			if _, err = db.Exec("DROP TRIGGER fail_once"); err != nil {
+				t.Fatal(err)
+			}
+			for _, change := range []string{"DELETE FROM task_signal_dedupe WHERE task_id=''", "UPDATE task_signal_dedupe SET signal_kind='{}' WHERE task_id=''"} {
+				if _, err = db.Exec("CREATE TRIGGER change_binding AFTER INSERT ON task_logs WHEN NEW.seq=0 BEGIN " + change + "; END"); err != nil {
+					t.Fatal(err)
+				}
+				if err = send(); err == nil || calls.Load() != 0 {
+					t.Fatal("changed binding dispatched", calls.Load(), err)
+				}
+				if _, err = db.Exec("DROP TRIGGER change_binding"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err = send(); err != nil || calls.Load() != 1 {
+				t.Fatal("retry lost", calls.Load(), err)
+			}
+			if err = send(); err == nil || calls.Load() != 1 {
+				t.Fatal("replay", calls.Load(), err)
+			}
+		})
+	}
+}
+
+func TestWebhookMissingBindingAfterRestart(t *testing.T) {
+	for _, mode := range []string{"retarget", "changed payload", "expanded audience"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx := t.Context()
+			var calls atomic.Int32
+			cfg := Config{DataDir: t.TempDir(), DomainRunner: func(context.Context, Task, RunInput) (RunOutput, error) {
+				calls.Add(1)
+				return RunOutput{Status: "completed"}, nil
+			}}
+			e, err := NewEngine(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer e.Close()
+			add := func(name string) Task {
+				t.Helper()
+				job, err := e.CreateTask(ctx, Task{Name: name, GoalDomain: GoalMonitoring, ExecMode: ExecStandalone, Status: StatusActive, ScheduleKind: ScheduleEvent, ScheduleSpec: ScheduleSpec{EventFilter: "webhook.tradingview"}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				return job
+			}
+			old := add("original")
+			const body = `{"source":"tradingview","alertId":"cold-A","side":"buy"}`
+			var fresh Task
+			target := ""
+			damage := "DELETE FROM task_signal_dedupe WHERE task_id='';"
+			switch mode {
+			case "retarget":
+				target = old.ID
+			case "changed payload":
+				// A genuine partial failure leaves an unclaimed subscriber.
+				fresh = add("missed")
+				if _, err = e.store.db.Exec("CREATE TRIGGER miss BEFORE INSERT ON task_runs WHEN NEW.task_id='" + fresh.ID + "' BEGIN SELECT RAISE(ABORT,'fault'); END"); err != nil {
+					t.Fatal(err)
+				}
+				damage += "DROP TRIGGER miss; DELETE FROM task_logs WHERE stage='trigger';" // claim only
+			case "expanded audience":
+				damage += "DELETE FROM task_signal_dedupe WHERE signal_kind='event';" // log only
+			}
+			_, _, err = e.DispatchWebhook(ctx, target, body)
+			e.wg.Wait()
+			if (mode == "changed payload" && err != ErrWebhookAdmissionIncomplete) || (mode != "changed payload" && err != nil) || calls.Load() != 1 {
+				t.Fatal("first delivery", calls.Load(), err)
+			}
+			if _, err = e.store.db.Exec(damage); err != nil {
+				t.Fatal(err)
+			}
+			if err = e.Close(); err != nil {
+				t.Fatal(err)
+			}
+			e, err = NewEngine(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer e.Close()
+			if fresh.ID == "" {
+				fresh = add("later")
+			}
+			payload := body
+			if mode == "changed payload" {
+				payload = strings.Replace(body, "buy", "sell", 1)
+			}
+			if mode == "retarget" {
+				target = fresh.ID
+			}
+			_, n, err := e.DispatchWebhook(ctx, target, payload)
+			e.wg.Wait()
+			if err != ErrWebhookDuplicate || n != 0 || calls.Load() != 1 {
+				t.Error("rebound surviving evidence", calls.Load(), n, err)
+			}
+			var count int
+			if err = e.store.db.QueryRow("SELECT COUNT(*) FROM task_signal_dedupe WHERE task_id=''").Scan(&count); err != nil || count != 0 {
+				t.Error("invented replacement binding", count, err)
+			}
+			if _, _, err = e.DispatchWebhook(ctx, fresh.ID, strings.Replace(body, "cold-A", "cold-B", 1)); err != nil || calls.Load() != 2 {
+				t.Error("independent alert", calls.Load(), err)
+			}
+		})
+	}
+}
+
+func TestObservationLookupGap(t *testing.T) {
+	ctx := t.Context()
+	var calls atomic.Int32
+	e, err := NewEngine(Config{DataDir: t.TempDir(), DomainRunner: func(_ context.Context, _ Task, in RunInput) (RunOutput, error) {
+		calls.Add(1)
+		if in.EventPayloadJSON != `{"fresh":true}` {
+			t.Error("failed observation replayed")
+		}
+		return RunOutput{Status: "completed"}, nil
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	job, err := e.CreateTask(ctx, Task{Name: "Liquidation", GoalDomain: GoalMonitoring, Status: StatusActive, ExecMode: ExecStandalone, ScheduleKind: ScheduleEvent, ScheduleSpec: ScheduleSpec{EventFilter: "market.*"}})
+	if err != nil || !e.HasActiveEventTasks(ctx) || e.activeCacheDirty.Load() {
+		t.Fatal("cold index", err)
+	}
+	stream, closeStream := e.Subscribe()
+	defer closeStream()
+	setCount := func(n any) {
+		t.Helper()
+		if _, err := e.store.db.Exec("UPDATE tasks SET run_count=? WHERE id=?", n, job.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setCount("private-database-detail")
+	ev := Observation{Topic: "market.liquidation", Source: "market:private-source", Timestamp: 100, Payload: []byte(`{"private":true}`)}
+	if n := e.Observe(ctx, ev); n != 0 {
+		t.Fatal(n)
+	}
+	select {
+	case msg := <-stream:
+		if !msg.Gap || msg.Event != "tasks.resync" || msg.Reason == "" || strings.Contains(msg.Reason, "private") || msg.TaskID != "" {
+			t.Fatal(msg)
+		}
+	default:
+		t.Error("missing subscription failure signal")
+	}
+	setCount(0)
+	alias := ev
+	alias.Topic = "market.tick"
+	if e.Observe(ctx, alias) != 0 || e.Observe(ctx, ev) != 0 {
+		t.Error("accepted failed delivery")
+	}
+	e.wg.Wait()
+	if rows, err := e.ListRuns(ctx, job.ID, 3); err != nil || len(rows) != 0 || calls.Load() != 0 {
+		t.Fatal("unexpected effect", len(rows), calls.Load(), err)
+	}
+	ev.Timestamp++
+	ev.Payload = []byte(`{"fresh":true}`)
+	if e.Observe(ctx, ev) != 1 {
+		t.Fatal("missed fresh delivery")
+	}
+	e.wg.Wait()
+	if calls.Load() != 1 {
+		t.Fatal(calls.Load())
+	}
+}
+
+func TestObservationGapEviction(t *testing.T) {
+	ctx := t.Context()
+	var calls atomic.Int32
+	cfg := Config{DataDir: t.TempDir(), DomainRunner: func(_ context.Context, _ Task, in RunInput) (RunOutput, error) {
+		calls.Add(1)
+		if in.EventPayloadJSON != `{"fresh":true}` {
+			t.Error("replayed withheld delivery")
+		}
+		return RunOutput{Status: "completed"}, nil
+	}}
+	e, err := NewEngine(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	j, err := e.CreateTask(ctx, Task{Name: "Gap", GoalDomain: GoalMonitoring, Status: StatusActive, ScheduleKind: ScheduleEvent, ScheduleSpec: ScheduleSpec{EventFilter: "market.*"}, ExecMode: ExecStandalone})
+	if err != nil || !e.HasActiveEventTasks(ctx) {
+		t.Fatal(err)
+	}
+	if _, err = e.store.db.Exec("UPDATE tasks SET run_count='broken' WHERE id=?", j.ID); err != nil {
+		t.Fatal(err)
+	}
+	ev := Observation{Topic: "market.liquidation", Source: "market:original", Timestamp: 100, Payload: []byte("{}")}
+	for i := range 65 {
+		failed := ev
+		failed.Timestamp += int64(i)
+		if e.Observe(ctx, failed) != 0 {
+			t.Fatal(i)
+		}
+	}
+	if _, err = e.store.db.Exec("UPDATE tasks SET run_count=0 WHERE id=?", j.ID); err != nil {
+		t.Fatal(err)
+	}
+	ev.Topic = "market.tick"
+	if e.Observe(ctx, ev) != 0 {
+		t.Error("alias bypass after 64 unrelated failures")
+	}
+	if err = e.Close(); err != nil {
+		t.Fatal(err)
+	}
+	e, err = NewEngine(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	ev.Timestamp++
+	if e.Observe(ctx, ev) != 0 {
+		t.Error("alias bypass after reopen")
+	}
+	e.wg.Wait()
+	if calls.Load() != 0 {
+		t.Fatal(calls.Load())
+	}
+	ev.Source = "market:other"
+	ev.Payload = []byte(`{"fresh":true}`)
+	if e.Observe(ctx, ev) != 1 {
+		t.Fatal("lost independent same-time delivery")
+	}
+	e.wg.Wait()
+	if calls.Load() != 1 {
+		t.Fatal(calls.Load())
+	}
+}
+
+func TestObservationMarkerLossSignal(t *testing.T) {
+	ctx := t.Context()
+	e, err := NewEngine(Config{DataDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	job, err := e.CreateTask(ctx, Task{Name: "Lookup", GoalDomain: GoalMonitoring, Status: StatusActive, ScheduleKind: ScheduleEvent, ScheduleSpec: ScheduleSpec{EventFilter: "market.*"}, ExecMode: ExecStandalone})
+	if err != nil || !e.HasActiveEventTasks(ctx) {
+		t.Fatal(err)
+	}
+	stream, stop := e.Subscribe()
+	defer stop()
+	exec := func(query string, args ...any) {
+		t.Helper()
+		if _, err := e.store.db.Exec(query, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec("UPDATE tasks SET run_count='private' WHERE id=?", job.ID)
+	ev := Observation{Topic: "market.liquidation", Source: "market:private", Timestamp: 100, Payload: []byte("{}")}
+	exec("INSERT INTO task_signal_dedupe VALUES('@observation',?,100,'withheld',?)", digest([]byte(ev.Source)), e.now().Unix())
+	for _, tc := range []struct{ name, trigger string }{
+		{"duplicate", ""},
+		{"ignored", `BEFORE INSERT ON task_signal_dedupe BEGIN SELECT RAISE(IGNORE); END`},
+		{"substituted", `AFTER INSERT ON task_signal_dedupe BEGIN UPDATE task_signal_dedupe SET node_id='wrong' WHERE rowid=NEW.rowid; END`},
+		{"failed", `BEFORE INSERT ON task_signal_dedupe BEGIN SELECT RAISE(ABORT,'private'); END`},
+	} {
+		if tc.trigger != "" {
+			exec("CREATE TRIGGER fault " + tc.trigger)
+		}
+		if e.Observe(ctx, ev) != 0 {
+			t.Fatal(tc.name)
+		}
+		select {
+		case msg := <-stream:
+			if !msg.Gap || msg.Event != "tasks.resync" || strings.Contains(msg.Reason, "private") || strings.Contains(msg.Reason, "Replay protection is limited") != (tc.trigger != "") {
+				t.Errorf("%s: %+v", tc.name, msg)
+			}
+		default:
+			t.Fatal("missing gap", tc.name)
+		}
+		if tc.trigger != "" {
+			exec("DROP TRIGGER fault")
+		}
+		ev.Timestamp++
+	}
+	var n int
+	if err = e.store.db.QueryRow("SELECT COUNT(*) FROM task_signal_dedupe WHERE task_id='@observation'").Scan(&n); err != nil || n != 1 {
+		t.Fatal("unexpected persisted markers", n, err)
+	}
+}
+
+func TestObservationCanceledLookupRecovery(t *testing.T) {
+	ctx := t.Context()
+	var calls atomic.Int32
+	cfg := Config{DataDir: t.TempDir(), DomainRunner: func(_ context.Context, _ Task, in RunInput) (RunOutput, error) {
+		calls.Add(1)
+		if in.EventPayloadJSON != `{"fresh":true}` {
+			t.Error("replayed canceled delivery")
+		}
+		return RunOutput{Status: "completed"}, nil
+	}}
+	e, err := NewEngine(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	_, err = e.CreateTask(ctx, Task{Name: "Canceled", GoalDomain: GoalMonitoring, Status: StatusActive, ExecMode: ExecStandalone, ScheduleKind: ScheduleEvent, ScheduleSpec: ScheduleSpec{EventFilter: "market.*"}})
+	if err != nil || !e.HasActiveEventTasks(ctx) {
+		t.Fatal(err)
+	}
+	stream, unsubscribe := e.Subscribe()
+	defer unsubscribe()
+	// Hold the only connection until the warm subscription lookup is waiting.
+	db := e.store.db
+	db.SetMaxOpenConns(1)
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	waiting := db.Stats().WaitCount
+	input, cancel := context.WithCancel(ctx)
+	defer cancel()
+	ev := Observation{Topic: "market.liquidation", Source: "market:canceled", Timestamp: 100, Payload: []byte("{}")}
+	done := make(chan int, 1)
+	go func() { done <- e.Observe(input, ev) }()
+	deadline := time.Now().Add(3 * time.Second)
+	for db.Stats().WaitCount == waiting {
+		if time.Now().After(deadline) {
+			t.Fatal("lookup never waited")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	cancel()
+	if err = conn.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if n := <-done; n != 0 {
+		t.Fatal(n)
+	}
+	select {
+	case msg := <-stream:
+		if !msg.Gap || msg.Event != "tasks.resync" || msg.Reason == "" || strings.Contains(msg.Reason, "limited") {
+			t.Error(msg)
+		}
+	default:
+		t.Error("missing operational resync")
+	}
+	if err = e.Close(); err != nil {
+		t.Fatal(err)
+	}
+	e, err = NewEngine(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	ev.Topic = "market.tick"
+	if e.Observe(ctx, ev) != 0 {
+		t.Error("lost withheld marker on restart")
+	}
+	e.wg.Wait()
+	if calls.Load() != 0 {
+		t.Fatal(calls.Load())
+	}
+	ev.Timestamp++
+	ev.Payload = []byte(`{"fresh":true}`)
+	if e.Observe(ctx, ev) != 1 {
+		t.Fatal("fresh observation lost")
+	}
+	e.wg.Wait()
+	if calls.Load() != 1 {
+		t.Fatal(calls.Load())
+	}
+}
+
+func TestWebhookRetainedReceiptReplay(t *testing.T) {
+	for _, targeted := range []bool{true, false} {
+		ctx := t.Context()
+		var calls atomic.Int32
+		cfg := Config{DataDir: t.TempDir(), DomainRunner: func(context.Context, Task, RunInput) (RunOutput, error) {
+			calls.Add(1)
+			return RunOutput{Status: "completed"}, nil
+		}}
+		e, err := NewEngine(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer e.Close()
+		job, err := e.CreateTask(ctx, Task{Name: "Original", Status: StatusActive, GoalDomain: GoalMonitoring, ExecMode: ExecStandalone, ScheduleKind: ScheduleEvent, ScheduleSpec: ScheduleSpec{EventFilter: "webhook.tradingview"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		target := ""
+		if targeted {
+			target = job.ID
+		}
+		const payload = `{"source":"tradingview","alertId":"original"}`
+		_, _, err = e.DispatchWebhook(ctx, target, payload)
+		e.wg.Wait()
+		if err != nil || calls.Load() != 1 {
+			t.Fatal(err, calls.Load())
+		}
+		if _, err = e.store.db.Exec(`DELETE FROM task_signal_dedupe WHERE task_id<>'' AND signal_kind='event'; DELETE FROM task_logs WHERE stage='trigger'`); err != nil {
+			t.Fatal(err)
+		}
+		if err = e.Close(); err != nil {
+			t.Fatal(err)
+		}
+		e, err = NewEngine(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer e.Close()
+		_, n, err := e.DispatchWebhook(ctx, target, payload)
+		e.wg.Wait()
+		if err != ErrWebhookDuplicate || n != 0 || calls.Load() != 1 {
+			t.Errorf("targeted=%t replay: %v %d %d", targeted, err, n, calls.Load())
+		}
+		_, _, err = e.DispatchWebhook(ctx, target, `{"source":"tradingview","alertId":"fresh"}`)
+		e.wg.Wait()
+		if err != nil || calls.Load() != 2 {
+			t.Errorf("fresh targeted=%t: %v %d", targeted, err, calls.Load())
+		}
 	}
 }

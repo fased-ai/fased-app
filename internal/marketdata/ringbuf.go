@@ -1,6 +1,8 @@
 package marketdata
 
 import (
+	"cmp"
+	"errors"
 	"math"
 	"sort"
 	"strings"
@@ -91,21 +93,18 @@ func (r *ringBuf[T]) tail(limit int) []T {
 		return nil
 	}
 	n := r.count
-	start := 0
-	if limit > 0 && n > limit {
-		start = n - limit
-		n = limit
+	if limit > 0 {
+		n = min(n, limit)
 	}
-	out := make([]T, n)
-	bufLen := len(r.buf)
-	physStart := (r.head + start) % bufLen
-	first := bufLen - physStart
-	if first >= n {
-		copy(out, r.buf[physStart:physStart+n])
-		return out
-	}
-	copy(out, r.buf[physStart:])
-	copy(out[first:], r.buf[:n-first])
+	return r.copyRange(r.count-n, n)
+}
+
+// Copy a logical range from a nonempty ring without exposing its backing array.
+func (r *ringBuf[T]) copyRange(start, count int) []T {
+	out := make([]T, count)
+	offset := (r.head + start) % len(r.buf)
+	first := copy(out, r.buf[offset:])
+	copy(out[first:], r.buf)
 	return out
 }
 
@@ -126,10 +125,13 @@ type symbolBuffer struct {
 	canonSymbol      string
 	lastAccessMs     atomic.Int64
 	trades           *ringBuf[TradeTick]
+	tradeOrigins     []tradeOrigin // physical slots, allocated only for display or withheld prints
 	lastTradeWriteMs int64
 	book             *OrderBookSnapshot
 	bookUpdatedMs    int64
+	bookDepth        int // Requested REST coverage. Stream snapshots are independent of request limits.
 	bookGeneration   uint64
+	bookFloorMs      int64
 	candles          map[string]*ringBuf[Candle]
 	candlesUpdatedMs map[string]int64
 	activeIntervals  map[string]int64
@@ -144,14 +146,15 @@ type shardKey struct {
 // FeedCache stores sharded per-symbol circular ring buffers for live trades, immutable L2 books,
 // liquidations, real-time rolled OHLCV bars, and per-venue allMids snapshots.
 type FeedCache struct {
-	mu            sync.RWMutex
-	shards        map[shardKey]*symbolBuffer
-	liqsMu        sync.RWMutex
-	liqsByBase    map[string]*ringBuf[LiquidationEvent]
-	midsMu        sync.RWMutex
-	midsByVenue   map[string]map[string]float64
-	midsUpdatedMs map[string]int64
-	now           func() time.Time
+	booksClosed  atomic.Bool
+	bookSequence atomic.Uint64 // Unique across shard eviction and all invalidations.
+	mu           sync.RWMutex
+	shards       map[shardKey]*symbolBuffer
+	liqsMu       sync.RWMutex
+	liqsByBase   map[string]*ringBuf[LiquidationEvent]
+	midsMu       sync.RWMutex
+	midsByVenue  map[string]venueMids
+	now          func() time.Time
 }
 
 func newFeedCache(nowFn func() time.Time) *FeedCache {
@@ -159,11 +162,10 @@ func newFeedCache(nowFn func() time.Time) *FeedCache {
 		nowFn = time.Now
 	}
 	return &FeedCache{
-		shards:        make(map[shardKey]*symbolBuffer),
-		liqsByBase:    make(map[string]*ringBuf[LiquidationEvent]),
-		midsByVenue:   make(map[string]map[string]float64),
-		midsUpdatedMs: make(map[string]int64),
-		now:           nowFn,
+		shards:      make(map[shardKey]*symbolBuffer),
+		liqsByBase:  make(map[string]*ringBuf[LiquidationEvent]),
+		midsByVenue: make(map[string]venueMids),
+		now:         nowFn,
 	}
 }
 
@@ -186,17 +188,17 @@ func (fc *FeedCache) shard(venue, symbol string, create bool) *symbolBuffer {
 	// Zero-alloc fast lookup when caller already passes canonical venue + symbol (hot WS path).
 	fc.mu.RLock()
 	if sb, ok := fc.shards[shardKey{venue: venue, symbol: symbol}]; ok {
-		fc.mu.RUnlock()
 		sb.lastAccessMs.Store(nowMs)
+		fc.mu.RUnlock()
 		return sb
 	}
 	key := canonicalShardKey(venue, symbol)
 	sb, ok := fc.shards[key]
+	if ok {
+		sb.lastAccessMs.Store(nowMs)
+	}
 	fc.mu.RUnlock()
 	if ok || !create {
-		if sb != nil {
-			sb.lastAccessMs.Store(nowMs)
-		}
 		return sb
 	}
 	fc.mu.Lock()
@@ -209,6 +211,7 @@ func (fc *FeedCache) shard(venue, symbol string, create bool) *symbolBuffer {
 		fc.evictIdleShardsLocked(nowMs, defaultShardIdleMaxAge)
 	}
 	sb = &symbolBuffer{
+		bookGeneration:   fc.bookSequence.Add(1),
 		venue:            key.venue,
 		canonSymbol:      venueQuerySymbol(venue, symbol),
 		trades:           newRingBuf[TradeTick](maxRingTrades),
@@ -249,15 +252,35 @@ func (fc *FeedCache) evictIdleShardsLocked(nowMs int64, maxIdle time.Duration) i
 	return len(evictedSet)
 }
 
-// EvictIdleShards removes per-symbol ring buffer shards untouched for longer than maxIdle.
+// EvictIdleShards removes idle symbols and expired, unleased candle intervals
+// on symbols still in use. Only whole symbols count toward the return value.
 func (fc *FeedCache) EvictIdleShards(maxIdle time.Duration) int {
 	if fc == nil || maxIdle <= 0 {
 		return 0
 	}
 	nowMs := fc.now().UTC().UnixMilli()
 	fc.mu.Lock()
-	defer fc.mu.Unlock()
-	return fc.evictIdleShardsLocked(nowMs, maxIdle)
+	evicted := fc.evictIdleShardsLocked(nowMs, maxIdle)
+	remaining := make([]*symbolBuffer, 0, len(fc.shards))
+	for _, sb := range fc.shards {
+		remaining = append(remaining, sb)
+	}
+	fc.mu.Unlock()
+
+	// Scheduled maintenance only. Never hold the global lock while waiting
+	// for an active chart to finish a history merge.
+	cutoff := nowMs - maxIdle.Milliseconds()
+	for _, sb := range remaining {
+		sb.mu.Lock()
+		for iv, updated := range sb.candlesUpdatedMs {
+			if updated < cutoff && iv != "1m" && sb.intervalRefs[iv] == 0 {
+				delete(sb.candles, iv)
+				delete(sb.candlesUpdatedMs, iv)
+			}
+		}
+		sb.mu.Unlock()
+	}
+	return evicted
 }
 
 // ShardCount returns the count of unique live symbolBuffer instances currently cached.
@@ -279,7 +302,7 @@ func (fc *FeedCache) ShardCount() int {
 // Higher timeframes run only while subscribed. The base minute is always active.
 func (fc *FeedCache) acquireInterval(venue, symbol, iv string) func() {
 	step, ok := validIntervals[iv]
-	if !ok || iv == "1m" {
+	if !ok {
 		return func() {}
 	}
 	sb := fc.shard(venue, symbol, true)
@@ -296,99 +319,144 @@ func (fc *FeedCache) acquireInterval(venue, symbol, iv string) func() {
 		sb.intervalRefs[iv]--
 		if sb.intervalRefs[iv] == 0 {
 			delete(sb.intervalRefs, iv)
-			delete(sb.activeIntervals, iv)
+			if iv != "1m" {
+				delete(sb.activeIntervals, iv)
+			}
 		}
 	}
 }
 
-func isDuplicateTailTrade(trades *ringBuf[TradeTick], t TradeTick) bool {
-	n := trades.len()
-	if n == 0 {
-		return false
+// Use the same event-time and ID order as replay. Without a provider ID,
+// distinguish prints by their observed values, never by arrival order.
+func compareTrades(a, b TradeTick) int {
+	if a.Time != b.Time {
+		return cmp.Compare(a.Time, b.Time)
 	}
-	start := n - 32
-	if start < 0 {
-		start = 0
+	if a.ID != b.ID {
+		return cmp.Compare(a.ID, b.ID)
 	}
-	for i := n - 1; i >= start; i-- {
-		prev := trades.at(i)
-		if t.ID != "" && prev.ID == t.ID && prev.Time == t.Time {
-			return true
-		}
-		if t.ID == "" && prev.Time == t.Time && prev.Price == t.Price && prev.Size == t.Size && prev.Side == t.Side {
-			return true
-		}
+	if a.ID != "" && a.ID != "0" {
+		return 0
 	}
-	return false
+	return cmp.Or(cmp.Compare(a.Price, b.Price), cmp.Compare(a.Size, b.Size), cmp.Compare(a.Side, b.Side))
 }
 
-func applyTradeToCandleRing(bars *ringBuf[Candle], stepSec int64, t TradeTick, receivedMs int64) (*ringBuf[Candle], Candle) {
+func validTrade(t TradeTick, nowMs int64) bool {
+	return t.Time > 0 && t.Time <= nowMs && isFinitePositive(t.Price) && isFiniteNonNeg(t.Size)
+}
+
+var errStaleTrade = errors.New("trade outside live freshness window")
+
+func conflictingPrints(a, b TradeTick) bool {
+	return a.Price != b.Price || a.Size != b.Size || a.Side != b.Side
+}
+
+type tradeOrigin uint8
+
+const (
+	livePrint tradeOrigin = iota
+	displayPrint
+	withheldPrint
+)
+
+// A REST display read can arrive before the matching socket frame. Keep the
+// admission state in the same bounded slots as the tape, never in the payload.
+func (sb *symbolBuffer) insertTrade(t TradeTick, source tradeOrigin) (int, error) {
+	r := sb.trades
+	n := r.len()
+	i := n
+	if last, ok := r.last(); ok && compareTrades(last, t) >= 0 {
+		i = sort.Search(n, func(i int) bool { return compareTrades(r.at(i), t) >= 0 })
+		old := r.at(i)
+		if compareTrades(old, t) == 0 {
+			slot := (r.head + i) % r.cap
+			if conflictingPrints(old, t) {
+				if sb.tradeOrigins != nil && sb.tradeOrigins[slot] == displayPrint {
+					sb.tradeOrigins[slot] = withheldPrint
+				}
+				return -1, errConflictingTrade
+			}
+			if source != livePrint || sb.tradeOrigins == nil || sb.tradeOrigins[slot] != displayPrint {
+				return -1, nil
+			}
+			sb.tradeOrigins[slot] = livePrint
+			r.set(i, t)
+			return i, nil
+		}
+		if i == 0 && n == r.cap {
+			return -1, nil
+		}
+	}
+	if source != livePrint && sb.tradeOrigins == nil {
+		sb.tradeOrigins = make([]tradeOrigin, r.cap)
+	}
+	if n == r.cap {
+		i--
+	}
+	r.push(t)
+	for j := r.len() - 1; j > i; j-- {
+		r.set(j, r.at(j-1))
+		if sb.tradeOrigins != nil {
+			sb.tradeOrigins[(r.head+j)%r.cap] = sb.tradeOrigins[(r.head+j-1)%r.cap]
+		}
+	}
+	if i != r.len()-1 {
+		r.set(i, t)
+	}
+	if sb.tradeOrigins != nil {
+		sb.tradeOrigins[(r.head+i)%r.cap] = source
+	}
+	return i, nil
+}
+
+func applyTradeToCandleRing(bars *ringBuf[Candle], stepSec int64, t TradeTick, receivedMs int64, first, last, quote bool) (*ringBuf[Candle], Candle) {
 	if bars == nil {
 		bars = newRingBuf[Candle](maxCandlesLimit)
 	}
-	// Late trades may revise a wick, but never before their receipt.
 	observed := max(t.Time, receivedMs) / 1000
-	tsSec := (t.Time / 1000 / stepSec) * stepSec
-	if tsSec <= 0 {
-		tsSec = stepSec
-	}
+	ts := candleStart(t.Time/1000, stepSec)
 	n := bars.len()
-	if n > 0 {
-		last := bars.at(n - 1)
-		if last.Time == tsSec {
-			c := last
-			c.AvailableAt = max(c.AvailableAt, observed)
-			c.High = math.Max(c.High, t.Price)
-			c.Low = math.Min(c.Low, t.Price)
+	i := n
+	for i > 0 && bars.at(i-1).Time >= ts {
+		i--
+	}
+	var c Candle
+	if i < n && bars.at(i).Time == ts {
+		c = bars.at(i)
+		// Preserve the provider's endpoints on a historical wick correction
+		// when there are no other retained prints for this bucket.
+		if first && !last {
+			c.Open = t.Price
+		}
+		if last && (i == n-1 || !first) {
 			c.Close = t.Price
-			c.Volume += t.Size
-			if t.Side == "buy" {
-				c.BuyVolume += t.Size
-			} else if t.Side == "sell" {
-				c.SellVolume += t.Size
-			}
-			c.Trades++
-			bars.set(n-1, c)
-			return bars, c
 		}
-		if tsSec < last.Time {
-			for i := n - 2; i >= 0 && i >= n-6; i-- {
-				cand := bars.at(i)
-				if cand.Time == tsSec {
-					c := cand
-					c.AvailableAt = max(c.AvailableAt, observed)
-					c.High = math.Max(c.High, t.Price)
-					c.Low = math.Min(c.Low, t.Price)
-					c.Volume += t.Size
-					if t.Side == "buy" {
-						c.BuyVolume += t.Size
-					} else if t.Side == "sell" {
-						c.SellVolume += t.Size
-					}
-					c.Trades++
-					bars.set(i, c)
-					return bars, c
-				}
-			}
-			return bars, last
+		c.High = math.Max(c.High, t.Price)
+		c.Low = math.Min(c.Low, t.Price)
+	} else {
+		if i == 0 && n == bars.cap {
+			return bars, Candle{}
+		}
+		c = Candle{Time: ts, Open: t.Price, Close: t.Price, High: t.Price, Low: t.Price}
+		if n == bars.cap {
+			i--
+		}
+		bars.push(c)
+		for j := bars.len() - 1; j > i; j-- {
+			bars.set(j, bars.at(j-1))
 		}
 	}
-	c := Candle{
-		Time:        tsSec,
-		AvailableAt: observed,
-		Open:        t.Price,
-		High:        t.Price,
-		Low:         t.Price,
-		Close:       t.Price,
-		Volume:      t.Size,
-		Trades:      1,
-	}
+	c.AvailableAt = max(c.AvailableAt, observed)
+	c.Volume += t.Size
 	if t.Side == "buy" {
-		c.BuyVolume = t.Size
+		c.BuyVolume += t.Size
 	} else if t.Side == "sell" {
-		c.SellVolume = t.Size
+		c.SellVolume += t.Size
 	}
-	bars.push(c)
+	if !quote {
+		c.Trades++
+	}
+	bars.set(i, c)
 	return bars, c
 }
 
@@ -416,21 +484,9 @@ func (fc *FeedCache) AppendPriceTick(venue, symbol string, priceUSD float64, now
 	}
 	updated := make(map[string]Candle, len(sb.activeIntervals))
 	for iv, stepSec := range sb.activeIntervals {
-		prevBars := sb.candles[iv]
-		var prevTrades int64
-		hadBucket := false
-		if last, ok := prevBars.last(); ok && last.Time == (tick.Time/1000/stepSec)*stepSec {
-			prevTrades = last.Trades
-			hadBucket = true
-		}
-		bars, bar := applyTradeToCandleRing(prevBars, stepSec, tick, nowMs)
-		if last, ok := bars.last(); ok && last.Time == bar.Time {
-			if hadBucket {
-				bar.Trades = prevTrades
-			} else {
-				bar.Trades = 0
-			}
-			bars.setLast(bar)
+		bars, bar := applyTradeToCandleRing(sb.candles[iv], stepSec, tick, nowMs, false, true, true)
+		if bar.Time == 0 {
+			continue
 		}
 		sb.candles[iv] = bars
 		sb.candlesUpdatedMs[iv] = nowMs
@@ -439,39 +495,56 @@ func (fc *FeedCache) AppendPriceTick(venue, symbol string, priceUSD float64, now
 	return updated, true
 }
 
-// AppendTradeInto ingests a live trade tick, updates the circular trade ring buffer in O(1),
+// AppendTradeInto ingests a live trade tick, appends an in-order tick in O(1),
 // and rolls only 1m + actively tracked interval candles into dst without heap allocations.
 func (fc *FeedCache) AppendTradeInto(venue, symbol string, t TradeTick, dst *[maxTrackedIntervals]IntervalCandle) (int, bool) {
-	if !isFinitePositive(t.Price) || !isFiniteNonNeg(t.Size) {
-		return 0, false
+	n, ok, _ := fc.appendTradeInto(venue, symbol, t, dst, 0)
+	return n, ok
+}
+
+func (fc *FeedCache) appendTradeInto(venue, symbol string, t TradeTick, dst *[maxTrackedIntervals]IntervalCandle, earliest int64) (int, bool, error) {
+	nowMs := fc.now().UTC().UnixMilli()
+	if !validTrade(t, nowMs) || venue == "" || symbol == "" {
+		return 0, false, nil
 	}
 	sb := fc.shard(venue, symbol, true)
-	nowMs := fc.now().UTC().UnixMilli()
-
 	sb.mu.Lock()
 	defer sb.mu.Unlock()
-	if sb.trades == nil {
-		sb.trades = newRingBuf[TradeTick](maxRingTrades)
+	i, err := sb.insertTrade(t, livePrint)
+	if i < 0 {
+		return 0, false, err
 	}
-	if isDuplicateTailTrade(sb.trades, t) {
-		return 0, false
-	}
-	sb.trades.push(t)
-	if n := sb.trades.len(); n >= 2 && sb.trades.at(n-1).Time < sb.trades.at(n-2).Time {
-		for i := n - 1; i > 0 && sb.trades.at(i).Time < sb.trades.at(i-1).Time && n-i <= 16; i-- {
-			a, b := sb.trades.at(i), sb.trades.at(i-1)
-			sb.trades.set(i, b)
-			sb.trades.set(i-1, a)
+	if t.Time < earliest {
+		if sb.tradeOrigins == nil {
+			sb.tradeOrigins = make([]tradeOrigin, sb.trades.cap)
 		}
+		sb.tradeOrigins[(sb.trades.head+i)%sb.trades.cap] = withheldPrint
+		return 0, false, errStaleTrade
 	}
 	sb.lastTradeWriteMs = nowMs
 
+	// Only other observations that rolled bars can determine open/close.
+	prev, next := i-1, i+1
+	if sb.tradeOrigins != nil {
+		for prev >= 0 && sb.tradeOrigins[(sb.trades.head+prev)%sb.trades.cap] != livePrint {
+			prev--
+		}
+		for next < sb.trades.len() && sb.tradeOrigins[(sb.trades.head+next)%sb.trades.cap] != livePrint {
+			next++
+		}
+	}
 	if len(sb.activeIntervals) == 0 {
 		sb.activeIntervals = map[string]int64{"1m": 60}
 	}
 	count := 0
 	for iv, stepSec := range sb.activeIntervals {
-		bars, bar := applyTradeToCandleRing(sb.candles[iv], stepSec, t, nowMs)
+		bucket := candleStart(t.Time/1000, stepSec)
+		first := prev < 0 || sb.trades.at(prev).Time/1000 < bucket
+		last := next == sb.trades.len() || sb.trades.at(next).Time/1000 >= bucket+stepSec
+		bars, bar := applyTradeToCandleRing(sb.candles[iv], stepSec, t, nowMs, first, last, false)
+		if bar.Time == 0 {
+			continue
+		}
 		sb.candles[iv] = bars
 		sb.candlesUpdatedMs[iv] = nowMs
 		if dst != nil && count < len(dst) {
@@ -479,7 +552,7 @@ func (fc *FeedCache) AppendTradeInto(venue, symbol string, t TradeTick, dst *[ma
 			count++
 		}
 	}
-	return count, true
+	return count, true, nil
 }
 
 // AppendTrade ingests a live trade tick, updates the trade ring buffer, and rolls
@@ -497,44 +570,19 @@ func (fc *FeedCache) AppendTrade(venue, symbol string, t TradeTick) (map[string]
 	return updated, true
 }
 
-// AppendTrades ingests a batch of trades in chronological order without synthesizing
-// unbacked interval bars (used to warm the trade tape from REST backfills).
-func (fc *FeedCache) AppendTrades(venue, symbol string, ticks []TradeTick) {
-	if len(ticks) == 0 {
-		return
-	}
+// Warm the tape from already validated, ordered REST prints without synthesizing bars.
+func (fc *FeedCache) appendOrderedTrades(venue, symbol string, ticks []TradeTick, received int64) error {
 	sb := fc.shard(venue, symbol, true)
-	nowMs := fc.now().UTC().UnixMilli()
-
-	sorted := make([]TradeTick, 0, len(ticks))
-	for _, t := range ticks {
-		if isFinitePositive(t.Price) && isFiniteNonNeg(t.Size) {
-			sorted = append(sorted, t)
-		}
-	}
-	sort.SliceStable(sorted, func(i, j int) bool {
-		return sorted[i].Time < sorted[j].Time
-	})
-
 	sb.mu.Lock()
 	defer sb.mu.Unlock()
-	if sb.trades == nil {
-		sb.trades = newRingBuf[TradeTick](maxRingTrades)
-	}
-	for _, t := range sorted {
-		if isDuplicateTailTrade(sb.trades, t) {
-			continue
-		}
-		sb.trades.push(t)
-		if n := sb.trades.len(); n >= 2 && sb.trades.at(n-1).Time < sb.trades.at(n-2).Time {
-			for i := n - 1; i > 0 && sb.trades.at(i).Time < sb.trades.at(i-1).Time && n-i <= 16; i-- {
-				a, b := sb.trades.at(i), sb.trades.at(i-1)
-				sb.trades.set(i, b)
-				sb.trades.set(i-1, a)
-			}
+	for _, t := range ticks {
+		if i, err := sb.insertTrade(t, displayPrint); err != nil {
+			return err
+		} else if i >= 0 {
+			sb.lastTradeWriteMs = received
 		}
 	}
-	sb.lastTradeWriteMs = nowMs
+	return nil
 }
 
 // RecentTrades returns the most recent up-to-limit trades and the last write timestamp in ms.
@@ -569,75 +617,173 @@ func (fc *FeedCache) TradesInRange(venue, symbol string, startMs, endMs int64) [
 	if idx >= n {
 		return nil
 	}
-	// Back up slightly if small out-of-order timestamps sit just before idx.
-	scanStart := idx
-	for scanStart > 0 && idx-scanStart < 16 && sb.trades.at(scanStart-1).Time >= startMs {
-		scanStart--
+	// The upper bound includes every trade at endMs, including ties
+	// on opposite sides of the physical wrap.
+	count := n - idx
+	if sb.trades.at(n-1).Time > endMs {
+		count = sort.Search(count, func(i int) bool {
+			return sb.trades.at(idx+i).Time > endMs
+		})
 	}
-	out := make([]TradeTick, 0, min(n-scanStart, 128))
-	for i := scanStart; i < n; i++ {
-		t := sb.trades.at(i)
-		if t.Time > endMs {
-			break
-		}
-		if t.Time >= startMs {
-			out = append(out, t)
-		}
-	}
-	return out
+	return sb.trades.copyRange(idx, count)
 }
 
 // SetOrderBook stores an immutable L2 snapshot in the symbol shard with zero slice cloning.
 // Producers must treat Bids/Asks as immutable after calling SetOrderBook.
 func (fc *FeedCache) SetOrderBook(venue, symbol string, snap OrderBookSnapshot) {
-	fc.setBook(venue, symbol, snap, nil)
+	fc.setBook(venue, symbol, snap, nil, 0)
 }
 
 func (fc *FeedCache) bookEpoch(venue, symbol string) uint64 {
-	sb := fc.shard(venue, symbol, false)
-	if sb == nil {
-		return 0
-	}
+	// Reserve an identity before dispatch, including a cold REST miss.
+	sb := fc.shard(venue, symbol, true)
 	sb.mu.RLock()
 	defer sb.mu.RUnlock()
 	return sb.bookGeneration
 }
 
+// Called with the shard locked. Record the invalidated time separately
+// because even a new HTTP request can return the previous observation.
+func (fc *FeedCache) invalidateBook(sb *symbolBuffer, through int64) {
+	sb.bookFloorMs = max(sb.bookFloorMs, through)
+	sb.bookGeneration = fc.bookSequence.Add(1)
+	sb.book = nil
+}
+
+// Retiring the last listener must not create a shard or discard an
+// independent REST sample.
+func (fc *FeedCache) releaseStreamBook(venue, symbol string) {
+	if sb := fc.shard(venue, symbol, false); sb != nil {
+		sb.mu.Lock()
+		defer sb.mu.Unlock()
+		// Retire pending recovery reads even when the last stream frame
+		// was a gap and no replacement book has arrived yet.
+		if sb.book != nil && sb.bookDepth == 0 {
+			fc.invalidateBook(sb, max(sb.book.Time, fc.now().UnixMilli()-1))
+		}
+	}
+}
+
+// A deeper read may extend a sampled book, but must agree on every
+// overlapping price and quantity for the same observation.
+func conflictsWithBook(old, next *OrderBookSnapshot) bool {
+	if old.Sequence > 0 && next.Sequence > 0 {
+		if next.Sequence != old.Sequence {
+			return next.Sequence < old.Sequence
+		}
+		if next.Time != old.Time || len(next.Bids) != len(old.Bids) || len(next.Asks) != len(old.Asks) {
+			return true
+		}
+	} else if next.Time != old.Time {
+		return false
+	}
+	for i, side := range [][]OrderBookLevel{old.Bids, old.Asks} {
+		other := next.Bids
+		if i == 1 {
+			other = next.Asks
+		}
+		for j := range min(len(side), len(other)) {
+			if side[j].Price != other[j].Price || side[j].Size != other[j].Size {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (b OrderBookSnapshot) predatesGap(floor int64) bool {
+	return floor > 0 && (b.Time <= floor || b.streamSeedMs > 0 && b.streamSeedMs <= floor)
+}
+
 // A gap invalidates cached REST responses and any read started before it.
-func (fc *FeedCache) setBook(venue, symbol string, snap OrderBookSnapshot, expected *uint64) bool {
-	sb := fc.shard(venue, symbol, true)
+func (fc *FeedCache) setBook(venue, symbol string, snap OrderBookSnapshot, expected *uint64, depth int) bool {
+	// A late worker must not recreate an evicted shard.
+	sb := fc.shard(venue, symbol, expected == nil)
+	if sb == nil {
+		return false
+	}
 	nowMs := fc.now().UTC().UnixMilli()
 	// Cap slice capacities to their lengths so downstream append cannot alias shared backing arrays.
 	snap.Bids = snap.Bids[:len(snap.Bids):len(snap.Bids)]
 	snap.Asks = snap.Asks[:len(snap.Asks):len(snap.Asks)]
 	stored := snap
 	sb.mu.Lock()
-	if expected != nil && sb.bookGeneration != *expected {
-		sb.mu.Unlock()
+	defer sb.mu.Unlock()
+	if fc.booksClosed.Load() || (expected != nil && sb.bookGeneration != *expected) {
 		return false
 	}
 	if snap.Source == "sequence-gap" {
-		sb.bookGeneration++
+		sb.bookGeneration = fc.bookSequence.Add(1)
+		// A second outage can precede the first successful recovery.
+		// Even a newly issued request must respect the latest gap.
+		sb.bookFloorMs = max(sb.bookFloorMs, snap.Time-1)
+		if old := sb.book; old != nil && old.Source != "sequence-gap" && old.Time <= nowMs {
+			sb.bookFloorMs = max(sb.bookFloorMs, old.Time)
+		}
+	} else if expected != nil {
+		if stored.predatesGap(sb.bookFloorMs) {
+			return false
+		}
+		if old := sb.book; old != nil && old.Source != "sequence-gap" && old.Time <= nowMs {
+			if stored.Time < old.Time {
+				return false
+			}
+			if conflictsWithBook(old, &stored) {
+				// A concurrent REST depth upgrade must also retire the
+				// disputed shallower result, including in-flight readers.
+				fc.invalidateBook(sb, max(old.Time, stored.Time))
+				return false
+			}
+		}
 	}
+	sb.bookDepth = depth
 	sb.book = &stored
 	sb.bookUpdatedMs = nowMs
-	sb.mu.Unlock()
 	return true
 }
 
 // GetOrderBook returns a zero-copy view of the immutable cached L2 book and last update time in ms.
 // Callers must treat returned Bids/Asks slices as read-only.
 func (fc *FeedCache) GetOrderBook(venue, symbol string, limit int) (OrderBookSnapshot, int64, bool) {
+	return fc.getOrderBook(venue, symbol, limit, false)
+}
+
+func (fc *FeedCache) getOrderBook(venue, symbol string, limit int, decision bool) (OrderBookSnapshot, int64, bool) {
 	sb := fc.shard(venue, symbol, false)
 	if sb == nil {
 		return OrderBookSnapshot{}, 0, false
 	}
 	sb.mu.RLock()
 	defer sb.mu.RUnlock()
-	if sb.book == nil || sb.book.Source == "sequence-gap" {
+	if fc.booksClosed.Load() || sb.book == nil || sb.book.Source == "sequence-gap" || sb.bookDepth > 0 && (limit > sb.bookDepth || sb.book.Quality == "incomplete") {
 		return OrderBookSnapshot{}, 0, false
 	}
-	snap := *sb.book
+	updated := sb.bookUpdatedMs
+	// A delayed REST result cannot buy another freshness window at receipt.
+	// Stream observations must still pass through validation without substitution.
+	if decision && sb.bookDepth > 0 {
+		updated = min(updated, sb.book.Time)
+	}
+	return sb.book.limited(limit), updated, true
+}
+
+// Service responses and stream messages must not expose the cached levels
+// used by executable quotes. One allocation holds both independent sides.
+func (snap OrderBookSnapshot) detached() OrderBookSnapshot {
+	n := len(snap.Bids)
+	levels := make([]OrderBookLevel, n+len(snap.Asks))
+	copy(levels, snap.Bids)
+	copy(levels[n:], snap.Asks)
+	if snap.Bids != nil {
+		snap.Bids = levels[:n:n]
+	}
+	if snap.Asks != nil {
+		snap.Asks = levels[n:]
+	}
+	return snap
+}
+
+func (snap OrderBookSnapshot) limited(limit int) OrderBookSnapshot {
 	if limit > 0 {
 		if len(snap.Bids) > limit {
 			snap.Bids = snap.Bids[:limit:limit]
@@ -646,7 +792,7 @@ func (fc *FeedCache) GetOrderBook(venue, symbol string, limit int) (OrderBookSna
 			snap.Asks = snap.Asks[:limit:limit]
 		}
 	}
-	return snap, sb.bookUpdatedMs, true
+	return snap
 }
 
 // UpsertCandles merges REST/historical bars with any live WS-rolled tip bars without subscribing to live updates.
@@ -704,9 +850,14 @@ func (fc *FeedCache) UpsertCandles(venue, symbol, interval string, bars []Candle
 	existingRing.replaceAll(merged)
 	sb.candlesUpdatedMs[interval] = nowMs
 
-	out := make([]Candle, len(merged))
-	copy(out, merged)
-	return out
+	// replaceAll owns a copy. Only detach a truncated result to avoid
+	// keeping the discarded prefix alive through the caller.
+	if len(byTime) > len(merged) {
+		out := make([]Candle, len(merged))
+		copy(out, merged)
+		return out
+	}
+	return merged
 }
 
 func aggregateCandlesFromRing(base *ringBuf[Candle], stepSec int64) []Candle {
@@ -717,7 +868,7 @@ func aggregateCandlesFromRing(base *ringBuf[Candle], stepSec int64) []Candle {
 	out := make([]Candle, 0, rollupCapacity(base.at(0).Time, base.at(n-1).Time, stepSec, n))
 	for i := 0; i < n; i++ {
 		b := base.at(i)
-		out = appendRollup(out, b, max(stepSec, b.Time/stepSec*stepSec))
+		out = appendRollup(out, b, max(stepSec, candleStart(b.Time, stepSec)))
 	}
 	return out
 }
@@ -755,62 +906,148 @@ func (fc *FeedCache) GetCandles(venue, symbol, interval string, limit int) ([]Ca
 	return bars.tail(limit), updatedMs, true
 }
 
-// UpdateAllMids merges incoming venue mid prices into the cache and returns only the changed keys.
+type midsVersion struct {
+	generation uint64 // changes on disconnect and last release
+	revision   uint64 // changes on every live observation
+}
+
+type venueMids struct {
+	version midsVersion
+	covered int64 // Start of partial coverage or last complete observation.
+	updated int64
+	prices  map[string]midPrice
+	full    bool
+}
+type midPrice struct {
+	price        float64
+	liveRevision uint64 // zero while the price is only an HTTP seed
+}
+
+func (fc *FeedCache) currentMidsGeneration(v string, expected midsVersion) bool {
+	fc.midsMu.RLock()
+	defer fc.midsMu.RUnlock()
+	return fc.midsByVenue[v].version.generation == expected.generation
+}
+
+func (fc *FeedCache) invalidateMids(v string) {
+	fc.midsMu.Lock()
+	defer fc.midsMu.Unlock()
+	if fc.midsByVenue == nil {
+		return
+	}
+	fc.midsByVenue[v] = venueMids{version: midsVersion{generation: fc.midsByVenue[v].version.generation + 1}}
+}
+
+// UpdateAllMids returns only live changes. An HTTP seed cannot consume the
+// first genuine observation of the same price.
 func (fc *FeedCache) UpdateAllMids(venue string, mids map[string]float64, nowMs int64) map[string]float64 {
 	if fc == nil || len(mids) == 0 {
 		return nil
 	}
-	v := strings.ToLower(strings.TrimSpace(venue))
 	if nowMs <= 0 {
-		nowMs = fc.now().UTC().UnixMilli()
+		nowMs = fc.now().UnixMilli()
 	}
-	fc.midsMu.Lock()
-	defer fc.midsMu.Unlock()
-	if fc.midsByVenue == nil {
-		fc.midsByVenue = make(map[string]map[string]float64)
-		fc.midsUpdatedMs = make(map[string]int64)
-	}
-	cur := fc.midsByVenue[v]
-	if cur == nil {
-		cur = make(map[string]float64, len(mids))
-		fc.midsByVenue[v] = cur
-	}
-	var diff map[string]float64
-	for coin, px := range mids {
-		if !isFinitePositive(px) || coin == "" {
-			continue
-		}
-		if prev, ok := cur[coin]; !ok || prev != px {
-			cur[coin] = px
-			if diff == nil {
-				diff = make(map[string]float64, 16)
-			}
-			diff[coin] = px
-		}
-	}
-	if len(diff) > 0 || fc.midsUpdatedMs[v] == 0 {
-		fc.midsUpdatedMs[v] = nowMs
-	}
+	diff, _ := fc.mergeMids(strings.ToLower(strings.TrimSpace(venue)), mids, nowMs, nil, false)
 	return diff
 }
 
-// GetAllMids returns a shallow copy of the cached venue mid prices and their update timestamp.
-func (fc *FeedCache) GetAllMids(venue string) (map[string]float64, int64, bool) {
-	if fc == nil {
-		return nil, 0, false
+func (fc *FeedCache) mergeMids(v string, mids map[string]float64, now int64, expected *midsVersion, full bool) (map[string]float64, bool) {
+	fc.midsMu.Lock()
+	defer fc.midsMu.Unlock()
+	if fc.midsByVenue == nil {
+		fc.midsByVenue = make(map[string]venueMids)
 	}
-	v := strings.ToLower(strings.TrimSpace(venue))
+	state := fc.midsByVenue[v]
+	if expected != nil && state.version.generation != expected.generation {
+		return nil, false
+	}
+	if state.prices == nil {
+		state.prices = make(map[string]midPrice, len(mids))
+	}
+	var diff map[string]float64
+	observed := 0
+	for coin, px := range mids {
+		if coin == "" || !isFinitePositive(px) {
+			continue
+		}
+		prev := state.prices[coin]
+		if expected != nil {
+			// Protect only symbols observed since the request began. An
+			// update in one market must not freeze unrelated stale prices.
+			if prev.liveRevision > expected.revision {
+				continue
+			}
+			observed++
+			if prev.price != px {
+				state.prices[coin] = midPrice{price: px}
+			}
+			continue
+		}
+		observed++
+		state.prices[coin] = midPrice{price: px, liveRevision: state.version.revision + 1}
+		if prev.liveRevision != 0 && prev.price == px {
+			continue
+		}
+		if diff == nil {
+			diff = make(map[string]float64, 16)
+		}
+		diff[coin] = px
+	}
+	if observed == 0 {
+		return nil, false
+	}
+	// Even an unchanged live observation supersedes an earlier HTTP read.
+	// A partial heartbeat alone cannot refresh the rest of the venue.
+	if expected == nil {
+		state.version.revision++
+		// After reconnect the first live frame starts the partial window.
+		// Later deltas cannot postpone the missing snapshot indefinitely.
+		if state.covered == 0 || (state.full && observed == len(state.prices) && len(diff) > 0) {
+			state.covered = now
+		}
+	} else {
+		// A new seed cannot refresh symbols missing from its response.
+		// Preserve only observations made after this request began.
+		for coin, price := range state.prices {
+			if _, ok := mids[coin]; !ok && price.liveRevision <= expected.revision {
+				delete(state.prices, coin)
+			}
+		}
+		state.covered = now
+		state.full = full
+	}
+	if expected != nil || len(diff) > 0 {
+		state.updated = max(state.updated, now)
+	}
+	fc.midsByVenue[v] = state
+	return diff, true
+}
+
+// Pass zero for an unconditional snapshot. On a stale lookup only the
+// version is needed to coordinate the refresh.
+func (fc *FeedCache) midsSnapshot(v string, freshAt int64) (AllMidsPayload, midsVersion) {
+	if fc == nil {
+		return AllMidsPayload{}, midsVersion{}
+	}
 	fc.midsMu.RLock()
 	defer fc.midsMu.RUnlock()
-	cur := fc.midsByVenue[v]
-	if len(cur) == 0 {
-		return nil, 0, false
+	state := fc.midsByVenue[v]
+	if len(state.prices) == 0 || freshAt != 0 && (freshAt < state.updated || freshAt-state.covered >= 5000) {
+		return AllMidsPayload{}, state.version
 	}
-	out := make(map[string]float64, len(cur))
-	for k, val := range cur {
-		out[k] = val
+	out := make(map[string]float64, len(state.prices))
+	for coin, value := range state.prices {
+		out[coin] = value.price
 	}
-	return out, fc.midsUpdatedMs[v], true
+	// A single timestamp describes the entire map. A newer live price
+	// must not advance the reported age of untouched prices.
+	return AllMidsPayload{Venue: v, Timestamp: state.covered, Mids: out, Full: state.full}, state.version
+}
+
+// GetAllMids returns an independent copy of the cached venue prices.
+func (fc *FeedCache) GetAllMids(venue string) (map[string]float64, int64, bool) {
+	m, _ := fc.midsSnapshot(strings.ToLower(strings.TrimSpace(venue)), 0)
+	return m.Mids, m.Timestamp, len(m.Mids) > 0
 }
 
 // AppendLiquidation stores a live forced liquidation print in the per-base circular ring buffer.

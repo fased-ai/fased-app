@@ -16,7 +16,7 @@ func TestPR5E8ZeroAllocRingBufLazyHigherTFAndZeroCopyBook(t *testing.T) {
 	now := time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC)
 	fc := newFeedCache(func() time.Time { return now })
 
-	baseMs := now.UnixMilli()
+	baseMs := now.Add(-5 * time.Minute).UnixMilli()
 	// Warm shard + slice capacities with 5 trades across 5 minutes so 5m can aggregate lazily.
 	for i := 0; i < 5; i++ {
 		var buf [maxTrackedIntervals]IntervalCandle
@@ -152,10 +152,17 @@ func TestPR5E8HyperliquidAllMidsWSAndTrailingL2Coalescer(t *testing.T) {
 	// Verify leading + trailing L2 coalescer delivers final delta even during rapid burst.
 	bookCh, unsubBook := svc.Subscribe(Filter{Type: "orderbook", Venue: VenueHyperliquid, Symbol: "BTC"})
 	defer unsubBook()
+	releaseBTC := svc.AcquireFeed(VenueHyperliquid, "BTC")
+	defer releaseBTC()
+	svc.hub.mu.Lock()
 	svc.hub.bookEmitWindow = 40 * time.Millisecond
-	svc.hub.ingestOrderBook(VenueHyperliquid, "BTC", OrderBookSnapshot{Venue: VenueHyperliquid, Symbol: "BTC", MidPrice: 96000})
-	svc.hub.ingestOrderBook(VenueHyperliquid, "BTC", OrderBookSnapshot{Venue: VenueHyperliquid, Symbol: "BTC", MidPrice: 96005})
-	svc.hub.ingestOrderBook(VenueHyperliquid, "BTC", OrderBookSnapshot{Venue: VenueHyperliquid, Symbol: "BTC", MidPrice: 96010})
+	svc.hub.mu.Unlock()
+	start := time.Now().UnixMilli() - 3
+	for i, mid := range []float64{96000, 96005, 96010} {
+		book := buildOrderBookSnapshot(VenueHyperliquid, "BTC", start+int64(i),
+			[]OrderBookLevel{{Price: mid - 1, Size: 1}}, []OrderBookLevel{{Price: mid + 1, Size: 1}}, VenueHyperliquid)
+		svc.hub.ingestOrderBook(VenueHyperliquid, "BTC", book)
+	}
 
 	finalMid := 0.0
 	bDeadline := time.After(2 * time.Second)

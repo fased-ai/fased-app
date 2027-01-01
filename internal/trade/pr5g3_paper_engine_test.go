@@ -18,7 +18,7 @@ func TestPR5G3PaperSpotHoldingsBlockShortAndSyncBalances(t *testing.T) {
 		DataDir: t.TempDir(),
 		Now:     func() time.Time { return now },
 		MarketReader: func(_ context.Context, _, _, _ string, _ int) ([]marketdata.Candle, error) {
-			return makeTestCandles(price, []float64{price, price}), nil
+			return makeTestCandlesAt(now, price, []float64{price, price}), nil
 		},
 	})
 	if err != nil {
@@ -148,9 +148,9 @@ func TestPR5G3PaperProcessAllMidsAliasAndGridTickCrossing(t *testing.T) {
 		Now:     func() time.Time { return now },
 		MarketReader: func(_ context.Context, _, sym, _ string, _ int) ([]marketdata.Candle, error) {
 			if sym == "HYPE/USDC" || sym == "@107" {
-				return makeTestCandles(25, []float64{25, 25}), nil
+				return makeTestCandlesAt(now, 25, []float64{25, 25}), nil
 			}
-			return makeTestCandles(100, []float64{100, 100}), nil
+			return makeTestCandlesAt(now, 100, []float64{100, 100}), nil
 		},
 		SymbolAliasResolver: func(_ string, sym string) []string {
 			if sym == "HYPE/USDC" || sym == "@107" {
@@ -238,7 +238,7 @@ func TestPR5G3PaperPerPositionFunding1xShortLiqAndIsolatedCap(t *testing.T) {
 		DataDir: t.TempDir(),
 		Now:     func() time.Time { return now },
 		MarketReader: func(_ context.Context, _, _, _ string, _ int) ([]marketdata.Candle, error) {
-			return makeTestCandles(100, []float64{100, 100}), nil
+			return makeTestCandlesAt(now, 100, []float64{100, 100}), nil
 		},
 	})
 	if err != nil {
@@ -318,7 +318,7 @@ func TestPR5G3PaperPositionTPSLResetTxAndFillEvent(t *testing.T) {
 		DataDir: t.TempDir(),
 		Now:     func() time.Time { return now },
 		MarketReader: func(_ context.Context, _, _, _ string, _ int) ([]marketdata.Candle, error) {
-			return makeTestCandles(100, []float64{100, 100}), nil
+			return makeTestCandlesAt(now, 100, []float64{100, 100}), nil
 		},
 		OnPaperFill: func(_ context.Context, fill PaperFill) error {
 			mu.Lock()

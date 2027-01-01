@@ -709,3 +709,25 @@ func TestLighterTestnetSmallRoundTrip(t *testing.T) {
 		t.Fatalf("testnet projection %+v", rows)
 	}
 }
+
+func TestBlock3SplitFeePrecision(t *testing.T) {
+	var total int64
+	for _, x := range []struct {
+		amount, fee, net float64
+		feeE8, lossE8    int64
+	}{
+		{.00025, .01101950, -.02176950, 1101950, 2176950},
+		{.00004, .001763, -.003603, 176300, 360300},
+		{.00001, .00044050, -.00107050, 44050, 107050},
+	} {
+		row := closedVenueEntry(JournalEntry{Seat: "hyperliquid"}, tradeexec.JournalFill{Symbol: "BTC", AtMS: 1798500601835}, "testnet", 49002, x.amount, x.fee, 1798500551023, x.net)
+		got := int64(math.Round(row.FeeUSD * 1e8))
+		if got != x.feeE8 || int64(math.Round(-row.PnLUSD*1e8)) != x.lossE8 {
+			t.Errorf("qty %g fee %.8f net %.8f", x.amount, row.FeeUSD, row.PnLUSD)
+		}
+		total += got
+	}
+	if total != 1322300 {
+		t.Fatalf("fees %d", total)
+	}
+}

@@ -209,10 +209,10 @@ if { exec 3<>/dev/tty; } 2>/dev/null; then
 fi
 if [[ $(id -u) != 0 && $os_name == linux && $profile == server && $action == install && $hardened == 1 ]]; then
   if ! command -v sudo >/dev/null 2>&1; then
-    die 'Server setup requires root privileges. Re-run as root or with sudo: curl -fsSL https://github.com/fased-ai/fased-app/releases/latest/download/install.sh | sudo bash -s -- --server'
+    die 'Server setup requires an administrator. Verify the installer and archive before using the server installation guide.'
   fi
   if [[ $has_tty == 0 ]] && ! sudo -n true >/dev/null 2>&1; then
-    die 'Server setup requires sudo in non-interactive mode. Run: curl -fsSL https://github.com/fased-ai/fased-app/releases/latest/download/install.sh | sudo bash -s -- --server'
+    die 'Run the verified server installer in an interactive terminal to authorize setup.'
   fi
 fi
 needs_tty=0
@@ -383,23 +383,21 @@ case "$profile" in
       fi
       printf '\n%s\n' "$(wiz_paint '\033[38;2;229;71;106m\033[1m' '╭─ FASED IS READY ─────────────────────────────────────────────╮')" >&2
       printf '  %s\n' "$(wiz_paint '\033[97m\033[1m' "URL:  http://$listen")" >&2
-      if [[ $os_name == darwin && $opened_browser == 0 ]]; then
-        printf '  %s\n' "$(wiz_paint '\033[2m' "Tip:  Run 'fased open' to launch an authenticated local browser session.")" >&2
+      cli=$(command -v fased || true)
+      if [[ -n $cli && ! $cli -ef "$app_root/fased-app" ]]; then
+        printf '  CLI conflict. Keep the other installation and use the path below.\n' >&2
       fi
-      if [[ ":${PATH:-}:" != *":$bin_dir:"* ]]; then
-        printf '  %s\n' "$(wiz_paint '\033[33m' "PATH: Add $bin_dir to your PATH to run 'fased' directly.")" >&2
-      fi
+      printf '  Engine: %q\n' "$app_root/fased-app" >&2
       printf '\n  %s\n' "$(wiz_paint '\033[97m\033[1m' 'WHAT HAPPENS NEXT:')" >&2
-      printf '  1. Open the URL above on this computer only. Return with fased open.\n' >&2
+      printf '  1. Open the URL above on this computer only.\n' >&2
       printf '  2. Create and confirm your Owner Password (at least 6 characters) in Fased, or skip for now.\n' >&2
       printf '  3. Manage your password and optional passkey in Settings > Security.\n' >&2
       printf '\n  %s\n' "$(wiz_paint '\033[97m\033[1m' 'HELPER COMMANDS:')" >&2
-      printf '  • Open UI:          fased open\n' >&2
-      printf '  • Service status:   fased service status\n' >&2
-      printf '  • Managed restart:   fased service restart\n' >&2
-      printf '  • Full diagnostics: fased doctor\n' >&2
-      printf '  • Manual update:    fased update self\n' >&2
-      printf '  • Uninstall cleanly: fased uninstall (--purge deletes state)\n' >&2
+      printf '  • Open UI:          %q open\n' "$app_root/fased-app" >&2
+      printf '  • Service status:   %q service status\n' "$app_root/fased-app" >&2
+      printf '  • Managed restart:  %q service restart\n' "$app_root/fased-app" >&2
+      printf '  • Check ownership:  %q doctor\n' "$app_root/fased-app" >&2
+      printf '  • Manual update:    %q update self\n' "$app_root/fased-app" >&2
       printf '%s\n\n' "$(wiz_paint '\033[38;2;229;71;106m' '╰──────────────────────────────────────────────────────────────╯')" >&2
     fi
     ;;

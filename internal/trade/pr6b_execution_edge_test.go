@@ -53,6 +53,15 @@ func TestPR6BChaseLimitPaperRepriceAndMakerFill(t *testing.T) {
 		t.Fatalf("expected initial chase price %.6f, got %.6f", wantInit, plan.EntryPrice)
 	}
 
+	bidPx, askPx = 101, 100
+	now = now.Add(4 * time.Second)
+	if _, err := svc.ProcessTick(t.Context(), marketdata.VenueHyperliquid, "SOL", 105, now.Unix()); err != nil {
+		t.Fatal(err)
+	}
+	if p, err := svc.store.getPlan(t.Context(), plan.ID); err != nil || p.ChaseReprices != 0 || p.EntryPrice != plan.EntryPrice {
+		t.Fatalf("crossed book repriced Paper: %v %v", p.EntryPrice, err)
+	}
+	bidPx, askPx = 104.9, 105.1
 	// Price rallies to 105 -> chase price must reprice upward but NEVER exceed ChaseMaxPrice (101.0).
 	now = now.Add(5 * time.Second)
 	if _, err := svc.ProcessTick(t.Context(), marketdata.VenueHyperliquid, "SOL", 105.0, now.Unix()); err != nil {
@@ -66,6 +75,7 @@ func TestPR6BChaseLimitPaperRepriceAndMakerFill(t *testing.T) {
 		t.Fatalf("expected chase plan repriced and clamped at cap 101.0, got %+v", snap.Plans[0])
 	}
 
+	bidPx, askPx = 100.7, 100.9
 	// Pullback to 100.8 crosses resting maker bid at 101.0 -> fills as Maker!
 	now = now.Add(5 * time.Second)
 	if _, err := svc.ProcessTick(t.Context(), marketdata.VenueHyperliquid, "SOL", 100.8, now.Unix()); err != nil {
@@ -257,6 +267,7 @@ func TestPR6BMultiTPAutoBreakevenAndTrailingStopPaper(t *testing.T) {
 func TestPR6BLiveChaseLimitIcebergAndAutoBreakeven(t *testing.T) {
 	now := time.Unix(1_700_000_000, 0).UTC()
 	var bid, ask float64 = 100.0, 100.2
+	bookOK := true
 	var mu sync.Mutex
 	var execCalls []OrderRequest
 	var modCalls []struct {
@@ -274,7 +285,7 @@ func TestPR6BLiveChaseLimitIcebergAndAutoBreakeven(t *testing.T) {
 			return []marketdata.Candle{{Time: now.Unix(), Open: bid, High: ask, Low: bid, Close: (bid + ask) / 2}}, nil
 		},
 		BookReader: func(_ context.Context, _, _ string) (float64, float64, bool) {
-			return bid, ask, true
+			return bid, ask, bookOK
 		},
 		FastLaneReader: func() *FastLaneTelemetry {
 			return &FastLaneTelemetry{Enabled: true, Connected: true, LastTransport: "ws", LastLatencyMs: 42, WSRequests: 3}
@@ -347,6 +358,16 @@ func TestPR6BLiveChaseLimitIcebergAndAutoBreakeven(t *testing.T) {
 	if chasePlan.Status != StatusActive || chasePlan.ExecTransport != "ws" {
 		t.Fatalf("unexpected live chase plan: %+v", chasePlan)
 	}
+	bookOK = false
+	bid, ask = 101, 101.2
+	now = now.Add(5 * time.Second)
+	if _, err := svc.EvaluateActive(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if len(modCalls) != 0 {
+		t.Fatal("unavailable book reached live modifier")
+	}
+	bookOK = true
 	bid, ask = 102.0, 102.2
 	now = now.Add(5 * time.Second)
 	if _, err := svc.EvaluateActive(t.Context()); err != nil {
@@ -435,5 +456,31 @@ func TestPR6BLiveChaseLimitIcebergAndAutoBreakeven(t *testing.T) {
 	snap, err := svc.GetSnapshot(t.Context())
 	if err != nil || snap.FastLane == nil || !snap.FastLane.Enabled || snap.FastLane.LastTransport != "ws" || snap.FastLane.LastLatencyMs != 42 {
 		t.Fatalf("unexpected FastLane snapshot: %+v err=%v", snap.FastLane, err)
+	}
+}
+
+func TestChaseRejectsInvalidBookBeforeDispatch(t *testing.T) {
+	for _, mode := range []string{ExecutionModePaper, ExecutionModeLive} {
+		for _, tc := range []struct {
+			name     string
+			bid, ask float64
+			ok       bool
+		}{{"offline", 0, 0, false}, {"crossed", 101, 100, true}, {"locked", 100, 100, true}, {"empty", 100, 0, true}, {"invalid", math.NaN(), 101, true}} {
+			t.Run(mode+"/"+tc.name, func(t *testing.T) {
+				var dispatched bool
+				svc, err := NewService(Config{DataDir: t.TempDir(), BookReader: func(context.Context, string, string) (float64, float64, bool) { return tc.bid, tc.ask, tc.ok }, LiveExecutor: func(context.Context, OrderRequest, float64) (LiveExecReceipt, error) {
+					dispatched = true
+					return LiveExecReceipt{}, nil
+				}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer svc.Close()
+				_, err = svc.SubmitOrder(t.Context(), OrderRequest{Venue: marketdata.VenueHyperliquid, Symbol: "BTC", AccountID: map[string]string{ExecutionModeLive: "venue:hl_1"}[mode], ExecutionMode: mode, Strategy: StrategyChaseLimit, Side: SideBuy, Quantity: 1, EntryPrice: 100})
+				if dispatched || err == nil || !strings.Contains(err.Error(), "book") {
+					t.Fatalf("dispatch=%v rejection=%v", dispatched, err)
+				}
+			})
+		}
 	}
 }

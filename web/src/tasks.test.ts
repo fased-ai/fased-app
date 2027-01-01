@@ -642,3 +642,113 @@ it("keeps the UTC date and seconds visible across a local midnight boundary", ()
   expect(taskExpiryLabel(1798518600)).toContain("2026-12-29 04:30:00 UTC");
   expect(taskExpiryLabel(1798515393)).toContain("2026-12-29 03:36:33 UTC");
 });
+
+it("distinguishes unsettled task costs from confirmed charges", async () => {
+  const { createElement } = await import("react");
+  const { renderToStaticMarkup } = await import("react-dom/server");
+  const { TaskRunInspector } = await import("./pages/TaskRunInspector");
+  const render = (status: string, costMicroUsd?: number) =>
+    renderToStaticMarkup(
+      createElement(TaskRunInspector, {
+        task: {
+          id: "t",
+          name: "Review",
+          status: "paused",
+          goalDomain: "research",
+          scheduleKind: "interval",
+          execMode: "ai_agent",
+        },
+        allTasks: [],
+        wallets: [],
+        personas: [],
+        runningIds: [],
+        detail: { runs: [{ id: "run", status, costMicroUsd, durationMs: 2 }] },
+      } as unknown as Parameters<typeof TaskRunInspector>[0]),
+    );
+  for (const cost of [0, undefined]) {
+    const html = render("uncertain", cost);
+    expect(html).toContain("Cost unconfirmed");
+    expect(html).not.toContain("$0.00");
+  }
+  const held = render("uncertain", 23);
+  expect(held).toContain("Cost unconfirmed");
+  expect(held).toContain("Recorded amount");
+  expect(held).toContain("$0.000023");
+  expect(render("completed", 23)).not.toContain("Cost unconfirmed");
+});
+
+it("keeps the strongest missed event warning through ordinary reloads", async () => {
+  const { createElement } = await import("react");
+  const { renderToStaticMarkup } = await import("react-dom/server");
+  const { lookupWarning, TaskGapAlert } =
+    await import("./pages/tasks/TaskToolbar");
+  expect(lookupWarning(null, { taskLookupGap: "private" })).toBeNull();
+  const first = lookupWarning(null, { taskLookupGap: "withheld" });
+  expect(first).toBe("withheld");
+  const strong = lookupWarning(first, { taskLookupGap: "limited" });
+  expect(lookupWarning(strong, undefined)).toBe("limited");
+  expect(lookupWarning(strong, { taskLookupGap: "withheld" })).toBe("limited");
+  const render = (gap: typeof first) =>
+    renderToStaticMarkup(
+      createElement(TaskGapAlert, { gap, dismiss: () => {} }),
+    );
+  expect(render(null)).toBe("");
+  expect(render(first)).toContain("Refresh the source");
+  expect(render(strong)).toContain("Replay protection is limited");
+  expect(render(strong)).toContain('role="alert"');
+  expect(render(strong)).toContain("Dismiss");
+});
+
+it("keeps an imported ALO signal preview separate from Paper approval", async () => {
+  const { previewHubSignal, signalPreviewScript } = await import("./tasks");
+  const task = {
+    id: "a/b",
+    createdVia: "hub",
+    status: "draft",
+    execMode: "standalone",
+    executionBinding: { venue: "lighter", symbol: "BTC" },
+    policyHash: "policy",
+    workflowGraph: {
+      nodes: [
+        { subtype: "interval" },
+        { subtype: "market_candle", config: { interval: "5m" } },
+        { subtype: "fasedscript", config: { scriptId: "rule" } },
+        { subtype: "trade_order", config: { orderType: "alo" } },
+        { subtype: "reflect_4gate" },
+      ],
+    },
+  } as unknown as import("./tasks").UniversalTask;
+  const ok = {
+    mode: "signal_preview",
+    scriptId: "rule",
+    symbol: "BTC",
+    interval: "5m",
+    signal: "long",
+    bars: 200,
+  };
+  const request = vi.fn().mockResolvedValue(ok);
+  const core = { request } as unknown as Parameters<typeof previewHubSignal>[0];
+  expect(await previewHubSignal(core, task)).toEqual(ok);
+  expect(request).toHaveBeenCalledWith("tasks/a%2Fb/signal-preview", "POST", {
+    policyHash: "policy",
+  });
+  for (const mismatch of [
+    { reviewId: "fake" },
+    { mode: "replay" },
+    { scriptId: "other" },
+    { symbol: "ETH" },
+    { interval: "1m" },
+    { bars: 0 },
+    { signal: "private" },
+  ]) {
+    request.mockResolvedValueOnce({ ...ok, ...mismatch });
+    await expect(previewHubSignal(core, task)).rejects.toThrow(
+      "Signal preview unavailable",
+    );
+  }
+  expect(signalPreviewScript({ ...task, execMode: "hybrid" })).toBe("");
+  expect(signalPreviewScript({ ...task, createdVia: "hub_fork" })).toBe("");
+  expect(
+    request.mock.calls.every(([path]) => path.endsWith("/signal-preview")),
+  ).toBe(true);
+});

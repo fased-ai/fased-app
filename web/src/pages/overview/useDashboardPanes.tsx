@@ -232,9 +232,11 @@ export function useDashboardPanes(
                 <span className="dash-row-title-line">
                   <strong>
                     {session.t(
-                      session.tradeSnap.killSwitchActive
-                        ? "Emergency stop"
-                        : "Active",
+                      dashboardData.tradingStopped === null
+                        ? "Trading status unknown"
+                        : dashboardData.tradingStopped
+                          ? "Emergency stop"
+                          : "Active",
                     )}
                   </strong>
                   <span className="f-pill">{session.t("Paper")}</span>
@@ -305,16 +307,11 @@ export function useDashboardPanes(
               <button
                 type="button"
                 className="secondary"
+                key={dashboardData.automationAction}
                 disabled={dashboardData.controlDisabled}
-                onClick={() => void dashboardData.toggleAutomationState()}
+                onClick={() => void dashboardData.applyAutomationAction()}
               >
-                {session.t(
-                  session.autoState?.killSwitchActive
-                    ? "Clear kill switch"
-                    : session.autoState?.paused
-                      ? "Resume"
-                      : "Pause",
-                )}
+                {session.t(dashboardData.automationActionLabel)}
               </button>
             </div>
           )}

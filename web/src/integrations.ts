@@ -4,6 +4,10 @@ export type ExternalMCPRemoteTool = {
   name: string;
   description?: string;
   inputSchema?: Record<string, unknown>;
+  annotations?: Record<string, unknown>;
+  schemaSha256?: string;
+  pendingSchemaSha256?: string;
+  schemaDrift?: boolean;
 };
 
 export type ExternalMCPRemoteResource = {
@@ -92,15 +96,61 @@ export function syncExternalMCPClient(core: CoreRequestOnly, id: string) {
   );
 }
 
-export function callExternalMCPTool(
+export function needsToolReview(tool: ExternalMCPRemoteTool) {
+  return Boolean(tool.schemaDrift || tool.pendingSchemaSha256);
+}
+
+export function canApproveTool(tool: ExternalMCPRemoteTool) {
+  const digest = /^[a-f0-9]{64}$/;
+  const previous = tool.schemaSha256 ?? "";
+  return (
+    tool.schemaDrift === true &&
+    !!tool.name &&
+    (previous === "" || digest.test(previous)) &&
+    digest.test(tool.pendingSchemaSha256 ?? "") &&
+    previous !== tool.pendingSchemaSha256
+  );
+}
+
+export async function approveExternalMCPTool(
+  core: CoreRequestOnly,
+  server: Pick<ExternalMCPServer, "id" | "endpoint">,
+  tool: ExternalMCPRemoteTool,
+) {
+  const invalid = "Sync again to review the latest definition.";
+  if (!canApproveTool(tool) || !server.endpoint) throw new Error(invalid);
+  const updated = await core.request<ExternalMCPServer>(
+    `mcp/clients/${encodeURIComponent(server.id)}/approve-schema`,
+    "POST",
+    {
+      endpoint: server.endpoint,
+      tool: tool.name,
+      schemaSha256: tool.schemaSha256 ?? "",
+      pendingSchemaSha256: tool.pendingSchemaSha256,
+    },
+  );
+  const accepted = updated.tools?.find((item) => item.name === tool.name);
+  if (
+    updated.id !== server.id ||
+    updated.endpoint !== server.endpoint ||
+    !accepted ||
+    needsToolReview(accepted) ||
+    accepted.schemaSha256 !== tool.pendingSchemaSha256
+  )
+    throw new Error(invalid);
+  return updated;
+}
+
+export async function callExternalMCPTool(
   core: CoreRequestOnly,
   id: string,
-  tool: string,
+  tool: ExternalMCPRemoteTool,
   args: Record<string, unknown> = {},
 ) {
+  if (needsToolReview(tool)) throw new Error("Calls blocked until approval");
   return core.request<ExternalMCPCallResult>(
     `mcp/clients/${encodeURIComponent(id)}/call`,
     "POST",
-    { tool, arguments: args },
+    { tool: tool.name, arguments: args },
   );
 }

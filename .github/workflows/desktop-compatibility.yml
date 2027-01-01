@@ -6,6 +6,8 @@ permissions:
 concurrency:
   group: native-compatibility-${{ github.ref }}
   cancel-in-progress: false
+env:
+  GOTOOLCHAIN: local
 jobs:
   desktop:
     strategy:
@@ -24,7 +26,7 @@ jobs:
           cache: npm
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: "1.26.x"
+          go-version-file: ".go-version"
           cache-dependency-path: |
             go.sum
             desktop/go.sum

@@ -96,6 +96,14 @@ func (m *mockHooks) SetAutomationState(_ context.Context, action, reason, actor 
 	return m.state, nil
 }
 
+// A nil embedded interface panics if a preview touches any controller method.
+type previewTrap struct {
+	ControllerHooks
+	BriefHooks
+	TradeControlHooks
+	TaskHooks
+}
+
 func TestAuthorizationCommandsOffsetAndRedaction(t *testing.T) {
 	dir := t.TempDir()
 	now := time.Date(2026, 11, 24, 13, 0, 0, 0, time.UTC)
@@ -239,42 +247,66 @@ func TestAuthorizationCommandsOffsetAndRedaction(t *testing.T) {
 		t.Fatalf("expected persisted monotonic offset 13, got %d", lastOffset)
 	}
 
-	// Test bare /alerts (zero-arg), bounded /alerts N, and status inline callback routing.
-	if bareAlerts, err := svc.SimulateCommand(t.Context(), 777001, "/alerts"); err != nil || !bareAlerts.Authorized || !strings.Contains(bareAlerts.Text, "Recent Alerts") {
-		t.Fatalf("bare /alerts regression failed: %+v err=%v", bareAlerts, err)
+	// The preview must not even read through a controller hook.
+	before, err := svc.GetConfig(t.Context())
+	if err != nil {
+		t.Fatal(err)
 	}
-	if twoAlerts, err := svc.SimulateCommand(t.Context(), 777001, "/alerts 2"); err != nil || !twoAlerts.Authorized || !strings.Contains(twoAlerts.Text, "Recent Alerts") {
-		t.Fatalf("/alerts 2 regression failed: %+v err=%v", twoAlerts, err)
+	svc.SetHooks(&previewTrap{})
+	for _, text := range []string{"/status", "/approve ap-draft-1", "/kill drawdown", "/close SOL paper", "/task_resume id", "/alerts", "/positions"} {
+		reply, err := svc.SimulateCommand(t.Context(), 777001, text)
+		if err != nil || !reply.Authorized || len(reply.Buttons) != 0 || !strings.Contains(reply.Text, "Preview") {
+			t.Errorf("unsafe preview %s: %v %v", text, reply, err)
+		}
+	}
+	after, err := svc.GetConfig(t.Context())
+	if err != nil || len(after.RecentDeliveries) != len(before.RecentDeliveries) {
+		t.Fatal("preview recorded an operational receipt")
+	}
+	if reply := ExecuteCommand(t.Context(), hooks, []int64{777001}, 777001, 0, "/kill", ""); reply.Authorized {
+		t.Fatal("missing sender accepted")
+	}
+	svc.SetHooks(hooks)
+
+	route := func(text string) CommandReply {
+		return ExecuteCommand(t.Context(), hooks, []int64{777001}, 777001, 777001, text, "")
+	}
+	// Test bare /alerts (zero-arg), bounded /alerts N, and status inline callback routing.
+	if bareAlerts := route("/alerts"); !bareAlerts.Authorized || !strings.Contains(bareAlerts.Text, "Recent Alerts") {
+		t.Fatalf("bare /alerts regression failed: %+v", bareAlerts)
+	}
+	if twoAlerts := route("/alerts 2"); !twoAlerts.Authorized || !strings.Contains(twoAlerts.Text, "Recent Alerts") {
+		t.Fatalf("/alerts 2 regression failed: %+v", twoAlerts)
 	}
 	if cbCmd, cbArgs := ParseCallbackData("status"); cbCmd != "status" || cbArgs != "" {
 		t.Fatalf("ParseCallbackData(status) = (%q, %q), want (\"status\", \"\")", cbCmd, cbArgs)
 	}
 
-	// Test request_secret refusal and valid draft approval via SimulateCommand.
-	secReply, err := svc.SimulateCommand(t.Context(), 777001, "/approve ap-secret-1")
-	if err != nil || !strings.Contains(secReply.Text, "disabled over Telegram") {
-		t.Fatalf("expected request_secret refusal, got %+v err=%v", secReply, err)
+	// Test request_secret refusal and valid draft approval through the fixture controller.
+	secReply := route("/approve ap-secret-1")
+	if !strings.Contains(secReply.Text, "disabled over Telegram") {
+		t.Fatalf("expected request_secret refusal, got %+v", secReply)
 	}
 
-	okReply, err := svc.SimulateCommand(t.Context(), 777001, "/approve ap-draft-1 looks solid")
-	if err != nil || !strings.Contains(okReply.Text, "approved ap-draft-1") {
-		t.Fatalf("expected draft approval success, got %+v err=%v", okReply, err)
+	okReply := route("/approve ap-draft-1 looks solid")
+	if !strings.Contains(okReply.Text, "approved ap-draft-1") {
+		t.Fatalf("expected draft approval success, got %+v", okReply)
 	}
 
 	// Kill switch blocks /approve and /resume, and /unkill requires exact CONFIRM token.
-	killReply, _ := svc.SimulateCommand(t.Context(), 777001, "/kill drawdown")
+	killReply := route("/kill drawdown")
 	if !strings.Contains(killReply.Text, "KILL SWITCH ACTIVE") {
 		t.Fatalf("expected kill activation, got %+v", killReply)
 	}
-	blockedApprove, _ := svc.SimulateCommand(t.Context(), 777001, "/approve ap-draft-1")
+	blockedApprove := route("/approve ap-draft-1")
 	if !strings.Contains(blockedApprove.Text, "failed:") {
 		t.Fatalf("expected approve blocked under kill switch, got %+v", blockedApprove)
 	}
-	badUnkill, _ := svc.SimulateCommand(t.Context(), 777001, "/unkill")
+	badUnkill := route("/unkill")
 	if !strings.Contains(badUnkill.Text, "CONFIRM") {
 		t.Fatalf("expected /unkill CONFIRM guard, got %+v", badUnkill)
 	}
-	goodUnkill, _ := svc.SimulateCommand(t.Context(), 777001, "/unkill CONFIRM")
+	goodUnkill := route("/unkill CONFIRM")
 	if !strings.Contains(goodUnkill.Text, "Kill switch cleared") {
 		t.Fatalf("expected /unkill CONFIRM success, got %+v", goodUnkill)
 	}

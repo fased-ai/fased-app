@@ -111,6 +111,9 @@ func (s *Service) GetOrderbookHeatmap(ctx context.Context, venue, symbol string,
 
 	minP, maxP := math.Inf(1), math.Inf(-1)
 	for _, sn := range snaps {
+		if sn.Quality == "legacy-seconds" && len(sn.Bids) == 0 && len(sn.Asks) == 0 {
+			return OrderbookHeatmap{}, errors.New("legacy depth observation has no recorded levels")
+		}
 		for _, b := range sn.Bids {
 			if b.Price > 0 {
 				minP = math.Min(minP, b.Price)
@@ -1047,6 +1050,16 @@ func (s *Service) QueryMarketPoints(ctx context.Context, q MarketPointsQuery) (M
 		Fixture:   s.fixtureMode,
 	}
 
+	var days recorderDays
+	if historical && ds != "candles" && ds != "composite" && q.From/86400 != q.To/86400 {
+		var err error
+		days, err = s.store.recorderReadDays(ctx)
+		if err != nil {
+			return res, err
+		}
+		ctx = context.WithValue(ctx, recorderDaysKey{s.store}, days)
+	}
+
 	// The composite contains production feeds only. Testnets can still
 	// return their own recorded observations, never a production fallback.
 	allowComposite := !historical && venue != VenueHyperliquidTestnet && venue != VenueLighterTestnet
@@ -1057,10 +1070,12 @@ func (s *Service) QueryMarketPoints(ctx context.Context, q MarketPointsQuery) (M
 		var series CandleSeries
 		var err error
 		if historical {
-			step, e := IntervalSeconds(interval)
-			if e != nil {
-				return res, e
+			res.Interval, err = NormalizeInterval(interval)
+			if err != nil {
+				return res, err
 			}
+			interval = res.Interval
+			step := validIntervals[interval]
 			series = CandleSeries{Venue: v, Symbol: sym, Source: "sqlite", Fixture: s.fixtureMode}
 			if q.To > step {
 				series.Candles, err = s.store.queryCandles(ctx, v, sym, interval, q.From, q.To-step, q.To, limit)
@@ -1291,6 +1306,8 @@ func (s *Service) QueryMarketPoints(ctx context.Context, q MarketPointsQuery) (M
 	}
 
 	if historical {
+		// Depth can filter snapshots after applying its own sample limit.
+		mayHaveSkipped := ds == "orderbook" || len(res.Points) >= limit || (ds == "liquidations" && len(res.Points) >= 1000)
 		points := res.Points[:0]
 		for _, pt := range res.Points {
 			if pt.Time >= q.From && pt.Time <= q.To && (symbol == "" || pt.Symbol == symbol) && (venue == "" || pt.Venue == venue) {
@@ -1304,10 +1321,38 @@ func (s *Service) QueryMarketPoints(ctx context.Context, q MarketPointsQuery) (M
 			if res.Source != "missing-depth" {
 				res.Source = "missing-coverage"
 			}
-		case ds == "orderbook":
-			res.Quality = "sampled"
-		case res.Quality == "":
+		case ds != "candles":
+			stream := map[string]string{"trades": "trade", "orderbook": "depth", "funding": "derivatives", "oi": "derivatives", "liquidations": "liquidation"}[ds]
+			gaps, err := s.recordingGaps(ctx, -1)
+			if err != nil {
+				return MarketPointsResponse{}, err
+			}
 			res.Quality = "recorded"
+			if ds == "orderbook" {
+				res.Quality = "sampled"
+			}
+			from := q.From
+			if from == 0 {
+				from = points[0].Time
+			}
+			if days.missing(from, q.To) || gaps.overlaps(venue, symbol, stream, q.From, q.To) {
+				res.Quality = "partial"
+			} else if mayHaveSkipped && from/86400 < points[0].Time/86400 {
+				// LIMIT may have skipped older files. Bound additional probes
+				// to one handle pool and withhold complete coverage beyond it.
+				n := points[0].Time/86400 - from/86400
+				if n > defaultMaxOpenPartitions {
+					res.Quality = "partial"
+				} else {
+					for i := int64(0); i < n; i++ {
+						h, err := s.store.borrowReplayDay(ctx, recorderDayKeyForUnixSec(from+i*86400))
+						if err != nil {
+							return MarketPointsResponse{}, err
+						}
+						s.store.releasePartitionDB(h)
+					}
+				}
+			}
 		}
 	}
 	res.Count = len(res.Points)

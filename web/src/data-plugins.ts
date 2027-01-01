@@ -1,6 +1,21 @@
+import { useState, useEffect } from "react";
 import { stepUpHeaders, type CoreRequestOnly } from "./auth-passkeys";
 
 export type PluginCategory = "exchanges" | "news" | "predictions" | "rpcs";
+
+export function formatWsStateLabel(
+  state: string | undefined,
+  enabled: boolean,
+  t: (key: string) => string,
+): string {
+  if (!enabled) return t("Off");
+  if (state === "live") return "Live WS";
+  if (!state) return t("Unavailable");
+  if (state === "idle") return "REST";
+  if (state === "subscribed" || state === "synchronizing") return t("Syncing");
+  if (state === "gap") return t("Data gap");
+  return t(state[0].toUpperCase() + state.slice(1));
+}
 
 export interface VenueTelemetry {
   venue: string;
@@ -14,10 +29,80 @@ export interface VenueTelemetry {
   lastSuccessAt?: number;
   lastErrorAt?: number;
   lastError?: string;
+  wsReconnects?: number;
+  observedAtMs?: number;
+  weightToday?: number;
+  wsStreams?: Record<
+    string,
+    {
+      state: string;
+      lastEventMs?: number;
+      reconnects?: number;
+      missingFrom?: number;
+    }
+  >;
   wsState?: string;
   wsSymbols?: number;
+  wsConsumers?: number;
+  chartHits?: number;
+  chartReads?: number;
+  minuteUsed?: number;
+  minuteLimit?: number;
   cooldownSec?: number;
   dayUtc?: string;
+}
+
+export function healthMetrics(tel?: VenueTelemetry) {
+  const streams = Object.values(tel?.wsStreams ?? {});
+  const now = tel?.observedAtMs ?? 0;
+  const age =
+    streams.length &&
+    streams.every((s) => s.lastEventMs && s.lastEventMs <= now)
+      ? now - Math.min(...streams.map((s) => s.lastEventMs!))
+      : null;
+  return {
+    "Streams / consumers":
+      tel?.wsConsumers != null
+        ? (tel.wsSymbols ?? 0) + " / " + tel.wsConsumers
+        : "—",
+    "Chart cache": tel?.chartReads
+      ? Math.round(((tel.chartHits ?? 0) * 100) / tel.chartReads) + "%"
+      : "—",
+    "Peak minute": tel?.minuteLimit
+      ? (tel.minuteUsed ?? 0) + " / " + tel.minuteLimit
+      : "—",
+    Requests: tel?.requestsToday ?? "—",
+    Weight: tel?.weightToday ?? "—",
+    "Errors / Limits": tel
+      ? `${tel.errorsToday} / ${tel.rateLimitsToday}`
+      : "—",
+    "Avg Latency": tel?.avgLatencyMs ? tel.avgLatencyMs + "ms" : "—",
+    "Oldest event":
+      age === null
+        ? "—"
+        : age < 1000
+          ? age + "ms"
+          : Math.floor(age / 1000) + "s",
+    Gaps: tel
+      ? streams.filter((s) => s.missingFrom || s.state === "gap").length
+      : "—",
+    Reconnects: tel?.wsReconnects ?? "—",
+    Cooldown: tel?.cooldownSec ? tel.cooldownSec + "s" : "—",
+  };
+}
+
+export async function refreshSocketHealth(
+  core: CoreRequestOnly,
+  signal: AbortSignal,
+) {
+  try {
+    const { venues } = await core.request<{
+      venues: Record<string, VenueTelemetry>;
+    }>("market/telemetry", "GET", undefined, signal);
+    return venues ?? null;
+  } catch {
+    return null;
+  }
 }
 
 export interface DataPluginView {
@@ -153,4 +238,65 @@ export async function testDataPlugin(
     "POST",
     {},
   );
+}
+
+export function useMarketHealth(
+  core: CoreRequestOnly & { mode: string },
+  enabled: boolean,
+) {
+  const [health, setHealth] = useState<Record<string, VenueTelemetry> | null>();
+  useEffect(() => {
+    if (!enabled || core.mode !== "ready") {
+      setHealth(undefined);
+      return;
+    }
+    const ac = new AbortController();
+    let waiting = false;
+    const update = async () => {
+      if (document.hidden || waiting) return;
+      waiting = true;
+      const next = await refreshSocketHealth(core, ac.signal);
+      waiting = false;
+      if (!ac.signal.aborted) setHealth(next);
+    };
+    void update();
+    const timer = window.setInterval(update, 3000);
+    document.addEventListener("visibilitychange", update);
+    return () => {
+      ac.abort();
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", update);
+    };
+  }, [enabled, core.mode, core.request]);
+  return health;
+}
+
+export function feedVenue(hash: string) {
+  const [route, query] = hash.split("?");
+  if (route !== "#data/exchanges") return "";
+  const id = new URLSearchParams(query).get("venue");
+  return id === "lighter" || id === "hyperliquid" ? id : "";
+}
+
+export function streamWarning(
+  tel: VenueTelemetry | undefined,
+  venue: string,
+  symbol: string,
+) {
+  const key = venue + ":" + symbol.trim();
+  const item =
+    tel?.wsStreams?.[key] ??
+    tel?.wsStreams?.[key.replace(/-(PERP|USDC|USD)$/i, "")];
+  if (!item) return "";
+  if (item.missingFrom || item.state === "gap") return "Data gap";
+  if (item.state === "reconnecting" || item.state === "disconnected")
+    return "Disconnected";
+  if (item.state !== "stale") return "";
+  const age =
+    item.lastEventMs && tel?.observedAtMs
+      ? Math.floor((tel.observedAtMs - item.lastEventMs) / 1000)
+      : -1;
+  return age < 0
+    ? "Stale"
+    : "Stale · " + (age >= 60 ? Math.floor(age / 60) + "m" : age + "s");
 }

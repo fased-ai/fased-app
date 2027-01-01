@@ -106,14 +106,15 @@ export function Overview() {
                 {
                   id: "automation",
                   label: session.t("Automation"),
-                  tone: dashboardData.emergencyTripped
-                    ? "danger"
-                    : session.autoState?.paused
-                      ? "warn"
-                      : "ok",
+                  tone:
+                    dashboardData.automationAction === "unkill"
+                      ? "danger"
+                      : dashboardData.automationAction !== "pause"
+                        ? "warn"
+                        : "ok",
                   tooltip: `${session.t("Automation")} · ${session.t(dashboardData.automationLabel)}`,
                   alertText:
-                    dashboardData.emergencyTripped || session.autoState?.paused
+                    dashboardData.automationAction !== "pause"
                       ? session.t(dashboardData.automationLabel)
                       : undefined,
                   onClick: () => session.navigate("tasks"),

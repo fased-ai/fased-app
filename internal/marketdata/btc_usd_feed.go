@@ -2057,7 +2057,7 @@ func rollupBars(bars []Candle, stepSec int64) []Candle {
 	var cur *Candle
 	var curSlot int64 = -1
 	for _, b := range bars {
-		slot := (b.Time / stepSec) * stepSec
+		slot := candleStart(b.Time, stepSec)
 		if cur == nil || slot != curSlot {
 			if cur != nil {
 				out = append(out, *cur)

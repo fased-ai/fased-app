@@ -1,4 +1,5 @@
-import { hyperliquidFunds, formatUSDC } from "../../wallets";
+import { accountNetwork } from "../../trading-context";
+import { formatUSDC } from "../../wallets";
 import { TradeDrawdownPane } from "./TradeDrawdownPane";
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -57,9 +58,16 @@ import {
 } from "../../trade-engine";
 import { Dialog } from "../shared";
 import { SolanaSwapComposer } from "../wallets/SolanaSwapComposer";
-import { formatFillUsd, shortAddress } from "../wallets/wallet-helpers";
+import {
+  formatFillUsd,
+  shortAddress,
+  useVenueBalance,
+  useVenueClock,
+  venueBalance,
+} from "../wallets/wallet-helpers";
 import { SolanaTriggersComposer } from "./SolanaTriggersComposer";
 import { SegmentedSlider } from "./SegmentedSlider";
+import { scaledOrderLots } from "./position-sizer";
 import { PositionSizerModal } from "./PositionSizerModal";
 import { useLivePrice } from "../../live-price-store";
 
@@ -246,6 +254,7 @@ export const OrderExecutionWidget = memo(function OrderExecutionWidget({
   onEnableWalletLive?: () => Promise<void> | void;
   onOpenHlFunding?: (tab: "transfer" | "deposit" | "withdraw") => void;
   onSubmitHyperliquidBatch?: (req: {
+    scaledQuantity?: string;
     grouping?: "na" | "normalTpsl" | "positionTpsl";
     vaultAddress?: string;
     orders: Array<{
@@ -286,6 +295,8 @@ export const OrderExecutionWidget = memo(function OrderExecutionWidget({
   const [paperModel, setPaperModel] = useState<"standard" | "depth">(
     "standard",
   );
+  const [delayMs, setDelayMs] = useState("");
+  const [aheadQty, setAheadQty] = useState("");
   const [depthTif, setDepthTif] = useState<"ioc" | "fok">("ioc");
   const [side, setSide] = useState<TradeSide>("buy");
   const [qty, setQty] = useState("1");
@@ -475,9 +486,11 @@ export const OrderExecutionWidget = memo(function OrderExecutionWidget({
     (!isRefOnly || activeRouteHl) && selectedAccount?.executionMode === "live"
       ? "live"
       : "paper";
+  const isHlVenue =
+    effectiveVenue === "hyperliquid" || effectiveVenue === "lighter";
   const riskSync =
-    execMode === "live" && effectiveVenue === "hyperliquid" && !unavailable
-      ? trade?.hlRiskSync
+    execMode === "live" && isHlVenue && !unavailable
+      ? (trade?.hlRiskSync ?? "pending")
       : undefined;
   const dailyLoss = unavailable
     ? undefined
@@ -493,8 +506,6 @@ export const OrderExecutionWidget = memo(function OrderExecutionWidget({
     (selectedAccount?.id.startsWith("@wallet:") ||
       selectedAccount?.kind === "solana" ||
       selectedAccount?.kind === "hardware");
-  const isHlVenue =
-    effectiveVenue === "hyperliquid" || effectiveVenue === "lighter";
   const isLighterVenue = effectiveVenue === "lighter";
   const isHlSpot =
     isHlVenue &&
@@ -507,11 +518,13 @@ export const OrderExecutionWidget = memo(function OrderExecutionWidget({
     if (acctMax > 0 && instMax > 0) return Math.min(50, acctMax, instMax);
     return Math.min(50, acctMax || instMax || 50);
   })();
+  const verifiedBalance = useVenueBalance(selectedVenueAccount);
+  const menuClock = useVenueClock(venueAccounts);
   const hlFunds =
     execMode === "live" &&
     isHlVenue &&
     selectedVenueAccount?.venue.toLowerCase() === "hyperliquid"
-      ? hyperliquidFunds(selectedVenueAccount)
+      ? verifiedBalance?.funds
       : null;
   const isHlPerpTicket = !isSolanaWallet && isHlVenue && !isHlSpot;
   const canSimulateDepth =
@@ -701,6 +714,10 @@ export const OrderExecutionWidget = memo(function OrderExecutionWidget({
       : computedBaseQty * refMarkPrice;
   // Only single-order estimates. Sliced strategies have per-leg risk checks.
   const walletCap = selectedVenueAccount?.policy.maxOrderUsd ?? 0;
+  const riskPending =
+    riskSync !== undefined &&
+    riskSync !== "ready" &&
+    !(isPerpVenue && reduceOnly);
   const exceedsWalletCap =
     isLiveVenue &&
     (strategy === "market" || strategy === "limit") &&
@@ -713,22 +730,21 @@ export const OrderExecutionWidget = memo(function OrderExecutionWidget({
       : refMarkPrice > 0 && computedBaseQty > 0
         ? computedNotionalUsdc.toFixed(2)
         : "";
-  const spotQuoteAvailUsdc = useMemo(() => {
+  function spotAvailable(coin: string) {
     if (!isHlSpot || !selectedVenueAccount) return null;
-    const row = spotBalances.find(
-      (b) => b.coin.trim().toUpperCase() === "USDC",
-    );
-    if (!row) return 0;
-    return Math.max(0, (Number(row.total) || 0) - (Number(row.hold) || 0));
-  }, [isHlSpot, selectedVenueAccount, spotBalances]);
-
-  const spotBaseAvail = useMemo(() => {
-    if (!isHlSpot || !selectedVenueAccount) return null;
-    const want = hlBaseUnit.trim().toUpperCase();
-    const row = spotBalances.find((b) => b.coin.trim().toUpperCase() === want);
-    if (!row) return 0;
-    return Math.max(0, (Number(row.total) || 0) - (Number(row.hold) || 0));
-  }, [hlBaseUnit, isHlSpot, selectedVenueAccount, spotBalances]);
+    const row = spotBalances.find((b) => b.coin.trim().toUpperCase() === coin);
+    if (!row?.total?.trim() || !row.hold?.trim()) return null;
+    const total = Number(row.total),
+      hold = Number(row.hold);
+    return Number.isFinite(total) &&
+      Number.isFinite(hold) &&
+      hold >= 0 &&
+      total >= hold
+      ? total - hold
+      : null;
+  }
+  const spotQuoteAvailUsdc = spotAvailable("USDC");
+  const spotBaseAvail = spotAvailable(hlBaseUnit.trim().toUpperCase());
 
   const marketKind = showPerpControls ? "perp" : "spot";
 
@@ -757,19 +773,17 @@ export const OrderExecutionWidget = memo(function OrderExecutionWidget({
   const effectiveSpotBaseAvail =
     isHlSpot && selectedVenueAccount ? spotBaseAvail : paperSpotBaseAvail;
 
+  const availableVenueFunds = isHlSpot
+    ? spotQuoteAvailUsdc
+    : verifiedBalance?.available;
   const availableUsdc =
-    isHlSpot && selectedVenueAccount
-      ? (spotQuoteAvailUsdc ?? 0)
-      : selectedVenueAccount
-        ? typeof selectedVenueAccount.withdrawableUsd === "number" &&
-          Number.isFinite(selectedVenueAccount.withdrawableUsd)
-          ? selectedVenueAccount.withdrawableUsd
-          : (selectedVenueAccount.accountValueUsd ?? 0)
-        : execMode === "paper" && paperAccount
-          ? paperAccount.freeMarginUsd
-          : (trade?.policy.maxOrderNotionalUsd ?? 10000);
+    execMode === "live"
+      ? (availableVenueFunds ?? 0)
+      : (paperAccount?.freeMarginUsd ?? 0);
   const useSpotBaseSizing =
-    marketKind === "spot" && side === "sell" && effectiveSpotBaseAvail !== null;
+    marketKind === "spot" &&
+    side === "sell" &&
+    (isHlSpot || effectiveSpotBaseAvail !== null);
   const estMarginUsdc =
     marketKind === "spot"
       ? computedNotionalUsdc
@@ -932,18 +946,10 @@ export const OrderExecutionWidget = memo(function OrderExecutionWidget({
     setQty(floorDec(targetNotional / refMarkPrice));
   };
 
-  const sizerEquityUsd = useMemo(() => {
-    if (
-      selectedVenueAccount &&
-      (selectedVenueAccount.accountValueUsd ?? 0) > 0
-    ) {
-      return selectedVenueAccount.accountValueUsd ?? 0;
-    }
-    if (execMode === "paper" && paperAccount && paperAccount.equityUsd > 0) {
-      return paperAccount.equityUsd;
-    }
-    return availableUsdc > 0 ? availableUsdc : 1000;
-  }, [availableUsdc, execMode, paperAccount, selectedVenueAccount]);
+  const sizerEquityUsd =
+    execMode === "live"
+      ? (verifiedBalance?.equity ?? 0)
+      : (paperAccount?.equityUsd ?? 0);
 
   useEffect(() => {
     if (isLighterVenue && selectedVenueAccount?.venue === "lighter") {
@@ -997,41 +1003,40 @@ export const OrderExecutionWidget = memo(function OrderExecutionWidget({
     onClearJupiterQuote?.();
   }, [symbol, initialSolanaMint]);
 
+  const scaled =
+    isLiveVenue && strategy === "scaled"
+      ? scaledOrderLots(
+          qty,
+          Number(gridLevels),
+          effectiveInstrument ?? undefined,
+        )
+      : undefined;
   function submitOrderForSide(targetSide: TradeSide) {
-    if (unavailable || exceedsWalletCap) return;
+    if (unavailable || riskPending || exceedsWalletCap) return;
     setSide(targetSide);
     if (isSolanaWallet || (isRefOnly && !refExpanded)) {
       return;
     }
     const q = Number(qty);
-    const szDec = effectiveInstrument?.szDecimals ?? 4;
     const normQty = Number.isFinite(q) && q > 0 ? q : 0;
-    if (isLiveVenue && strategy === "scaled" && onSubmitHyperliquidBatch) {
-      const lo = Number(gridLower);
-      const hi = Number(gridUpper);
-      const levels = Math.max(
-        2,
-        Math.min(20, Number.parseInt(gridLevels, 10) || 4),
-      );
+    if (isLiveVenue && strategy === "scaled") {
+      const lo = Number(gridLower),
+        hi = Number(gridUpper);
       if (
-        !Number.isFinite(lo) ||
+        !onSubmitHyperliquidBatch ||
+        !scaled ||
         !Number.isFinite(hi) ||
-        lo <= 0 ||
-        hi <= lo ||
-        normQty <= 0
-      ) {
+        !(lo > 0 && hi > lo)
+      )
         return;
-      }
-      const perLeg = Number(
-        (normQty / levels).toFixed(Math.min(Math.max(szDec, 0), 6)),
-      );
-      const orders = Array.from({ length: levels }, (_, i) => {
-        const px = lo + ((hi - lo) * i) / (levels - 1);
+      const orders = scaled.quantities.map((quantity, i) => {
+        const last = scaled.quantities.length - 1;
+        const px = i === last ? hi : lo + (hi - lo) * (i / last);
         return {
           symbol: effectiveSymbol,
           side: targetSide,
-          quantity: perLeg,
-          price: Number(px.toPrecision(5)),
+          quantity,
+          price: px,
           orderType: "limit",
           leverage: isHlSpot ? 1 : clampedLev,
           marginMode: onlyIsolated ? "isolated" : marginMode,
@@ -1040,6 +1045,7 @@ export const OrderExecutionWidget = memo(function OrderExecutionWidget({
         };
       });
       void onSubmitHyperliquidBatch({
+        scaledQuantity: scaled.scaledQuantity,
         grouping: "na",
         vaultAddress: selectedVaultAddress || undefined,
         orders,
@@ -1199,6 +1205,8 @@ export const OrderExecutionWidget = memo(function OrderExecutionWidget({
     if (canSimulateDepth) {
       req.paperModel = paperModel;
       if (paperModel === "depth") {
+        req.paperDelayMs = Number(delayMs);
+        req.paperAheadQty = Number(aheadQty);
         req.venue =
           hlNetwork === "testnet"
             ? `${effectiveVenue}_testnet`
@@ -1250,6 +1258,17 @@ export const OrderExecutionWidget = memo(function OrderExecutionWidget({
                         .replace(/\s+(testnet|mainnet)$/i, "")
                         .trim() || selectedAccount.label}
               </span>
+              {!unavailable && selectedAccount.id !== "paper" && (
+                <span className="wt-role-chip trd-acct-mini-tag">
+                  {t(
+                    accountNetwork(
+                      selectedAccount.id.startsWith("venue:")
+                        ? selectedVenueAccount?.network
+                        : selectedAccount.cluster,
+                    ),
+                  )}
+                </span>
+              )}
               {selectedVenueAccount?.policy.frozen && (
                 <span className="wt-role-chip is-danger trd-acct-mini-tag">
                   {t("Frozen")}
@@ -1269,10 +1288,7 @@ export const OrderExecutionWidget = memo(function OrderExecutionWidget({
                         (va) => va.id === a.id.slice("venue:".length),
                       )
                     : undefined;
-                  const balance =
-                    vAcct?.accountType === "hyperliquid_api"
-                      ? hyperliquidFunds(vAcct)
-                      : null;
+                  const balance = vAcct ? venueBalance(vAcct, menuClock) : null;
                   return (
                     <button
                       key={a.id}
@@ -1289,7 +1305,7 @@ export const OrderExecutionWidget = memo(function OrderExecutionWidget({
                         {isActiveSol
                           ? `${Number(solanaBalance.sol || 0).toFixed(2)} SOL${typeof solanaBalance.totalUsd === "number" && solanaBalance.totalUsd > 0 ? ` · ${formatCurrencyUSD(solanaBalance.totalUsd)}` : ""}`
                           : vAcct
-                            ? `${balance?.shared ? t("Shared") + " " + formatUSDC(balance.total) : formatCurrencyUSD(vAcct.accountValueUsd || 0)}${vAcct.network === "testnet" ? ` · ${t("Testnet")}` : ""}`
+                            ? `${balance?.label === "—" ? t("Unavailable") : balance?.label} · ${t(accountNetwork(vAcct.network))}`
                             : a.id === "paper"
                               ? t("Sim")
                               : a.role || a.executionMode}
@@ -1631,11 +1647,30 @@ export const OrderExecutionWidget = memo(function OrderExecutionWidget({
               )}
             </div>
             {paperModel === "depth" && (
-              <p className="subtle">
-                {t(
-                  "One fresh snapshot per order, up to 25 levels. Immediate taker fee, no extra slippage, latency or queue. Unfilled size is cancelled.",
-                )}
-              </p>
+              <div className="wt-field-row">
+                <label>
+                  {t("Delay (ms)")}
+                  <input
+                    type="number"
+                    min="0"
+                    max="3000"
+                    value={delayMs}
+                    onChange={(e) => setDelayMs(e.target.value)}
+                    placeholder="0"
+                  />
+                </label>
+                <label>
+                  {t("Size ahead")}
+                  <input
+                    type="number"
+                    min="0"
+                    step="any"
+                    value={aheadQty}
+                    onChange={(e) => setAheadQty(e.target.value)}
+                    placeholder="0"
+                  />
+                </label>
+              </div>
             )}
           </>
         )}
@@ -2975,11 +3010,16 @@ export const OrderExecutionWidget = memo(function OrderExecutionWidget({
                             : t("Available")}
                         </span>
                         <strong className="mono">
-                          {useSpotBaseSizing
-                            ? `${(effectiveSpotBaseAvail ?? 0).toLocaleString("en-US", { maximumFractionDigits: 6 })} ${hlBaseUnit}`
-                            : isHlVenue
-                              ? `${availableUsdc.toLocaleString("en-US", { maximumFractionDigits: 2 })} USDC`
-                              : formatCurrencyUSD(availableUsdc)}
+                          {execMode === "live" &&
+                          (useSpotBaseSizing
+                            ? effectiveSpotBaseAvail
+                            : availableVenueFunds) == null
+                            ? t("Unavailable")
+                            : useSpotBaseSizing
+                              ? `${(effectiveSpotBaseAvail ?? 0).toLocaleString("en-US", { maximumFractionDigits: 6 })} ${hlBaseUnit}`
+                              : isHlVenue
+                                ? `${availableUsdc.toLocaleString("en-US", { maximumFractionDigits: 2 })} USDC`
+                                : formatCurrencyUSD(availableUsdc)}
                         </strong>
                       </div>
                     )}
@@ -3054,9 +3094,16 @@ export const OrderExecutionWidget = memo(function OrderExecutionWidget({
                         </strong>
                       </div>
                       <div className="trd-paper-summary-row">
-                        <span>{t("Free margin")}</span>
+                        <span>
+                          {t(
+                            paperAccount.deficitUsd ? "Deficit" : "Free margin",
+                          )}
+                        </span>
                         <strong className="mono">
-                          {formatCurrencyUSD(paperAccount.freeMarginUsd)}
+                          {formatCurrencyUSD(
+                            paperAccount.deficitUsd ||
+                              paperAccount.freeMarginUsd,
+                          )}
                         </strong>
                       </div>
                       <div className="trd-paper-summary-row">
@@ -3123,6 +3170,11 @@ export const OrderExecutionWidget = memo(function OrderExecutionWidget({
                   {`${crossHlMatch.symbol} (HL)`}
                 </div>
               )}
+              {scaled === null && (
+                <div className="trd-banner-error" role="alert">
+                  {t("Use whole lots and at least one lot per level")}
+                </div>
+              )}
               {exceedsWalletCap && (
                 <div className="trd-banner-error" role="alert">
                   {t("Exceeds wallet max order limit")} ·{" "}
@@ -3144,6 +3196,8 @@ export const OrderExecutionWidget = memo(function OrderExecutionWidget({
                     busy ||
                     submittingOrder ||
                     unavailable ||
+                    riskPending ||
+                    scaled === null ||
                     exceedsWalletCap ||
                     Boolean(selectedVenueAccount?.policy.frozen)
                   }
@@ -3165,6 +3219,8 @@ export const OrderExecutionWidget = memo(function OrderExecutionWidget({
                     busy ||
                     submittingOrder ||
                     unavailable ||
+                    riskPending ||
+                    scaled === null ||
                     exceedsWalletCap ||
                     Boolean(selectedVenueAccount?.policy.frozen)
                   }
@@ -3298,9 +3354,9 @@ export const OrderExecutionWidget = memo(function OrderExecutionWidget({
                       <strong className="mono">
                         {hlFunds?.shared
                           ? formatUSDC(hlFunds.total)
-                          : formatCurrencyUSD(
-                              selectedVenueAccount.accountValueUsd || 0,
-                            )}
+                          : verifiedBalance?.equity === undefined
+                            ? t("Unavailable")
+                            : formatCurrencyUSD(verifiedBalance.equity)}
                       </strong>
                     </div>
                     <div>

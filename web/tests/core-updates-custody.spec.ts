@@ -464,11 +464,17 @@ test("System encrypted portable backup, 24-word recovery key, verify, and onboar
     .getByTestId("system-restore-file-input")
     .setInputFiles(savedBackupPath);
   await page.getByTestId("system-restore-passphrase-input").fill(recoveryKey);
-  await page.getByTestId("system-verify-backup-btn").click();
+  await page.getByTestId("system-verify-backup-btn").press("Enter");
   const verifySummary = page.getByTestId("system-restore-verify-summary");
   await expect(verifySummary).toBeVisible({ timeout: 15000 });
   await expect(verifySummary).toContainText("fased-backup/2");
   await expect(verifySummary).toContainText("EVM wallets");
+  await expect(verifySummary).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(verifySummary.getByRole("button").first()).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(verifySummary).toHaveCount(0);
+  await expect(page.getByTestId("system-restore-file-input")).toBeFocused();
 });
 
 for (const scenario of [

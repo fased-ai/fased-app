@@ -285,3 +285,50 @@ test(
     }
   },
 );
+
+test(
+  "Linux RPM rebuilds match the declared source epoch and bytes",
+  {
+    skip: !commandExists("rpmbuild") || !commandExists("rpm"),
+  },
+  async (t) => {
+    const root = await mkdtemp(join(tmpdir(), "fased-rpm-rebuild-"));
+    const previous = process.env.SOURCE_DATE_EPOCH;
+    t.after(async () => {
+      if (previous === undefined) delete process.env.SOURCE_DATE_EPOCH;
+      else process.env.SOURCE_DATE_EPOCH = previous;
+      await rm(root, { recursive: true, force: true });
+    });
+    process.env.SOURCE_DATE_EPOCH = "1735689600";
+    const payloadDir = join(root, "payload");
+    await makeFixturePayload(payloadDir);
+    const builds = [];
+    for (const name of ["first", "second"]) {
+      const outputDir = join(root, name);
+      await mkdir(outputDir);
+      const result = await buildLinuxDesktopPackages({
+        payloadDir,
+        outputDir,
+        version: "0.7.7",
+        arch: "amd64",
+        requireTools: false,
+      });
+      const rpm = join(outputDir, result.rpm);
+      const query = (format) =>
+        execFileSync("rpm", ["-qp", "--qf", format, rpm], { encoding: "utf8" });
+      assert.equal(query("%{BUILDTIME}"), process.env.SOURCE_DATE_EPOCH);
+      assert.equal(query("%{BUILDHOST}"), "localhost");
+      assert.ok(
+        query("[%{FILEMTIMES}\\n]")
+          .trim()
+          .split("\n")
+          .every((stamp) => stamp === process.env.SOURCE_DATE_EPOCH),
+      );
+      builds.push(await readFile(rpm));
+    }
+    assert.ok(
+      builds[0].equals(builds[1]),
+      "unsigned RPM bytes changed between rebuilds",
+    );
+  },
+);

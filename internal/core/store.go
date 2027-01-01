@@ -54,6 +54,7 @@ WHEN (SELECT phase FROM update_pause WHERE id=1)='paused' BEGIN SELECT RAISE(ABO
 type Store struct {
 	maintenance     sync.RWMutex
 	restorePending  atomic.Bool
+	updateHeld      atomic.Bool
 	pauseForRestore func() func()
 
 	stage4Mu    sync.RWMutex
@@ -67,6 +68,8 @@ type Store struct {
 	closeOnce   sync.Once
 	closeErr    error
 
+	taskWorkerExpected atomic.Bool
+	workers            workerHealth
 	miningStartupIssue atomic.Pointer[string]
 	installationSource atomic.Uint32 // Verified installer class, never a browser preference.
 	updatePrefsMu      sync.Mutex
@@ -330,6 +333,9 @@ func openStoreWithTaskSecrets(dir string, secrets providersecrets.Source) (_ *St
 		return nil, err
 	}
 	dbPath := filepath.Join(dir, "core.sqlite")
+	if err = CheckSourceActive(dir); err != nil {
+		return nil, err
+	}
 	if err = backup.CheckRestoreComplete(dbPath); err != nil {
 		return nil, err
 	}
@@ -786,17 +792,44 @@ func (s *Store) taskSecretSource() providersecrets.Source {
 // PrepareRestoredState only edits verified staging files. Each owner strips
 // execution authority before either restore entry point can install a snapshot.
 func PrepareRestoredState(ctx context.Context, plan *backup.Restore, stage, dir string, names []string) error {
+	plan.ProtectProfile(dir, names)
 	owners := map[string]func(context.Context, *sql.Tx) error{
-		"core.sqlite":                  resetRestoredOwner,
-		"agents.sqlite":                agents.SuspendRestoredApprovals,
-		"tasks/tasks.sqlite":           tasks.SuspendRestoredTasks,
-		"automation/automation.sqlite": automation.SuspendRestoredTriggers,
-		"trade/trade.sqlite":           trade.SuspendRestoredBots,
+		"core.sqlite":                   resetRestoredOwner,
+		"agents.sqlite":                 agents.SuspendRestoredApprovals,
+		"tasks/tasks.sqlite":            tasks.SuspendRestoredTasks,
+		"automation/automation.sqlite":  automation.SuspendRestoredTriggers,
+		"trade/trade.sqlite":            trade.SuspendRestoredBots,
+		"predictions/polymarket.sqlite": nil,
+		"desk/desk.sqlite":              nil,
 	}
 	for _, name := range names {
-		if prepare := owners[name]; prepare != nil {
+		switch name {
+		case "ai-roles.json":
+			if err := checkStagedRoles(ctx, stage); err != nil {
+				return err
+			}
+		case "service-quotas.json", "desk/desk.sqlite", "trade/trade.sqlite", "tasks/tasks.sqlite", "predictions/polymarket.sqlite":
+			plan.BeforeReplace(func(ctx context.Context) error {
+				return checkFinancialRestore(ctx, dir, stage, name)
+			})
+		}
+		// Plain recovery also enters here without encrypted archive verification.
+		if name == "service-quotas.json" {
+			if err := providers.ValidateQuotaSnapshot(stage); err != nil {
+				return fmt.Errorf("prepare restored quotas: %w", err)
+			}
+		}
+		if prepare, ok := owners[name]; ok {
 			delete(owners, name)
-			if err := sqliteutil.PrepareSnapshot(ctx, filepath.Join(stage, filepath.FromSlash(name)), prepare); err != nil {
+			if prepare == nil {
+				continue
+			}
+			if err := sqliteutil.PrepareSnapshot(ctx, filepath.Join(stage, filepath.FromSlash(name)), func(ctx context.Context, tx *sql.Tx) error {
+				if err := prepare(ctx, tx); err != nil {
+					return err
+				}
+				return verifyRestoredAuthority(ctx, tx, name)
+			}); err != nil {
 				return fmt.Errorf("prepare restored %s: %w", name, err)
 			}
 		}

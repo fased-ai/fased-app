@@ -3,6 +3,7 @@ package core
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
@@ -19,6 +20,7 @@ import (
 	"github.com/fased-ai/fased-app/internal/custody"
 	"github.com/fased-ai/fased-app/internal/providers"
 	"github.com/fased-ai/fased-app/internal/providersecrets"
+	"github.com/fased-ai/fased-app/internal/sqliteutil"
 )
 
 // BackupStatusView is returned by GET /api/v1/system/backup/status.
@@ -49,6 +51,7 @@ type FullBackupOptions struct {
 
 // BackupVerifyResult summarizes a verified .fasedbackup archive before restore.
 type BackupVerifyResult struct {
+	ArchiveSHA256      string              `json:"archiveSha256,omitempty"`
 	Valid              bool                `json:"valid"`
 	Format             string              `json:"format"`
 	Version            string              `json:"version"`
@@ -75,6 +78,7 @@ type BackupRestoreResult struct {
 	AppDEKsResealed int                 `json:"appDeksResealed"`
 	CustodyRestored bool                `json:"custodyRestored"`
 	CustodyMeta     *backup.CustodyMeta `json:"custodyMeta,omitempty"`
+	Warnings        []string            `json:"warnings,omitempty"`
 	ReloadRequired  bool                `json:"reloadRequired"`
 }
 
@@ -175,20 +179,92 @@ func collectPortableAppDEKs(ctx context.Context, dataDir string, src providersec
 	return deks, nil
 }
 
+var errInstanceOwned = errors.New("an engine already owns this state directory")
+
 // StageStateFilesForBackup snapshots all SQLite state databases (via VACUUM INTO) and copies
 // allowed JSON config files into stageDir, returning SHA-256 + size records.
 func StageStateFilesForBackup(ctx context.Context, dataDir, stageDir string, includeMarketData, includeSealedJSONs bool, fallbackServerConfigPath string) (backup.Inventory, error) {
+	return stageStateFilesForBackup(ctx, dataDir, stageDir, includeMarketData, includeSealedJSONs, fallbackServerConfigPath, nil)
+}
+
+func stageStateFilesForBackup(ctx context.Context, dataDir, stageDir string, includeMarketData, includeSealedJSONs bool, fallbackServerConfigPath string, owner *Store) (backup.Inventory, error) {
 	absData, err := filepath.Abs(dataDir)
 	if err != nil {
 		return nil, err
 	}
-	dbs := []string{"core.sqlite", "agents.sqlite"}
-	for _, rel := range DiscoverOptionalStateSQLitePaths(absData) {
-		if includeMarketData || !isMarketDataPartitionRelPath(rel) {
-			dbs = append(dbs, rel)
+	if err := backup.CheckClusterSnapshot(absData); err != nil {
+		return nil, err
+	}
+	if err := backup.CheckRestoreComplete(filepath.Join(absData, "core.sqlite")); err != nil {
+		return nil, err
+	}
+	offline := false
+	// An offline CLI backup can be the first SQLite reader after a crash.
+	// Hold the instance lock through staging so a cold check cannot race Core
+	// startup. Existing owners use the normal online SQLite snapshot path.
+	if sqliteutil.LookupRegisteredDB(filepath.Join(absData, "core.sqlite")) == nil {
+		lock, err := offlineLock(absData, "instance.lock")
+		if err == nil {
+			defer lock.Close()
+			offline = true
+			if err = checkColdFinancialWAL(ctx, absData); err != nil {
+				return nil, err
+			}
+		} else if !errors.Is(err, errInstanceOwned) {
+			return nil, err
 		}
 	}
-	return backup.StageState(ctx, absData, stageDir, dbs, includeSealedJSONs, fallbackServerConfigPath, SnapshotSQLite)
+	dbs := []string{"core.sqlite", "agents.sqlite"}
+	for _, rel := range DiscoverOptionalStateSQLitePaths(absData) {
+		if isMarketDataPartitionRelPath(rel) {
+			if !includeMarketData {
+				continue
+			}
+			// StageState opens files in order. Refuse incomplete cold partitions
+			// before it can create a partial archive or rebuild an index.
+			if offline {
+				path := filepath.Join(absData, filepath.FromSlash(rel))
+				if err := ctx.Err(); err != nil {
+					return nil, err
+				}
+				if sqliteutil.LookupRegisteredDB(path) != nil || sqliteutil.CheckWALCoverageContext(ctx, path) != nil {
+					return nil, fmt.Errorf("unverified SQLite WAL for %s, preserve the database and sidecars for recovery", filepath.Base(path))
+				}
+			}
+		}
+		dbs = append(dbs, rel)
+	}
+	snapshot := func(ctx context.Context, src, dst string) error {
+		if !offline && isMarketDataPartitionRelPath("marketdata/"+filepath.Base(src)) {
+			return owner.withMarketInspection(ctx, src, func() error { return SnapshotSQLite(ctx, src, dst) })
+		}
+		return SnapshotSQLite(ctx, src, dst)
+	}
+	files, err := backup.StageState(ctx, absData, stageDir, dbs, includeSealedJSONs, fallbackServerConfigPath, snapshot)
+	if err == nil {
+		for name := range files {
+			if IsSQLiteStateRelPath(name) {
+				if err := CheckBackupReferences(ctx, filepath.Join(stageDir, filepath.FromSlash(name))); err != nil {
+					return nil, err
+				}
+			}
+		}
+		if _, ok := files["ai-roles.json"]; ok {
+			if err := checkStagedRoles(ctx, stageDir); err != nil {
+				return nil, err
+			}
+		}
+		if _, ok := files["service-quotas.json"]; ok {
+			err = providers.ValidateQuotaSnapshot(stageDir)
+		}
+	}
+	if err == nil {
+		err = backup.CheckClusterSnapshot(absData)
+	}
+	if err == nil {
+		err = backup.CheckRestoreComplete(filepath.Join(absData, "core.sqlite"))
+	}
+	return files, err
 }
 
 // Capture inventory before the transfer, but publish freshness only after delivery.
@@ -197,7 +273,7 @@ func fullBackupRecord(ctx context.Context, s *Store, manifest backup.ManifestV2)
 	if manifest.CustodyMeta != nil {
 		walletCount = manifest.CustodyMeta.SolanaWallets + manifest.CustodyMeta.EVMWallets + manifest.CustodyMeta.HyperliquidKeys + manifest.CustodyMeta.LighterKeys
 	} else {
-		walletCount, _, _, _ = s.funds.BackupInventory(ctx)
+		walletCount, _, _, _, _ = s.funds.BackupInventory(ctx)
 	}
 	return backup.Delivery{
 		LastBackupAt:      s.now().UTC().UnixMilli(),
@@ -209,10 +285,23 @@ func fullBackupRecord(ctx context.Context, s *Store, manifest backup.ManifestV2)
 	}
 }
 
+// Only the private installer can ask for a match. Never publish an owner
+// archive digest in health, and never treat a download timestamp as proof.
+func (s *Store) matchesRecoveryArchive(ctx context.Context, digest string) bool {
+	rec := backup.LastDelivery(ctx, s.reader())
+	if len(digest) != 64 || rec.RecoverySHA256 != digest || rec.Version != Version {
+		return false
+	}
+	count, available, _, _, complete := s.funds.BackupInventory(ctx)
+	_, reason := rec.Freshness(count, s.now())
+	return complete && available && reason == "" && count == rec.WalletCount
+}
+
 // BuildBackupStatus computes backup freshness, wallet drift, and estimated archive size.
 func (s *Store) BuildBackupStatus(ctx context.Context) BackupStatusView {
 	var view BackupStatusView
-	view.CurrentWalletCount, view.CustodyAvailable, view.CustodyLocked, view.PasskeyEnabled = s.funds.BackupInventory(ctx)
+	var complete bool
+	view.CurrentWalletCount, view.CustodyAvailable, view.CustodyLocked, view.PasskeyEnabled, complete = s.funds.BackupInventory(ctx)
 	if s != nil && strings.TrimSpace(s.dir) != "" {
 		files := append([]string{"core.sqlite", "agents.sqlite"}, DiscoverOptionalStateSQLitePaths(s.dir)...)
 		files = append(files, backup.NonSecretUserJSONFiles...)
@@ -232,6 +321,9 @@ func (s *Store) BuildBackupStatus(ctx context.Context) BackupStatusView {
 	view.LastBackupCustody, view.LastBackupVersion = rec.CustodyIncluded, rec.Version
 	view.LastWalletCount = rec.WalletCount
 	view.WalletsCreatedSince, view.StaleReason = rec.Freshness(view.CurrentWalletCount, s.now())
+	if view.StaleReason == "" && !complete {
+		view.StaleReason = "inventory_unavailable"
+	}
 	view.StaleWarning = view.StaleReason != ""
 	return view
 }
@@ -242,7 +334,10 @@ func (s *Store) CreateFullEncryptedBackupStream(ctx context.Context, w io.Writer
 	if s == nil || strings.TrimSpace(s.dir) == "" {
 		return 0, backup.ManifestV2{}, errors.New("state directory unavailable")
 	}
-	if len(opts.Passphrase) < backup.MinPassphraseLength {
+	if opts.ExcludeVaultKeys && !opts.IncludeCustody {
+		return 0, backup.ManifestV2{}, errors.New("vault key exclusion requires an included signer")
+	}
+	if !backup.ValidNewPassphrase(opts.Passphrase) {
 		return 0, backup.ManifestV2{}, backup.ErrWeakPassphrase
 	}
 
@@ -252,7 +347,10 @@ func (s *Store) CreateFullEncryptedBackupStream(ctx context.Context, w io.Writer
 	}
 	defer cleanup()
 
-	files, err := StageStateFilesForBackup(ctx, s.dir, stageDir, opts.IncludeMarketData, true, "")
+	if err := s.Quotas.FlushForBackup(); err != nil {
+		return 0, backup.ManifestV2{}, fmt.Errorf("snapshot service quotas: %w", err)
+	}
+	files, err := stageStateFilesForBackup(ctx, s.dir, stageDir, opts.IncludeMarketData, true, "", s)
 	if err != nil {
 		return 0, backup.ManifestV2{}, err
 	}
@@ -284,6 +382,12 @@ func (s *Store) CreateFullEncryptedBackupStream(ctx context.Context, w io.Writer
 		if err := errors.Join(eErr, f.Close()); err != nil {
 			return 0, backup.ManifestV2{}, err
 		}
+		if err := CheckBackupReferences(ctx, custodyDst); err != nil {
+			return 0, backup.ManifestV2{}, err
+		}
+		if bundle.Meta.VaultKeysExcluded != opts.ExcludeVaultKeys || custody.CheckSnapshotInventory(ctx, custodyDst, bundle.Meta) != nil {
+			return 0, backup.ManifestV2{}, errors.New("invalid signer backup inventory")
+		}
 		if err := files.Record(stageDir, backup.CustodyArchiveEntry); err != nil {
 			return 0, backup.ManifestV2{}, err
 		}
@@ -291,6 +395,9 @@ func (s *Store) CreateFullEncryptedBackupStream(ctx context.Context, w io.Writer
 		manifest.CustodyMeta = (*backup.CustodyMeta)(&bundle.Meta)
 	}
 
+	if err := files.CheckClusterGeneration(s.dir); err != nil {
+		return 0, backup.ManifestV2{}, err
+	}
 	written, err := backup.StreamEncryptedArchive(ctx, w, stageDir, manifest, opts.Passphrase, &keybag)
 	if err != nil {
 		return 0, backup.ManifestV2{}, err
@@ -311,7 +418,10 @@ func (s *Store) CreateZeroSecretsBackupStream(ctx context.Context, w io.Writer, 
 	}
 	defer cleanup()
 
-	files, err := StageStateFilesForBackup(ctx, s.dir, stageDir, includeMarketData, false, "")
+	if err := s.Quotas.FlushForBackup(); err != nil {
+		return 0, fmt.Errorf("snapshot service quotas: %w", err)
+	}
+	files, err := stageStateFilesForBackup(ctx, s.dir, stageDir, includeMarketData, false, "", s)
 	if err != nil {
 		return 0, err
 	}
@@ -322,11 +432,12 @@ func (s *Store) CreateZeroSecretsBackupStream(ctx context.Context, w io.Writer, 
 // extractVerifiedBackup validates an encrypted archive in a private staging
 // directory. Only the caller that succeeds owns the returned keybag.
 func (s *Store) extractVerifiedBackup(ctx context.Context, src io.Reader, stageDir, passphrase string) (*backup.VerifiedArchive, BackupVerifyResult, error) {
-	verified, err := backup.ExtractAndVerifyEncrypted(ctx, src, stageDir, passphrase, IsAllowedBackupStatePath)
+	digest := sha256.New()
+	verified, err := backup.ExtractAndVerifyEncrypted(ctx, io.TeeReader(src, digest), stageDir, passphrase, IsAllowedBackupStatePath)
 	if err != nil {
 		return nil, BackupVerifyResult{}, err
 	}
-	return ValidateBackupFiles(ctx, stageDir, verified, func(ctx context.Context, path string, b []byte) (custody.CustodyBackupMeta, error) {
+	v, res, err := ValidateBackupFiles(ctx, stageDir, verified, func(ctx context.Context, path string, b []byte) (custody.CustodyBackupMeta, error) {
 		if !custody.ValidSignerBundle(b) {
 			return custody.CustodyBackupMeta{}, backup.ErrArchiveCorrupt
 		}
@@ -342,6 +453,36 @@ func (s *Store) extractVerifiedBackup(ctx context.Context, src io.Reader, stageD
 		}
 		return custody.CustodyBackupMeta(*verified.Manifest.CustodyMeta), nil
 	})
+	if err == nil {
+		res.ArchiveSHA256 = hex.EncodeToString(digest.Sum(nil))
+	}
+	return v, res, err
+}
+
+// Only inspect private staging files. The destination instance may legitimately
+// differ from the archive. A role preference never proves an account grant.
+func checkStagedRoles(ctx context.Context, stage string) error {
+	bad := fmt.Errorf("%w: invalid AI preferences for archived instance", backup.ErrArchiveCorrupt)
+	if _, err := os.Lstat(filepath.Join(stage, "ai-roles.json")); err != nil {
+		return bad
+	}
+	db, err := sqliteutil.Open(filepath.Join(stage, "core.sqlite"), sqliteutil.OpenOptions{ReadOnly: true, MaxOpenConns: 1})
+	if err != nil {
+		return bad
+	}
+	defer db.Close()
+	var id string
+	if err := db.QueryRowContext(ctx, "SELECT instance_id FROM instance WHERE id=1 AND typeof(instance_id)='text'").Scan(&id); err != nil || strings.TrimSpace(id) == "" {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return bad
+	}
+	connections := providers.Connections{Dir: stage, InstanceID: func() string { return id }}
+	if _, err := connections.Roles(); err != nil {
+		return bad
+	}
+	return nil
 }
 
 func ValidateBackupFiles(ctx context.Context, stageDir string, verified *backup.VerifiedArchive, verify func(context.Context, string, []byte) (custody.CustodyBackupMeta, error)) (*backup.VerifiedArchive, BackupVerifyResult, error) {
@@ -377,9 +518,25 @@ func ValidateBackupFiles(ctx context.Context, stageDir string, verified *backup.
 	fileNames := make([]string, 0, len(verified.Manifest.Files))
 	for name := range verified.Manifest.Files {
 		fileNames = append(fileNames, name)
+		if name == backup.HostConfigEntry {
+			res.Warnings = append(res.Warnings, "Server settings stay on this device. The source settings remain in the backup.")
+		}
+		if name == "ai-roles.json" {
+			if err := checkStagedRoles(ctx, stageDir); err != nil {
+				return nil, BackupVerifyResult{}, err
+			}
+		}
+		if name == "service-quotas.json" {
+			if err := providers.ValidateQuotaSnapshot(stageDir); err != nil {
+				return nil, BackupVerifyResult{}, fmt.Errorf("%w: invalid service quota policy", backup.ErrArchiveCorrupt)
+			}
+		}
 		if IsSQLiteStateRelPath(name) {
 			res.DatabaseCount++
 			dbPath := filepath.Join(stageDir, filepath.FromSlash(name))
+			if err := CheckBackupReferences(ctx, dbPath); err != nil {
+				return nil, BackupVerifyResult{}, err
+			}
 			if name == backup.CustodyArchiveEntry {
 				if verified.Keybag == nil {
 					return nil, BackupVerifyResult{}, fmt.Errorf("%w: missing signer keybag", backup.ErrArchiveCorrupt)
@@ -389,6 +546,17 @@ func ValidateBackupFiles(ctx context.Context, stageDir string, verified *backup.
 					return nil, BackupVerifyResult{}, fmt.Errorf("signer backup verification: %w", cErr)
 				}
 				cMeta.VaultKeysExcluded = verified.Manifest.VaultKeysExcluded
+				if declared := verified.Manifest.CustodyMeta; declared != nil && custody.CustodyBackupMeta(*declared) != cMeta {
+					return nil, BackupVerifyResult{}, fmt.Errorf("%w: inconsistent signer counts", backup.ErrArchiveCorrupt)
+				}
+				if checkErr := custody.CheckSnapshotInventory(ctx, dbPath, cMeta); errors.Is(checkErr, custody.ErrVaultRootIncluded) {
+					cMeta.VaultKeysExcluded = false
+					res.VaultKeysExcluded = false
+					res.Warnings = append(res.Warnings, "This backup retains an HD root that can recreate vault keys. Treat it as a full secret backup.",
+						"Vault private key records were excluded. Keep separate recovery material for wallets outside the retained HD root.")
+				} else if checkErr != nil {
+					return nil, BackupVerifyResult{}, fmt.Errorf("%w: inconsistent wallet inventory", backup.ErrArchiveCorrupt)
+				}
 				res.CustodyMeta = (*backup.CustodyMeta)(&cMeta)
 			} else {
 				rep := InspectSQLiteHealth(ctx, dbPath)
@@ -404,7 +572,10 @@ func ValidateBackupFiles(ctx context.Context, stageDir string, verified *backup.
 	if res.VaultKeysExcluded {
 		res.Warnings = append(res.Warnings, "Cold Vault private keys were excluded from this backup; restore them from offline seed phrases if needed.")
 	}
-	if !res.CustodyIncluded {
+	res.Warnings = append(res.Warnings, "Keep the old executor offline. Restored automation stays paused. Check open orders and pending work before reactivating automation.")
+	if res.CustodyIncluded {
+		res.Warnings = append(res.Warnings, "The restored signer is frozen and live mainnet trading is disabled.")
+	} else {
 		res.Warnings = append(res.Warnings, "This backup does not include the custody wallet vault.")
 	}
 	if !res.MarketDataIncluded {
@@ -499,9 +670,9 @@ func (s *Store) reopenRestoreDB(ctx context.Context) error {
 
 var errRestoreBusy = errors.New("restore maintenance busy")
 
-// Stop new readers, drain admitted work and reject overlapping restore attempts.
+// Stop new readers, drain admitted work and exclude overlapping upgrades and restores.
 // The owner request exchanges its read lease only after authentication.
-func (s *Store) beginRestore(ctx context.Context, h *HTTPHandler) (func(), error) {
+func (s *Store) beginMaintenance(ctx context.Context, h *HTTPHandler) (func(), error) {
 	if !s.restorePending.CompareAndSwap(false, true) {
 		return nil, errRestoreBusy
 	}
@@ -533,15 +704,17 @@ func (s *Store) ApplyEncryptedBackupRestore(ctx context.Context, src io.Reader, 
 	if s == nil || strings.TrimSpace(s.dir) == "" {
 		return BackupRestoreResult{}, errors.New("state directory unavailable")
 	}
-	release, err := s.beginRestore(ctx, nil)
+	release, err := s.beginMaintenance(ctx, nil)
 	if err != nil {
 		return BackupRestoreResult{}, err
 	}
 	defer release()
-	return s.restoreExclusive(ctx, src, passphrase, actor)
+	return s.restoreExclusive(ctx, src, passphrase, actor, "")
 }
 
-func (s *Store) restoreExclusive(ctx context.Context, src io.Reader, passphrase, actor string) (BackupRestoreResult, error) {
+var errArchiveMismatch = errors.New("archive differs from the verified backup")
+
+func (s *Store) restoreExclusive(ctx context.Context, src io.Reader, passphrase, actor, expected string) (BackupRestoreResult, error) {
 	stageDir, cleanup, err := backup.NewStage(s.dir)
 	if err != nil {
 		return BackupRestoreResult{}, err
@@ -552,6 +725,9 @@ func (s *Store) restoreExclusive(ctx context.Context, src io.Reader, passphrase,
 		return BackupRestoreResult{}, err
 	}
 	defer verified.Keybag.Clear()
+	if expected != "" && summary.ArchiveSHA256 != expected {
+		return BackupRestoreResult{}, errArchiveMismatch
+	}
 
 	var restoreCustody func() error
 	custodyRestored := false
@@ -573,7 +749,7 @@ func (s *Store) restoreExclusive(ctx context.Context, src io.Reader, passphrase,
 				return fmt.Errorf("restore custody vault: %w", rErr)
 			}
 			custodyRestored = true
-			meta.VaultKeysExcluded = verified.Manifest.VaultKeysExcluded
+			meta.VaultKeysExcluded = summary.VaultKeysExcluded
 			restoredCustodyMeta = (*backup.CustodyMeta)(&meta)
 			return nil
 		}
@@ -586,7 +762,7 @@ func (s *Store) restoreExclusive(ctx context.Context, src io.Reader, passphrase,
 	}
 	restoredCount := 0
 	for _, name := range summary.Files {
-		if name == backup.CustodyArchiveEntry {
+		if name == backup.CustodyArchiveEntry || name == backup.HostConfigEntry {
 			continue
 		}
 		rel := filepath.FromSlash(name)
@@ -654,6 +830,7 @@ func (s *Store) restoreExclusive(ctx context.Context, src io.Reader, passphrase,
 		CustodyRestored: custodyRestored,
 		CustodyMeta:     restoredCustodyMeta,
 		ReloadRequired:  true,
+		Warnings:        summary.Warnings,
 	}, nil
 }
 
@@ -737,4 +914,24 @@ func legacyArchiveReader(name, aad string) providersecrets.LegacyKeyOpener {
 		}
 		return plain, nil
 	}
+}
+
+// CheckBackupReferences checks only private staged copies. SQLite quick_check
+// does not detect missing parents. Do not expose row identities in responses.
+func CheckBackupReferences(ctx context.Context, path string) error {
+	db, err := sqliteutil.Open(path, sqliteutil.OpenOptions{ReadOnly: true, MaxOpenConns: 1})
+	if err == nil {
+		defer db.Close()
+		rows, queryErr := db.QueryContext(ctx, "PRAGMA foreign_key_check")
+		if queryErr == nil {
+			defer rows.Close()
+			if !rows.Next() && rows.Err() == nil {
+				return nil
+			}
+		}
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	return fmt.Errorf("%w: %s failed reference check", backup.ErrArchiveCorrupt, filepath.Base(path))
 }

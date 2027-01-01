@@ -75,15 +75,17 @@ type ModifyTerms struct {
 	PrepareID       string  `json:"prepareId,omitempty"`
 }
 type OrderBatch struct {
-	Grouping     string       `json:"grouping,omitempty"` // na | normalTpsl | positionTpsl
-	VaultAddress string       `json:"vaultAddress,omitempty"`
-	Orders       []OrderTerms `json:"orders"`
-	Prepare      bool         `json:"prepare,omitempty"`
-	PrepareID    string       `json:"prepareId,omitempty"`
+	// Present only for a scaled ladder. ReviewKey includes the exact entered total.
+	ScaledQuantity *string      `json:"scaledQuantity,omitempty"`
+	Grouping       string       `json:"grouping,omitempty"` // na | normalTpsl | positionTpsl
+	VaultAddress   string       `json:"vaultAddress,omitempty"`
+	Orders         []OrderTerms `json:"orders"`
+	Prepare        bool         `json:"prepare,omitempty"`
+	PrepareID      string       `json:"prepareId,omitempty"`
 }
 
 // FirstLeg sizes the exact leg presented for review. Only chase orders read the book.
-func FirstLeg(norm trade.OrderRequest, book func() (bid, ask, mark float64)) (OrderTerms, *OrderBatch) {
+func FirstLeg(norm trade.OrderRequest, book func() (bid, ask float64, ok bool)) (OrderTerms, *OrderBatch) {
 	prepQty := norm.Quantity
 	prepStrategy := norm.Strategy
 	prepTIF := norm.TimeInForce
@@ -107,9 +109,11 @@ func FirstLeg(norm trade.OrderRequest, book func() (bid, ask, mark float64)) (Or
 	} else if norm.Strategy == trade.StrategyChaseLimit {
 		prepStrategy = trade.StrategyLimit
 		prepTIF = "alo"
-		bid, ask, markFallback := book()
-		if chasePx := trade.ComputeChaseLimitPrice(norm.Side, bid, ask, markFallback, norm.ChaseOffsetBps, norm.ChaseMaxPrice); chasePx > 0 {
-			prepPrice = chasePx
+		prepPrice = 0
+		if book != nil {
+			if bid, ask, ok := book(); ok {
+				prepPrice = trade.ComputeChaseLimitPrice(norm.Side, bid, ask, norm.ChaseOffsetBps, norm.ChaseMaxPrice)
+			}
 		}
 	} else if norm.Strategy == trade.StrategyTrailingATR || (norm.Strategy == trade.StrategyBracket && norm.EntryPrice == 0) {
 		prepStrategy = trade.StrategyMarket

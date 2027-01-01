@@ -1,4 +1,5 @@
 import { useState, type Dispatch, type SetStateAction } from "react";
+import { isStepUpAuthError } from "./useWalletStepUp";
 import { mapWithConcurrency } from "../../lib/rpc-pace";
 import { updateMiningPolicy } from "../../wen-mining";
 import {
@@ -15,6 +16,8 @@ import {
   exportTaxCSV,
   fetchWalletRemovalPreflight,
   importClusterRecovery,
+  previewClusterRecovery,
+  type PreviewClusterRecovery,
   planWalletSweep,
   prepareWalletSweep,
   reconcileWalletLedger,
@@ -1004,13 +1007,38 @@ export function useWalletActions({
     }
   }
 
-  async function handleImportClusterRecovery(req: {
-    archive: unknown;
-    passphrase: string;
-    name?: string;
-    count?: number;
-    role?: WalletRole;
-  }): Promise<boolean> {
+  const handlePreviewClusterRecovery: PreviewClusterRecovery = async (
+    req,
+    show,
+  ) => {
+    setBusy(true);
+    setError("");
+    try {
+      await runWithStepUp(
+        "restore-preview",
+        "*",
+        async (stepUp) => {
+          show(await previewClusterRecovery(core, req, stepUp));
+        },
+        undefined,
+        undefined,
+        [{ label: t("Action"), value: t("Review wallet addresses") }],
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  async function handleImportClusterRecovery(
+    req: {
+      archive: unknown;
+      passphrase: string;
+      name?: string;
+      count?: number;
+      role?: WalletRole;
+    },
+    resetReview: () => void,
+  ): Promise<boolean> {
     setBusy(true);
     setError("");
     let ok = false;
@@ -1019,7 +1047,14 @@ export function useWalletActions({
         "restore",
         "*",
         async (stepUp) => {
-          const res = await importClusterRecovery(core, req, stepUp);
+          const res = await importClusterRecovery(core, req, stepUp).catch(
+            (error: unknown) => {
+              // A step-up challenge precedes consumption. All other failures
+              // require a new preview, including when the response was lost.
+              if (!isStepUpAuthError(error)) resetReview();
+              throw error;
+            },
+          );
           setClusters((prev) => [...prev, res.cluster]);
           if (res.wallets[0]) {
             setSelectedId(res.wallets[0].id);
@@ -1228,6 +1263,7 @@ export function useWalletActions({
     handleCreateCluster,
     handleDeriveClusterWallet,
     handleExportClusterRecovery,
+    handlePreviewClusterRecovery,
     handleImportClusterRecovery,
     handleToggleClusterFreeze,
     handleRunBatchDisperse,

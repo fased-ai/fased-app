@@ -9,6 +9,8 @@ export type ScriptInputSpec = {
 };
 
 export type LabScript = {
+  revision?: string;
+  sourceDigest?: string;
   id: string;
   name: string;
   category: string;
@@ -21,6 +23,7 @@ export type LabScript = {
 };
 
 export type LabScriptInput = {
+  expectedRevision?: string;
   id: string;
   name: string;
   category?: string;
@@ -640,9 +643,19 @@ export function saveLabScript(core: CoreRequestOnly, input: LabScriptInput) {
   return core.request<LabScript>("lab/scripts", "PUT", input);
 }
 
-export function deleteLabScript(core: CoreRequestOnly, id: string) {
+function scriptRevisionQuery(revision?: string) {
+  return revision === undefined
+    ? ""
+    : `?expectedRevision=${encodeURIComponent(revision)}`;
+}
+
+export function deleteLabScript(
+  core: CoreRequestOnly,
+  id: string,
+  expectedRevision?: string,
+) {
   return core.request<{ deleted: boolean; id: string }>(
-    `lab/scripts/${encodeURIComponent(id)}`,
+    `lab/scripts/${encodeURIComponent(id)}${scriptRevisionQuery(expectedRevision)}`,
     "DELETE",
   );
 }
@@ -651,9 +664,13 @@ export function listScriptVersions(
   core: CoreRequestOnly,
   scriptId: string,
   limit = 20,
+  signal?: AbortSignal,
 ) {
   return core.request<{ versions: ScriptVersion[]; count: number }>(
     `lab/scripts/${encodeURIComponent(scriptId)}/versions?limit=${encodeURIComponent(String(limit))}`,
+    "GET",
+    undefined,
+    signal,
   );
 }
 
@@ -661,9 +678,10 @@ export function restoreScriptVersion(
   core: CoreRequestOnly,
   scriptId: string,
   version: number,
+  expectedRevision?: string,
 ) {
   return core.request<LabScript>(
-    `lab/scripts/${encodeURIComponent(scriptId)}/versions/${encodeURIComponent(String(version))}/restore`,
+    `lab/scripts/${encodeURIComponent(scriptId)}/versions/${encodeURIComponent(String(version))}/restore${scriptRevisionQuery(expectedRevision)}`,
     "POST",
     {},
   );
@@ -673,17 +691,27 @@ export function applyParamsToScriptSource(
   source: string,
   params: Record<string, number>,
 ): string {
-  let next = source;
-  for (const [name, value] of Object.entries(params)) {
-    if (!Number.isFinite(value)) continue;
-    const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    const re = new RegExp(
-      `(input\\(\\s*["']${escaped}["']\\s*,\\s*)(-?\\d+(?:\\.\\d+)?)`,
-      "g",
-    );
-    next = next.replace(re, `$1${value}`);
-  }
-  return next;
+  // Consume comments and quoted text before looking for input calls. Never
+  // rewrite just the leading digits of an expression or grouped number.
+  const token =
+    /\/\/[^\n]*|\/\*[\s\S]*?(?:\*\/|$)|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|(\binput\s*\(\s*(["'])([^"'\\\n]+)\2\s*,\s*)-?\d[\d_]*(?:\.\d[\d_]*)?(?=\s*[,)])/g;
+  const remaining = new Map(Object.entries(params));
+  const mismatch = "Parameters do not match this script.";
+  const result = source.replace(token, (text, prefix, _quote, name) => {
+    if (!prefix || !Object.prototype.hasOwnProperty.call(params, name))
+      return text;
+    const value = remaining.get(name);
+    if (
+      value === undefined ||
+      !Number.isFinite(value) ||
+      /e/i.test(String(value))
+    )
+      throw new Error(mismatch);
+    remaining.delete(name);
+    return prefix + String(value);
+  });
+  if (remaining.size) throw new Error(mismatch);
+  return result;
 }
 
 export function evaluateLabIndicator(

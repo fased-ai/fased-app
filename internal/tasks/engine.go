@@ -7,12 +7,14 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/fased-ai/fased-app/internal/permissions"
+	"github.com/fased-ai/fased-app/internal/scheduler"
 )
 
 // RunInput provides execution context to DomainRunner and AIGovernor.
@@ -21,13 +23,15 @@ type RunInput struct {
 	ExampleTarget       ResearchTarget `json:"-"`
 	intelClaim          func(string) bool
 	researchLease       func(context.Context) error
-	fillRunID           string
-	fillRevision        int
+	admittedRunID       string
+	admittedRevision    int
 	queuedPolicy        string
+	webhookSource       string
+	webhookBinding      string
 	queuedAt            int64
 	reviewedPolicy      string
 	parentPolicy        string
-	edgeID              string
+	link                *TaskEdge
 	RunID               string  `json:"runId,omitempty"`
 	TriggerSource       string  `json:"triggerSource"`
 	ParentRunID         string  `json:"parentRunId,omitempty"`
@@ -62,17 +66,71 @@ type RunOutput struct {
 	PauseReason     string  `json:"pauseReason,omitempty"`
 }
 
+// AddUsage accumulates one provider result. Preserve earlier charges if the
+// next amount is not representable, and block further autonomous work.
+func (o *RunOutput) AddUsage(in, out, cost int64) error {
+	// A token counter failure must not erase an independently reported
+	// monetary amount. Never derive one counter from the other.
+	validCost := cost >= 0 && o.CostMicroUSD >= 0 && cost <= math.MaxInt64-o.CostMicroUSD
+	if validCost {
+		o.CostMicroUSD += cost
+	}
+	if !validCost || in < 0 || o.TokensIn < 0 || in > math.MaxInt64-o.TokensIn ||
+		out < 0 || o.TokensOut < 0 || out > math.MaxInt64-o.TokensOut {
+		o.Status, o.RecommendPause, o.PauseReason = "uncertain", true, "invalid provider usage, reconcile before retry"
+		return errors.New(o.PauseReason)
+	}
+	o.TokensIn += in
+	o.TokensOut += out
+	return nil
+}
+
 // DomainRunner executes deterministic or domain-specific work for a task.
 type DomainRunner func(ctx context.Context, task Task, input RunInput) (RunOutput, error)
 
 // AIGovernor evaluates strategy/regime/decisions when a task uses ExecAI or ExecHybrid.
 type AIGovernor func(ctx context.Context, task Task, personas []TaskPersona, skills []TaskSkill, domainOutput RunOutput, input RunInput) (RunOutput, error)
 
+// A callback may have dispatched before it stopped. Never expose its panic
+// payload or turn that unknown outcome into a retryable failure.
+func recoverRunner(out *RunOutput, err *error) {
+	if recover() != nil {
+		*out = RunOutput{Status: "uncertain"}
+		*err = errors.New("task worker interrupted, reconcile the outcome before retrying")
+	}
+}
+
+func (r DomainRunner) invoke(ctx context.Context, task Task, input RunInput) (out RunOutput, err error) {
+	defer recoverRunner(&out, &err)
+	return r(ctx, task, input)
+}
+
+func (g AIGovernor) invoke(ctx context.Context, task Task, personas []TaskPersona, skills []TaskSkill, domainOutput RunOutput, input RunInput) (out RunOutput, err error) {
+	defer recoverRunner(&out, &err)
+	return g(ctx, task, personas, skills, domainOutput, input)
+}
+
 // NotifyHook dispatches task run notifications across configured NotificationChannels.
 type NotifyHook func(ctx context.Context, task Task, run TaskRun)
 
 // ReflectHook triggers periodic self-learning reflection evaluation after every CadenceRuns.
 type ReflectHook func(ctx context.Context, task Task, run TaskRun)
+
+// Hooks run after the receipt commits. Record a separate diagnostic without
+// replaying either the hook or the task, even when shutdown has begun.
+func (e *Engine) invokeHook(ctx context.Context, stage string, hook func(context.Context, Task, TaskRun), task Task, run TaskRun) {
+	defer func() {
+		if recover() != nil {
+			logCtx, cancel := context.WithTimeout(context.Background(), time.Second)
+			defer cancel()
+			entry, err := e.store.AppendLog(logCtx, TaskLog{TaskID: task.ID, RunID: run.ID, Seq: 3, Level: "error", Stage: stage, Message: "Task hook interrupted, outcome unknown. Check before retrying."})
+			if err == nil {
+				e.publish(TaskEvent{Event: "task.log", TaskID: task.ID, Log: &entry})
+			}
+		}
+	}()
+	hook(ctx, task, run)
+}
 
 // PaperExposure is a complete task-scoped observation or the reader returns an error.
 type PaperExposure struct {
@@ -84,6 +142,7 @@ type ExposureReader func(context.Context, string) (PaperExposure, error)
 
 // Config configures an authoritative Universal Task Engine instance.
 type Config struct {
+	Maintenance    *sync.RWMutex
 	ModelAccess    func(string, string) permissions.ModelAccess
 	ResearchTarget ResearchTarget
 
@@ -103,6 +162,7 @@ type Config struct {
 
 // Engine schedules, executes, chains, and monitors tasks across all Fased domains.
 type Engine struct {
+	maintenance       *sync.RWMutex
 	modelAccess       func(string, string) permissions.ModelAccess
 	attachedMS        atomic.Int64
 	store             *Store
@@ -118,6 +178,9 @@ type Engine struct {
 
 	killed atomic.Bool
 
+	noticeMu   sync.Mutex
+	projecting map[noticeKey]bool
+
 	subMu             sync.Mutex
 	subscribersClosed bool
 	subs              map[uint64]chan TaskEvent
@@ -128,17 +191,24 @@ type Engine struct {
 	lastEmit   map[string]time.Time
 	reflecting map[string]bool
 
-	activeCacheMu    sync.Mutex
-	activeCacheDirty atomic.Bool
-	activeCount      atomic.Int32
-	activeEventCount atomic.Int32
-	mutationSeq      atomic.Uint64
+	activeCacheMu           sync.Mutex
+	activeFilters           map[string][]string
+	withheld                []observationKey
+	activeCacheDirty        atomic.Bool
+	activeCount             atomic.Int32
+	activeEventCount        atomic.Int32
+	activeTimerCount        atomic.Int32
+	receiptsSinceCheckpoint atomic.Uint64
 
 	lifecycleMu sync.Mutex
 	closed      bool
 	closeErr    error
 	loopMu      sync.Mutex
 	stopped     bool
+	drainDone   chan struct{}
+	nextWorkID  uint64
+	workStarted map[uint64]time.Time
+	loopActive  bool
 	baseCtx     context.Context
 	baseCancel  context.CancelFunc
 	loopCancel  context.CancelFunc
@@ -159,25 +229,69 @@ func (e *Engine) signalWake() {
 
 func (e *Engine) stoppedLocked() bool { return e.stopped || e.loopCtx != nil && e.loopCtx.Err() != nil }
 
-// Serialize admission with Stop and Close. Manual runs need the same
-// drain guarantee as queued work, including their final durable write.
-func (e *Engine) beginWork() (context.Context, bool) {
+const workerStallThreshold = 5 * time.Minute
+
+// WorkerStatus reports the scheduler and admitted work without waiting for
+// lifecycleMu, which Stop holds throughout the drain. Active counts outstanding
+// work scopes (including nested operations), not distinct tasks or the idle loop.
+// A stalled scope is diagnostic only. Never cancel or replay it based on age.
+func (e *Engine) WorkerStatus() (state string, active int) {
+	if e == nil || e.store == nil {
+		return "unavailable", 0
+	}
+	now := e.now()
 	e.loopMu.Lock()
 	defer e.loopMu.Unlock()
+	active = len(e.workStarted)
 	if e.stoppedLocked() {
-		return nil, false
+		if active > 0 || e.loopActive {
+			return "draining", active
+		}
+		return "stopped", 0
 	}
+	for _, started := range e.workStarted {
+		if now.Sub(started) > workerStallThreshold {
+			return "stalled", active
+		}
+	}
+	if e.loopActive || active > 0 {
+		return "running", active
+	}
+	return "idle", 0
+}
+
+// Serialize admission with Stop and Close. Manual runs need the same
+// drain guarantee as queued work, including their final durable write.
+func (e *Engine) beginWork() (context.Context, uint64, bool) {
+	started := e.now()
+	e.loopMu.Lock()
+	defer e.loopMu.Unlock()
+	if e.stoppedLocked() || e.maintenance != nil && !e.maintenance.TryRLock() {
+		return nil, 0, false
+	}
+	e.nextWorkID++
+	e.workStarted[e.nextWorkID] = started
 	e.wg.Add(1)
-	return e.baseCtx, true
+	return e.baseCtx, e.nextWorkID, true
+}
+
+func (e *Engine) finishWork(id uint64) {
+	if e.maintenance != nil {
+		e.maintenance.RUnlock()
+	}
+	e.loopMu.Lock()
+	delete(e.workStarted, id)
+	e.loopMu.Unlock()
+	e.wg.Done()
 }
 
 func (e *Engine) spawnTracked(fn func(context.Context)) bool {
-	parent, ok := e.beginWork()
+	parent, id, ok := e.beginWork()
 	if !ok {
 		return false
 	}
 	go func() {
-		defer e.wg.Done()
+		defer e.finishWork(id)
 		fn(parent)
 	}()
 	return true
@@ -197,8 +311,23 @@ func NewEngine(cfg Config) (*Engine, error) {
 	store.checkAI = cfg.CheckAI
 	store.researchTarget = cfg.ResearchTarget
 
+	var broken bool
+	if err = store.db.QueryRowContext(context.Background(), brokenRecoverySQL).Scan(&broken); err != nil || broken {
+		store.Close()
+		return nil, errors.Join(errSpendUnknown, errors.New("cannot verify task receipt identity"), err)
+	}
+
 	// An interrupted claim is evidence, never a reason to issue a second call.
-	if _, err = store.db.Exec("UPDATE tasks SET status='paused',last_error='Interrupted research. Review the uncertain run before resuming.' WHERE status='active' AND goal_domain='research' AND next_run_at=0 AND EXISTS (SELECT 1 FROM task_runs WHERE task_id=tasks.id AND action_taken='schedule_admitted' AND status='uncertain')"); err != nil {
+	const interrupted = ` WHERE status='active' AND goal_domain!='mining' AND (EXISTS (
+ SELECT 1 FROM task_runs WHERE task_id=tasks.id AND status='uncertain' AND (
+ tasks.goal_domain='research' AND deployment_policy<>tasks.policy_hash AND ` + researchInterruption + `) IS NOT TRUE)
+ OR EXISTS (SELECT 1 FROM task_runs WHERE task_id=tasks.id AND status='running')
+ OR EXISTS (SELECT 1 FROM task_runs WHERE task_id=tasks.id AND ` + spendReceipt + ` AND NOT (` + validTaskCost + `)))`
+	if err = store.writeRecovery(context.Background(), "(SELECT COUNT(*) FROM tasks"+interrupted+")",
+		`UPDATE tasks SET status='paused', next_run_at=0,
+ last_error=CASE WHEN goal_domain='research' THEN 'Interrupted research. Review the uncertain run before resuming.'
+ ELSE 'Interrupted task or unresolved charge. Reconcile the outcome before retrying.' END
+`+interrupted); err != nil {
 		store.Close()
 		return nil, err
 	}
@@ -212,6 +341,7 @@ func NewEngine(cfg Config) (*Engine, error) {
 		aiGovernor:        cfg.AIGovernor,
 		notifyHook:        cfg.NotifyHook,
 		reflectHook:       cfg.ReflectHook,
+		maintenance:       cfg.Maintenance,
 		isKillActive:      cfg.IsKillActive,
 		isMacroWindow:     cfg.IsMacroWindow,
 		readPaperExposure: cfg.ReadPaperExposure,
@@ -219,14 +349,22 @@ func NewEngine(cfg Config) (*Engine, error) {
 		inFlight:          make(map[string]context.CancelFunc),
 		lastEmit:          make(map[string]time.Time),
 		reflecting:        make(map[string]bool),
+		workStarted:       make(map[uint64]time.Time),
 		baseCtx:           baseCtx,
 		baseCancel:        baseCancel,
 		wakeCh:            make(chan struct{}, 1),
 	}
 	eng.activeCacheDirty.Store(true)
-	store.SetMutationHook(func(deletedTaskID string) {
-		eng.mutationSeq.Add(1)
+	store.onBlocked = eng.publishBlocked
+	store.SetMutationHook(func(deletedTaskID string, indexUnchanged bool) {
+		if indexUnchanged {
+			return
+		}
+		// Store invokes this hook after releasing its lock. Serialize
+		// invalidation with publication of the counts and filter index.
+		eng.activeCacheMu.Lock()
 		eng.activeCacheDirty.Store(true)
+		eng.activeCacheMu.Unlock()
 		eng.signalWake()
 		if deletedTaskID != "" {
 			eng.runMu.Lock()
@@ -238,50 +376,84 @@ func NewEngine(cfg Config) (*Engine, error) {
 	return eng, nil
 }
 
-func (e *Engine) ensureActiveCounts(ctx context.Context) (int32, int32) {
+func (e *Engine) ensureActiveCounts(ctx context.Context) (int32, int32, int32) {
 	if e == nil || e.store == nil || ctx.Err() != nil {
-		return 0, 0
+		return 0, 0, 0
 	}
 	if !e.activeCacheDirty.Load() {
 		e.loopMu.Lock()
 		defer e.loopMu.Unlock()
 		if e.stoppedLocked() {
-			return 0, 0
+			return 0, 0, 0
 		}
-		return e.activeCount.Load(), e.activeEventCount.Load()
+		return e.activeCount.Load(), e.activeEventCount.Load(), e.activeTimerCount.Load()
 	}
 	ctx, done, err := e.workContext(ctx)
 	if err != nil {
-		return 0, 0
+		return 0, 0, 0
 	}
 	defer done()
 	e.activeCacheMu.Lock()
 	defer e.activeCacheMu.Unlock()
 	if !e.activeCacheDirty.Load() {
-		return e.activeCount.Load(), e.activeEventCount.Load()
+		return e.activeCount.Load(), e.activeEventCount.Load(), e.activeTimerCount.Load()
 	}
-	seq := e.mutationSeq.Load()
-	total, eventN, err := e.store.CountActiveTasks(ctx)
+	filters := make(map[string][]string)
+	total, eventN, timed, err := e.store.countActive(ctx, filters)
 	if err != nil {
-		return 1, 1
+		return 1, 1, 1
 	}
 	e.activeCount.Store(int32(total))
 	e.activeEventCount.Store(int32(eventN))
-	if e.mutationSeq.Load() == seq {
-		e.activeCacheDirty.Store(false)
+	e.activeTimerCount.Store(int32(timed))
+	e.activeFilters = filters
+	e.activeCacheDirty.Store(false)
+	return int32(total), int32(eventN), int32(timed)
+}
+
+// The count refresh also indexes subscriptions. Only IDs are cached. Read
+// current task definitions together and recheck each filter before claiming.
+func (e *Engine) eventTasks(ctx context.Context, topic string) ([]Task, error) {
+	e.activeCacheMu.Lock()
+	filters := e.activeFilters
+	dirty := e.activeCacheDirty.Load()
+	e.activeCacheMu.Unlock()
+	if dirty || filters == nil {
+		return e.store.scheduledTasks(ctx)
 	}
-	return int32(total), int32(eventN)
+	// Look up only the exact topic, its ancestors and matching wildcards.
+	// SQL IN collapses overlapping subscriptions before reading task rows.
+	t := strings.ToLower(strings.TrimSpace(topic))
+	if t == "" {
+		return nil, nil
+	}
+	ids := append([]string(nil), filters["*"]...)
+	ids = append(ids, filters[t]...)
+	for i, sep := range t {
+		if sep == '.' || sep == ':' {
+			ids = append(ids, filters[t[:i]]...)
+			ids = append(ids, filters[t[:i+1]+"*"]...)
+		}
+	}
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	raw, err := json.Marshal(ids)
+	if err != nil {
+		return nil, err
+	}
+	return e.store.selectTasks(ctx, TaskFilter{Status: StatusActive}, " AND id IN (SELECT value FROM json_each(?))", string(raw))
 }
 
 // HasActiveTasks reports whether at least one active task exists in the store.
 func (e *Engine) HasActiveTasks(ctx context.Context) bool {
-	total, _ := e.ensureActiveCounts(ctx)
+	total, _, _ := e.ensureActiveCounts(ctx)
 	return total > 0
 }
 
 // HasActiveEventTasks reports whether at least one active event-listening task exists in the store.
 func (e *Engine) HasActiveEventTasks(ctx context.Context) bool {
-	_, eventN := e.ensureActiveCounts(ctx)
+	_, eventN, _ := e.ensureActiveCounts(ctx)
 	return eventN > 0
 }
 
@@ -301,7 +473,7 @@ func (e *Engine) Close() error {
 		return e.closeErr
 	}
 	e.closed = true
-	e.stopLocked()
+	<-e.beginDrain()
 	e.subMu.Lock()
 	e.subscribersClosed = true
 	for id, ch := range e.subs {
@@ -318,6 +490,15 @@ func (e *Engine) Close() error {
 	return e.closeErr
 }
 
+// Event-only subscriptions without expiry still admit observations, but
+// require no wall-clock polling. A committed schedule change wakes Start.
+func (e *Engine) hasTimedTasks(ctx context.Context) bool {
+	e.ensureActiveCounts(ctx)
+	// Maintenance can block the first refresh and releases without a wake.
+	// Keep the existing tick until an actual scan proves there is no work.
+	return ctx.Err() == nil && (e.activeCacheDirty.Load() || e.activeTimerCount.Load() > 0)
+}
+
 // Start launches the 1s scheduler tick loop until Stop() or ctx cancellation.
 func (e *Engine) Start(ctx context.Context) {
 	e.lifecycleMu.Lock()
@@ -325,16 +506,23 @@ func (e *Engine) Start(ctx context.Context) {
 	if e.closed || ctx.Err() != nil {
 		return
 	}
-	// Join a canceled generation before reusing the scheduler or its wait group.
-	if e.loopCtx != nil {
-		if e.loopCtx.Err() == nil {
+	// StopContext can fence admission without acquiring lifecycleMu. Check
+	// the generation under the same lock that publishes a new scheduler.
+	e.loopMu.Lock()
+	if e.loopCtx != nil && !e.stoppedLocked() {
+		e.loopMu.Unlock()
+		return
+	}
+	if e.stoppedLocked() {
+		e.loopMu.Unlock()
+		<-e.beginDrain()
+		if ctx.Err() != nil {
 			return
 		}
-		e.stopLocked()
-	}
-	e.loopMu.Lock()
-	if e.stopped {
-		e.attachedMS.Store(e.now().UnixMilli())
+		attached := e.now().UnixMilli()
+		e.loopMu.Lock()
+		e.attachedMS.Store(attached)
+		e.drainDone = nil
 		e.stopped = false
 		e.baseCtx, e.baseCancel = context.WithCancel(context.Background())
 	}
@@ -342,13 +530,34 @@ func (e *Engine) Start(ctx context.Context) {
 	e.loopCtx, e.loopCancel = lCtx, cancel
 	// Include tracked work admitted before Start. Capture this generation only.
 	context.AfterFunc(lCtx, e.baseCancel)
+	e.loopActive = true
 	e.wg.Add(1)
 	e.loopMu.Unlock()
 
 	go func() {
-		defer e.wg.Done()
+		var ticker *time.Ticker
+		defer func() {
+			// A panic, Goexit or early return with a live context must fence
+			// this generation too. Never join our own wait group or replay work.
+			_ = recover()
+			if lCtx.Err() == nil {
+				e.beginDrain()
+			}
+			if ticker != nil {
+				ticker.Stop()
+			}
+			e.loopMu.Lock()
+			e.loopActive = false
+			e.loopMu.Unlock()
+			e.wg.Done()
+		}()
+		// The initial scan already covers any pre-start activation.
+		select {
+		case <-e.wakeCh:
+		default:
+		}
 		for {
-			if !e.HasActiveTasks(lCtx) {
+			if !e.hasTimedTasks(lCtx) {
 				select {
 				case <-lCtx.Done():
 					return
@@ -357,23 +566,28 @@ func (e *Engine) Start(ctx context.Context) {
 				}
 			}
 			e.Tick(lCtx)
-			ticker := time.NewTicker(time.Second)
-		activeLoop:
-			for e.HasActiveTasks(lCtx) {
+			ticker = time.NewTicker(time.Second)
+			for e.hasTimedTasks(lCtx) {
 				select {
 				case <-lCtx.Done():
-					ticker.Stop()
 					return
+				// One fresh scan covers a ready timer and a committed wake.
+				// Never drain signals after Tick: a later edit may need its own scan.
 				case <-e.wakeCh:
-					e.Tick(lCtx)
+					select {
+					case <-ticker.C:
+					default:
+					}
 				case <-ticker.C:
-					e.Tick(lCtx)
-					if !e.HasActiveTasks(lCtx) {
-						break activeLoop
+					select {
+					case <-e.wakeCh:
+					default:
 					}
 				}
+				e.Tick(lCtx)
 			}
 			ticker.Stop()
+			ticker = nil
 		}
 	}()
 }
@@ -383,20 +597,45 @@ func (e *Engine) Stop() {
 	e.lifecycleMu.Lock()
 	defer e.lifecycleMu.Unlock()
 	if !e.closed {
-		e.stopLocked()
+		<-e.beginDrain()
 	}
 }
 
-// Serialize the entire drain with Start so a new generation cannot add
-// workers to the wait group while the previous one is stopping.
-func (e *Engine) stopLocked() {
+// StopContext fences new work even when ctx has already expired. A timeout
+// ends only the caller's wait. Stop, Close and restart still join the drain.
+func (e *Engine) StopContext(ctx context.Context) error {
+	done := e.beginDrain()
+	select {
+	case <-done:
+		return nil
+	default:
+	}
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// Publish one completion channel per generation before cancellation. Never
+// queue a waiter behind lifecycleMu where a restart could be blocked on us.
+func (e *Engine) beginDrain() <-chan struct{} {
 	e.loopMu.Lock()
+	defer e.loopMu.Unlock()
+	if e.drainDone != nil {
+		return e.drainDone
+	}
 	e.stopped = true
-	cancel := e.loopCancel
+	e.drainDone = make(chan struct{})
+	go e.drain(e.drainDone, e.loopCancel, e.baseCancel)
 	e.loopCancel = nil
 	e.loopCtx = nil
-	baseCancel := e.baseCancel
-	e.loopMu.Unlock()
+	return e.drainDone
+}
+
+func (e *Engine) drain(done chan struct{}, cancel, baseCancel context.CancelFunc) {
+	defer close(done)
 	if cancel != nil {
 		cancel()
 	}
@@ -464,14 +703,22 @@ func (e *Engine) publish(ev TaskEvent) {
 	e.subMu.Unlock()
 }
 
-func (e *Engine) killBlocked(ctx context.Context) bool {
+func (e *Engine) killBlocked(ctx context.Context) (blocked bool) {
 	if e.killed.Load() {
 		return true
 	}
-	if e.isKillActive != nil && e.isKillActive(ctx) {
-		return true
+	if e.isKillActive == nil {
+		return false
 	}
-	return false
+	// A failed external read must deny this admission without unwinding
+	// the scheduler or leaking its maintenance reader. Recheck local stop
+	// after the read, which can overlap KillAll.
+	defer func() {
+		if recover() != nil {
+			blocked = true
+		}
+	}()
+	return e.isKillActive(ctx) || e.killed.Load()
 }
 
 // CreateTask creates a validated task (always Draft if createdVia is chat or mcp).
@@ -693,7 +940,7 @@ func (e *Engine) beginAdmission(ctx context.Context, eventOnly bool) (context.Co
 	if e == nil || ctx.Err() != nil {
 		return nil, nil
 	}
-	count := &e.activeCount
+	count := &e.activeTimerCount
 	if eventOnly {
 		count = &e.activeEventCount
 	}
@@ -704,11 +951,19 @@ func (e *Engine) beginAdmission(ctx context.Context, eventOnly bool) (context.Co
 	if err != nil {
 		return nil, nil
 	}
-	total, events := e.ensureActiveCounts(ctx)
-	if total == 0 || eventOnly && events == 0 || ctx.Err() != nil || e.killBlocked(ctx) || ctx.Err() != nil {
-		done()
+	// Until Tick or Emit takes ownership, even a non-returning policy
+	// probe (runtime.Goexit) must release this scope and maintenance lock.
+	handedOff := false
+	defer func() {
+		if !handedOff {
+			done()
+		}
+	}()
+	_, events, timed := e.ensureActiveCounts(ctx)
+	if (!eventOnly && timed == 0) || (eventOnly && events == 0) || ctx.Err() != nil || e.killBlocked(ctx) || ctx.Err() != nil {
 		return nil, nil
 	}
+	handedOff = true
 	return ctx, done
 }
 
@@ -719,11 +974,11 @@ func (e *Engine) Tick(ctx context.Context) {
 		return
 	}
 	defer done()
-	tasks, err := e.store.scheduledTasks(ctx)
+	nowUnix := e.now().Unix()
+	tasks, err := e.store.dueTasks(ctx, nowUnix)
 	if err != nil {
 		return
 	}
-	nowUnix := e.now().Unix()
 	for _, t := range tasks {
 		if t.Constraints.ExpiresAt > 0 && nowUnix >= t.Constraints.ExpiresAt {
 			_, _ = e.transition(ctx, t.ID, StatusStopped, "task expired", &Control{Status: t.Status, Policy: ComputeTaskPolicyHash(t)})
@@ -773,7 +1028,11 @@ func (e *Engine) EmitEvent(ctx context.Context, topic, payloadJSON string) int {
 	// Only these local adapters accept raw payloads. Market and Intel use
 	// Observe, while execution evidence must enter through the fill receiver.
 	topic = strings.TrimSpace(topic)
-	if topic != "webhook.tradingview" && !strings.HasPrefix(topic, "mining.") {
+	if topic == "webhook.tradingview" {
+		_, n, _ := e.DispatchWebhook(ctx, "", payloadJSON)
+		return n
+	}
+	if !strings.HasPrefix(topic, "mining.") {
 		return 0
 	}
 	if topic == "mining.round.opened" {
@@ -786,9 +1045,11 @@ func (e *Engine) EmitEvent(ctx context.Context, topic, payloadJSON string) int {
 		}
 		// A round may be observed by many wallets. Each task has its own
 		// binding and its own durable claim, independent of the event timestamp.
-		return e.emit(ctx, topic, payloadJSON, "round:"+ev.Cluster+":"+ev.ProgramID+":"+ev.LedgerID, ev.RoundSlot)
+		n, _ := e.emit(ctx, topic, payloadJSON, "round:"+ev.Cluster+":"+ev.ProgramID+":"+ev.LedgerID, ev.RoundSlot)
+		return n
 	}
-	return e.emit(ctx, topic, payloadJSON, "", 0)
+	n, _ := e.emit(ctx, topic, payloadJSON, "", 0)
+	return n
 }
 
 // Observation identifies one source delivery, shared by all of its topic aliases.
@@ -797,6 +1058,15 @@ type Observation struct {
 	Topic, Source string
 	Timestamp     int64
 	Payload       json.RawMessage
+}
+
+type observationKey struct {
+	source string
+	stamp  int64
+}
+
+func observationSource(source string) bool {
+	return strings.HasPrefix(source, "market:") || strings.HasPrefix(source, "intel:") || strings.HasPrefix(source, "watch:")
 }
 
 func (e *Engine) Observe(ctx context.Context, ev Observation) int {
@@ -815,55 +1085,103 @@ func (e *Engine) Observe(ctx context.Context, ev Observation) int {
 	if ev.Timestamp <= 0 || !strings.HasPrefix(ev.Source, prefix) || strings.HasSuffix(ev.Source, ":") || len(payload) == 0 || payload[0] != '{' || !json.Valid(payload) {
 		return 0
 	}
-	return e.emit(ctx, ev.Topic, string(ev.Payload), ev.Source, ev.Timestamp)
-}
-
-func (e *Engine) emit(ctx context.Context, topic, payloadJSON, source string, stamp int64) int {
-	ctx, done := e.beginAdmission(ctx, true)
-	if done == nil {
+	// Aliases share one delivery. A failed lookup must not become an
+	// action if the next alias arrives after the database recovers.
+	key := observationKey{ev.Source, ev.Timestamp}
+	e.activeCacheMu.Lock()
+	withheld := slices.Contains(e.withheld, key)
+	e.activeCacheMu.Unlock()
+	if withheld {
 		return 0
 	}
+	n, _ := e.emit(ctx, ev.Topic, string(ev.Payload), ev.Source, ev.Timestamp)
+	return n
+}
+
+func (e *Engine) emit(ctx context.Context, topic, payloadJSON, source string, stamp int64) (int, error) {
+	ctx, done := e.beginAdmission(ctx, true)
+	if done == nil {
+		return 0, nil
+	}
 	defer done()
-	tasks, err := e.store.scheduledTasks(ctx)
+	tasks, err := e.eventTasks(ctx, topic)
 	if err != nil {
-		return 0
+		if observationSource(source) {
+			key := observationKey{source, stamp}
+			// Keep only recent failed identities, never payloads or retry work.
+			e.activeCacheMu.Lock()
+			if len(e.withheld) == 64 {
+				e.withheld = slices.Delete(e.withheld, 0, 1)
+			}
+			e.withheld = append(e.withheld, key)
+			e.activeCacheMu.Unlock()
+			// The task projection may be unreadable while the signal table
+			// remains writable. Keep the in-memory veto even if storage fails.
+			// A canceled lookup still consumes this delivery. Only the veto
+			// may outlive cancellation, within the tracked admission drain.
+			saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+			_, saveErr := e.store.ClaimTaskSignal(saveCtx, "@observation", digest([]byte(source)), stamp, "withheld")
+			cancel()
+			reason := "Task subscription lookup failed. Refresh the source before acting."
+			if saveErr != nil {
+				reason = "Task subscription lookup failed. Replay protection is limited. Refresh the source before acting."
+			}
+			e.publish(TaskEvent{Gap: true, Event: "tasks.resync", Reason: reason})
+		}
+		return 0, err
+	}
+	var binding string
+	if topic == "webhook.tradingview" {
+		tasks, binding, err = e.store.webhookTargets(ctx, source, "", payloadJSON, tasks)
+		if err != nil {
+			return 0, err
+		}
 	}
 	nowTime := e.now()
 	nowUnix := nowTime.Unix()
 	dispatched := 0
+	var admissionErr error
 	for _, t := range tasks {
 		if !t.subscribesTo(topic) {
 			continue
 		}
-		if t.Constraints.MaxRuns > 0 && t.RunCount >= t.Constraints.MaxRuns {
-			continue
-		}
-		if t.Constraints.ExpiresAt > 0 && nowUnix >= t.Constraints.ExpiresAt {
-			continue
-		}
-
-		e.runMu.Lock()
-		if e.hasInFlightLocked(t.ID) {
-			e.runMu.Unlock()
-			continue
-		}
+		durable := source != "" && t.GoalDomain != GoalMining && !strings.HasPrefix(topic, "mining.")
 		cooldownSec := t.Constraints.CooldownSec
-		// Guard high-frequency market.tick event tasks from firing continuously when CooldownSec is unset.
 		if cooldownSec <= 0 && topic == "market.tick" {
 			cooldownSec = 15
 		}
-		if cooldownSec > 0 {
-			cd := time.Duration(cooldownSec) * time.Second
-			if prev, ok := e.lastEmit[t.ID]; ok && nowTime.Sub(prev) < cd {
-				e.runMu.Unlock()
-				continue
-			}
-			if t.LastRunAt > 0 && nowUnix-t.LastRunAt < cooldownSec {
-				e.runMu.Unlock()
-				continue
-			}
+		e.runMu.Lock()
+		prev, emitted := e.lastEmit[t.ID]
+		reason := ""
+		switch {
+		case t.Constraints.MaxRuns > 0 && t.RunCount >= t.Constraints.MaxRuns || t.expired(nowUnix):
+			reason = "Event arrived outside task limits."
+		case e.hasInFlightLocked(t.ID):
+			reason = "Event arrived during another run."
+		case cooldownSec > 0 && (emitted && nowTime.Sub(prev) < time.Duration(cooldownSec)*time.Second || t.LastRunAt > 0 && nowUnix-t.LastRunAt < cooldownSec):
+			reason = "Event arrived during cooldown."
 		}
-		if source != "" {
+		// Keep a terminal decision for consequential sources so replay after
+		// restart cannot turn a skipped alert into a new action.
+		if reason != "" && (!durable || !requiresEventReceipt(t, topic)) {
+			e.runMu.Unlock()
+			continue
+		}
+		input := RunInput{TriggerSource: "event:" + topic, queuedPolicy: ComputeTaskPolicyHash(t), EventTopic: topic, EventPayloadJSON: payloadJSON}
+		if durable {
+			e.runMu.Unlock()
+			id, err := e.store.admitRun(ctx, t, source, stamp, reason, RunInput{TriggerSource: input.TriggerSource, webhookBinding: binding})
+			if err != nil {
+				admissionErr = errors.New("event admission incomplete")
+				e.publish(TaskEvent{Gap: true, Event: "tasks.resync", TaskID: t.ID, Reason: "Event admission failed. Check task history."})
+				continue
+			}
+			if id == "" {
+				continue
+			}
+			input.admittedRunID, input.admittedRevision = id, t.ActiveRevision
+			e.runMu.Lock()
+		} else if source != "" {
 			// Store mutations may call back into runMu. Never hold it during I/O.
 			e.runMu.Unlock()
 			claimed, err := e.store.ClaimTaskSignal(ctx, t.ID, "@source:"+source, stamp, "event")
@@ -886,20 +1204,11 @@ func (e *Engine) emit(ctx context.Context, topic, payloadJSON, source string, st
 		e.lastEmit[t.ID] = nowTime
 		e.runMu.Unlock()
 
-		taskID := t.ID
-		queuedPolicy := ComputeTaskPolicyHash(t)
-		if e.spawnTracked(func(runCtx context.Context) {
-			_, _ = e.RunTaskNow(runCtx, taskID, RunInput{
-				TriggerSource:    "event:" + topic,
-				queuedPolicy:     queuedPolicy,
-				EventTopic:       topic,
-				EventPayloadJSON: payloadJSON,
-			})
-		}) {
+		if e.dispatchEvent(t.ID, input) {
 			dispatched++
 		}
 	}
-	return dispatched
+	return dispatched, admissionErr
 }
 
 // Bind synchronous work to both caller cancellation and the current engine generation.
@@ -907,13 +1216,34 @@ func (e *Engine) workContext(ctx context.Context) (context.Context, func(), erro
 	if err := ctx.Err(); err != nil {
 		return nil, nil, err
 	}
-	parent, ok := e.beginWork()
+	parent, id, ok := e.beginWork()
 	if !ok {
 		return nil, nil, errors.New("tasks stopped")
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	detach := context.AfterFunc(parent, cancel)
-	return ctx, func() { detach(); cancel(); e.wg.Done() }, nil
+	return ctx, func() { detach(); cancel(); e.finishWork(id) }, nil
+}
+
+// Keep failures at the reader boundary. Exposure is checked before a
+// claim. A calendar failure after admission must finish the same receipt.
+func (read ExposureReader) observe(ctx context.Context, id string) (exposure PaperExposure, err error) {
+	defer func() {
+		if recover() != nil {
+			err = errors.New("exposure check interrupted")
+		}
+	}()
+	return read(ctx, id)
+}
+
+func (e *Engine) macroWindow(ctx context.Context, guard MacroGuardConfig) (blocked bool, detail string, err error) {
+	defer func() {
+		if recover() != nil {
+			blocked, detail, err = true, "", errors.New("macro calendar check interrupted")
+		}
+	}()
+	blocked, detail = e.isMacroWindow(ctx, guard.PreEventMin, guard.PostEventMin, guard.Impacts)
+	return blocked, detail, nil
 }
 
 // Admission and approval claims use the same exposure and cost limits.
@@ -924,7 +1254,13 @@ func (e *Engine) checkRunRisk(ctx context.Context, t Task, nowTime time.Time, pa
 		if !pause {
 			return errors.New(reason)
 		}
-		_, _ = e.Pause(ctx, t.ID, reason)
+		var reviewed *Control
+		if t.GoalDomain != GoalMining {
+			reviewed = &Control{Status: t.Status, Policy: ComputeTaskPolicyHash(t)}
+		}
+		if _, err := e.transition(ctx, t.ID, StatusPaused, reason, reviewed); err != nil {
+			return errors.Join(errors.New(reason), err)
+		}
 		_, _ = e.store.AddLesson(ctx, TaskLesson{TaskID: t.ID, Category: "risk", Severity: "critical", Lesson: "Auto-paused: " + reason, RevisionVersion: t.ActiveRevision})
 		return errors.New(reason)
 	}
@@ -934,7 +1270,7 @@ func (e *Engine) checkRunRisk(ctx context.Context, t Task, nowTime time.Time, pa
 		if e.readPaperExposure == nil {
 			return errors.New("paper exposure unavailable: missing reader")
 		}
-		exposure, err = e.readPaperExposure(ctx, t.ID)
+		exposure, err = e.readPaperExposure.observe(ctx, t.ID)
 		if err != nil {
 			return fmt.Errorf("paper exposure unavailable: %w", err)
 		}
@@ -964,7 +1300,10 @@ func (e *Engine) checkRunRisk(ctx context.Context, t Task, nowTime time.Time, pa
 		if sErr != nil {
 			return fmt.Errorf("max spend cap verification failed (fail-closed): %w", sErr)
 		}
-		capMicro := int64(t.Constraints.MaxSpendUSD * 1_000_000)
+		capMicro, err := spendMicros(t.Constraints.MaxSpendUSD)
+		if err != nil {
+			return err
+		}
 		if spentMicro >= capMicro {
 			reason := fmt.Sprintf("max spend cap reached ($%.2f / $%.2f)", float64(spentMicro)/1e6, t.Constraints.MaxSpendUSD)
 			return pauseRisk(reason)
@@ -988,6 +1327,11 @@ func (e *Engine) RunTaskNow(ctx context.Context, id string, input RunInput) (Tas
 		return TaskRun{}, err
 	}
 	defer done()
+	return e.runTaskNow(ctx, id, input)
+}
+
+// The caller holds workContext through admission, dispatch and persistence.
+func (e *Engine) runTaskNow(ctx context.Context, id string, input RunInput) (TaskRun, error) {
 	if err := ctx.Err(); err != nil {
 		return TaskRun{}, err
 	}
@@ -1014,11 +1358,22 @@ func (e *Engine) RunTaskNow(ctx context.Context, id string, input RunInput) (Tas
 		}
 	}
 	if t.GoalDomain != GoalMining {
+		// Standalone draft previews can bypass admitRun after a policy edit.
+		if t.Status == StatusDraft {
+			if err := e.store.checkPaidHold(ctx, t.ID, false); err != nil {
+				return TaskRun{}, err
+			}
+		}
 		if research && ((input.TriggerSource != "manual" && input.TriggerSource != "scheduler") || input.ParentRunID != "" || input.Depth != 0 || input.EventPayloadJSON != "" || input.ParentOutputJSON != "") {
 			return TaskRun{}, errors.New("AI research requires a manual or scheduled run")
 		}
-		if (t.Status == StatusActive || t.Imported()) && t.runLimitReached() {
+		if (t.Status != StatusDraft || t.Imported()) && t.runLimitReached() {
 			return TaskRun{}, errors.New("task run limit reached")
+		}
+		// Manual requests may preview drafts, but must never bypass a pause,
+		// stop or unresolved deployment receipt by running without admission.
+		if t.Status == StatusPaused || t.Status == StatusStopped || t.Status == StatusCompleted {
+			return TaskRun{}, errors.New("task is inactive, review and activate before running")
 		}
 		if t.HasLiveWalletBinding() && (t.Status != StatusActive || t.Attachments.GrantID == "") {
 			return TaskRun{}, errors.New("live task requires an active grant")
@@ -1051,20 +1406,12 @@ func (e *Engine) RunTaskNow(ctx context.Context, id string, input RunInput) (Tas
 		if err != nil || parent.Status != StatusActive || t.Status != StatusActive || e.CheckDeployment(ctx, parent) != nil || input.queuedPolicy != ComputeTaskPolicyHash(t) || input.parentPolicy != ComputeTaskPolicyHash(parent) || CheckChildPrivilege(parent, t) != nil || parent.Tainted && !t.Tainted {
 			return TaskRun{}, errors.New("linked task permission changed")
 		}
-		edges, err := e.store.ListEdges(ctx, parentID)
-		found := false
-		for _, edge := range edges {
-			if edge.ID == input.edgeID && edge.ChildTaskID == t.ID && edge.ParentTaskID == parentID {
-				found = true
-				break
-			}
-		}
-		if err != nil || !found {
+		if input.link == nil || input.link.ParentTaskID != parentID || input.link.ChildTaskID != t.ID || !e.store.currentLink(ctx, *input.link, input.parentPolicy, input.queuedPolicy) {
 			return TaskRun{}, errors.New("task link no longer authorized")
 		}
 	}
-	if input.fillRunID != "" && (t.Status != StatusActive || t.ActiveRevision != input.fillRevision || !matchesEventFilter(t.ScheduleSpec.EventFilter, "trade.fill")) {
-		return TaskRun{}, errors.New("fill subscription changed before execution")
+	if input.admittedRunID != "" && (t.Status != StatusActive || t.ActiveRevision != input.admittedRevision || !t.subscribesTo(input.EventTopic)) {
+		return TaskRun{}, errors.New("event subscription changed before execution")
 	}
 	if err := t.validateExecutionTarget(); err != nil {
 		return TaskRun{}, err
@@ -1125,10 +1472,18 @@ func (e *Engine) RunTaskNow(ctx context.Context, id string, input RunInput) (Tas
 		}
 		defer release()
 	}
-	runID := input.fillRunID
-	if t.GoalDomain != GoalMining && input.TriggerSource == "scheduler" {
-
-		runID, err = e.store.admitTrigger(ctx, t, "schedule:"+input.queuedPolicy, input.queuedAt, "", true)
+	runID := input.admittedRunID
+	if t.GoalDomain != GoalMining && (t.Status == StatusActive || t.manualAIDraft(input.TriggerSource)) && runID == "" {
+		source := input.webhookSource
+		if input.TriggerSource == "scheduler" {
+			source = "schedule:" + input.queuedPolicy
+			if t.ScheduleKind == ScheduleCron && input.queuedAt == t.NextRunAt && !scheduler.ValidCron(&scheduler.TaskCalendar{Expression: t.ScheduleSpec.CronExpr, TimeZone: "UTC", At: t.NextRunAt, Until: t.NextRunAt}) {
+				err := errors.New("stored cron time does not match the schedule, review before resuming")
+				e.pauseDeployment(t, err)
+				return TaskRun{}, err
+			}
+		}
+		runID, err = e.store.admitRun(ctx, t, source, input.queuedAt, "", input)
 		if err != nil {
 			if scheduledResearch && errors.Is(err, errResearchQuota) {
 				e.pauseDeployment(t, err)
@@ -1136,17 +1491,37 @@ func (e *Engine) RunTaskNow(ctx context.Context, id string, input RunInput) (Tas
 			return TaskRun{}, err
 		}
 		if runID == "" {
-			return TaskRun{}, errors.New("scheduled interval already claimed")
+			if input.webhookSource != "" {
+				return TaskRun{}, ErrWebhookDuplicate
+			}
+			return TaskRun{}, errors.New("trigger already claimed")
 		}
 	}
 	admitted := runID != ""
 	if runID == "" {
 		runID = randomHexID("run_")
 	}
+	skipBeforeDispatch := func(err error) (TaskRun, error) {
+		if !admitted {
+			return TaskRun{}, err
+		}
+		run := TaskRun{ID: runID, TaskID: t.ID, ParentRunID: input.ParentRunID, TriggerSource: input.TriggerSource, ExecMode: t.ExecMode, Status: "skipped", RevisionVersion: t.ActiveRevision, StartedAt: nowTime.Unix(), FinishedAt: e.now().Unix(), DecisionSummary: err.Error()}
+		_, saveErr := e.store.recordRun(context.WithoutCancel(ctx), run, 0, true, &t)
+		return run, errors.Join(err, saveErr)
+	}
 	if (t.GoalDomain == GoalTrading || t.GoalDomain == GoalNews) && e.isMacroWindow != nil {
 		mg := t.Constraints.EffectiveMacroGuard()
 		if mg.Enabled {
-			blocked, detail := e.isMacroWindow(ctx, mg.PreEventMin, mg.PostEventMin, mg.Impacts)
+			blocked, detail, guardErr := e.macroWindow(ctx, mg)
+			// A calendar reader may ignore cancellation. During drain, settle
+			// an existing admission without starting a runner or notice.
+			if err := ctx.Err(); err != nil {
+				return skipBeforeDispatch(err)
+			}
+			if guardErr != nil {
+				// Never reduce size or switch regimes on missing evidence.
+				mg.Action = "pause"
+			}
 			if blocked {
 				cleanDetail := strings.TrimSpace(detail)
 				switch mg.Action {
@@ -1182,6 +1557,10 @@ func (e *Engine) RunTaskNow(ctx context.Context, id string, input RunInput) (Tas
 						ActionTaken:     "macro_risk_gate",
 						DecisionSummary: summary,
 					}
+					if guardErr != nil {
+						summary = guardErr.Error()
+						run.Status, run.OutcomeKind, run.Error, run.DecisionSummary = "failed", "error", summary, summary
+					}
 					updatedTask, recErr := e.store.recordRun(context.Background(), run, 0, admitted, &t)
 					if errors.Is(recErr, errRunReplaced) {
 						return run, recErr
@@ -1201,9 +1580,9 @@ func (e *Engine) RunTaskNow(ctx context.Context, id string, input RunInput) (Tas
 					})
 					e.publish(TaskEvent{Event: "task.log", TaskID: t.ID, Log: &logEntry})
 					if !research && !t.Imported() && e.notifyHook != nil {
-						e.notifyHook(context.Background(), t, run)
+						e.invokeHook(ctx, "notify", e.notifyHook, t, run)
 					}
-					return run, nil
+					return run, guardErr
 				}
 			}
 		}
@@ -1249,13 +1628,32 @@ func (e *Engine) RunTaskNow(ctx context.Context, id string, input RunInput) (Tas
 		}
 		admitted = true
 	} else if t.GoalDomain != GoalMining && t.Status == StatusActive {
-		if _, err = e.ActiveGrant(runCtx, t.ID, ComputeTaskPolicyHash(t)); err != nil {
-			if !admitted {
-				return TaskRun{}, err
-			}
-			run := TaskRun{ID: runID, TaskID: t.ID, TriggerSource: input.TriggerSource, ExecMode: t.ExecMode, Status: "skipped", RevisionVersion: t.ActiveRevision, StartedAt: nowTime.Unix(), FinishedAt: e.now().Unix(), DecisionSummary: err.Error()}
-			_, saveErr := e.store.recordRun(context.WithoutCancel(ctx), run, 0, true, &t)
-			return run, errors.Join(err, saveErr)
+		// A calendar or grant lookup can outlive either deployment. Validate
+		// external authority first, then read both endpoints and the edge together.
+		if input.link != nil {
+			_, err = e.ActiveGrant(runCtx, input.link.ParentTaskID, input.parentPolicy)
+		}
+		if err == nil {
+			_, err = e.ActiveGrant(runCtx, t.ID, ComputeTaskPolicyHash(t))
+		}
+		if err == nil && input.link != nil && (!e.store.currentLink(runCtx, *input.link, input.parentPolicy, input.queuedPolicy) || t.expired(e.now().Unix())) {
+			err = errors.New("linked task permission changed")
+		}
+		if err != nil {
+			return skipBeforeDispatch(err)
+		}
+	}
+	var budget *runBudget
+	if t.GoalDomain != GoalMining && t.Constraints.MaxSpendUSD > 0 {
+		limit, err := spendMicros(t.Constraints.MaxSpendUSD)
+		if err != nil {
+			return TaskRun{}, err
+		}
+		if admitted {
+			budget = &runBudget{engine: e, task: t, runID: runID, limit: limit, runCtx: runCtx, cancel: cancel}
+			runCtx = permissions.WithPaidBudget(runCtx, budget.reserve)
+		} else {
+			runCtx = permissions.WithPaidBudget(runCtx, nil)
 		}
 	}
 	started := e.now()
@@ -1283,18 +1681,18 @@ func (e *Engine) RunTaskNow(ctx context.Context, id string, input RunInput) (Tas
 	// Research always runs through the graph, never the general AI governor.
 	switch {
 	case research:
-		out, runErr = e.domainRunner(runCtx, t, input)
+		out, runErr = e.domainRunner.invoke(runCtx, t, input)
 	case t.ExecMode == ExecStandalone:
 		// Strict guarantee: Standalone NEVER calls AIGovernor.
 		if e.domainRunner != nil {
-			out, runErr = e.domainRunner(runCtx, t, input)
+			out, runErr = e.domainRunner.invoke(runCtx, t, input)
 		} else {
 			out = RunOutput{Status: "completed", ActionTaken: "standalone_eval", DecisionSummary: "Deterministic task check completed"}
 		}
 
 	case t.ExecMode == ExecHybrid:
 		if e.domainRunner != nil {
-			out, runErr = e.domainRunner(runCtx, t, input)
+			out, runErr = e.domainRunner.invoke(runCtx, t, input)
 		}
 		graphRanGovernor := false
 		if t.WorkflowGraph != nil {
@@ -1309,21 +1707,25 @@ func (e *Engine) RunTaskNow(ctx context.Context, id string, input RunInput) (Tas
 		if cadence <= 0 {
 			cadence = 300
 		}
-		needGov := runErr == nil && !graphRanGovernor && (out.RequestGovernor || t.LastHybridAt == 0 || started.Unix()-t.LastHybridAt >= cadence)
+		// A graph can stop for approval or rejection without a Go error.
+		// Preserve its receipt and never start a second paid decision.
+		ready := out.Status == "" || out.Status == "completed" || t.GoalDomain == GoalMining
+		needGov := ready && runErr == nil && !graphRanGovernor && (out.RequestGovernor || t.LastHybridAt == 0 || started.Unix()-t.LastHybridAt >= cadence)
 		if graphRanGovernor && runErr == nil {
 			updatedHybridAt = started.Unix()
 		}
 		if needGov && e.aiGovernor != nil {
 			persistStart() // Hybrid observations can still request a model.
-			personas, skills := e.resolveAttachments(ctx, t)
-			govOut, gErr := e.aiGovernor(runCtx, t, personas, skills, out, input)
-			if gErr != nil {
+			govOut, gErr := e.invokeGovernor(runCtx, t, out, input)
+			if err := out.AddUsage(govOut.TokensIn, govOut.TokensOut, govOut.CostMicroUSD); err != nil {
+				runErr = err
+			} else if gErr != nil {
 				runErr = gErr
+				if govOut.Status == "uncertain" {
+					out.Status, out.RecommendPause, out.PauseReason = govOut.Status, true, govOut.PauseReason
+				}
 			} else {
 				updatedHybridAt = started.Unix()
-				out.TokensIn += govOut.TokensIn
-				out.TokensOut += govOut.TokensOut
-				out.CostMicroUSD += govOut.CostMicroUSD
 				if govOut.DecisionSummary != "" {
 					out.DecisionSummary = govOut.DecisionSummary
 				}
@@ -1346,8 +1748,7 @@ func (e *Engine) RunTaskNow(ctx context.Context, id string, input RunInput) (Tas
 
 	case t.ExecMode == ExecAI:
 		if e.aiGovernor != nil {
-			personas, skills := e.resolveAttachments(ctx, t)
-			out, runErr = e.aiGovernor(runCtx, t, personas, skills, RunOutput{}, input)
+			out, runErr = e.invokeGovernor(runCtx, t, RunOutput{}, input)
 		} else {
 			runErr = errors.New("AI governor unavailable")
 		}
@@ -1355,13 +1756,17 @@ func (e *Engine) RunTaskNow(ctx context.Context, id string, input RunInput) (Tas
 
 	if research {
 		if err := input.CheckResearchLease(runCtx); err != nil {
-			out = RunOutput{}
+			// Discard revoked content, never usage or an unknown outcome.
+			out = RunOutput{Status: out.Status, CostMicroUSD: out.CostMicroUSD, TokensIn: out.TokensIn, TokensOut: out.TokensOut}
 			if errors.Is(runCtx.Err(), context.DeadlineExceeded) {
 				runErr = errors.New("research deadline expired")
 			} else {
 				runErr = errors.New("research cancelled, expired or revoked")
 			}
 		}
+	}
+	if budget != nil {
+		budget.reconcile(&out, &runErr)
 	}
 	finished := e.now()
 	runStatus := "completed"
@@ -1417,7 +1822,10 @@ func (e *Engine) RunTaskNow(ctx context.Context, id string, input RunInput) (Tas
 	}
 	updatedTask, recErr := e.store.recordRun(context.Background(), run, updatedHybridAt, admitted, &t, startLog, &logEntry)
 	if scheduledResearch && recErr != nil {
-		run.Status, run.ResultJSON, run.DecisionSummary, run.Error = "failed", "", "", "unconfirmed or revoked research result"
+		if run.Status != "uncertain" {
+			run.Status = "failed"
+		}
+		run.ResultJSON, run.DecisionSummary, run.Error = "", "", "unconfirmed or revoked research result"
 	}
 	if errors.Is(recErr, errRunReplaced) {
 		return run, recErr
@@ -1425,9 +1833,18 @@ func (e *Engine) RunTaskNow(ctx context.Context, id string, input RunInput) (Tas
 	if recErr != nil {
 		run.Status = "uncertain"
 		run.Error = "run outcome could not be committed, reconcile before retry"
+		if budget == nil && admitted && t.GoalDomain != GoalMining && run.CostMicroUSD > 0 {
+			// Uncapped runs have an admission but no paid-attempt callback.
+			// Recover only the usage already reported for that exact run.
+			budget = &runBudget{engine: e, task: t, runID: run.ID, closed: true}
+		}
+		if budget != nil {
+			recErr = errors.Join(recErr, budget.recoverReceipt(run.CostMicroUSD))
+		}
 		return run, fmt.Errorf("%s: %w", run.Error, recErr)
 	}
-	if out.RecommendPause && t.Constraints.StopOnReversal {
+	e.checkpointReceipts()
+	if run.Status != "uncertain" && out.RecommendPause && t.Constraints.StopOnReversal {
 		updatedTask, _ = e.Pause(context.Background(), t.ID, out.PauseReason)
 	}
 	e.publish(TaskEvent{Event: RunCompleted, TaskID: t.ID, Task: &updatedTask, Run: &run})
@@ -1440,7 +1857,7 @@ func (e *Engine) RunTaskNow(ctx context.Context, id string, input RunInput) (Tas
 		e.spawnTracked(func(parentCtx context.Context) {
 			nCtx, nCancel := context.WithTimeout(parentCtx, 10*time.Second)
 			defer nCancel()
-			e.notifyHook(nCtx, taskSnap, runSnap)
+			e.invokeHook(nCtx, "notify", e.notifyHook, taskSnap, runSnap)
 		})
 	}
 	if !research && !t.Imported() && e.reflectHook != nil && updatedTask.ReflectionPolicy.Enabled && run.Status == "completed" {
@@ -1465,7 +1882,7 @@ func (e *Engine) RunTaskNow(ctx context.Context, id string, input RunInput) (Tas
 					}()
 					rCtx, rCancel := context.WithTimeout(parentCtx, 60*time.Second)
 					defer rCancel()
-					e.reflectHook(rCtx, taskSnap, runSnap)
+					e.invokeHook(rCtx, "reflect", e.reflectHook, taskSnap, runSnap)
 				}) {
 					e.runMu.Lock()
 					delete(e.reflecting, taskSnap.ID)
@@ -1491,8 +1908,8 @@ func mergeResultJSON(baseJSON, overlayJSON string) string {
 	if strings.TrimSpace(overlayJSON) == "" {
 		return baseJSON
 	}
-	var baseMap, overMap map[string]any
-	if json.Unmarshal([]byte(baseJSON), &baseMap) != nil || json.Unmarshal([]byte(overlayJSON), &overMap) != nil {
+	var baseMap, overMap map[string]json.RawMessage
+	if json.Unmarshal([]byte(baseJSON), &baseMap) != nil || baseMap == nil || json.Unmarshal([]byte(overlayJSON), &overMap) != nil {
 		return overlayJSON
 	}
 	for k, v := range overMap {
@@ -1505,56 +1922,45 @@ func mergeResultJSON(baseJSON, overlayJSON string) string {
 	return string(b)
 }
 
-func (e *Engine) resolveAttachments(ctx context.Context, t Task) ([]TaskPersona, []TaskSkill) {
-	libs, err := e.store.ListLibraries(ctx)
+func (e *Engine) invokeGovernor(ctx context.Context, t Task, domain RunOutput, input RunInput) (RunOutput, error) {
+	libs, err := e.store.readLibraries(ctx, &t.Attachments)
 	if err != nil {
-		return nil, nil
-	}
-	var personas []TaskPersona
-	for _, p := range libs.Personas {
-		if p.ID == t.Attachments.PersonaID {
-			personas = append(personas, p)
+		if t.GoalDomain != GoalMining {
+			return RunOutput{}, errors.New("task instructions unavailable")
 		}
+		libs = TaskLibraries{}
 	}
-	skillSet := map[string]bool{}
-	for _, sid := range t.Attachments.SkillIDs {
-		skillSet[sid] = true
+	return e.aiGovernor.invoke(ctx, t, libs.Personas, libs.Skills, domain, input)
+}
+
+func (edge TaskEdge) matchesRun(run TaskRun) bool {
+	switch edge.Condition {
+	case EdgeAlways:
+		return run.Status != "pending_approval" && run.Status != "uncertain"
+	case EdgeOnSuccess:
+		return run.Status == "completed"
+	case EdgeOnSignal:
+		return run.Status == "completed" && run.SignalEmitted
+	case EdgeOnThreshold:
+		return run.Status == "completed" && run.ThresholdHit
+	case EdgeOnFailure:
+		return run.Status == "failed"
 	}
-	var skills []TaskSkill
-	for _, sk := range libs.Skills {
-		if skillSet[sk.ID] {
-			skills = append(skills, sk)
-		}
-	}
-	return personas, skills
+	return false
 }
 
 func (e *Engine) dispatchChildren(ctx context.Context, parent Task, run TaskRun, out RunOutput, nextDepth int) {
 	if parent.Status != StatusActive || nextDepth >= MaxDAGDepth || e.killBlocked(ctx) {
 		return
 	}
-	edges, err := e.store.ListEdges(ctx, parent.ID)
+	edges, err := e.store.outgoingEdges(ctx, parent.ID)
 	if err != nil {
 		return
 	}
+	var parentPolicy string
+	payload := parentPayload{raw: out.ResultJSON}
 	for _, edge := range edges {
-		if edge.ParentTaskID != parent.ID {
-			continue
-		}
-		match := false
-		switch edge.Condition {
-		case EdgeAlways:
-			match = true
-		case EdgeOnSuccess:
-			match = run.Status == "completed"
-		case EdgeOnSignal:
-			match = run.Status == "completed" && out.SignalEmitted
-		case EdgeOnThreshold:
-			match = run.Status == "completed" && out.ThresholdHit
-		case EdgeOnFailure:
-			match = run.Status == "failed"
-		}
-		if !match {
+		if !edge.matchesRun(run) {
 			continue
 		}
 		child, cErr := e.store.GetTask(ctx, edge.ChildTaskID)
@@ -1562,15 +1968,20 @@ func (e *Engine) dispatchChildren(ctx context.Context, parent Task, run TaskRun,
 			continue
 		}
 		childID := child.ID
-		parentResult := out.ResultJSON
-		if parentResult == "" && out.DecisionSummary != "" {
-			b, _ := json.Marshal(map[string]any{"summary": out.DecisionSummary, "action": out.ActionTaken})
-			parentResult = string(b)
+		if parentPolicy == "" {
+			parentPolicy = ComputeTaskPolicyHash(parent)
+			if parentPolicy == "" {
+				return
+			}
 		}
-		mappedPayload := EvalPayloadMap(edge.PayloadMapJSON, parentResult)
+		if payload.raw == "" && out.DecisionSummary != "" {
+			b, _ := json.Marshal(map[string]any{"summary": out.DecisionSummary, "action": out.ActionTaken})
+			payload.raw = string(b)
+		}
+		mappedPayload := payload.project(edge.PayloadMapJSON)
 		e.spawnTracked(func(childCtx context.Context) {
 			_, _ = e.RunTaskNow(childCtx, childID, RunInput{
-				TriggerSource: "dag:" + parent.ID, queuedPolicy: ComputeTaskPolicyHash(child), parentPolicy: ComputeTaskPolicyHash(parent), edgeID: edge.ID,
+				TriggerSource: "dag:" + parent.ID, queuedPolicy: ComputeTaskPolicyHash(child), parentPolicy: parentPolicy, link: &edge,
 				ParentRunID:      run.ID,
 				ParentOutputJSON: mappedPayload,
 				Depth:            nextDepth,
@@ -1738,8 +2149,26 @@ var ErrWebhookInactive = errors.New("target task must be active")
 // DispatchWebhook keeps explicit targeting distinct from a broadcast.
 // Failure of a selected task must never fall through to other subscriptions.
 func (e *Engine) DispatchWebhook(ctx context.Context, id, payload string) (TaskRun, int, error) {
+	var event struct {
+		Source string `json:"source"`
+		ID     string `json:"alertId"`
+	}
+	if json.Unmarshal([]byte(payload), &event) != nil || event.Source != "tradingview" || strings.TrimSpace(event.ID) == "" || len(event.ID) > 256 {
+		return TaskRun{}, 0, errors.New("TradingView requires a stable alert ID")
+	}
+	source := "webhook:tradingview:" + digest([]byte(strings.TrimSpace(event.ID)))
 	if id == "" {
-		return TaskRun{}, e.EmitEvent(ctx, "webhook.tradingview", payload), nil
+		n, err := e.emit(ctx, "webhook.tradingview", payload, source, e.now().UnixMilli())
+		if err != nil {
+			if errors.Is(err, ErrWebhookDuplicate) || errors.Is(err, ErrWebhookInactive) {
+				return TaskRun{}, n, err
+			}
+			return TaskRun{}, n, ErrWebhookAdmissionIncomplete
+		}
+		if n == 0 {
+			return TaskRun{}, 0, ErrWebhookDuplicate
+		}
+		return TaskRun{}, n, nil
 	}
 	t, err := e.GetTask(ctx, id)
 	if err != nil {
@@ -1752,7 +2181,11 @@ func (e *Engine) DispatchWebhook(ctx context.Context, id, payload string) (TaskR
 	if t.GoalDomain == GoalMining || !t.subscribesTo("webhook.tradingview") {
 		return TaskRun{}, 0, errors.New("task does not accept TradingView alerts")
 	}
-	run, err := e.RunTaskNow(ctx, t.ID, RunInput{TriggerSource: "webhook:tradingview", EventTopic: "webhook.tradingview", EventPayloadJSON: payload, queuedPolicy: ComputeTaskPolicyHash(t)})
+	_, binding, err := e.store.webhookTargets(ctx, source, id, payload, []Task{t})
+	if err != nil {
+		return TaskRun{}, 0, err
+	}
+	run, err := e.RunTaskNow(ctx, t.ID, RunInput{TriggerSource: "webhook:tradingview", webhookSource: source, webhookBinding: binding, queuedAt: e.now().UnixMilli(), EventTopic: "webhook.tradingview", EventPayloadJSON: payload, queuedPolicy: ComputeTaskPolicyHash(t)})
 	return run, 0, err
 }
 

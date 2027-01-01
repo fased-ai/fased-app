@@ -95,19 +95,39 @@ func readCustodyWireHeader(r io.Reader) (custodyWireHeader, error) {
 	return hdr, nil
 }
 
-func countCustodyMeta(ctx context.Context, db *sql.DB, excludeVaultKeys bool) CustodyBackupMeta {
-	var meta CustodyBackupMeta
-	meta.VaultKeysExcluded = excludeVaultKeys
-	_ = db.QueryRowContext(ctx, `SELECT COUNT(1) FROM wallets`).Scan(&meta.SolanaWallets)
-	_ = db.QueryRowContext(ctx, `SELECT COUNT(1) FROM wallets WHERE role = 'vault'`).Scan(&meta.VaultWallets)
-	_ = db.QueryRowContext(ctx, `SELECT COUNT(1) FROM hd_roots`).Scan(&meta.HDRoots)
-	_ = db.QueryRowContext(ctx, `SELECT COUNT(1) FROM evm_wallets`).Scan(&meta.EVMWallets)
-	var evmVaults int
-	_ = db.QueryRowContext(ctx, `SELECT COUNT(1) FROM evm_wallets WHERE role = 'vault'`).Scan(&evmVaults)
-	meta.VaultWallets += evmVaults
-	_ = db.QueryRowContext(ctx, `SELECT COUNT(1) FROM hyperliquid_keys`).Scan(&meta.HyperliquidKeys)
-	_ = db.QueryRowContext(ctx, `SELECT COUNT(1) FROM lighter_keys`).Scan(&meta.LighterKeys)
-	return meta
+func countCustodyMeta(ctx context.Context, db *sql.DB, excludeVaultKeys bool) (CustodyBackupMeta, error) {
+	return countSnapshotMeta(ctx, db, excludeVaultKeys, false)
+}
+
+// Only an already verified schema-4 snapshot can predate Lighter.
+// Current exports and the reopened signer always require the migrated table.
+func countSnapshotMeta(ctx context.Context, db *sql.DB, excludeVaultKeys, preLighter bool) (CustodyBackupMeta, error) {
+	meta := CustodyBackupMeta{VaultKeysExcluded: excludeVaultKeys}
+	lighter := "(SELECT count(*) FROM lighter_keys)"
+	if preLighter {
+		lighter = "0"
+	}
+	err := db.QueryRowContext(ctx, `SELECT (SELECT count(*) FROM wallets),
+ (SELECT count(*) FROM wallets WHERE role='vault')+(SELECT count(*) FROM evm_wallets WHERE role='vault'),
+ (SELECT count(*) FROM hd_roots),(SELECT count(*) FROM evm_wallets),
+ (SELECT count(*) FROM hyperliquid_keys),`+lighter).Scan(
+		&meta.SolanaWallets, &meta.VaultWallets, &meta.HDRoots, &meta.EVMWallets, &meta.HyperliquidKeys, &meta.LighterKeys)
+	return meta, err
+}
+
+// Both signer verification and the subsequent review must recognize the
+// same archived layout. Current signers still require the migrated tables.
+func countArchivedInventory(ctx context.Context, db *sql.DB, excluded bool, version int) (CustodyBackupMeta, error) {
+	var preLighter bool
+	var err error
+	if version == 4 {
+		err = db.QueryRowContext(ctx, `SELECT NOT EXISTS(SELECT 1 FROM sqlite_schema WHERE lower(name) IN ('lighter_keys','lighter_daily_usage','evm_transfer_intents','evm_token_daily_usage'))
+ AND NOT EXISTS(SELECT 1 FROM pragma_table_info('signer_meta') WHERE name='vault_lock' COLLATE NOCASE)`).Scan(&preLighter)
+		if err != nil {
+			return CustodyBackupMeta{}, err
+		}
+	}
+	return countSnapshotMeta(ctx, db, excluded, preLighter)
 }
 
 func (s *Service) ExportCustodyBackup(ctx context.Context, dstSQLite io.Writer, opts CustodyBackupOptions, actor string) (CustodyBackupBundle, error) {
@@ -126,7 +146,11 @@ func (s *Service) ExportCustodyBackup(ctx context.Context, dstSQLite io.Writer, 
 	}
 	masterCopy := append([]byte(nil), s.masterKey...)
 	defer clear(masterCopy)
-	meta := countCustodyMeta(ctx, s.db, opts.ExcludeVaultKeys)
+	meta, err := countCustodyMeta(ctx, s.db, opts.ExcludeVaultKeys)
+	if err != nil {
+		s.mu.Unlock()
+		return CustodyBackupBundle{}, err
+	}
 
 	tmpFile, err := os.CreateTemp(s.dir, ".custody-backup-*.sqlite")
 	if err != nil {
@@ -152,6 +176,9 @@ func (s *Service) ExportCustodyBackup(ctx context.Context, dstSQLite io.Writer, 
 		}
 	}
 
+	if err := CheckSnapshotInventory(ctx, tmpPath, meta); err != nil {
+		return CustodyBackupBundle{}, err
+	}
 	if _, err := VerifyCustodySnapshotWithMasterKey(ctx, tmpPath, masterCopy); err != nil {
 		return CustodyBackupBundle{}, err
 	}
@@ -188,7 +215,8 @@ func verifyStagedCustodyDB(ctx context.Context, dbPath string, rawMasterKey []by
 		return nil, CustodyBackupMeta{}, err
 	}
 	defer checkDB.Close()
-	if _, err := signerSchema(ctx, checkDB); err != nil {
+	version, err := signerSchema(ctx, checkDB)
+	if err != nil {
 		return nil, CustodyBackupMeta{}, err
 	}
 	var qc string
@@ -206,8 +234,144 @@ func verifyStagedCustodyDB(ctx context.Context, dbPath string, rawMasterKey []by
 		}
 		return nil, CustodyBackupMeta{}, errors.New("signer master key does not match staged custody.sqlite")
 	}
-	meta := countCustodyMeta(ctx, checkDB, false)
+	verifier := Service{db: checkDB, auditHMACKey: hmacKey}
+	if _, err := verifier.VerifyAuditChain(ctx); err != nil {
+		clear(hmacKey)
+		return nil, CustodyBackupMeta{}, fmt.Errorf("staged signer history: %w", err)
+	}
+	if err := verifySnapshotWalletKeys(ctx, checkDB, rawMasterKey); err != nil {
+		clear(hmacKey)
+		return nil, CustodyBackupMeta{}, err
+	}
+	meta, err := countArchivedInventory(ctx, checkDB, false, version)
+	if err != nil {
+		clear(hmacKey)
+		return nil, CustodyBackupMeta{}, err
+	}
 	return hmacKey, meta, nil
+}
+
+// CheckOfflineDestination runs under the CLI signer lock after validating all
+// targets and before checkpointing any of them. A restore marker by itself
+// cannot prove that a populated signer belongs to the selected archive.
+func CheckOfflineDestination(ctx context.Context, path string) error {
+	if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	if err := sqliteutil.CheckWALCoverageContext(ctx, path); err != nil {
+		return err
+	}
+	db, err := sqliteutil.Open(path, sqliteutil.OpenOptions{ReadOnly: true, MaxOpenConns: 1})
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	return (&Service{db: db}).checkRestoreDestinationLocked(ctx)
+}
+
+// PrepareRestore handles the stopped-service CLI only. A legacy plain archive
+// has no sealed bundle and must match the existing destination signer.
+func (o *OfflineRecovery) PrepareRestore(ctx context.Context, path string) error {
+	master := o.master
+	if master == nil {
+		var err error
+		master, _, err = LoadMasterKeyFromDir(ctx, o.Root, o.Config)
+		if err != nil {
+			return err
+		}
+		defer clear(master)
+	}
+	_, err := prepareSignerRestore(ctx, path, master, "offline-cli", false)
+	return err
+}
+
+// Commit the freeze and its receipt to the private staging copy. They become
+// visible together only if the replacement is successfully installed.
+func prepareSignerRestore(ctx context.Context, path string, master []byte, actor string, hot bool) (CustodyBackupMeta, error) {
+	key, meta, err := verifyStagedCustodyDB(ctx, path, master)
+	if err != nil {
+		return CustodyBackupMeta{}, err
+	}
+	defer clear(key)
+	signer := Service{auditHMACKey: key, now: time.Now}
+	err = sqliteutil.PrepareSnapshot(ctx, path, func(ctx context.Context, tx *sql.Tx) error {
+		// A running signer would install an unwrapped key. Leave locked archives
+		// for offline recovery, which preserves their lock through startup.
+		if hot {
+			var present bool
+			if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM pragma_table_info('signer_meta') WHERE name='vault_lock' COLLATE NOCASE)").Scan(&present); err != nil {
+				return err
+			}
+			if !present {
+				// Migrate only the verified private copy, before a hot signer
+				// can accept its first lock and before committing the seal.
+				if _, err := tx.ExecContext(ctx, "ALTER TABLE signer_meta ADD COLUMN vault_lock TEXT NOT NULL DEFAULT ''"); err != nil {
+					return err
+				}
+			} else {
+				var lock string
+				if err := tx.QueryRowContext(ctx, "SELECT vault_lock FROM signer_meta WHERE id=1").Scan(&lock); err != nil {
+					return err
+				}
+				if lock != "" {
+					return ErrVaultLocked
+				}
+			}
+		}
+		if err := disarmRestoredSigner(ctx, tx); err != nil {
+			return err
+		}
+		summary := fmt.Sprintf("sol=%d evm=%d hl=%d lighter=%d frozen=true", meta.SolanaWallets, meta.EVMWallets, meta.HyperliquidKeys, meta.LighterKeys)
+		return signer.appendAuditExecLocked(ctx, tx, "", "custody.backup.restored", firstStr(strings.TrimSpace(actor), "owner"), summary, "")
+	})
+	if err != nil {
+		return CustodyBackupMeta{}, fmt.Errorf("prepare replacement signer: %w", err)
+	}
+	return meta, nil
+}
+
+// A trade resume must not release a replacement signer. Preserve an
+// independent owner freeze and its attribution.
+func disarmRestoredSigner(ctx context.Context, tx *sql.Tx) error {
+	var version int
+	if err := tx.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
+		return err
+	}
+	if version > custodySchemaVersion {
+		return errors.New("newer signer schema, refusing downgrade")
+	}
+	if version < custodySchemaVersion {
+		// Old offline archives can predate the emergency controls.
+		for _, column := range []string{"global_freeze INTEGER NOT NULL DEFAULT 0", "global_freeze_reason TEXT NOT NULL DEFAULT ''", "global_freeze_by TEXT NOT NULL DEFAULT ''", "global_freeze_at INTEGER NOT NULL DEFAULT 0", "mainnet_live_enabled INTEGER NOT NULL DEFAULT 0"} {
+			name, _, _ := strings.Cut(column, " ")
+			var present bool
+			if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM pragma_table_info('signer_meta') WHERE name=?)", name).Scan(&present); err != nil {
+				return err
+			}
+			if !present {
+				if _, err := tx.ExecContext(ctx, "ALTER TABLE signer_meta ADD COLUMN "+column); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE signer_meta SET mainnet_live_enabled=0 WHERE id=1`); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE signer_meta SET global_freeze=1,global_freeze_reason='Restored signer. Retire the previous executor and reconcile financial activity before unlocking.',global_freeze_by='backup-restore',global_freeze_at=unixepoch()
+ WHERE id=1 AND (global_freeze=0 OR global_freeze_by=?)`, TradeStopActor); err != nil {
+		return err
+	}
+	var disarmed bool
+	if err := tx.QueryRowContext(ctx, `SELECT global_freeze=1 AND global_freeze_by<>? AND mainnet_live_enabled=0 FROM signer_meta WHERE id=1`, TradeStopActor).Scan(&disarmed); err != nil {
+		return err
+	}
+	if !disarmed {
+		return errors.New("restored signer could not be disarmed")
+	}
+	return nil
 }
 
 // RestoreCustodyBackup verifies a staged custody.sqlite against its sealed key, atomically swaps it
@@ -260,7 +424,7 @@ func (s *Service) RestoreCustodyBackup(ctx context.Context, srcSQLite io.Reader,
 		return CustodyBackupMeta{}, err
 	}
 	defer clear(rawMasterKey)
-	meta, err := VerifyCustodySnapshotWithMasterKey(ctx, tmpPath, rawMasterKey)
+	meta, err := prepareSignerRestore(ctx, tmpPath, rawMasterKey, actor, true)
 	if err != nil {
 		return CustodyBackupMeta{}, err
 	}
@@ -270,7 +434,14 @@ func (s *Service) RestoreCustodyBackup(ctx context.Context, srcSQLite io.Reader,
 	if s.closed || s.db == nil {
 		return CustodyBackupMeta{}, errors.New("custody service closed")
 	}
+	if s.checkIdleLockLocked(ctx) {
+		return CustodyBackupMeta{}, ErrVaultLocked
+	}
 	if err := ctx.Err(); err != nil {
+		return CustodyBackupMeta{}, err
+	}
+
+	if err := s.checkRestoreDestinationLocked(ctx); err != nil {
 		return CustodyBackupMeta{}, err
 	}
 
@@ -312,6 +483,15 @@ func (s *Service) RestoreCustodyBackup(ctx context.Context, srcSQLite io.Reader,
 		}
 		candidate.db = db
 		if err = candidate.initSignerMetaLocked(ctx); err == nil {
+			// Migration runs after staged verification. Check the actual
+			// replacement before changing the destination's sealed identity.
+			var migrated CustodyBackupMeta
+			migrated, err = countCustodyMeta(ctx, db, meta.VaultKeysExcluded)
+			if err == nil && migrated != meta {
+				err = errors.New("signer inventory changed during restore")
+			}
+		}
+		if err == nil {
 			// Final fallible operation. Nothing after this may reject the new identity.
 			if protected {
 				candidate.kekProtection = s.kekProtection
@@ -362,7 +542,6 @@ func (s *Service) RestoreCustodyBackup(ctx context.Context, srcSQLite io.Reader,
 	clear(s.passkeyChallenges)
 	s.proofMu.Unlock()
 
-	_ = s.appendAuditLocked(ctx, "", "custody.backup.restored", firstStr(strings.TrimSpace(actor), "owner"), fmt.Sprintf("sol=%d evm=%d hl=%d protection=%s", meta.SolanaWallets, meta.EVMWallets, meta.HyperliquidKeys, s.kekProtection), "")
 	return meta, nil
 }
 
@@ -377,8 +556,8 @@ func (s *Service) isFreshEmptyCustody(ctx context.Context) bool {
 	if s.closed || s.db == nil {
 		return false
 	}
-	meta := countCustodyMeta(ctx, s.db, false)
-	return meta.SolanaWallets == 0 && meta.EVMWallets == 0 && meta.HyperliquidKeys == 0 && meta.LighterKeys == 0 && meta.HDRoots == 0
+	meta, err := countCustodyMeta(ctx, s.db, false)
+	return err == nil && meta.SolanaWallets == 0 && meta.EVMWallets == 0 && meta.HyperliquidKeys == 0 && meta.LighterKeys == 0 && meta.HDRoots == 0
 }
 
 // Reopening must never create a new database if the previous file is missing.
@@ -396,7 +575,7 @@ func openRestoreDB(path string) (*sql.DB, error) {
 }
 
 // VerifyCustodySnapshotWithMasterKey verifies that a standalone custody.sqlite file passes
-// PRAGMA quick_check(1) and matches rawMasterKey (used by offline CLI restore/verify).
+// integrity and audit checks and matches rawMasterKey (used by offline CLI restore/verify).
 func VerifyCustodySnapshotWithMasterKey(ctx context.Context, dbPath string, rawMasterKey []byte) (CustodyBackupMeta, error) {
 	hmacKey, meta, err := verifyStagedCustodyDB(ctx, dbPath, rawMasterKey)
 	if hmacKey != nil {

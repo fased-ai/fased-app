@@ -76,3 +76,34 @@ func TestPRS2InstantiateTemplatePropagatesTaintAndForcesManual(t *testing.T) {
 		t.Fatal("expected tainted template instance to require owner step-up to activate")
 	}
 }
+
+func TestLinkedTaskPayloadFanout(t *testing.T) {
+	raw := `{"signal":{"symbol":"SOL","size":2},"unused":[` + strings.Repeat("123,", 128) + `0]}`
+	parent := parentPayload{raw: raw}
+	for _, spec := range []string{"", "{}", "invalid"} {
+		if parent.project(spec) != raw || parent.decoded {
+			t.Fatal("pass-through should not parse or alter the parent")
+		}
+	}
+	specs := []string{`{"size":"$.signal.size"}`, `{"note":"Asset {{signal.symbol}}"}`, `{"absent":"$.missing"}`}
+	for i, want := range []string{`{"size":2}`, `{"note":"Asset SOL"}`, `{"absent":null}`} {
+		if got := parent.project(specs[i]); got != want {
+			t.Fatalf("projection %d got %q want %q", i, got, want)
+		}
+	}
+	separate := testing.AllocsPerRun(10, func() {
+		for _, spec := range specs {
+			EvalPayloadMap(spec, raw)
+		}
+	})
+	shared := testing.AllocsPerRun(10, func() {
+		payload := parentPayload{raw: raw}
+		for _, spec := range specs {
+			payload.project(spec)
+		}
+	})
+	t.Logf("allocations per three projections: separate %.0f shared %.0f", separate, shared)
+	if shared >= separate {
+		t.Fatal("reparsed parent for each child")
+	}
+}

@@ -200,11 +200,19 @@ func (s *Sessions) Valid(ctx context.Context, db *sql.DB, hash string, now int64
 		}
 		return false
 	}
-	a.expires = now + int64(Lifetime(minutes)/time.Second)
-	if _, err = tx.ExecContext(ctx, "UPDATE sessions SET expires=? WHERE token_hash=?", a.expires, hash); err != nil {
-		return false
+	// Concurrent cache misses queue on the same SQLite writer. Reuse only
+	// the exact deadline and activity already committed by an earlier request.
+	deadline := now + int64(Lifetime(minutes)/time.Second)
+	if a.expires != deadline || a.seen != now {
+		if _, err = tx.ExecContext(ctx, "UPDATE sessions SET expires=? WHERE token_hash=?", deadline, hash); err != nil {
+			return false
+		}
+		if _, err = tx.ExecContext(ctx, `INSERT INTO session_activity(token_hash,last_seen_at) VALUES(?,?)
+ ON CONFLICT(token_hash) DO UPDATE SET last_seen_at=excluded.last_seen_at`, hash, now); err != nil {
+			return false
+		}
 	}
-	if _, err = tx.ExecContext(ctx, "INSERT OR REPLACE INTO session_activity(token_hash,last_seen_at) VALUES(?,?)", hash, now); err != nil || tx.Commit() != nil {
+	if tx.Commit() != nil {
 		return false
 	}
 	return s.Remember(hash, minutes, now, rev)
@@ -215,10 +223,29 @@ func Delete(ctx context.Context, tx *sql.Tx, hash string) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
-	if _, err = tx.ExecContext(ctx, "DELETE FROM session_activity WHERE token_hash=?", hash); err != nil {
+	activity, err := tx.ExecContext(ctx, "DELETE FROM session_activity WHERE token_hash=?", hash)
+	if err != nil {
 		return 0, err
 	}
-	return res.RowsAffected()
+	n, err := res.RowsAffected()
+	if err != nil {
+		return 0, err
+	}
+	m, err := activity.RowsAffected()
+	if err != nil {
+		return 0, err
+	}
+	// Already absent rows are valid on retry. A silently skipped DELETE is not.
+	if n == 0 || m == 0 {
+		var remains bool
+		if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM sessions WHERE token_hash=?) OR EXISTS(SELECT 1 FROM session_activity WHERE token_hash=?)", hash, hash).Scan(&remains); err != nil {
+			return 0, err
+		}
+		if remains {
+			return 0, errors.New("session revocation incomplete")
+		}
+	}
+	return n, nil
 }
 
 func (s *Sessions) Revoke(ctx context.Context, db *sql.DB, hashes ...string) (int64, error) {
@@ -281,8 +308,15 @@ func Prune(ctx context.Context, tx *sql.Tx, now int64, node string, remoteSchema
 	return minutes, expired+removed > 0, err
 }
 
+var ErrLockChanged = errors.New("Session auto-lock changed. Review the current setting and try again.")
+
 // SetMinutes never revives sessions that expired under the previous policy.
 func (s *Sessions) SetMinutes(ctx context.Context, db *sql.DB, minutes int, now int64) (int, error) {
+	return s.SetReviewedMinutes(ctx, db, minutes, now, nil)
+}
+
+// SetReviewedMinutes compares the displayed setting before changing any session.
+func (s *Sessions) SetReviewedMinutes(ctx context.Context, db *sql.DB, minutes int, now int64, expected *int) (int, error) {
 	if !validMinutes(minutes) {
 		return 0, errors.New("session auto-lock must be 0 (never) or between 5 and 1440 minutes")
 	}
@@ -296,6 +330,9 @@ func (s *Sessions) SetMinutes(ctx context.Context, db *sql.DB, minutes int, now 
 	prior, err := readMinutes(ctx, tx)
 	if err != nil {
 		return 0, err
+	}
+	if expected != nil && prior != *expected {
+		return prior, ErrLockChanged
 	}
 	rows, err := tx.QueryContext(ctx, "SELECT token_hash,expires,COALESCE(last_seen_at,0) FROM sessions LEFT JOIN session_activity USING(token_hash)")
 	if err != nil {

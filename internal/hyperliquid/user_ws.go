@@ -25,6 +25,7 @@ const (
 
 // UserStreamEvent is a normalized Hyperliquid user WS frame (webData2, orderUpdates, or userEvents).
 type UserStreamEvent struct {
+	Gap       bool            `json:"-"`
 	Channel   string          `json:"channel"`
 	Network   string          `json:"network"`
 	User      string          `json:"user"`
@@ -33,7 +34,7 @@ type UserStreamEvent struct {
 }
 
 // StreamMetadata identifies the event without exposing provider fields to the transport.
-func (e UserStreamEvent) StreamMetadata() (string, int64) { return e.Channel, e.Timestamp }
+func (e UserStreamEvent) StreamMetadata() (string, int64, bool) { return e.Channel, e.Timestamp, e.Gap }
 
 // WSOriginForNetwork returns the pinned mainnet or testnet WebSocket URL.
 func WSOriginForNetwork(network string) (string, error) {

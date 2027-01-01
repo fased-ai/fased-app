@@ -92,13 +92,11 @@ func (h *HTTPHandler) mcpClientsAPI(w http.ResponseWriter, r *http.Request, toke
 		case "sync":
 			result, err = svc.SyncServer(ctx, id)
 		case "approve-schema":
-			var body struct {
-				Tool string `json:"tool"`
-			}
+			var body mcpclient.SchemaReview
 			if !decodeJSON(w, r, &body) {
 				return
 			}
-			result, err = svc.ApproveToolSchema(ctx, id, body.Tool)
+			result, err = svc.ApproveToolSchema(ctx, id, body)
 		case "call":
 			var body struct {
 				Tool      string          `json:"tool"`

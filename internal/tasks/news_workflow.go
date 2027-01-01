@@ -210,3 +210,33 @@ func ClampSeverityUpgrade(baseImportance, proposedMateriality int) int {
 	}
 	return proposedMateriality
 }
+
+// Check the approved market at admission and again after payload mapping.
+// Headlines, tickers and graph defaults cannot supply an order target.
+func (t Task) validateNewsMarket(action WorkflowNode, config map[string]any) error {
+	if t.WorkflowGraph == nil {
+		return nil
+	}
+	for _, node := range t.WorkflowGraph.Nodes {
+		switch strings.ToLower(strings.TrimSpace(node.Subtype)) {
+		case SubtypeNewsEvent, SubtypeStoryCluster, SubtypeNewsGate, SubtypeNewsThesis:
+		default:
+			continue
+		}
+		for key, bound := range map[string]string{"venue": t.ExecutionBinding.Venue, "symbol": t.ExecutionBinding.Symbol} {
+			resolve := func(m map[string]any) string {
+				if m[key] == nil {
+					return strings.TrimSpace(bound)
+				}
+				v, _ := m[key].(string)
+				return strings.TrimSpace(v)
+			}
+			saved := resolve(action.Config)
+			if saved == "" || strings.ContainsAny(saved, "{}$") || !strings.EqualFold(saved, resolve(config)) || bound != "" && !strings.EqualFold(bound, saved) {
+				return fmt.Errorf("news order requires a reviewed %s", key)
+			}
+		}
+		break
+	}
+	return nil
+}

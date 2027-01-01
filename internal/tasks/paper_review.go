@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
+	"strings"
 )
 
 // PaperReview is an expiring receipt for the exact draft shown to the owner.
@@ -42,6 +44,13 @@ func (e *Engine) RunReviewedPaper(ctx context.Context, t Task, id, sources strin
 	if policy == "" {
 		return TaskRun{}, errors.New("invalid draft")
 	}
+	// Take the same lifecycle guard as a manual run before consuming
+	// the review. Keep it through dispatch without a second admission.
+	ctx, done, err := e.workContext(ctx)
+	if err != nil {
+		return TaskRun{}, err
+	}
+	defer done()
 	// Claim once before dispatch. A crash after this point requires another review,
 	// never automatic resubmission. A newer review supersedes the previous one.
 	s := e.store
@@ -59,7 +68,7 @@ func (e *Engine) RunReviewedPaper(ctx context.Context, t Task, id, sources strin
 	if n, err := result.RowsAffected(); err != nil || n != 1 {
 		return TaskRun{}, fmt.Errorf("replay expired, consumed or changed, review the draft again")
 	}
-	return e.RunTaskNow(ctx, t.ID, RunInput{TriggerSource: "paper_review", reviewedPolicy: policy, ParentRunID: id})
+	return e.runTaskNow(ctx, t.ID, RunInput{TriggerSource: "paper_review", reviewedPolicy: policy, ParentRunID: id})
 }
 
 // The newest review wins, even if a risk or account check blocked after the
@@ -136,4 +145,112 @@ func (e *Engine) ClaimPaperOrder(ctx context.Context, t Task, runID string) erro
 		return errors.New("Paper order already claimed or review replaced")
 	}
 	return nil
+}
+
+// PaperReplayPlan describes static requirements only. Runtime must still
+// verify local scripts, fresh market data and the exact owner review.
+type PaperReplayPlan struct {
+	Interval  string
+	ScriptIDs []string
+	Setup     string
+}
+
+func paperNumber(cfg map[string]any, key string, fallback float64) float64 {
+	switch v := cfg[key].(type) {
+	case float64:
+		if !math.IsNaN(v) && !math.IsInf(v, 0) {
+			return v
+		}
+	case int:
+		return float64(v)
+	}
+	return fallback
+}
+
+func (t Task) PaperReplayPlan() (PaperReplayPlan, error) {
+	var plan PaperReplayPlan
+	b := t.ExecutionBinding
+	if !t.Imported() || t.Status != StatusDraft || t.GoalDomain != GoalTrading || t.HasLiveWalletBinding() || t.ApprovalPolicy != ApprovalManual || t.WorkflowGraph == nil || len(t.WorkflowGraph.Nodes) == 0 {
+		return plan, errors.New("choose an unbound trading workflow draft for Paper review")
+	}
+	if t.ExecMode != ExecStandalone || (b.Venue != "" && b.Venue != "hyperliquid" && b.Venue != "lighter") {
+		return plan, errors.New("Paper replay needs a standalone strategy with an explicit Hyperliquid or Lighter market. Review model and external actions separately")
+	}
+	if b.Venue == "" || strings.TrimSpace(b.Symbol) == "" {
+		plan.Setup = "Choose a Hyperliquid or Lighter market for replay"
+	}
+	actions := 0
+	for _, edge := range t.WorkflowGraph.Edges {
+		if len(edge.PayloadMap) > 0 {
+			return plan, errors.New("dynamic node overrides require separate review")
+		}
+	}
+	for _, node := range t.WorkflowGraph.Nodes {
+		cfg := node.Config
+		text := func(key string) string {
+			if cfg[key] == nil {
+				return ""
+			}
+			return strings.TrimSpace(fmt.Sprint(cfg[key]))
+		}
+		for key, expected := range map[string]string{"venue": b.Venue, "symbol": b.Symbol, "accountId": "", "walletHandle": "", "executionMode": "paper"} {
+			if v := text(key); v != "" && v != expected {
+				return plan, fmt.Errorf("%s changes the Paper binding", node.ID)
+			}
+		}
+		switch node.Kind {
+		case NodeKindTrigger:
+			if node.Subtype != "interval" && node.Subtype != "manual" && node.Subtype != "cron" {
+				return plan, errors.New("external triggers require separate review")
+			}
+		case NodeKindData:
+			if node.Subtype != "market_candle" && node.Subtype != "market_candles" {
+				return plan, errors.New("only recorded candle data can be replayed")
+			}
+		case NodeKindCondition:
+			if node.Subtype != "threshold" && node.Subtype != "dip_filter" && node.Subtype != "fasedscript" {
+				return plan, errors.New("unsupported replay condition")
+			}
+			scriptID := text("scriptId")
+			if scriptID == "" {
+				scriptID = t.Attachments.ScriptID
+			}
+			if node.Subtype == "fasedscript" {
+				if strings.EqualFold(text("evalMode"), "live_tick") {
+					return plan, errors.New("live ticks cannot be replayed from closed bars")
+				}
+				if scriptID == "" {
+					plan.Setup = "missing strategy script"
+				}
+			}
+			if scriptID != "" {
+				plan.ScriptIDs = append(plan.ScriptIDs, scriptID)
+			}
+		case NodeKindAction:
+			actions++
+			if node.Subtype != "trade_order" || actions > 1 || paperNumber(cfg, "notionalUsd", 0) <= 0 || (text("side") != "buy" && text("side") != "sell") {
+				return plan, errors.New("review one explicit buy or sell trade_order with positive notional at a time")
+			}
+			kind := text("orderType")
+			_, specified := cfg["entryPrice"]
+			if (kind == "limit" && paperNumber(cfg, "entryPrice", 0) <= 0) || (kind != "limit" && (kind != "" && kind != "market" || specified && paperNumber(cfg, "entryPrice", -1) != 0)) {
+				return plan, errors.New("review a market order at the current price or specify a positive limit price")
+			}
+			if cap := t.Constraints.MaxSpendUSD; cap > 0 && paperNumber(cfg, "notionalUsd", 0) > cap {
+				return plan, errors.New("Paper notional exceeds task limit")
+			}
+		default:
+			return plan, fmt.Errorf("%s requires a separate grant and cannot run in a Paper review", node.Kind)
+		}
+		if v := text("interval"); v != "" {
+			if plan.Interval != "" && plan.Interval != v {
+				return plan, errors.New("mixed replay clocks")
+			}
+			plan.Interval = v
+		}
+	}
+	if plan.Interval == "" {
+		plan.Interval = "15m"
+	}
+	return plan, nil
 }

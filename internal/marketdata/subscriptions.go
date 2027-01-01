@@ -17,6 +17,7 @@ type ChartStream struct {
 	Events  <-chan Event
 	Close   func()
 	service *Service
+	source  *subscriber
 	filters []Filter
 	gaps    map[Filter]bool
 }
@@ -107,7 +108,7 @@ func (s *Service) openChart(ctx context.Context, filters []Filter) (*ChartStream
 			addSource(f)
 		}
 	}
-	events, unsub := s.SubscribeMulti(upstream)
+	source, unsub := s.bus.subscribeMulti(upstream)
 	releases := []func(){unsub}
 	init, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
@@ -153,7 +154,7 @@ func (s *Service) openChart(ctx context.Context, filters []Filter) (*ChartStream
 		return nil, err
 	}
 	shutdown := context.AfterFunc(s.hub.rootCtx, release)
-	return &ChartStream{First: filters[0], Events: events, Close: func() { shutdown(); release() }, service: s, filters: requested}, nil
+	return &ChartStream{First: filters[0], Events: source.ch, source: source, Close: func() { shutdown(); release() }, service: s, filters: requested}, nil
 }
 
 // Dispatch is single-reader. A dropped update remains visible even if the
@@ -221,6 +222,7 @@ type sharedTopic struct {
 	listeners map[*topicListener]struct{}
 }
 type topicListener struct {
+	after   uint64
 	deliver func([]byte)
 	cancel  context.CancelFunc
 }
@@ -263,24 +265,38 @@ func (s *Service) SubscribeTopic(ctx context.Context, topic string, f Filter, en
 				defer close(t.done)
 				defer stream.Close()
 				var listeners []*topicListener
+				var sequence uint64
+				var pendingGap bool
 				for evt := range stream.Events {
-					stream.Dispatch(evt, func(e Event) bool {
-						data, err := encode(topic, e)
-						if err != nil {
-							return true
-						}
-						g.mu.Lock()
-						listeners = listeners[:0]
-						for l := range t.listeners {
+					// The overflow marker is at the tail. Signal the jump on
+					// the first surviving frame, even if a transform skips it.
+					pendingGap = pendingGap || evt.Delivery != sequence+1
+					sequence = evt.Delivery
+					g.mu.Lock()
+					listeners = listeners[:0]
+					for l := range t.listeners {
+						if evt.Delivery > l.after {
 							listeners = append(listeners, l)
 						}
-						g.mu.Unlock()
+					}
+					g.mu.Unlock()
+					if len(listeners) == 0 {
+						pendingGap = false
+						continue
+					}
+					stream.Dispatch(evt, func(e Event) bool {
+						e.Gap = e.Gap || pendingGap
+						data, err := encode(topic, e)
+						pendingGap = err != nil || len(data) == 0
+						if pendingGap {
+							return true
+						}
 						for _, l := range listeners {
 							l.deliver(data)
 						}
-						clear(listeners)
 						return true
 					})
+					clear(listeners)
 				}
 			}()
 		}
@@ -306,6 +322,14 @@ func (s *Service) SubscribeTopic(ctx context.Context, topic string, f Filter, en
 			send(data)
 		}
 	}}
+	// A joining tab must not consume queued or in-flight frames from
+	// before its subscription. The first listener owns the opening backlog.
+	if len(t.listeners) != 0 {
+		sub := t.stream.source
+		sub.deliveryMu.Lock()
+		l.after = sub.sequence
+		sub.deliveryMu.Unlock()
+	}
 	t.listeners[l] = struct{}{}
 	if read := s.topicSnapshot(f); read != nil {
 		g.wg.Go(func() {
@@ -315,6 +339,14 @@ func (s *Service) SubscribeTopic(ctx context.Context, topic string, f Filter, en
 			defer stop()
 			event, ok := read(snap)
 			if !ok {
+				return
+			}
+			// Avoid encoding a snapshot already superseded during the read.
+			// Keep encoding outside the lock and recheck at delivery.
+			delivery.Lock()
+			superseded := live
+			delivery.Unlock()
+			if superseded || snap.Err() != nil {
 				return
 			}
 			data, err := encode(topic, event)

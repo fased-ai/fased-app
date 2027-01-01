@@ -181,19 +181,21 @@ type ProviderCatalog struct {
 	Models      []ProviderModel   `json:"models"`
 }
 
+var errStreamReset = errors.New("provider response unavailable")
+
 // Withhold a key-length suffix across reads so a credential split across chunks
 // cannot escape redaction. This guard never buffers a completed stream first.
 type guardedAIBody struct {
 	body                io.ReadCloser
 	key, pending, ready []byte
 	total               int
-	eof                 bool
+	end                 error
 }
 
 func (b *guardedAIBody) Read(dst []byte) (int, error) {
 	for len(b.ready) == 0 {
-		if b.eof {
-			return 0, io.EOF
+		if b.end != nil {
+			return 0, b.end
 		}
 		chunk := make([]byte, 4096)
 		n, e := b.body.Read(chunk)
@@ -204,11 +206,19 @@ func (b *guardedAIBody) Read(dst []byte) (int, error) {
 			return 0, errors.New("provider response refused")
 		}
 		safe := len(b.pending) - len(b.key) + 1
-		if e == io.EOF {
+		if e != nil {
+			b.end = io.EOF
+			if e != io.EOF {
+				// Only drain a checked, complete SSE event on interruption.
+				// An HTTP credential cannot straddle the blank line. Do not
+				// forward raw transport diagnostics or a partial suffix.
+				if bytes.ContainsAny(b.key, "\r\n") || !(bytes.HasSuffix(b.pending, []byte("\n\n")) || bytes.HasSuffix(b.pending, []byte("\r\n\r\n"))) {
+					clear(b.pending)
+					return 0, errors.New("provider response unavailable")
+				}
+				b.end = errStreamReset
+			}
 			safe = len(b.pending)
-			b.eof = true
-		} else if e != nil {
-			return 0, errors.New("provider response unavailable")
 		}
 		if safe > 0 {
 			b.ready = append(b.ready, b.pending[:safe]...)

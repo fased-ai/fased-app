@@ -44,11 +44,9 @@ func openStore(dataDir string, nowFn func() time.Time) (*store, error) {
 	}
 	dbPath := filepath.Join(dir, deskDBName)
 	db, err := sqliteutil.Open(dbPath, sqliteutil.OpenOptions{
-		Durability:              sqliteutil.SynchronousFull,
-		CacheSizeKB:             -4000,
-		MmapBytes:               sqliteutil.DefaultMmapBytes,
-		EnableIncrementalVacuum: true,
-		RegisterForMaintenance:  true,
+		Durability:  sqliteutil.SynchronousFull,
+		CacheSizeKB: -4000,
+		MmapBytes:   sqliteutil.DefaultMmapBytes,
 	})
 	if err != nil {
 		return nil, err
@@ -56,6 +54,20 @@ func openStore(dataDir string, nowFn func() time.Time) (*store, error) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
+	// A pre-v2 Journal can lack both objects. The v2 correction trigger
+	// survives loss of its history table, which must never be rebuilt empty.
+	var missingHistory bool
+	err = db.QueryRowContext(ctx, `SELECT
+ EXISTS(SELECT 1 FROM sqlite_schema WHERE type='trigger' AND name='desk_journal_correct_v2' COLLATE NOCASE)
+ AND NOT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='desk_journal_revisions' COLLATE NOCASE)`).Scan(&missingHistory)
+	if err != nil || missingHistory {
+		_ = db.Close()
+		if err != nil {
+			return nil, err
+		}
+		return nil, errors.New("Desk Journal correction history is missing")
+	}
+	_ = sqliteutil.EnsureIncrementalVacuum(ctx, db, dbPath, sqliteutil.SafeAutoVacuumMaxBytes)
 	const schemaSQL = `
 CREATE TABLE IF NOT EXISTS desk_journal(
 	id TEXT PRIMARY KEY,
@@ -137,7 +149,49 @@ CREATE INDEX IF NOT EXISTS idx_desk_ideas_updated ON desk_ideas(updated_at DESC)
 	} {
 		_, _ = db.ExecContext(ctx, stmt)
 	}
+	// Keep the original numeric values in SQLite. A failed history write
+	// aborts the correction itself. Annotations are never copied here.
+	if err := installReceiptHistory(ctx, db); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	sqliteutil.RegisterDB(dbPath, db)
 	return &store{dir: dir, db: db, now: nowFn}, nil
+}
+
+func installReceiptHistory(ctx context.Context, db *sql.DB) error {
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err = tx.ExecContext(ctx, `
+CREATE TABLE IF NOT EXISTS desk_journal_revisions (
+ revision INTEGER PRIMARY KEY, journal_id TEXT NOT NULL, corrected_at INTEGER NOT NULL,
+ mode TEXT, side TEXT, entry_price REAL, exit_price REAL, stop_price REAL, target_price REAL,
+ quantity REAL, initial_risk_usd REAL, risk_usd REAL, fee_usd REAL, pnl_usd REAL, pnl_r REAL,
+ mae_usd REAL, mfe_usd REAL, outcome TEXT, closed_at INTEGER
+);
+CREATE TRIGGER IF NOT EXISTS desk_revision_keep BEFORE DELETE ON desk_journal_revisions
+BEGIN SELECT RAISE(ABORT,'journal revisions are immutable'); END;
+CREATE TRIGGER IF NOT EXISTS desk_revision_fixed BEFORE UPDATE ON desk_journal_revisions
+BEGIN SELECT RAISE(ABORT,'journal revisions are immutable'); END;
+CREATE TRIGGER IF NOT EXISTS desk_receipt_keep BEFORE DELETE ON desk_journal
+WHEN NOT (OLD.seat='USER' AND OLD.cycle_id=OLD.id AND OLD.ticket_id='')
+BEGIN SELECT RAISE(ABORT,'cannot remove financial receipts'); END;
+CREATE TRIGGER IF NOT EXISTS desk_journal_correct_v2 BEFORE UPDATE ON desk_journal
+WHEN NOT (OLD.seat='USER' AND OLD.cycle_id=OLD.id AND OLD.ticket_id='')
+ AND (OLD.mode,OLD.side,OLD.entry_price,OLD.exit_price,OLD.stop_price,OLD.target_price,OLD.quantity,OLD.initial_risk_usd,OLD.risk_usd,OLD.fee_usd,OLD.pnl_usd,OLD.pnl_r,OLD.mae_usd,OLD.mfe_usd,OLD.outcome,OLD.closed_at)
+ IS NOT (NEW.mode,NEW.side,NEW.entry_price,NEW.exit_price,NEW.stop_price,NEW.target_price,NEW.quantity,NEW.initial_risk_usd,NEW.risk_usd,NEW.fee_usd,NEW.pnl_usd,NEW.pnl_r,NEW.mae_usd,NEW.mfe_usd,NEW.outcome,NEW.closed_at)
+BEGIN
+ INSERT INTO desk_journal_revisions VALUES(NULL,OLD.id,NEW.updated_at,
+ OLD.mode,OLD.side,OLD.entry_price,OLD.exit_price,OLD.stop_price,OLD.target_price,OLD.quantity,OLD.initial_risk_usd,OLD.risk_usd,OLD.fee_usd,OLD.pnl_usd,OLD.pnl_r,OLD.mae_usd,OLD.mfe_usd,OLD.outcome,OLD.closed_at);
+ SELECT CASE WHEN changes()<>1 THEN RAISE(ABORT,'journal correction history missing') END;
+END;
+DROP TRIGGER IF EXISTS desk_journal_correct;`); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (s *store) close() error {
@@ -204,13 +258,13 @@ func (s *store) upsertExternalJournal(ctx context.Context, j JournalEntry) (bool
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	var mode, source, venue, ticket, cycle string
-	err = s.db.QueryRowContext(ctx, `SELECT mode,source,venue,ticket_id,cycle_id FROM desk_journal WHERE id=?`, j.ID).Scan(&mode, &source, &venue, &ticket, &cycle)
-	if err == nil && (!sameJournalMode(mode, j.Mode) || source != j.Source || venue != j.Venue || ticket != j.TicketID) {
+	var mode, source, venue, ticket, cycle, seat, symbol string
+	err = s.db.QueryRowContext(ctx, `SELECT mode,source,venue,ticket_id,cycle_id,seat,symbol FROM desk_journal WHERE id=?`, j.ID).Scan(&mode, &source, &venue, &ticket, &cycle, &seat, &symbol)
+	promote := cycle == polymarketRoundTrip && j.CycleID == polymarketNet && source == "polymarket" && seat == "polymarket" && j.ScriptID == "polymarket-clob"
+	hlUpgrade := (cycle == "hl_roundtrip" || cycle == hlUnresolved) && j.CycleID == hlNet && source == "hyperliquid" && seat == source && venue == source && j.ScriptID == "hyperliquid-perp"
+	promote = promote || hlUpgrade
+	if err == nil && (!sameJournalMode(mode, j.Mode) || source != j.Source || venue != j.Venue || ticket != j.TicketID || seat != string(j.Seat) || (cycle != j.CycleID && !promote) || symbol != j.Symbol) {
 		return false, errors.New("journal identity conflicts with existing evidence")
-	}
-	if err == nil && source == "polymarket" && (cycle == polymarketRoundTrip) != (j.CycleID == polymarketRoundTrip) {
-		return false, errors.New("journal PnL basis conflicts with existing evidence")
 	}
 	inserted := errors.Is(err, sql.ErrNoRows)
 	if err != nil && !inserted {
@@ -223,11 +277,46 @@ func (s *store) upsertExternalJournal(ctx context.Context, j JournalEntry) (bool
 		); err != nil {
 			return false, err
 		}
-		_, _ = s.db.ExecContext(ctx,
-			`DELETE FROM desk_journal WHERE id IN (SELECT id FROM desk_journal ORDER BY created_at DESC,id LIMIT -1 OFFSET ?)`,
-			maxJournalRetained,
-		)
 		return true, nil
+	}
+	if cycle == polymarketRoundTrip || cycle == polymarketNet || cycle == hlNet || cycle == hlUnresolved || promote {
+		old, e := scanJournalRow(s.db.QueryRowContext(ctx, "SELECT "+selectJournalColumns+" FROM desk_journal WHERE id=?", j.ID).Scan)
+		if e != nil {
+			return false, e
+		}
+		if cycle == polymarketRoundTrip {
+			// Legacy gross is rounded to cents. Net and fees use micros, so
+			// their sum must fall inside the original half-cent rounding window.
+			gross := math.Round(j.PnLUSD*1e6) + math.Round(j.FeeUSD*1e6)
+			// The legacy outcome used unrounded gross, even for a displayed
+			// zero. Allow either side of the half-micro rounding boundary.
+			if promote && old.Outcome != classifyClosedOutcome((gross-.5)/1e6) && old.Outcome != classifyClosedOutcome((gross+.5)/1e6) {
+				return false, errors.New("Polymarket gross outcome conflicts with Journal")
+			}
+			if old.ScriptID != j.ScriptID || old.FeeUSD != 0 || j.FeeUSD < 0 || math.Abs(gross-math.Round(old.PnLUSD*1e6)) > 5000 {
+				return false, errors.New("Polymarket gross result conflicts with Journal")
+			}
+		}
+		if hlUpgrade && (old.ScriptID != j.ScriptID || math.Round((old.PnLUSD+old.FeeUSD)*1e8) != math.Round((j.PnLUSD+j.FeeUSD)*1e8)) {
+			return false, errors.New("Hyperliquid gross result conflicts with Journal")
+		}
+		sameOpen := old.CreatedAt == j.CreatedAt && old.EntryPrice == j.EntryPrice
+		sameClose := old.ClosedAt == j.ClosedAt && old.Quantity == j.Quantity && old.Side == j.Side && old.ExitPrice == j.ExitPrice
+		sameNet := old.PnLUSD == j.PnLUSD && old.FeeUSD == j.FeeUSD && old.Outcome == j.Outcome
+		if !sameClose || !sameOpen && !(hlUpgrade && cycle == hlUnresolved) || !promote && !sameNet {
+			return false, errors.New("venue settlement conflicts with Journal")
+		}
+		if !promote {
+			return false, nil
+		}
+		res, e := s.db.ExecContext(ctx, "UPDATE desk_journal SET cycle_id=?,created_at=?,entry_price=?,fee_usd=?,pnl_usd=?,outcome=?,reason=?,updated_at=? WHERE id=? AND cycle_id=?", j.CycleID, j.CreatedAt, j.EntryPrice, j.FeeUSD, j.PnLUSD, j.Outcome, j.Reason, j.UpdatedAt, j.ID, cycle)
+		if e != nil {
+			return false, e
+		}
+		if n, e := res.RowsAffected(); e != nil || n != 1 {
+			return false, errors.New("venue settlement changed")
+		}
+		return false, nil
 	}
 	// Existing external entry: refresh execution numbers without clobbering user-edited setup/tags/notes/lesson/screenshots or already-computed MAE/MFE/stop risk.
 	if _, err := s.db.ExecContext(ctx,
@@ -277,6 +366,28 @@ func (s *store) annotateJournal(ctx context.Context, id string, in JournalAnnota
 			lesson = lesson[:1024]
 		}
 	}
+	shots := cur.Screenshots
+	if in.Screenshots != nil {
+		validatedShots, sErr := NormalizeScreenshots(*in.Screenshots)
+		if sErr != nil {
+			return JournalEntry{}, sErr
+		}
+		shots = validatedShots
+	}
+
+	tagsRaw, _ := json.Marshal(tags)
+	shotsRaw, _ := json.Marshal(shots)
+
+	// Only an entry authored in the Journal editor has editable economics.
+	// Older clients echo the whole row when saving a note. Never round it.
+	if cur.Seat != "USER" || cur.CycleID != cur.ID || cur.TicketID != "" {
+		if _, err := s.db.ExecContext(ctx, `UPDATE desk_journal SET setup_tag=?,tags_json=?,notes=?,lesson=?,screenshots_json=?,updated_at=? WHERE id=?`,
+			setup, string(tagsRaw), notes, lesson, string(shotsRaw), now, cleanID); err != nil {
+			return JournalEntry{}, err
+		}
+		return scanJournalRow(s.db.QueryRowContext(ctx, `SELECT `+selectJournalColumns+` FROM desk_journal WHERE id=?`, cleanID).Scan)
+	}
+
 	entryPx := cur.EntryPrice
 	if in.EntryPrice != nil {
 		if finiteFloat(*in.EntryPrice) <= 0 {
@@ -362,18 +473,6 @@ func (s *store) annotateJournal(ctx context.Context, id string, in JournalAnnota
 	} else if in.PnLUSD != nil {
 		outcome = classifyClosedOutcome(pnlUSD)
 	}
-	shots := cur.Screenshots
-	if in.Screenshots != nil {
-		validatedShots, sErr := NormalizeScreenshots(*in.Screenshots)
-		if sErr != nil {
-			return JournalEntry{}, sErr
-		}
-		shots = validatedShots
-	}
-
-	tagsRaw, _ := json.Marshal(tags)
-	shotsRaw, _ := json.Marshal(shots)
-
 	if _, err := s.db.ExecContext(ctx,
 		`UPDATE desk_journal SET setup_tag=?, tags_json=?, notes=?, lesson=?, entry_price=?, exit_price=?, stop_price=?, target_price=?, quantity=?, initial_risk_usd=?, risk_usd=?, fee_usd=?, pnl_usd=?, pnl_r=?, mae_usd=?, mfe_usd=?, outcome=?, closed_at=?, screenshots_json=?, updated_at=? WHERE id=?`,
 		setup, string(tagsRaw), notes, lesson, entryPx, exitPx, stopPx, targetPx, qty, initialRiskUSD, riskUSD, feeUSD, pnlUSD, pnlR, maeUSD, mfeUSD, outcome, closedAt, string(shotsRaw), now, cleanID,
@@ -390,7 +489,7 @@ func (s *store) deleteJournal(ctx context.Context, id string) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	res, err := s.db.ExecContext(ctx, `DELETE FROM desk_journal WHERE id=?`, cleanID)
+	res, err := s.db.ExecContext(ctx, `DELETE FROM desk_journal WHERE id=? AND seat='USER' AND cycle_id=id AND ticket_id=''`, cleanID)
 	if err != nil {
 		return err
 	}

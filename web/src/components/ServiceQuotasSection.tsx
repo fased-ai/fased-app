@@ -22,6 +22,57 @@ const OPTIONAL_KEYED_QUOTA_IDS = new Set([
   "massive",
 ]);
 
+const usd = new Intl.NumberFormat("en-US", {
+  style: "currency",
+  currency: "USD",
+  maximumFractionDigits: 6,
+});
+
+export function quotaUSD(amount: number) {
+  return usd.format(amount);
+}
+
+export function providerHoldNote(
+  q: Pick<
+    ServiceQuotaRule,
+    | "heldRequestsMonth"
+    | "heldMonthMicroUsd"
+    | "heldTodayMicroUsd"
+    | "pricedHoldsMonth"
+    | "maxDailyUsd"
+    | "maxMonthlyUsd"
+  >,
+  t: (key: string) => string,
+) {
+  if (!q.heldRequestsMonth) return "";
+  const count = t("Unconfirmed requests this month ({count}).").replace(
+    "{count}",
+    String(q.heldRequestsMonth),
+  );
+  const amount = q.heldMonthMicroUsd
+    ? t("Usage includes {day} reserved today and {month} this month.")
+        .replace("{day}", quotaUSD((q.heldTodayMicroUsd ?? 0) / 1e6))
+        .replace("{month}", quotaUSD(q.heldMonthMicroUsd / 1e6))
+    : "";
+  const priced =
+    q.pricedHoldsMonth ??
+    (q.heldRequestsMonth === 1 && q.heldMonthMicroUsd ? 1 : 0);
+  const blocked =
+    ((q.maxDailyUsd ?? 0) > 0 || (q.maxMonthlyUsd ?? 0) > 0) &&
+    priced < q.heldRequestsMonth;
+  return [
+    count,
+    amount,
+    blocked &&
+      t(
+        "The USD cap blocks new requests because an earlier request has no verified cost limit.",
+      ),
+    t("Check provider billing before retrying."),
+  ]
+    .filter(Boolean)
+    .join(" ");
+}
+
 function quotaUnitMeta(
   q: ServiceQuotaRule,
   t: (key: string) => string,
@@ -69,6 +120,8 @@ export function ServiceQuotasSection({
   t: (key: string) => string;
 }) {
   const { pushNotification } = useWorkspace();
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [retry, setRetry] = useState(0);
   const [quotas, setQuotas] = useState<ServiceQuotaRule[]>([]);
   const [editingId, setEditingId] = useState("");
   const [draft, setDraft] = useState<Partial<ServiceQuotaRule>>({});
@@ -92,6 +145,9 @@ export function ServiceQuotasSection({
 
   useEffect(() => {
     let cancelled = false;
+    setLoadFailed(false);
+    setQuotas([]);
+    setEditingId("");
     void listServiceQuotas(core)
       .then((res) => {
         if (!cancelled) {
@@ -116,12 +172,15 @@ export function ServiceQuotasSection({
           );
         }
       })
-      .catch(() => {});
+      .catch(() => {
+        if (!cancelled) setLoadFailed(true);
+      });
     return () => {
       cancelled = true;
     };
   }, [
     core,
+    retry,
     category,
     serviceIds?.join(","),
     configuredPluginIds ? [...configuredPluginIds].sort().join(",") : "",
@@ -143,6 +202,19 @@ export function ServiceQuotasSection({
     }
   }
 
+  if (loadFailed)
+    return (
+      <div role="alert" className="wt-wmeta-note">
+        {t("Quota and billing data unavailable.")}{" "}
+        <button
+          type="button"
+          className="secondary"
+          onClick={() => setRetry((n) => n + 1)}
+        >
+          {t("Retry")}
+        </button>
+      </div>
+    );
   if (quotas.length === 0) return null;
 
   return (
@@ -164,6 +236,8 @@ export function ServiceQuotasSection({
       <div className="wt-quota-list">
         {quotas.map((q) => {
           const isEdit = editingId === q.serviceId;
+          const holdNote =
+            category === "ai_provider" ? providerHoldNote(q, t) : "";
           const pct =
             q.maxDailyUsd && q.maxDailyUsd > 0
               ? Math.min(100, (q.spentTodayUsd / q.maxDailyUsd) * 100)
@@ -200,7 +274,7 @@ export function ServiceQuotasSection({
                 <div className="wt-quota-actions">
                   <span className="f-mono wt-wmeta-note">
                     {category === "ai_provider"
-                      ? `$${q.spentTodayUsd.toFixed(2)} / ${q.maxDailyUsd && q.maxDailyUsd > 0 ? `$${q.maxDailyUsd.toFixed(0)}` : t("Unlimited")} ${t("day")}`
+                      ? `${quotaUSD(q.spentTodayUsd)} / ${q.maxDailyUsd && q.maxDailyUsd > 0 ? quotaUSD(q.maxDailyUsd) : t("Unlimited")} ${t("day")}`
                       : q.dailyCreditBudget && q.dailyCreditBudget > 0
                         ? `${countVal.toLocaleString()} / ${q.dailyCreditBudget.toLocaleString()} ${unitLabel}`
                         : `${countVal.toLocaleString()} ${unitLabel} · ${t("Unlimited")}`}
@@ -235,6 +309,11 @@ export function ServiceQuotasSection({
                   </button>
                 </div>
               </div>
+              {holdNote && (
+                <div className="wt-wmeta-note" role="status">
+                  {holdNote}
+                </div>
+              )}
               {((q.dailyCreditBudget ?? 0) > 0 || (q.maxDailyUsd ?? 0) > 0) && (
                 <div className="wt-wusage-track" aria-hidden="true">
                   <div

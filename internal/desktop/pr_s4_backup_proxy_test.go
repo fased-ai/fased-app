@@ -16,6 +16,7 @@ func TestPRS4DesktopStreamingBackupAndRestoreProxy(t *testing.T) {
 	t.Parallel()
 
 	// Mock Core server that validates streaming > 64 KiB upload on /restore and binary download on /backup.
+	const digest = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 	var gotRestoreLen int
 	var gotPassphrase, gotClaimCode, gotStepUp string
 	mockCore := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -26,11 +27,28 @@ func TestPRS4DesktopStreamingBackupAndRestoreProxy(t *testing.T) {
 		case "/api/v1/system/backup":
 			w.Header().Set("Content-Type", "application/octet-stream")
 			w.Header().Set("Content-Disposition", `attachment; filename="fased-backup-test.fasedbackup"`)
+			w.Header().Set("X-Fased-Archive-Bytes", "96000")
+			w.Header().Set("X-Fased-Archive-SHA256", digest)
 			w.Header().Set("X-Fased-Backup-Format", "fased-backup/2")
 			w.Header().Set("X-Fased-Custody-Included", "true")
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write(bytes.Repeat([]byte("FASEDBK2"), 12000)) // 96 KiB streaming response
+		case "/api/v1/system/restore/verify":
+			if r.Header.Get("X-Fased-Backup-Passphrase-B64") != "5a+G6ZKl" || r.Header.Get("X-Fased-Backup-Passphrase") != "" {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			if n, err := io.Copy(io.Discard, r.Body); err != nil || n != 96*1024 {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"valid":true}`))
 		case "/api/v1/system/restore":
+			if hashes := r.Header.Values("X-Fased-Archive-SHA256"); len(hashes) != 1 || hashes[0] != digest {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
 			gotPassphrase = r.Header.Get("X-Fased-Backup-Passphrase")
 			gotClaimCode = r.Header.Get("X-Fased-Claim-Code")
 			gotStepUp = r.Header.Get("X-Fased-Step-Up")
@@ -77,6 +95,14 @@ func TestPRS4DesktopStreamingBackupAndRestoreProxy(t *testing.T) {
 		t.Fatalf("desktop proxy dropped backup headers: %+v", recBk.Header())
 	}
 
+	if recBk.Header().Get("X-Fased-Archive-Bytes") != "96000" || recBk.Header().Get("X-Fased-Archive-SHA256") != digest {
+		t.Error("desktop dropped the archive size or digest")
+	}
+	const maxArchive int64 = 4160 << 20
+	if maxBackupRestoreUploadBytes != maxArchive || responseLimit("/api/v1/system/backup") != maxArchive {
+		t.Error("desktop upload and download limits disagree with Core")
+	}
+
 	// 3. POST /api/v1/system/restore streams > 64 KiB upload body (bypassing 16 KiB RequestBodyLimit!)
 	// and resets pinned h.instance after HTTP 200 so reload reconnects cleanly!
 	uploadPayload := bytes.Repeat([]byte{0xAB}, 96*1024)
@@ -86,7 +112,33 @@ func TestPRS4DesktopStreamingBackupAndRestoreProxy(t *testing.T) {
 	reqRest.Header.Set("Content-Type", "application/octet-stream")
 	reqRest.Header.Set("X-Fased-Backup-Passphrase", "pass-desktop-999")
 	reqRest.Header.Set("X-Fased-Claim-Code", "claim-123")
+	reqRest.Header.Set("X-Fased-Archive-SHA256", digest)
 	reqRest.Header.Set("X-Fased-Step-Up", "stepup-456")
+	verify := httptest.NewRequest(http.MethodPost, "http://wails.localhost/api/v1/system/restore/verify", bytes.NewReader(uploadPayload))
+	verify.Header.Set("Origin", "http://wails.localhost")
+	verify.Header.Set("Content-Type", "application/octet-stream")
+	verify.Header.Set("X-Fased-Backup-Passphrase-B64", "5a+G6ZKl")
+	recVerify := httptest.NewRecorder()
+	h.ServeHTTP(recVerify, verify)
+	if recVerify.Code != http.StatusOK {
+		t.Fatalf("encoded verify failed: %d", recVerify.Code)
+	}
+	oversized := httptest.NewRequest(http.MethodPost, reqRest.URL.String(), nil)
+	oversized.Header = reqRest.Header.Clone()
+	oversized.ContentLength = maxArchive + 1
+	tooLarge := httptest.NewRecorder()
+	h.ServeHTTP(tooLarge, oversized)
+	if tooLarge.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("oversized request returned %d", tooLarge.Code)
+	}
+	duplicate := httptest.NewRequest(http.MethodPost, reqRest.URL.String(), bytes.NewReader(uploadPayload))
+	duplicate.Header = reqRest.Header.Clone()
+	duplicate.Header.Add("X-Fased-Archive-SHA256", digest)
+	rejected := httptest.NewRecorder()
+	h.ServeHTTP(rejected, duplicate)
+	if rejected.Code != http.StatusBadRequest {
+		t.Fatalf("ambiguous digest was not rejected: %d", rejected.Code)
+	}
 	recRest := httptest.NewRecorder()
 	h.ServeHTTP(recRest, reqRest)
 	if recRest.Code != http.StatusOK {

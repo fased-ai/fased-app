@@ -1,10 +1,11 @@
+import { signalPreviewScript } from "../tasks";
 import { ReviewRoutes } from "./AIRoles";
 import { useTaskSession } from "./tasks/useTaskSession";
 import { useTaskData } from "./tasks/useTaskData";
 import { useTaskAuthoring } from "./tasks/useTaskAuthoring";
 import { useTaskApprovals } from "./tasks/useTaskApprovals";
 import { useTaskControls } from "./tasks/useTaskControls";
-import { TaskToolbar } from "./tasks/TaskToolbar";
+import { TaskLookupWarning, TaskToolbar } from "./tasks/TaskToolbar";
 import { TaskPanels } from "./tasks/TaskPanels";
 import { Dialog } from "../components/shared";
 import { WorkspaceTelemetry } from "../components/WorkspaceTelemetry";
@@ -13,9 +14,19 @@ import { StepUpModal } from "../components/wallets/StepUpModal";
 import { TaskComposerModal } from "./TaskComposerModal";
 import { TaskLibraryModal } from "./TaskLibraryModal";
 import "./TasksWorkspace.css";
+const signalLabels = {
+  long: "Long",
+  short: "Short",
+  exit: "Exit",
+  exit_long: "Exit long",
+  exit_short: "Exit short",
+  hold: "No signal",
+} as const;
+
 export function TasksWorkspace() {
   const session = useTaskSession();
   const { review } = session;
+  const previewScript = review && signalPreviewScript(review.task);
   const taskData = useTaskData(session);
   const taskAuthoring = useTaskAuthoring(session, taskData);
   const taskApprovals = useTaskApprovals(session, taskData);
@@ -53,6 +64,7 @@ export function TasksWorkspace() {
       <h1 className="sr-only">{session.t("Tasks")}</h1>
 
       <TaskToolbar controls={controls} session={session} />
+      <TaskLookupWarning client={session.streamClient} />
       {taskApprovals.routeReview && (
         <ReviewRoutes
           task={taskApprovals.routeReview}
@@ -232,7 +244,33 @@ export function TasksWorkspace() {
               ))}
             </ol>
             {review.error && <p role="alert">{review.error}</p>}
-            {review.result ? (
+            {previewScript ? (
+              <>
+                <p id="hub-preview-scope">
+                  {session.t(
+                    "Signal only. Orders, notifications and reflection are skipped. This does not approve a Paper run.",
+                  )}
+                </p>
+                <p>
+                  {session.t(
+                    "Install the matching Hub script and open the chart first.",
+                  )}{" "}
+                  <code>{previewScript}</code> ·{" "}
+                  {String(
+                    review.task.workflowGraph?.nodes[1].config?.interval ?? "",
+                  )}
+                </p>
+                {review.preview && (
+                  <p role="status">
+                    <strong>
+                      {session.t(signalLabels[review.preview.signal])}
+                    </strong>{" "}
+                    · {review.preview.symbol} · {review.preview.bars} ×{" "}
+                    {review.preview.interval}
+                  </p>
+                )}
+              </>
+            ) : review.result ? (
               <div role="status">
                 <strong>
                   {session.t("Replay")} · v{review.result.revision} ·{" "}
@@ -264,13 +302,18 @@ export function TasksWorkspace() {
                 type="button"
                 className="wt-btn-soft"
                 disabled={!!session.busyId}
+                aria-describedby={
+                  previewScript ? "hub-preview-scope" : undefined
+                }
                 onClick={() =>
                   void controls.reviewPaper(review.task, review.result)
                 }
               >
-                {review.result
-                  ? session.t("Run once in Paper")
-                  : session.t("Replay draft")}
+                {previewScript
+                  ? session.t("Preview signal")
+                  : review.result
+                    ? session.t("Run once in Paper")
+                    : session.t("Replay draft")}
               </button>
             </div>
           </div>

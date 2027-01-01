@@ -183,3 +183,80 @@ func TestWave12ADailyLossCapMaxSpendAndRevisionRollbackSafety(t *testing.T) {
 		t.Fatalf("expected rollback to v1 wide, got rev=%d strat=%q", rolledTask.ActiveRevision, rolledTask.Attachments.StrategyID)
 	}
 }
+
+func TestCronCalendarAdmission(t *testing.T) {
+	now := time.Date(2096, 3, 1, 0, 0, 12, 0, time.UTC)
+	calls := 0
+	e, err := NewEngine(Config{DataDir: t.TempDir(), Now: func() time.Time { return now }, DomainRunner: func(context.Context, Task, RunInput) (RunOutput, error) {
+		calls++
+		return RunOutput{Status: "completed"}, nil
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	ctx := t.Context()
+	job := Task{Name: "Leap", GoalDomain: GoalMonitoring, Status: StatusActive, ScheduleKind: ScheduleCron, ScheduleSpec: ScheduleSpec{CronExpr: "0 0 31 2 *"}, ExecMode: ExecStandalone}
+	if _, err := e.CreateTask(ctx, job); err == nil {
+		t.Error("accepted February 31")
+	}
+	job.ScheduleSpec.CronExpr = "0 0 29 2 *"
+	task, err := e.CreateTask(ctx, job)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := time.Date(2104, 2, 29, 0, 0, 0, 0, time.UTC).Unix()
+	if task.NextRunAt != want {
+		t.Errorf("leap day after century: got %v", time.Unix(task.NextRunAt, 0))
+	}
+	bad := now.Add(-time.Minute).Unix()
+	if _, err = e.store.db.Exec("UPDATE tasks SET next_run_at=? WHERE id=?", bad, task.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = e.RunTaskNow(ctx, task.ID, RunInput{TriggerSource: "scheduler", queuedAt: bad, queuedPolicy: task.PolicyHash}); err == nil || calls != 0 {
+		t.Fatal("legacy fallback ran", err, calls)
+	}
+}
+
+func TestCronOverdueRestartAndRollback(t *testing.T) {
+	ctx := t.Context()
+	now := time.Date(2028, 2, 28, 23, 59, 59, 0, time.UTC)
+	calls := 0
+	cfg := Config{DataDir: t.TempDir(), Now: func() time.Time { return now }, DomainRunner: func(context.Context, Task, RunInput) (RunOutput, error) {
+		calls++
+		return RunOutput{Status: "completed"}, nil
+	}}
+	e, err := NewEngine(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	job, err := e.CreateTask(ctx, Task{Name: "Midnight", GoalDomain: GoalMonitoring, Status: StatusActive, ScheduleKind: ScheduleCron, ScheduleSpec: ScheduleSpec{CronExpr: "0 0 * * *"}, ExecMode: ExecStandalone})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = e.Close(); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(50 * time.Hour)
+	e, err = NewEngine(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	in := RunInput{TriggerSource: "scheduler", queuedAt: job.NextRunAt, queuedPolicy: job.PolicyHash}
+	if _, err = e.RunTaskNow(ctx, job.ID, in); err != nil {
+		t.Fatal(err)
+	}
+	got, err := e.store.GetTask(ctx, job.ID)
+	if err != nil || got.NextRunAt != time.Date(2028, 3, 3, 0, 0, 0, 0, time.UTC).Unix() {
+		t.Fatal(got.NextRunAt, err)
+	}
+	now = now.Add(-48 * time.Hour)
+	if next := computeNextRunAt(got, now.Unix(), true); next != got.NextRunAt {
+		t.Fatal("rollback reopened past minute", next)
+	}
+	if _, err = e.RunTaskNow(ctx, job.ID, in); err == nil || calls != 1 {
+		t.Fatal("replayed overdue run", calls)
+	}
+}

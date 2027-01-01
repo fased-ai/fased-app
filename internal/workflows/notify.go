@@ -81,7 +81,7 @@ func (s Runtime) ProjectRunNotice(ctx context.Context, ev tasks.TaskEvent, recov
 		category = "task_error"
 		urgency = 0.90
 		sound = "error"
-	} else if ev.Run.ThresholdHit {
+	} else if ev.Run.Status == "blocked" || ev.Run.ThresholdHit {
 		sev = automation.SeverityWarn
 		tone = "warn"
 		urgency = 0.8

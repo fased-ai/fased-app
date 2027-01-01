@@ -180,3 +180,31 @@ func TestReplayFundingUsesLastClosedMark(t *testing.T) {
 		}
 	}
 }
+
+func TestPaperFundingBoundaries(t *testing.T) {
+	const hour int64 = 1800000000
+	for _, tc := range []struct {
+		venue, symbol string
+		from, to      int64
+		want          float64
+	}{
+		{"hyperliquid", "BTC", -900, 0, .1},
+		{"hyperliquid_testnet", "BTC", 0, 900, 0},
+		{"lighter", "BTC", 1, 3599, 0},
+		{"lighter_testnet", "BTC", -1, 3600, .2},
+		{"hyperliquid", "@123", -900, 0, 0},
+		{"coinbase", "BTC", -900, 0, 0},
+		{"binance", "BTCUSDT-PERP", -900, 0, .025},
+	} {
+		for _, scale := range []int64{1, 1000} {
+			bar := func(offset int64) marketdata.Candle {
+				return marketdata.Candle{Time: (hour + offset) * scale, Open: 100, High: 100, Low: 100, Close: 100}
+			}
+			bars := []marketdata.Candle{bar(tc.from - 60), bar(tc.from), bar(tc.to)}
+			m, fills, _ := Simulate(bars, fasedscript.StrategySpec{Long: []bool{true}, ExitLong: []bool{false, true}}, BacktestConfig{Venue: tc.venue, Symbol: tc.symbol, InitialCapital: 1000, FundingBps8h: 8})
+			if len(fills) != 1 || fills[0].FundingUSD != tc.want || m.TotalFundingUSD != tc.want {
+				t.Errorf("%+v scale=%d funding=%v fills=%+v", tc, scale, m.TotalFundingUSD, fills)
+			}
+		}
+	}
+}

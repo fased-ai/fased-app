@@ -32,6 +32,7 @@ type HyperliquidAction struct {
 	ExpiresAt            time.Time
 	OrderIntent          venuecrypto.HyperliquidOrderIntent
 	BatchOrderIntent     venuecrypto.HyperliquidBatchOrderIntent
+	BatchAddress         string `json:"-"`
 	ModifyIntent         venuecrypto.HyperliquidModifyIntent
 	BatchModifyIntent    venuecrypto.HyperliquidBatchModifyIntent
 	LeverageIntent       venuecrypto.HyperliquidUpdateLeverageIntent
@@ -362,7 +363,7 @@ func (a *LighterAction) Review() OrderReview {
 // orders. Neither operation may consume a standalone order or an amendment.
 func (s *LighterAdapter) BatchReview(session, id string, req OrderBatch, digest string) (*LighterAction, bool) {
 	key := ""
-	if len(req.Orders) > 0 || req.Grouping != "" || req.VaultAddress != "" {
+	if req.ScaledQuantity != nil || len(req.Orders) > 0 || req.Grouping != "" || req.VaultAddress != "" {
 		key = Fingerprint(id, req.ReviewKey())
 	}
 	for _, kind := range []string{LTPrepKindGrouped, LTPrepKindBatchOrder} {

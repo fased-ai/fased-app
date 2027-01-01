@@ -185,7 +185,7 @@ func (s *Service) SyncServer(ctx context.Context, id string) (ServerConfig, erro
 				MimeType: "application/json",
 			},
 		}
-		driftErr := pinToolSchemas(cfg.Tools, tools)
+		driftErr := pinToolSchemas(cfg, tools)
 		return s.store.updateCapabilities(ctx, cfg, tools, resources, nowSec, driftErr)
 	}
 
@@ -211,7 +211,14 @@ func (s *Service) SyncServer(ctx context.Context, id string) (ServerConfig, erro
 	if err := json.Unmarshal(toolsRaw, &toolsResp); err != nil {
 		return ServerConfig{}, fmt.Errorf("decode tools/list: %w", err)
 	}
-	driftErr := pinToolSchemas(cfg.Tools, toolsResp.Tools)
+	seen := make(map[string]bool, len(toolsResp.Tools))
+	for _, tool := range toolsResp.Tools {
+		if tool.Name == "" || tool.Name != strings.TrimSpace(tool.Name) || seen[tool.Name] {
+			return ServerConfig{}, errors.New("MCP tool names must be unique and nonempty")
+		}
+		seen[tool.Name] = true
+	}
+	driftErr := pinToolSchemas(cfg, toolsResp.Tools)
 
 	var resourcesResp struct {
 		Resources []RemoteResource `json:"resources"`
@@ -226,7 +233,8 @@ func (s *Service) SyncServer(ctx context.Context, id string) (ServerConfig, erro
 	return s.store.updateCapabilities(ctx, cfg, toolsResp.Tools, resourcesResp.Resources, nowSec, driftErr)
 }
 
-func pinToolSchemas(previous, tools []RemoteTool) string {
+func pinToolSchemas(cfg ServerConfig, tools []RemoteTool) string {
+	previous := cfg.Tools
 	// Anti-rug-pull pinning: compute canonical SHA-256 of each tool definition and
 	// preserve the previously pinned SchemaSHA256 on drift (storing the drifted hash in
 	// PendingSchemaSHA256) so repeated SyncServer calls cannot silently clear SchemaDrift
@@ -240,7 +248,10 @@ func pinToolSchemas(previous, tools []RemoteTool) string {
 	var driftErr string
 	for i := range tools {
 		h := hashRemoteToolSchema(tools[i])
-		if prev, existed := prevByName[tools[i].Name]; existed && prev.SchemaSHA256 != h {
+		// After initial discovery, an absent pin may be a returning tool.
+		// An old allowlist entry alone cannot authorize its new definition.
+		prev, existed := prevByName[tools[i].Name]
+		if (existed || cfg.LastSyncAt != 0) && prev.SchemaSHA256 != h {
 			tools[i].SchemaSHA256 = prev.SchemaSHA256
 			tools[i].PendingSchemaSHA256 = h
 			tools[i].SchemaDrift = true
@@ -265,39 +276,40 @@ func hashRemoteToolSchema(t RemoteTool) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// ApproveToolSchema explicitly accepts a drifted remote MCP tool schema after owner review,
-// promoting PendingSchemaSHA256 to the pinned SchemaSHA256 and clearing SchemaDrift.
-func (s *Service) ApproveToolSchema(ctx context.Context, serverID, toolName string) (ServerConfig, error) {
+// SchemaReview binds a decision to the exact change displayed to the owner.
+type SchemaReview struct {
+	Tool     string `json:"tool"`
+	Endpoint string `json:"endpoint"`
+	Previous string `json:"schemaSha256"`
+	Pending  string `json:"pendingSchemaSha256"`
+}
+
+func (s *Service) ApproveToolSchema(ctx context.Context, serverID string, review SchemaReview) (ServerConfig, error) {
 	cfg, _, err := s.store.getServer(ctx, serverID)
 	if err != nil {
 		return ServerConfig{}, err
 	}
-	name := strings.TrimSpace(toolName)
-	if name == "" {
-		return ServerConfig{}, errors.New("toolName is required")
-	}
-	found := false
-	anyDriftLeft := false
+	var target *RemoteTool
 	for i := range cfg.Tools {
-		if cfg.Tools[i].Name == name {
-			found = true
-			if cfg.Tools[i].PendingSchemaSHA256 != "" {
-				cfg.Tools[i].SchemaSHA256 = cfg.Tools[i].PendingSchemaSHA256
-				cfg.Tools[i].PendingSchemaSHA256 = ""
-			} else {
-				cfg.Tools[i].SchemaSHA256 = hashRemoteToolSchema(cfg.Tools[i])
-			}
-			cfg.Tools[i].SchemaDrift = false
+		t := &cfg.Tools[i]
+		if t.Name != review.Tool {
+			continue
 		}
-		if cfg.Tools[i].SchemaDrift {
-			anyDriftLeft = true
+		if target != nil {
+			return ServerConfig{}, errors.New("ambiguous MCP tool definition")
 		}
+		target = t
 	}
-	if !found {
-		return ServerConfig{}, fmt.Errorf("tool %q not found on MCP server %q", name, serverID)
+	if target == nil || !target.SchemaDrift || cfg.Endpoint != review.Endpoint ||
+		review.Previous != target.SchemaSHA256 || review.Pending != target.PendingSchemaSHA256 ||
+		review.Pending != hashRemoteToolSchema(*target) {
+		return ServerConfig{}, errors.New("MCP definition changed or no review pending")
 	}
+	target.SchemaSHA256 = review.Pending
+	target.PendingSchemaSHA256 = ""
+	target.SchemaDrift = false
 	lastErr := cfg.LastError
-	if !anyDriftLeft {
+	if !slices.ContainsFunc(cfg.Tools, func(t RemoteTool) bool { return t.SchemaDrift }) {
 		lastErr = ""
 	}
 	return s.store.updateCapabilities(ctx, cfg, cfg.Tools, cfg.Resources, cfg.LastSyncAt, lastErr)
@@ -340,7 +352,7 @@ func (s *Service) callTool(ctx context.Context, serverID, toolName string, rawAr
 			continue
 		}
 		matchedTool = true
-		if tMeta.SchemaDrift {
+		if tMeta.SchemaDrift || tMeta.PendingSchemaSHA256 != "" || tMeta.SchemaSHA256 != hashRemoteToolSchema(tMeta) {
 			return CallResult{}, fmt.Errorf("tool %q blocked due to schema change after initial sync (rug-pull protection)", name)
 		}
 		if readOnly && tMeta.Annotations != nil {

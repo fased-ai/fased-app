@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"io"
 	"math"
@@ -13,6 +14,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -273,6 +275,8 @@ func TestPRS1AEVMCapsAllowlistGasCrossChainAndArchived(t *testing.T) {
 	var currentChainHex atomic.Value
 	currentChainHex.Store("0x2105") // 8453 Base
 	var failBroadcast atomic.Bool
+	var confirmedHash atomic.Value
+	var nonce atomic.Uint64
 	evmRT := roundTripFunc(func(r *http.Request) (*http.Response, error) {
 		raw, _ := io.ReadAll(r.Body)
 		body := string(raw)
@@ -282,7 +286,7 @@ func TestPRS1AEVMCapsAllowlistGasCrossChainAndArchived(t *testing.T) {
 		case strings.Contains(body, `"eth_getBalance"`):
 			return jsonRPCResp(http.StatusOK, `{"jsonrpc":"2.0","id":1,"result":"0xde0b6b3a7640000"}`), nil // 1 ETH
 		case strings.Contains(body, `"eth_getTransactionCount"`):
-			return jsonRPCResp(http.StatusOK, `{"jsonrpc":"2.0","id":1,"result":"0x1"}`), nil
+			return jsonRPCResp(http.StatusOK, `{"jsonrpc":"2.0","id":1,"result":"0x`+strconv.FormatUint(nonce.Load(), 16)+`"}`), nil
 		case strings.Contains(body, `"eth_gasPrice"`):
 			return jsonRPCResp(http.StatusOK, `{"jsonrpc":"2.0","id":1,"result":"0x3b9aca00"}`), nil // 1 gwei
 		case strings.Contains(body, `"eth_call"`):
@@ -292,7 +296,23 @@ func TestPRS1AEVMCapsAllowlistGasCrossChainAndArchived(t *testing.T) {
 			if failBroadcast.Load() {
 				return nil, errors.New("network timeout after packet sent")
 			}
-			return jsonRPCResp(http.StatusOK, `{"jsonrpc":"2.0","id":1,"result":"0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}`), nil
+			var request struct{ Params []string }
+			if err := json.Unmarshal(raw, &request); err != nil || len(request.Params) != 1 {
+				return nil, errors.New("invalid mock transaction")
+			}
+			signed, err := hex.DecodeString(strings.TrimPrefix(request.Params[0], "0x"))
+			if err != nil {
+				return nil, err
+			}
+			hash := venuecrypto.Keccak256(signed)
+			nonce.Add(1)
+			confirmedHash.Store("0x" + hex.EncodeToString(hash[:]))
+			return jsonRPCResp(http.StatusOK, `{"jsonrpc":"2.0","id":1,"result":"0x`+hex.EncodeToString(hash[:])+`"}`), nil
+		case strings.Contains(body, `"eth_getTransactionReceipt"`):
+			if hash, ok := confirmedHash.Load().(string); ok && strings.Contains(body, hash) {
+				return jsonRPCResp(http.StatusOK, `{"jsonrpc":"2.0","id":1,"result":{"transactionHash":"`+hash+`","status":"0x1"}}`), nil
+			}
+			return jsonRPCResp(http.StatusOK, `{"jsonrpc":"2.0","id":1,"result":null}`), nil
 		default:
 			return jsonRPCResp(http.StatusOK, `{"jsonrpc":"2.0","id":1,"result":"0x1"}`), nil
 		}
@@ -402,6 +422,12 @@ func TestPRS1AEVMCapsAllowlistGasCrossChainAndArchived(t *testing.T) {
 		t.Fatal("expected broadcast timeout error")
 	}
 	failBroadcast.Store(false)
+	// Reconciliation can independently deny the next send. Verify the cap
+	// actually retained the ambiguous debit before checking the denial.
+	var spent string
+	if err := svc.db.QueryRowContext(ctx, "SELECT spent_raw FROM evm_token_daily_usage WHERE wallet_id=? AND chain_id=8453", trader.ID).Scan(&spent); err != nil || spent != "65000000" {
+		t.Fatalf("token usage %q: %v", spent, err)
+	}
 	if _, err := svc.SendEVMTransfer(ctx, trader.ID, EVMSendRequest{
 		ChainID:       8453,
 		To:            vault.Handle,

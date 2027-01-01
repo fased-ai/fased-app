@@ -2,6 +2,59 @@
 // Spanish, Chinese, Korean and Turkish. Keep placeholders in every column.
 // User records, model output and receipts never belong in this table.
 export const messages = `
+Order account	Счёт для ордеров	Cuenta de órdenes	下单账户	주문 계좌	Emir hesabı
+equity	капитал	patrimonio	权益	순자산	özkaynak
+Pause quotes	Приостановить котировки	Pausar cotizaciones	暂停行情	시세 일시 정지	Fiyatları duraklat
+Resume quotes	Возобновить котировки	Reanudar cotizaciones	恢复行情	시세 재개	Fiyatları sürdür
+Candle backtest	Тест по свечам	Prueba con velas	K 线回测	캔들 백테스트	Mum testi
+Costs and risk	Расходы и риск	Costes y riesgo	成本与风险	비용 및 위험	Maliyet ve risk
+Oldest sample	Макс. возраст данных	Muestra más antigua	最旧样本	가장 오래된 샘플	En eski örnek
+Simulation only	Только симуляция	Solo simulación	仅模拟	시뮬레이션 전용	Yalnızca simülasyon
+First entry (UTC)	Первый вход (UTC)	Primera entrada (UTC)	首次入场 (UTC)	첫 진입 (UTC)	İlk giriş (UTC)
+Last entry (UTC)	Последний вход (UTC)	Última entrada (UTC)	最后入场 (UTC)	마지막 진입 (UTC)	Son giriş (UTC)
+Recorded days	Дней с записями	Días registrados	有记录天数	기록 일수	Kayıtlı günler
+Missing days	Дней без данных	Días sin datos	缺失天数	누락 일수	Eksik günler
+Enter an ordered UTC range.	Укажите границы периода UTC по порядку.	Introduce un intervalo UTC en orden.	请按顺序输入 UTC 时间范围。	UTC 기간을 순서대로 입력하세요.	UTC aralığını sırayla girin.
+No local recordings in this range.	Нет локальных записей за этот период.	No hay registros locales en este intervalo.	此范围内没有本地记录。	이 기간의 로컬 기록이 없습니다.	Bu aralıkta yerel kayıt yok.
+No sample times in this range.	Нет точек выборки за этот период.	No hay muestras en este intervalo.	此范围内没有采样时间。	이 기간에 표본 시각이 없습니다.	Bu aralıkta örnekleme zamanı yok.
+Editor entries and exits	Входы и выходы из редактора	Entradas y salidas del editor	编辑器入场和离场	편집기 진입 및 청산	Editör girişleri ve çıkışları
+Reference entries · custom exits	Эталонные входы · свои выходы	Entradas de referencia · salidas personalizadas	参考入场 · 自定义离场	기준 진입 · 사용자 지정 청산	Referans girişleri · özel çıkışlar
+Custom exits	Свои выходы	Salidas personalizadas	自定义离场	사용자 지정 청산	Özel çıkışlar
+Every 2 hours from 00:45 UTC. Signals at 15 min closes. No trailing or partial exits.	Каждые 2 часа с 00:45 UTC. Сигналы при закрытии 15-минутных свечей. Без трейлинга и частичных выходов.	Cada 2 horas desde las 00:45 UTC. Señales al cierre de velas de 15 min. Sin salidas dinámicas ni parciales.	从 UTC 00:45 起每两小时一次。每 15 分钟收盘时检查信号。不支持跟踪或部分离场。	00:45 UTC부터 2시간마다. 15분봉 마감 시 신호를 확인합니다. 추적 및 부분 청산은 지원하지 않습니다.	00:45 UTC'den itibaren 2 saatte bir. Sinyaller 15 dk kapanışlarında. Takip eden veya kısmi çıkış yok.
+Maximum oracle age for funding	Максимальный возраст цены оракула для финансирования	Antigüedad máxima del oráculo para financiación	资金费率预言机价格最长时效	펀딩 오라클 최대 경과 시간	Fonlama için azami oracle yaşı
+Sampled oracle	Выборочные данные оракула	Oráculo muestreado	采样预言机	샘플링된 오라클	Örneklenmiş oracle
+Oracle age	Возраст цены оракула	Antigüedad del oráculo	预言机价格年龄	오라클 경과 시간	Oracle yaşı
+December 3–9 uses 30 s samples with gaps. Depth still expires after 3 s.	3–9 декабря данные с шагом 30 с и пропусками. Глубина действительна 3 с.	Del 3 al 9 de diciembre hay muestras cada 30 s con lagunas. La profundidad caduca a los 3 s.	12月3日至9日每30秒采样，存在缺口。深度仍在3秒后过期。	12월 3~9일은 30초 간격 표본에 누락이 있습니다. 호가 유효 기간은 3초입니다.	3–9 Aralık örnekleri 30 sn aralıklıdır ve boşluklar içerir. Derinlik 3 sn sonra geçersizdir.
+Continuous portfolio	Непрерывный портфель	Cartera continua	连续投资组合	연속 포트폴리오	Sürekli portföy
+Partial exit	Частичный выход	Salida parcial	部分平仓	부분 청산	Kısmi çıkış
+Trailing stop	Скользящий стоп	Stop dinámico	追踪止损	추적 손절	İz süren stop
+Range end	Конец периода	Fin del intervalo	区间结束	기간 종료	Aralık sonu
+Skipped entries	Пропущено входов	Entradas omitidas	跳过的入场	건너뛴 진입	Atlanan girişler
+Remaining	Остаток	Restante	剩余	잔여	Kalan
+Depth wait	Ожидание глубины	Espera de profundidad	等待深度	호가 대기	Derinlik bekleme
+Close by (UTC)	Закрыть до (UTC)	Cerrar antes de (UTC)	最晚平仓时间 (UTC)	청산 기한 (UTC)	Kapanış zamanı (UTC)
+Example	Пример	Ejemplo	示例	예제	Örnek
+Editor	Редактор	Editor	编辑器	편집기	Düzenleyici
+One position at a time. Signals and ATR(14) update on 15 min closes. Tick exits can wait up to 3 s for depth. All days required.	Одна позиция. Сигналы и ATR(14) обновляются при закрытии 15-минутных свечей. Выход по тикам ждёт глубину до 3 с. Нужны все дни.	Una posición a la vez. Señales y ATR(14) al cierre de cada vela de 15 min. Las salidas esperan hasta 3 s de profundidad. Se requieren todos los días.	一次持有一个仓位。每15分钟收盘时更新信号和ATR(14)。逐笔平仓最多等待3秒深度。需要所有日期的记录。	한 번에 한 포지션만 유지합니다. 15분봉 마감에 신호와 ATR(14)을 갱신합니다. 틱 청산은 호가를 최대 3초 기다립니다. 모든 날짜가 필요합니다.	Tek pozisyon. Sinyaller ve ATR(14) her 15 dakikalık kapanışta güncellenir. Çıkışlar derinlik için en fazla 3 sn bekler. Tüm günler gereklidir.
+Check the script and continuous coverage of ticks, depth and funding.	Проверьте скрипт и непрерывность сделок, глубины и ставок финансирования.	Comprueba el script y la cobertura continua de ticks, profundidad y financiación.	请检查脚本及逐笔交易、深度和资金费率的连续性。	스크립트와 틱, 호가, 펀딩의 연속성을 확인하세요.	Betiği ve kesintisiz işlem, derinlik ve fonlama verilerini kontrol edin.
+Historical tick replay	Исторический повтор по сделкам	Reproducción histórica por tick	历史逐笔回放	과거 틱 재생	Geçmiş işlem tekrarı
+Run replay	Запустить повтор	Iniciar reproducción	开始回放	재생 시작	Tekrarı başlat
+Editor entries only	Только входы из редактора	Solo entradas del editor	仅编辑器入场信号	편집기 진입만	Yalnızca düzenleyici girişleri
+Independent trials every 2 hours from 00:45 UTC. Fixed exits replace script exits.	Независимые пробы с 00:45 UTC каждые 2 часа. Вместо выходов скрипта используются заданные выходы.	Pruebas independientes cada 2 horas desde las 00:45 UTC. Las salidas fijas sustituyen a las del script.	从 UTC 00:45 起每两小时独立测试一次。固定退出规则替代脚本退出规则。	UTC 00:45부터 2시간마다 독립 시험을 합니다. 스크립트 청산 대신 고정 청산을 사용합니다.	00:45 UTC’den itibaren 2 saatte bir bağımsız deneme. Betik çıkışları yerine sabit çıkışlar kullanılır.
+Ticks use five levels and hourly funding. Candles use 1 bp per 8 hours. Excluded trials do not count.	Сделки используют пять уровней и почасовое финансирование. Для свечей ставка 1 б.п. за 8 часов. Исключённые пробы не учитываются.	Los ticks usan cinco niveles y financiación por hora. Las velas usan 1 pb cada 8 horas. Las pruebas excluidas no cuentan.	逐笔回放使用五档深度和每小时资金费。K 线每八小时使用一个基点。排除的测试不计入。	틱은 5단계 호가와 시간별 펀딩을 사용합니다. 캔들은 8시간당 1bp입니다. 제외된 시험은 집계하지 않습니다.	İşlemler beş kademe ve saatlik fonlama kullanır. Mumlar 8 saatte 1 baz puan kullanır. Hariç tutulan denemeler sayılmaz.
+Tick net	Итог по сделкам	Neto por ticks	逐笔净额	틱 순손익	İşlem neti
+Candle net	Итог по свечам	Neto por velas	K 线净额	캔들 순손익	Mum neti
+No fresh settlement price.	Нет свежей расчётной цены.	Sin precio de liquidación reciente.	无最新结算价格。	최신 정산가가 없습니다.	Güncel uzlaşma fiyatı yok.
+Entry depth unavailable or insufficient.	Нет глубины для входа или её недостаточно.	Profundidad de entrada no disponible o insuficiente.	入场深度不可用或不足。	진입 호가가 없거나 부족합니다.	Giriş derinliği yok veya yetersiz.
+Exit depth unavailable or insufficient.	Нет глубины для выхода или её недостаточно.	Profundidad de salida no disponible o insuficiente.	退出深度不可用或不足。	청산 호가가 없거나 부족합니다.	Çıkış derinliği yok veya yetersiz.
+No entry signals at the sampled times.	Нет сигналов входа в выбранные моменты.	Sin señales de entrada en los momentos de muestreo.	采样时刻无入场信号。	표본 시점에 진입 신호가 없습니다.	Örnekleme anlarında giriş sinyali yok.
+Replay unavailable. Check the dataset and strategy.	Повтор недоступен. Проверьте данные и стратегию.	Reproducción no disponible. Revisa los datos y la estrategia.	回放不可用。请检查数据和策略。	재생할 수 없습니다. 데이터와 전략을 확인하세요.	Tekrar kullanılamıyor. Verileri ve stratejiyi kontrol edin.
+Quota and billing data unavailable.	Данные о лимитах и расходах недоступны.	Los datos de límites y facturación no están disponibles.	配额和账单数据不可用。	할당량 및 청구 데이터를 사용할 수 없습니다.	Kota ve fatura bilgilerine ulaşılamıyor.
+Unconfirmed requests this month ({count}).	Неподтверждённые запросы за месяц ({count}).	Solicitudes sin confirmar este mes ({count}).	本月未确认的请求数为 {count}。	이번 달 미확인 요청은 {count}건입니다.	Bu ayki doğrulanmamış istekler ({count}).
+Usage includes {day} reserved today and {month} this month.	В расходах учтены резервы за сегодня ({day}) и за месяц ({month}).	El uso incluye reservas de {day} hoy y {month} este mes.	用量已包含今日预留的 {day} 和本月预留的 {month}。	사용량에 오늘 예약된 {day} 및 이번 달 예약된 {month}가 포함됩니다.	Kullanıma bugün ayrılan {day} ve bu ay ayrılan {month} dahildir.
+Check provider billing before retrying.	Перед повтором проверьте списания у провайдера.	Revisa la facturación del proveedor antes de volver a intentarlo.	重试前请核对提供商的账单。	다시 시도하기 전에 제공업체의 청구 내역을 확인하세요.	Yeniden denemeden önce sağlayıcının faturasını kontrol edin.
+The USD cap blocks new requests because an earlier request has no verified cost limit.	Лимит в USD блокирует новые запросы, так как предельная стоимость предыдущего запроса не подтверждена.	El límite en USD bloquea nuevas solicitudes porque no se ha verificado el coste máximo de una solicitud anterior.	先前请求的费用上限尚未核实，美元限额已阻止新请求。	이전 요청의 최대 비용이 확인되지 않아 USD 한도에 따라 새 요청이 차단됩니다.	Önceki bir isteğin azami maliyeti doğrulanmadığından USD sınırı yeni istekleri engelliyor.
+Restore blocked. Keep both copies and stop automation until you reconcile pending orders, payments and charges.	Восстановление заблокировано. Сохраните обе копии и остановите автоматизацию до сверки незавершённых ордеров, платежей и списаний.	Restauración bloqueada. Conserva ambas copias y detén la automatización hasta conciliar las órdenes, pagos y cargos pendientes.	恢复已被阻止。请保留两份副本并暂停自动化，直至核对完待处理的订单、付款和扣费。	복원이 차단되었습니다. 두 사본을 모두 보관하고 미결 주문, 결제 및 청구 내역을 대조할 때까지 자동화를 중지하세요.	Geri yükleme engellendi. Her iki kopyayı da saklayın ve bekleyen emirleri, ödemeleri ve ücretleri doğrulayana kadar otomasyonu durdurun.
 Evidence	Основание	Evidencia	依据	근거	Kanıt
 Use Rules, Review first and Run once for Testnet evidence.	Для тестовой сети выберите правила, проверку и один запуск.	Usa reglas, revisión previa y una ejecución en la red de prueba.	测试网依据需选择规则、先审核和运行一次。	테스트넷 근거에는 규칙, 사전 검토 및 한 번 실행을 선택하세요.	Test ağı kanıtı için Kurallar, Önce incele ve Bir kez çalıştır seçeneklerini kullanın.
 Enter an order amount within the Task limit.	Введите сумму ордера в пределах лимита задачи.	Introduce un importe dentro del límite de la tarea.	请输入任务限额内的订单金额。	작업 한도 내에서 주문 금액을 입력하세요.	Görev sınırı içinde bir emir tutarı girin.
@@ -46,6 +99,9 @@ Receive	Получить	Recibir	接收	수령	Al
 Received	Получено	Recibido	已收到	수령 완료	Alındı
 Reconcile	Проверить статус	Verificar estado	核对状态	상태 확인	Mutabakat yap
 Signature	Подпись	Firma	签名	서명	İmza
+Check feed	Проверить поток	Verificar datos	检查行情	시세 확인	Veri akışını kontrol et
+Delay (ms)	Задержка (мс)	Retardo (ms)	延迟（毫秒）	지연 시간(ms)	Gecikme (ms)
+Size ahead	Объём в очереди впереди	Volumen por delante	前方排队量	앞선 주문 수량	Öndeki emir miktarı
 Slippage	Проскальзывание	Deslizamiento	滑点	슬리피지	Kayma
 Swap	Обмен	Intercambiar	兑换	스왑	Takas
 atomic units	минимальных единиц	unidades mínimas	最小单位	최소 단위	atomik birim
@@ -330,7 +386,7 @@ Data location	Расположение данных	Ubicación de datos	数据�
 Check signer status in Settings → System. A locked signer cannot sign.	Проверьте состояние подписанта в Настройки → Система. Заблокированный подписант не может подписывать.	Comprueba el firmante en Ajustes → Sistema. Un firmante bloqueado no puede firmar.	在设置 → 系统中检查签名器状态。锁定时无法签名。	설정 → 시스템에서 서명기 상태를 확인하세요. 잠긴 서명기는 서명할 수 없습니다.	Ayarlar → Sistem bölümünde imzalayıcıyı kontrol edin. Kilitliyken imzalayamaz.
 Trust only personal devices. A new browser on an enrolled Tailscale device can reconnect. Manage access in Settings → Security → Devices.	Доверяйте только личным устройствам. Новый браузер на зарегистрированном устройстве Tailscale может подключиться снова. Управление доступом в Настройки → Безопасность → Устройства.	Confía solo en dispositivos personales. Un navegador nuevo en un dispositivo Tailscale registrado puede reconectarse. Gestiona el acceso en Ajustes → Seguridad → Dispositivos.	仅信任个人设备。已注册的 Tailscale 设备上的新浏览器可以重新连接。在设置 → 安全 → 设备中管理访问。	개인 기기만 신뢰하세요. 등록된 Tailscale 기기의 새 브라우저는 다시 연결할 수 있습니다. 설정 → 보안 → 기기에서 접근을 관리하세요.	Yalnız kişisel cihazlara güvenin. Kayıtlı Tailscale cihazında yeni tarayıcı tekrar bağlanabilir. Erişimi Ayarlar → Güvenlik → Cihazlar bölümünden yönetin.
 Private one-time link. Only open it on your own device. It hides after one minute. Hiding does not revoke it.	Личная одноразовая ссылка. Открывайте только на своём устройстве. Через минуту ссылка скроется, но останется действительной.	Enlace privado de un solo uso. Ábrelo solo en tu dispositivo. Se oculta al minuto sin revocarse.	私密一次性链接。仅在自己的设备上打开。一分钟后隐藏，隐藏不会撤销链接。	개인 일회용 링크입니다. 본인 기기에서만 여세요. 1분 후 숨겨지지만 취소되지는 않습니다.	Özel tek kullanımlık bağlantıyı yalnız kendi cihazınızda açın. Bir dakika sonra gizlenir. Gizlemek iptal etmez.
-Valid for 10 minutes.	Действует 10 минут.	Válido durante 10 minutos.	有效期为 10 分钟。	10분간 유효합니다.	10 dakika geçerli.
+Valid for 3 minutes.	Действует 3 минуты.	Válido durante 3 minutos.	有效期为 3 分钟。	3분간 유효합니다.	3 dakika geçerli.
 Valid for 15 minutes.	Действует 15 минут.	Válido durante 15 minutos.	有效期为 15 分钟。	15분간 유효합니다.	15 dakika geçerli.
 Select and copy the link manually.	Выделите и скопируйте ссылку вручную.	Selecciona y copia el enlace manualmente.	请手动选择并复制链接。	링크를 직접 선택하고 복사하세요.	Bağlantıyı elle seçip kopyalayın.
 Hide link	Скрыть ссылку	Ocultar enlace	隐藏链接	링크 숨기기	Bağlantıyı gizle
@@ -448,6 +504,9 @@ Connect to Fased	Подключиться к Fased	Conectar a Fased	连接 Fased
 Connect to Remote	Подключиться к Remote	Conectar a instancia remota	连接远程实例	원격 인스턴스에 연결	Uzağa bağlan
 Connecting to Fased…	Подключение к Fased…	Conectando a Fased…	正在连接 Fased…	Fased에 연결 중…	Fased'e bağlanılıyor…
 Connection	Подключение	Conexión	连接	연결	Bağlantı
+Workspace locked	Рабочая область заблокирована	Espacio de trabajo bloqueado	工作区已锁定	작업 공간 잠김	Çalışma alanı kilitlendi
+Workspace locked. Server revocation pending. Reconnect to retry.	Рабочая область заблокирована. Сеанс на сервере ещё не отозван. Подключитесь снова, чтобы повторить попытку.	Espacio de trabajo bloqueado. La revocación en el servidor está pendiente. Vuelve a conectarte para reintentar.	工作区已锁定。服务器尚未确认撤销会话。请重新连接以重试。	작업 공간이 잠겼습니다. 서버의 세션 해제를 기다리는 중입니다. 다시 연결하여 재시도하세요.	Çalışma alanı kilitlendi. Sunucuda oturum iptali bekleniyor. Tekrar denemek için yeniden bağlanın.
+Server revocation unconfirmed. Review active sessions after signing in.	Отзыв сеанса на сервере не подтверждён. После входа проверьте активные сеансы.	El servidor no ha confirmado la revocación. Revisa las sesiones activas al iniciar sesión.	服务器尚未确认撤销会话。请在登录后检查活动会话。	서버의 세션 해제를 확인하지 못했습니다. 로그인 후 활성 세션을 확인하세요.	Sunucuda oturum iptali doğrulanamadı. Giriş yaptıktan sonra etkin oturumları kontrol edin.
 Connection unavailable	Подключение недоступно	Conexión no disponible	连接不可用	연결 불가	Bağlantı kullanılamıyor
 Connection:	Подключение:	Conexión:	连接：	연결:	Bağlantı:
 Continue	Продолжить	Continuar	继续	계속	Devam et
@@ -679,6 +738,27 @@ Auto model	Автовыбор модели	Modelo automático	自动模型	자�
 Available	Доступно	Disponible	可用	사용 가능	Kullanılabilir
 Connect AI	Подключить ИИ	Conectar IA	连接 AI	AI 연결	YZ bağla
 Delete conversation	Удалить диалог	Eliminar conversación	删除对话	대화 삭제	Sohbeti sil
+A task event was missed. Refresh the source before acting.	Пропущено событие задачи. Обновите источник перед действием.	Se perdió un evento de tarea. Actualiza la fuente antes de actuar.	错过了一个任务事件。请在操作前刷新来源。	작업 이벤트를 놓쳤습니다. 진행하기 전에 소스를 새로 고치세요.	Bir görev olayı kaçırıldı. İşlem yapmadan önce kaynağı yenileyin.
+A task event was missed. Replay protection is limited. Check activity before retrying.	Пропущено событие задачи. Защита от повтора ограничена. Перед повтором проверьте историю действий.	Se perdió un evento de tarea. La protección contra repeticiones es limitada. Revisa la actividad antes de reintentar.	错过了一个任务事件。防重放保护有限。重试前请检查活动记录。	작업 이벤트를 놓쳤습니다. 재실행 방지 기능이 제한됩니다. 재시도 전에 활동을 확인하세요.	Bir görev olayı kaçırıldı. Tekrar koruması sınırlı. Yeniden denemeden önce etkinliği kontrol edin.
+Parameters do not match this script.	Параметры не соответствуют этому скрипту.	Los parámetros no coinciden con este script.	参数与此脚本不匹配。	매개변수가 이 스크립트와 일치하지 않습니다.	Parametreler bu betikle eşleşmiyor.
+Pending verification	Ожидает проверки	Pendiente de verificación	待核实	확인 대기 중	Doğrulama bekleniyor
+Check orders and fills before submitting again.	Перед повторной отправкой проверьте ордера и исполнения.	Revisa las órdenes y ejecuciones antes de volver a enviar.	再次提交前请检查订单和成交记录。	다시 제출하기 전에 주문과 체결 내역을 확인하세요.	Tekrar göndermeden önce emirleri ve gerçekleşen işlemleri kontrol edin.
+Loading depth	Загрузка стакана	Cargando profundidad	正在加载深度	호가 깊이 불러오는 중	Derinlik yükleniyor
+Missing depth	Нет данных стакана	Faltan datos de profundidad	缺少深度数据	호가 깊이 데이터 없음	Derinlik verisi eksik
+No depth samples	Нет снимков стакана	Sin muestras de profundidad	没有深度样本	호가 깊이 표본 없음	Derinlik örneği yok
+Sampled depth	Выборка стакана	Profundidad muestreada	采样深度	호가 깊이 표본	Örneklenmiş derinlik
+Snapshot	Снимок	Instantánea	快照	스냅샷	Anlık görüntü
+Could not read depth.	Не удалось прочитать стакан.	No se pudo leer la profundidad.	无法读取深度数据。	호가 깊이를 읽을 수 없습니다.	Derinlik okunamadı.
+Could not read trades.	Не удалось прочитать сделки.	No se pudieron leer las operaciones.	无法读取成交记录。	체결 내역을 읽을 수 없습니다.	İşlemler okunamadı.
+Recording incomplete or damaged.	Запись неполная или повреждена.	La grabación está incompleta o dañada.	记录不完整或已损坏。	기록이 불완전하거나 손상되었습니다.	Kayıt eksik veya hasarlı.
+Missing trades	Нет данных о сделках	Faltan operaciones	缺少成交记录	체결 내역 없음	İşlem verisi eksik
+Partial trades	Неполные данные о сделках	Datos de operaciones parciales	成交记录不完整	체결 내역 일부 누락	İşlem verisi eksik alındı
+Recording gaps	Пробелы в записи	Lagunas en la grabación	记录缺口	기록 누락	Kayıt boşlukları
+Trading stopped	Торговля остановлена	Operaciones detenidas	交易已停止	거래 중지됨	İşlemler durduruldu
+Trading status unknown	Статус торговли неизвестен	Estado de operaciones desconocido	交易状态未知	거래 상태 알 수 없음	İşlem durumu bilinmiyor
+Automation status unknown	Статус автоматизации неизвестен	Estado de automatización desconocido	自动化状态未知	자동화 상태 알 수 없음	Otomasyon durumu bilinmiyor
+Automation stopped	Автоматизация остановлена	Automatización detenida	自动化已停止	자동화 중지됨	Otomasyon durduruldu
+Pause automation	Приостановить автоматизацию	Pausar automatización	暂停自动化	자동화 일시 중지	Otomasyonu duraklat
 Dismiss	Скрыть	Descartar	忽略	닫기	Kapat
 Error	Ошибка	Error	错误	오류	Hata
 From	С	Desde	从	시작	Başlangıç
@@ -913,6 +993,8 @@ Rule	Правило	Regla	规则	규칙	Kural
 Run 8-Seat Cycle	Запустить 8-Seat цикл	Ejecutar ciclo 8-Seat	运行 8 席位周期	8-Seat 사이클 실행	8 Koltuklu Döngü Çalıştır
 Run backtest	Запустить бэктест	Ejecutar backtest	运行回测	백테스트 실행	Backtest çalıştır
 Save limits	Сохранить лимиты	Guardar límites	保存限额	한도 저장	Limitleri kaydet
+Invalid strategy settings	Некорректные настройки стратегии	Configuración de estrategia no válida	策略设置无效	전략 설정이 올바르지 않습니다	Geçersiz strateji ayarları
+Save the current script before creating a task. Use a new ID for an edited built-in script.	Сохраните текущий скрипт перед созданием задачи. Если вы изменили встроенный скрипт, укажите новый ID.	Guarda el script actual antes de crear una tarea. Si modificaste un script integrado, usa un ID nuevo.	请先保存当前脚本，再创建任务。如果修改了内置脚本，请使用新 ID。	작업을 만들기 전에 현재 스크립트를 저장하세요. 내장 스크립트를 수정한 경우 새 ID를 사용하세요.	Görev oluşturmadan önce geçerli betiği kaydedin. Yerleşik bir betiği düzenlediyseniz yeni bir kimlik kullanın.
 Save script	Сохранить скрипт	Guardar script	保存脚本	스크립트 저장	Betiği kaydet
 Script ID	ID скрипта	ID del script	脚本 ID	스크립트 ID	Betik Kimliği
 Script editor	Редактор скрипта	Editor de scripts	脚本编辑器	스크립트 편집기	Betik düzenleyici
@@ -1212,6 +1294,8 @@ Activate (requires confirmation)	Активировать (требует под
 Activity Log	Журнал активности	Registro de actividad	活动日志	활동 로그	Etkinlik Günlüğü
 Confirm delete	Подтвердить удаление	Confirmar eliminación	确认删除	삭제 확인	Silmeyi onayla
 Connected Steps	Связанные шаги	Pasos conectados	关联步骤	연결된 단계	Bağlı Adımlar
+Cost unconfirmed	Стоимость не подтверждена	Costo sin confirmar	费用未确认	비용 미확인	Maliyet doğrulanmadı
+Recorded amount	Записанная сумма	Importe registrado	已记录金额	기록된 금액	Kaydedilen tutar
 Cost	Стоимость	Costo	费用	비용	Maliyet
 Default	По умолчанию	Predeterminado	默认	기본값	Varsayılan
 Delete task	Удалить задачу	Eliminar tarea	删除任务	작업 삭제	Görevi sil
@@ -2108,6 +2192,20 @@ Cluster	Кластер	Clúster	集群	클러스터	Küme
 Cluster Recovery Backup	Резервная копия кластера	Copia de seguridad del clúster	集群恢复备份	클러스터 복구 백업	Küme Kurtarma Yedeği
 Import Cluster	Импорт кластера	Importar clúster	导入集群	클러스터 가져오기	Kümeyi İçe Aktar
 Restore Cluster	Восстановить кластер	Restaurar clúster	恢复集群	클러스터 복원	Kümeyi Geri Yükle
+Review wallet addresses	Проверить адреса кошельков	Revisar direcciones de billeteras	核对钱包地址	지갑 주소 검토	Cüzdan adreslerini incele
+Check each address before restoring. All wallets start frozen.	Перед восстановлением проверьте каждый адрес. Все кошельки будут заморожены.	Comprueba cada dirección antes de restaurar. Todas las billeteras se restauran congeladas.	恢复前请核对每个地址。恢复后所有钱包均处于冻结状态。	복원하기 전에 각 주소를 확인하세요. 복원된 모든 지갑은 동결 상태입니다.	Geri yüklemeden önce her adresi kontrol edin. Tüm cüzdanlar dondurulmuş olarak geri yüklenir.
+Restore unverified	Восстановление не проверено	Restauración sin verificar	恢复尚未验证	복원 확인 안 됨	Geri yükleme doğrulanmadı
+Cluster name	Название кластера	Nombre del clúster	集群名称	클러스터 이름	Küme adı
+Wallets (1-25)	Кошельки (1–25)	Carteras (1–25)	钱包数量（1–25）	지갑 수(1~25)	Cüzdan sayısı (1–25)
+Cluster size must be between 1 and 25 wallets	В кластере должно быть от 1 до 25 кошельков	El clúster debe tener entre 1 y 25 carteras	集群必须包含 1 到 25 个钱包	클러스터에는 지갑이 1~25개 있어야 합니다	Kümede 1 ile 25 arasında cüzdan bulunmalıdır
+Copy recovery JSON	Скопировать JSON для восстановления	Copiar JSON de recuperación	复制恢复 JSON	복구 JSON 복사	Kurtarma JSON’unu kopyala
+Encrypted cluster recovery archive	Зашифрованный архив для восстановления кластера	Archivo cifrado de recuperación del clúster	加密的集群恢复存档	암호화된 클러스터 복구 파일	Şifreli küme kurtarma arşivi
+Export encrypted HD backup	Экспортировать зашифрованную резервную копию HD	Exportar copia de seguridad HD cifrada	导出加密的 HD 备份	암호화된 HD 백업 내보내기	Şifreli HD yedeğini dışa aktar
+HD recovery JSON	JSON для восстановления HD-кошелька	JSON de recuperación HD	HD 恢复 JSON	HD 복구 JSON	HD kurtarma JSON’u
+Invalid recovery JSON archive	Неверный JSON-архив восстановления	Archivo JSON de recuperación no válido	恢复 JSON 存档无效	복구 JSON 파일이 올바르지 않습니다	Geçersiz kurtarma JSON arşivi
+Passphrase must be at least 12 characters	Парольная фраза должна содержать не менее 12 символов	La frase de contraseña debe tener al menos 12 caracteres	密码短语至少需要 12 个字符	암호 문구는 12자 이상이어야 합니다	Parola en az 12 karakter olmalıdır
+Recovery JSON file or paste	Выберите файл JSON для восстановления или вставьте его содержимое	Selecciona el archivo JSON de recuperación o pega su contenido	选择恢复 JSON 文件或粘贴内容	복구 JSON 파일 선택 또는 내용 붙여넣기	Kurtarma JSON dosyasını seçin veya içeriğini yapıştırın
+Recovery passphrase	Парольная фраза для восстановления	Frase de contraseña de recuperación	恢复密码短语	복구 암호 문구	Kurtarma parolası
 Cluster recovery backup downloaded	Резервная копия кластера скачана	Copia de seguridad del clúster descargada	集群恢复备份已下载	클러스터 복구 백업이 다운로드됨	Küme kurtarma yedeği indirildi
 Wallets & Stats	Кошельки и статистика	Carteras y estadísticas	钱包与统计	지갑 및 통계	Cüzdanlar ve İstatistikler
 Credits used	Использовано кредитов	Créditos usados	已用额度	사용된 크레딧	Kullanılan krediler
@@ -2926,6 +3024,9 @@ SPL	SPL	SPL	SPL	SPL	SPL
 Zero-AI	Без ИИ	Sin IA	无 AI	무AI	YZ'siz
 AI Prompt	ИИ-промпт	Prompt IA	AI 提示词	AI 프롬프트	YZ İstemi
 Rule Audit	Аудит правил	Auditoría reglas	规则审计	규칙 감사	Kural Denetimi
+Paper replay · Ready for review	Симуляция · К проверке	Simulación · Lista para revisión	模拟回放 · 待审核	모의 재생 · 검토 대기	Simülasyon · İncelemeye hazır
+Paper replay · Setup required	Симуляция · Нужна настройка	Simulación · Requiere configuración	模拟回放 · 需要设置	모의 재생 · 설정 필요	Simülasyon · Ayar gerekli
+Paper replay · Unsupported	Симуляция · Не поддерживается	Simulación · No compatible	模拟回放 · 不支持	모의 재생 · 지원되지 않음	Simülasyon · Desteklenmiyor
 Paper Proof	Бумажное док-во	Prueba Paper	模拟盘证明	모의투자 증명	Paper Kanıtı
 Forked	Форк	Fork	已复刻	포크됨	Çatallandı
 Fork	Форкнуть	Fork	复刻	포크	Çatalla
@@ -3126,6 +3227,10 @@ News catalyst	Новостной драйвер	Catalizador de noticias	新闻�
 Enter a valid USD size	Введите корректную сумму в USD	Ingresa un monto válido en USD	请输入有效的 USD 金额	유효한 USD 금액을 입력하세요	Geçerli bir USD tutarı girin
 Restore from backup	Восстановить из резервной копии	Restaurar desde copia de seguridad	从备份恢复	백업에서 복원	Yedekten geri yükle
 Zero-secrets export failed.	Не удалось выполнить экспорт без секретов.	Error al exportar sin secretos.	无密钥导出失败。	비밀 제외 내보내기에 실패했습니다.	Sırsız dışa aktarma başarısız oldu.
+Vault private keys excluded	Закрытые ключи хранилища исключены	Claves privadas de la bóveda excluidas	已排除金库私钥	금고 개인 키 제외됨	Kasa özel anahtarları hariç tutuldu
+Wallet inventory unavailable	Список кошельков недоступен	Lista de billeteras no disponible	钱包列表不可用	지갑 목록을 불러올 수 없습니다	Cüzdan listesine ulaşılamıyor
+Check the backup timestamp	Проверьте время резервного копирования	Comprueba la fecha y hora de la copia	请检查备份时间	백업 시간을 확인하세요	Yedekleme zamanını kontrol edin
+Wallets not backed up	Кошельки не скопированы	Billeteras sin copia de seguridad	钱包未备份	지갑이 백업되지 않았습니다	Cüzdanlar yedeklenmedi
 Never backed up	Резервная копия не создавалась	Sin copia de seguridad	从未备份	백업 기록 없음	Hiç yedeklenmedi
 new wallets since backup	новых кошельков после бэкапа	billeteras nuevas desde la copia	个备份后新增钱包	개 백업 이후 새 지갑	yedekten sonra yeni cüzdan
 Last backup	Последний бэкап	Última copia	上次备份	마지막 백업	Son yedek
@@ -3142,6 +3247,50 @@ Encrypted full backup	Полная зашифрованная копия	Copia c
 Encrypted app backup	Зашифрованная копия приложения	Copia cifrada de la aplicación	加密应用备份	암호화 앱 백업	Şifreli uygulama yedeği
 Select a .fasedbackup file.	Выберите файл .fasedbackup.	Selecciona un archivo .fasedbackup.	请选择一个 .fasedbackup 文件。	.fasedbackup 파일을 선택하세요.	Bir .fasedbackup dosyası seçin.
 Enter backup passphrase or 24-word recovery key.	Введите парольную фразу или 24-словный ключ восстановления.	Ingresa la frase de contraseña o la clave de recuperación de 24 palabras.	请输入备份密码短语或 24 词恢复密钥。	백업 암호 문구 또는 24단어 복구 키를 입력하세요.	Yedek parolasını veya 24 kelimelik kurtarma anahtarını girin.
+No signal	Нет сигнала	Sin señal	无信号	신호 없음	Sinyal yok
+Exit long	Закрытие лонга	Cerrar posición larga	平多	롱 청산	Uzun pozisyondan çık
+Exit short	Закрытие шорта	Cerrar posición corta	平空	숏 청산	Kısa pozisyondan çık
+Signal preview unavailable	Предпросмотр сигнала недоступен	Vista previa de señal no disponible	信号预览不可用	신호 미리보기를 사용할 수 없습니다	Sinyal önizlemesi kullanılamıyor
+Preview signal	Посмотреть сигнал	Ver señal	预览信号	신호 미리보기	Sinyali önizle
+Signal only. Orders, notifications and reflection are skipped. This does not approve a Paper run.	Только сигнал. Без ордеров, уведомлений и анализа. Запуск в Paper не одобрен.	Solo señal. Se omiten órdenes, notificaciones y reflexión. No se autoriza una ejecución en Paper.	仅预览信号。跳过订单、通知和复盘，不授权模拟运行。	신호만 표시합니다. 주문, 알림, 회고를 건너뛰며 모의 실행을 승인하지 않습니다.	Yalnızca sinyal. Emirler, bildirimler ve değerlendirme atlanır. Bu işlem Paper çalıştırmasına onay vermez.
+Install the matching Hub script and open the chart first.	Сначала установите соответствующий скрипт Hub и откройте график.	Primero instala el script correspondiente de Hub y abre el gráfico.	请先安装对应的 Hub 脚本并打开图表。	먼저 해당 Hub 스크립트를 설치하고 차트를 여세요.	Önce ilgili Hub betiğini yükleyin ve grafiği açın.
+Wait for pending work to finish.	Дождитесь завершения текущих задач.	Espera a que finalicen las tareas pendientes.	请等待待处理的任务完成。	진행 중인 작업이 끝날 때까지 기다리세요.	Bekleyen işlerin tamamlanmasını bekleyin.
+Check outstanding orders and charges before restarting.	Перед перезапуском проверьте открытые ордера и списания.	Revisa las órdenes y los cargos pendientes antes de reiniciar.	重启前请检查未完成的订单和待处理费用。	다시 시작하기 전에 미결 주문과 청구 내역을 확인하세요.	Yeniden başlatmadan önce açık emirleri ve bekleyen ücretleri kontrol edin.
+Task worker	Обработчик задач	Procesador de tareas	任务处理器	작업 처리기	Görev işleyicisi
+Idle	Ожидание	Inactivo	空闲	대기 중	Boşta
+Background work needs attention. Check the worker status before restarting.	Проверьте состояние фоновых задач перед перезапуском.	Revisa el estado de las tareas en segundo plano antes de reiniciar.	后台任务需要关注。重启前请检查工作进程状态。	백그라운드 작업에 문제가 있습니다. 다시 시작하기 전에 상태를 확인하세요.	Yeniden başlatmadan önce arka plan görevlerinin durumunu kontrol edin.
+Last success	Последняя успешная проверка	Última comprobación correcta	上次成功	마지막 성공	Son başarılı denetim
+Last failure	Последняя ошибка	Último fallo	上次失败	마지막 실패	Son hata
+Next check	Следующая проверка	Próxima comprobación	下次检查	다음 확인	Sonraki denetim
+Stalled	Нет прогресса	Sin avance	任务停滞	지연됨	Takıldı
+Review tool changes	Проверить изменения инструмента	Revisar cambios de la herramienta	查看工具更改	도구 변경 사항 검토	Araç değişikliklerini incele
+Calls blocked until approval	До одобрения вызовы заблокированы	Llamadas bloqueadas hasta la aprobación	批准前无法调用	승인 전까지 호출 차단	Onaya kadar çağrılar engellendi
+Previous SHA-256	Предыдущий SHA-256	SHA-256 anterior	之前的 SHA-256	이전 SHA-256	Önceki SHA-256
+Pending SHA-256	SHA-256 на проверке	SHA-256 pendiente	待批准的 SHA-256	승인 대기 중인 SHA-256	Onay bekleyen SHA-256
+No previous definition	Нет предыдущего определения	Sin definición anterior	无先前定义	이전 정의 없음	Önceki tanım yok
+Approve tool definition	Одобрить определение инструмента	Aprobar definición de herramienta	批准工具定义	도구 정의 승인	Araç tanımını onayla
+Sync again to review the latest definition.	Синхронизируйте снова, чтобы проверить актуальное определение.	Vuelve a sincronizar para revisar la última definición.	请重新同步以查看最新定义。	다시 동기화하여 최신 정의를 검토하세요.	Son tanımı incelemek için yeniden eşitleyin.
+Finishing work	Завершение работы	Finalizando tareas	正在等待任务结束	작업 마무리 중	Görevler tamamlanıyor
+Some keys excluded	Часть ключей исключена	Algunas claves excluidas	部分密钥已排除	일부 키 제외	Bazı anahtarlar hariç tutuldu
+Vault private key records were excluded. Keep separate recovery material for wallets outside the retained HD root.	Записи закрытых ключей хранилища исключены. Сохраните отдельные данные восстановления для кошельков, не связанных с сохранённым корневым HD-ключом.	Se excluyeron los registros de claves privadas de la bóveda. Guarde por separado los datos de recuperación de las billeteras que no derivan de la raíz HD conservada.	已排除金库私钥记录。请单独保存无法从保留的 HD 根密钥派生的钱包的恢复资料。	금고 개인 키 기록이 제외되었습니다. 보관된 HD 루트에서 파생되지 않은 지갑의 복구 자료는 별도로 보관하세요.	Kasa özel anahtar kayıtları hariç tutuldu. Saklanan HD kökünden türetilmeyen cüzdanlar için kurtarma bilgilerini ayrı tutun.
+Vault key records are incomplete. Keep the original backup and check your offline recovery material.	Записи ключей хранилища неполны. Сохраните исходную резервную копию и проверьте данные для автономного восстановления.	Faltan datos de las claves de la bóveda. Conserve la copia original y compruebe los datos de recuperación sin conexión.	金库密钥记录不完整。请保留原始备份并检查离线恢复资料。	보관소 키 기록이 불완전합니다. 원본 백업을 보관하고 오프라인 복구 자료를 확인하세요.	Kasa anahtar kayıtları eksik. Orijinal yedeği saklayın ve çevrimdışı kurtarma bilgilerinizi kontrol edin.
+An HD root can recreate vault keys. Keep the original backup. A filtered export is unavailable.	Корневой HD-ключ позволяет восстановить ключи хранилища. Сохраните исходную копию. Экспорт с исключением ключей недоступен.	La raíz HD puede regenerar las claves de la bóveda. Conserve la copia original. La exportación filtrada no está disponible.	HD 根密钥可重新生成金库密钥。请保留原始备份。无法导出筛选后的备份。	HD 루트로 보관소 키를 복원할 수 있습니다. 원본 백업을 보관하세요. 필터링된 내보내기는 사용할 수 없습니다.	HD kökü kasa anahtarlarını yeniden oluşturabilir. Orijinal yedeği saklayın. Filtreli dışa aktarma kullanılamıyor.
+Keep this archive. Until the missing keys are recovered, you cannot create another wallet backup.	Сохраните этот архив. Пока отсутствующие ключи не восстановлены, создать новую резервную копию кошельков нельзя.	Conserve este archivo. Hasta que recupere las claves que faltan, no podrá crear otra copia de las billeteras.	请保留此存档。恢复缺失的密钥之前，无法再次备份钱包。	이 파일을 보관하세요. 누락된 키를 복구할 때까지 지갑 백업을 새로 만들 수 없습니다.	Bu arşivi saklayın. Eksik anahtarlar kurtarılana kadar yeni bir cüzdan yedeği oluşturamazsınız.
+Keep the old executor offline. Restored automation stays paused. Check open orders and pending work before reactivating automation.	Не запускайте прежний исполнитель. Восстановленная автоматизация приостановлена. Перед возобновлением проверьте открытые ордера и незавершённые задачи.	Mantenga desconectado el ejecutor anterior. La automatización restaurada permanece en pausa. Revise las órdenes abiertas y las tareas pendientes antes de reactivarla.	请让旧执行器保持离线。恢复的自动化任务将保持暂停。重新启用前，请检查未成交订单和待处理任务。	이전 실행기를 오프라인으로 유지하세요. 복원된 자동화는 일시 중지 상태입니다. 다시 활성화하기 전에 미체결 주문과 대기 중인 작업을 확인하세요.	Önceki yürütücüyü çevrimdışı tutun. Geri yüklenen otomasyon duraklatılmış durumda kalır. Yeniden etkinleştirmeden önce açık emirleri ve bekleyen işleri kontrol edin.
+The restored signer is frozen and live mainnet trading is disabled.	Восстановленный модуль подписи заморожен. Реальная торговля в основной сети отключена.	El firmante restaurado está bloqueado y las operaciones reales en la red principal están desactivadas.	恢复的签名器已冻结，主网实盘交易已禁用。	복원된 서명기는 동결되었으며 메인넷 실거래는 비활성화되어 있습니다.	Geri yüklenen imzalayıcı donduruldu ve ana ağda gerçek işlemler devre dışı bırakıldı.
+This backup retains an HD root that can recreate vault keys. Treat it as a full secret backup.	В копии сохранён корневой ключ HD, позволяющий восстановить ключи хранилища. Защищайте её как полную копию с секретами.	Esta copia contiene una raíz HD que permite recuperar las claves de la bóveda. Protégela como una copia completa con secretos.	此备份保留了可重新生成金库密钥的 HD 根密钥。请按包含全部机密的备份进行保护。	이 백업에는 금고 키를 다시 생성할 수 있는 HD 루트가 있습니다. 모든 비밀 정보가 담긴 백업처럼 보호하세요.	Bu yedek, kasa anahtarlarını yeniden oluşturabilen bir HD kökü içeriyor. Tüm gizli bilgileri içeren bir yedek gibi koruyun.
+Vault private keys	Приватные ключи хранилища	Claves privadas de la bóveda	保险库私钥	금고 개인 키	Kasa özel anahtarları
+Excluded	Исключены	Excluidas	已排除	제외됨	Hariç tutuldu
+Not excluded	Не исключены	No excluidas	未排除	제외되지 않음	Hariç tutulmadı
+HD roots	Корневые ключи HD	Claves raíz HD	HD 根密钥	HD 루트 키	HD kök anahtarları
+Server settings stay on this device. The source settings remain in the backup.	На этом устройстве сохранятся его настройки сервера. Исходные настройки останутся в резервной копии.	Se conservarán los ajustes del servidor de este dispositivo. Los ajustes de origen permanecerán en la copia de seguridad.	将保留此设备的服务器设置。源设备的设置仍保存在备份中。	이 기기의 서버 설정이 유지됩니다. 원본 설정은 백업에 남습니다.	Bu cihazın sunucu ayarları korunur. Kaynak ayarlar yedekte kalır.
+Compare this SHA-256 with a trusted copy before restoring.	Перед восстановлением сравните SHA-256 с доверенной копией.	Compara este SHA-256 con una copia de confianza antes de restaurar.	恢复前，请将此 SHA-256 与可信副本进行比较。	복원하기 전에 이 SHA-256을 신뢰할 수 있는 사본과 비교하세요.	Geri yüklemeden önce bu SHA-256 değerini güvenilir bir kopyayla karşılaştırın.
+Backup changed. Verify this backup again.	Резервная копия изменилась. Проверьте её снова.	La copia de seguridad cambió. Vuelve a verificarla.	备份已更改，请重新验证。	백업이 변경되었습니다. 다시 확인하세요.	Yedek değişti. Yeniden doğrulayın.
+Verify this backup again.	Проверьте эту резервную копию снова.	Vuelve a verificar esta copia de seguridad.	请重新验证此备份。	이 백업을 다시 확인하세요.	Bu yedeği yeniden doğrulayın.
+Restore outcome unknown. Check the destination before trying again.	Результат восстановления неизвестен. Проверьте целевую систему перед повторной попыткой.	Se desconoce el resultado de la restauración. Comprueba el destino antes de volver a intentarlo.	恢复结果未知。重试前请检查目标位置。	복원 결과를 알 수 없습니다. 다시 시도하기 전에 대상을 확인하세요.	Geri yükleme sonucu bilinmiyor. Tekrar denemeden önce hedefi kontrol edin.
+Invalid backup file size.	Недопустимый размер файла резервной копии.	Tamaño de archivo de copia de seguridad no válido.	备份文件大小无效。	백업 파일 크기가 올바르지 않습니다.	Yedek dosyasının boyutu geçersiz.
+Backup request is too large. Use a shorter passphrase.	Запрос на резервное копирование слишком большой. Используйте более короткую парольную фразу.	La solicitud de copia de seguridad es demasiado grande. Usa una frase de contraseña más corta.	备份请求过大。请使用较短的密码。	백업 요청이 너무 큽니다. 더 짧은 암호를 사용하세요.	Yedekleme isteği çok büyük. Daha kısa bir parola kullanın.
+Invalid backup passphrase.	Неверная парольная фраза резервной копии.	Frase de contraseña de la copia de seguridad no válida.	备份密码无效。	백업 암호가 올바르지 않습니다.	Yedek parolası geçersiz.
 Backup verification failed.	Проверка резервной копии не пройдена.	Error al verificar la copia de seguridad.	备份验证失败。	백업 검증에 실패했습니다.	Yedek doğrulaması başarısız oldu.
 Backup restored.	Резервная копия восстановлена.	Copia de seguridad restaurada.	备份已恢复。	백업이 복원되었습니다.	Yedek geri yüklendi.
 Backup restore failed.	Не удалось восстановить резервную копию.	Error al restaurar la copia de seguridad.	备份恢复失败。	백업 복원에 실패했습니다.	Yedek geri yükleme başarısız oldu.
@@ -3164,6 +3313,8 @@ App keys	Ключи приложения	Claves de la app	应用密钥	앱 키	U
 Files	Файлы	Archivos	文件	파일	Dosyalar
 Solana wallets	Кошельки Solana	Billeteras Solana	Solana 钱包	Solana 지갑	Solana cüzdanları
 EVM wallets	Кошельки EVM	Billeteras EVM	EVM 钱包	EVM 지갑	EVM cüzdanları
+Lighter keys	Ключи Lighter	Claves de Lighter	Lighter 密钥	Lighter 키	Lighter anahtarları
+Vault wallets	Кошельки хранилища	Billeteras de la bóveda	金库钱包	금고 지갑	Kasa cüzdanları
 Hyperliquid keys	Ключи Hyperliquid	Claves Hyperliquid	Hyperliquid 密钥	Hyperliquid 키	Hyperliquid anahtarları
 Change file	Выбрать другой файл	Cambiar archivo	更换文件	파일 변경	Dosyayı değiştir
 Restoring…	Восстановление…	Restaurando…	正在恢复…	복원 중…	Geri yükleniyor…
@@ -3375,6 +3526,7 @@ Risk ($)	Риск ($)	Riesgo ($)	风险 ($)	리스크 ($)	Risk ($)
 Position Size	Размер позиции	Tamaño de posición	仓位大小	포지션 크기	Pozisyon Boyutu
 Risk Amount	Сумма риска	Monto de riesgo	风险金额	리스크 금액	Risk Tutarı
 Reward / Risk	Прибыль / Риск	Recompensa / Riesgo	盈亏比	손익비	Ödül / Risk
+Use whole lots and at least one lot per level	Укажите целое число лотов, не менее одного на уровень	Usa lotes enteros y al menos un lote por nivel	请使用整数手，每个价位至少一手	각 가격 단계에 최소 1롯씩 정수 단위로 입력하세요	Tam lot kullanın ve her seviyeye en az bir lot ayırın
 Exceeds wallet max order limit	Превышает лимит ордера кошелька	Supera el límite máximo de orden de la cartera	超出钱包单笔委托上限	지갑 최대 주문 한도 초과	Cüzdan maksimum emir sınırını aşıyor
 Required margin exceeds available equity	Требуемая маржа превышает доступный капитал	El margen requerido supera el capital disponible	所需保证金超出可用权益	필요 증거금이 가용 자산을 초과합니다	Gerekli teminat kullanılabilir bakiyeyi aşıyor
 Apply to Ticket	Применить к ордеру	Aplicar al ticket	应用到下单面板	주문창에 적용	Emir Biletine Uygula
@@ -3663,8 +3815,13 @@ Upload History	Загрузить историю	Subir historial	上传历史	�
 Restore Defaults	Сбросить по умолч.	Restaurar valores	恢复默认	기본값 복원	Varsayılanları Yükle
 Default feeds restored	Потоки по умолчанию восстановлены	Fuentes predeterminadas restauradas	已恢复默认数据源	기본 피드가 복원되었습니다	Varsayılan akışlar geri yüklendi
 Could not restore defaults	Не удалось восстановить потоки	No se pudieron restaurar los valores	无法恢复默认设置	기본값을 복원할 수 없습니다	Varsayılanlar geri yüklenemedi
-Live Fetch & Storage Metrics	Метрики загрузки и хранилища	Métricas de descarga y almacenamiento	实时拉取与存储指标	실시간 수집 및 저장소 지표	Canlı Veri ve Depolama Metrikleri
-Errors / 429	Ошибки / 429	Errores / 429	错误 / 429	오류 / 429	Hata / 429
+Data Health	Состояние данных	Estado de datos	数据状态	데이터 상태	Veri Durumu
+Oldest event	Возраст событий	Evento más antiguo	最早事件	가장 오래된 이벤트	En eski olay
+Weight	Вес	Peso	权重	가중치	Ağırlık
+Gaps	Пропуски	Huecos	缺口	누락	Boşluklar
+Reconnects	Переподключения	Reconexiones	重连	재연결	Yeniden bağlantı
+Cooldown	Пауза	Espera	冷却	대기	Bekleme
+Errors / Limits	Ошибки / лимиты	Errores / límites	错误 / 限流	오류 / 제한	Hata / Sınır
 Avg Latency	Ср. задержка	Latencia prom.	平均延迟	평균 지연시간	Ort. Gecikme
 Repair Gaps	Восстановить пропуски	Reparar huecos	修复缺口	누락 복구	Boşlukları Onar
 Coverage (UTC)	Охват (UTC)	Cobertura (UTC)	时间范围 (UTC)	범위 (UTC)	Kapsam (UTC)

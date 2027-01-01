@@ -1152,3 +1152,40 @@ func TestM3HeliusCommittedEditWithUsageFailure(t *testing.T) {
 		t.Fatal("refresh did not recover the committed project")
 	}
 }
+
+func TestWalletListDoesNotProvisionSigner(t *testing.T) {
+	s := fixtureStore(t)
+	token := claimFixture(t, s)
+	const base = "http://127.0.0.1:18765"
+	h, err := NewHTTPHandler(s, base, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	get := func() *httptest.ResponseRecorder {
+		return stage4Req(h, "GET", base, "/api/v1/wallets", "", token, base, "")
+	}
+	if s.hasCustodyState() {
+		t.Fatal("expected fresh profile")
+	}
+	r := get()
+	var result struct {
+		Wallets            []any
+		SignerPresent      *bool
+		OwnerPasswordSet   bool
+		AuditChainVerified bool
+	}
+	if r.Code != 200 || json.Unmarshal(r.Body.Bytes(), &result) != nil || result.Wallets == nil || len(result.Wallets) != 0 || result.SignerPresent == nil || *result.SignerPresent || !result.OwnerPasswordSet || result.AuditChainVerified || s.hasCustodyState() {
+		t.Fatal("fresh wallet read provisioned or advertised signer state")
+	}
+	if _, err = s.custodyBackend(); err != nil {
+		t.Fatal(err)
+	}
+	r = get()
+	if r.Code != 200 || json.Unmarshal(r.Body.Bytes(), &result) != nil || result.SignerPresent == nil || !*result.SignerPresent || !result.AuditChainVerified {
+		t.Fatal("attached signer was hidden")
+	}
+	s.ConfigureCustodyUnavailable("private-fixture")
+	if r = get(); r.Code != 503 {
+		t.Fatalf("unavailable signer returned %d", r.Code)
+	}
+}

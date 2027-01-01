@@ -98,8 +98,24 @@ export function buildLivePriceKey(
 }
 
 class LivePriceStore {
+  // The header samples this clock separately. Identical prices must not
+  // invalidate every quote subscriber's React snapshot.
+  private observations = new WeakMap<
+    LivePriceEntry,
+    {
+      at: number;
+      clock: "source" | "receipt";
+      source: LivePriceEntry["source"];
+    }
+  >();
+
+  observation(entry: LivePriceEntry) {
+    return this.observations.get(entry);
+  }
+
   private entries = new Map<string, LivePriceEntry>();
   private aliases = new Map<string, string>();
+  private latestMid = new Map<string, number>();
   private listeners = new Map<string, Set<() => void>>();
 
   private resolveKey(rawKey: string): string {
@@ -218,12 +234,26 @@ class LivePriceStore {
     }
     const prev = this.entries.get(primaryKey);
     const now = patch.updatedAt ?? Date.now();
-    // Avoid overwriting a newer live WS tick with an older REST seed.
+    // HTTP seeds and streamed mids share the server clock. A repeated price
+    // advances ordering without replacing the React snapshot or notifying.
+    if (patch.source === "mids") {
+      if (
+        !Number.isSafeInteger(now) ||
+        now <= 0 ||
+        now < (this.latestMid.get(primaryKey) ?? 0)
+      )
+        return [];
+      this.latestMid.set(primaryKey, now);
+    }
+    // Unchanged ticks advance the observation without changing the snapshot.
+    const prior =
+      prev && patch.source === "rest" ? this.observation(prev) : undefined;
     if (
       prev &&
       patch.source === "rest" &&
-      prev.source !== "rest" &&
-      now - prev.updatedAt < 10_000
+      prior &&
+      prior.source !== "rest" &&
+      now - prior.at < 10_000
     ) {
       // Still enrich static metadata (prevDayPrice / funding / OI / vol) without regressing live price.
       const nextPrevDay = patch.prevDayPrice ?? prev.prevDayPrice;
@@ -248,10 +278,19 @@ class LivePriceStore {
       ) {
         return [];
       }
+      this.observations.set(enriched, prior);
       this.entries.set(primaryKey, enriched);
       return [primaryKey, symKey, coinKey].filter(Boolean);
     }
 
+    const observation = {
+      source: patch.source,
+      at: now,
+      clock:
+        patch.updatedAt == null || patch.source === "rest"
+          ? ("receipt" as const)
+          : ("source" as const),
+    };
     const prevDay = patch.prevDayPrice ?? prev?.prevDayPrice;
     let change24hPct = patch.change24hPct ?? prev?.change24hPct;
     if (prevDay && prevDay > 0) {
@@ -269,6 +308,7 @@ class LivePriceStore {
         (patch.openInterestUsd ?? prev.openInterestUsd) &&
       prev.volume24hUsd === (patch.volume24hUsd ?? prev.volume24hUsd)
     ) {
+      this.observations.set(prev, observation);
       return [];
     }
     const next: LivePriceEntry = {
@@ -283,6 +323,7 @@ class LivePriceStore {
       updatedAt: now,
       source: patch.source,
     };
+    this.observations.set(next, observation);
     this.entries.set(primaryKey, next);
     return [primaryKey, symKey, coinKey].filter(Boolean);
   }
@@ -360,15 +401,14 @@ class LivePriceStore {
     network?: "mainnet" | "testnet",
   ): void {
     const venueKey = normalizeVenueKey(venue, network);
-    if (!venueKey || !mids) return;
-    const now = timestamp && timestamp > 0 ? timestamp : Date.now();
+    if (!venueKey || !mids || timestamp == null) return;
     const touched: string[] = [];
     for (const [coin, px] of Object.entries(mids)) {
       if (!Number.isFinite(px) || px <= 0) continue;
       const keys = this.writeEntry(venueKey, coin, coin, {
         price: px,
         source: "mids",
-        updatedAt: now,
+        updatedAt: timestamp,
       });
       for (const k of keys) touched.push(k);
     }
@@ -376,8 +416,10 @@ class LivePriceStore {
   }
 
   reset(): void {
+    this.observations = new WeakMap();
     this.entries.clear();
     this.aliases.clear();
+    this.latestMid.clear();
     this.listeners.clear();
   }
 }

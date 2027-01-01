@@ -24,13 +24,14 @@ const (
 )
 
 type partitionHandle struct {
-	key        string
-	isRecorder bool
-	db         *sql.DB
-	readDB     *sql.DB
-	refs       int
-	lastUsed   uint64
-	closing    bool
+	key           string
+	isRecorder    bool
+	replayChecked atomic.Bool
+	db            *sql.DB
+	readDB        *sql.DB
+	refs          int
+	lastUsed      uint64
+	closing       bool
 }
 
 func (h *partitionHandle) reader() *sql.DB {
@@ -422,7 +423,8 @@ CREATE TABLE IF NOT EXISTS candles (
 // Candle and recorder partitions share the same handle limit and lifetime.
 func (s *Store) borrowPartition(key string, create, recorder bool, ddl string) (*partitionHandle, error) {
 	s.partitionIO.RLock()
-	defer s.partitionIO.RUnlock()
+	unlock := s.partitionIO.RUnlock
+	defer func() { unlock() }()
 	pool := &s.partitions
 	filename := partitionFileName(key)
 	if recorder {
@@ -455,18 +457,53 @@ func (s *Store) borrowPartition(key string, create, recorder bool, ddl string) (
 	path := filepath.Join(s.dir, filename)
 	s.mu.Unlock()
 
+	// A new recorder file can be visible at size zero until SQLite finishes
+	// its first write. Keep status and replay readers out until publication.
+	if _, err := os.Lstat(path + "-shm"); err == nil || (recorder && create && os.IsNotExist(err)) {
+		// Closing an independent SHM descriptor can release SQLite's
+		// process locks. Exclude other openers and LRU closes, then
+		// recheck for a winning handle before touching the index.
+		s.partitionIO.RUnlock()
+		s.partitionIO.Lock()
+		unlock = s.partitionIO.Unlock
+		s.mu.Lock()
+		if s.closed {
+			s.mu.Unlock()
+			return nil, errors.New("marketdata store closed")
+		}
+		h := acquireLocked()
+		s.mu.Unlock()
+		if h != nil {
+			return h, nil
+		}
+		if err := sqliteutil.CheckWALCoverage(path); err != nil {
+			return nil, err
+		}
+	} else if !os.IsNotExist(err) {
+		return nil, err
+	}
 	if !create {
-		if _, err := os.Stat(path); os.IsNotExist(err) {
+		info, err := os.Lstat(path)
+		if os.IsNotExist(err) {
 			return nil, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		if recorder && (!info.Mode().IsRegular() || info.Size() == 0) {
+			return nil, errors.New("invalid recorder partition file")
 		}
 	}
 	db, err := openSQLiteDB(path)
 	if err != nil {
 		return nil, err
 	}
-	if _, err := db.Exec(ddl); err != nil {
-		_ = db.Close()
-		return nil, err
+	// A read must not rebuild missing tables in a damaged recorder copy.
+	if create || !recorder {
+		if _, err := db.Exec(ddl); err != nil {
+			_ = db.Close()
+			return nil, err
+		}
 	}
 	if !recorder {
 		// Legacy partitions lack publication times. Zero means unknown.

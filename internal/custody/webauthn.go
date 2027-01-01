@@ -169,8 +169,8 @@ func derivePasskeyChallenge(kind, rpID, origin, action, walletID, bindingDigest 
 }
 
 func (s *Service) storePasskeyChallenge(challenge string, entry passkeyChallengeEntry) error {
-	now := s.now().UTC()
 	s.proofMu.Lock()
+	now := s.proofNowLocked()
 	defer s.proofMu.Unlock()
 	if s.passkeyChallenges == nil {
 		s.passkeyChallenges = make(map[string]passkeyChallengeEntry)
@@ -197,7 +197,8 @@ func (s *Service) MarkPasskeyRegisterChallengeAuthorized(challenge string) {
 	}
 	s.proofMu.Lock()
 	defer s.proofMu.Unlock()
-	if entry, ok := s.passkeyChallenges[clean]; ok && entry.kind == "register" {
+	now := s.proofNowLocked()
+	if entry, ok := s.passkeyChallenges[clean]; ok && entry.kind == "register" && now.Before(entry.expiresAt) {
 		entry.ownerProofVerified = true
 		s.passkeyChallenges[clean] = entry
 	}
@@ -208,8 +209,8 @@ func (s *Service) hasAuthorizedPasskeyRegisterChallenge(challenge string) bool {
 	if clean == "" {
 		return false
 	}
-	now := s.now().UTC()
 	s.proofMu.Lock()
+	now := s.proofNowLocked()
 	defer s.proofMu.Unlock()
 	entry, ok := s.passkeyChallenges[clean]
 	return ok && entry.kind == "register" && entry.ownerProofVerified && now.Before(entry.expiresAt)
@@ -220,8 +221,8 @@ func (s *Service) consumePasskeyChallenge(challenge, wantKind string) (passkeyCh
 	if clean == "" {
 		return passkeyChallengeEntry{}, fmt.Errorf("%w: missing passkey challenge", ErrOwnerAuthRequired)
 	}
-	now := s.now().UTC()
 	s.proofMu.Lock()
+	now := s.proofNowLocked()
 	defer s.proofMu.Unlock()
 	entry, ok := s.passkeyChallenges[clean]
 	if ok {

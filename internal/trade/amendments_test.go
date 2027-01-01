@@ -130,7 +130,7 @@ func TestFillReplayAcrossRestart(t *testing.T) {
 	ctx := t.Context()
 	cfg := reservationConfig(t)
 	now := time.Now().Truncate(time.Second)
-	cfg.Now = func() time.Time { return now }
+	reservationClock(&cfg, func() time.Time { return now })
 	cfg.LiveExecutor = func(context.Context, OrderRequest, float64) (LiveExecReceipt, error) {
 		return LiveExecReceipt{VenueOrderID: "22", ExecutionNetwork: "testnet"}, nil
 	}
@@ -277,7 +277,7 @@ func TestAmendmentAccountDayAndFillDuringReplacement(t *testing.T) {
 	ctx := t.Context()
 	cfg := reservationConfig(t)
 	now := time.Now().UTC().Truncate(24 * time.Hour)
-	cfg.Now = func() time.Time { return now }
+	reservationClock(&cfg, func() time.Time { return now })
 	cfg.LiveExecutor = func(context.Context, OrderRequest, float64) (LiveExecReceipt, error) {
 		return LiveExecReceipt{VenueOrderID: "11", ExecutionNetwork: "testnet"}, nil
 	}
@@ -449,7 +449,7 @@ func TestAmendmentCancelledBeforeDefaultAck(t *testing.T) {
 	ctx := t.Context()
 	cfg := reservationConfig(t)
 	now := time.Date(2026, 12, 29, 10, 0, 0, 0, time.UTC)
-	cfg.Now = func() time.Time { return now }
+	reservationClock(&cfg, func() time.Time { return now })
 	cfg.LiveExecutor = func(context.Context, OrderRequest, float64) (LiveExecReceipt, error) {
 		return LiveExecReceipt{VenueOrderID: "15", ExecutionNetwork: "testnet"}, nil
 	}
@@ -509,7 +509,7 @@ func TestTimedTaskAmendment(t *testing.T) {
 		t.Run(venue, func(t *testing.T) {
 			now := int64(1000)
 			cfg := Config{DataDir: t.TempDir()}
-			cfg.Now = func() time.Time { return time.Unix(now, 0) }
+			reservationClock(&cfg, func() time.Time { return time.Unix(now, 0) })
 			cfg.LiveExecutor = func(context.Context, OrderRequest, float64) (LiveExecReceipt, error) {
 				r := LiveExecReceipt{VenueOrderID: "123", ExecutionNetwork: "testnet"}
 				if venue == "lighter" {
