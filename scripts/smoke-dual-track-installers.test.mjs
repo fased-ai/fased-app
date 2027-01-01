@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash, verify as cryptoVerify } from "node:crypto";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import https from "node:https";
 import os from "node:os";
@@ -509,3 +509,64 @@ test("host smoke requires a distinct upgrade before touching installed services"
     );
   }
 });
+
+test(
+  "Linux installer smoke requires its own unlocked Secret Service",
+  {
+    skip: process.platform !== "linux",
+  },
+  () => {
+    const workflow = readFileSync(
+      new URL("../.github/workflows/dual-track-package.yml", import.meta.url),
+      "utf8",
+    );
+    const job = workflow
+      .split("\n  installer-host-smoke:")[1]
+      .split("\n  assemble-release:")[0];
+    const setup = job.split("      - name: Run real-host installer")[0];
+    assert.match(setup, /apt-get install .*gnome-keyring/);
+    const script = setup
+      .split("      - name: Start disposable Linux Secret Service")[1]
+      .split("run: |\n")[1];
+    const dir = mkdtempSync(path.join(os.tmpdir(), "smoke-keyring-"));
+    try {
+      for (const state of ["busy", "timeout", "missing", "locked", "ready"]) {
+        const result = spawnSync(
+          "bash",
+          [
+            "-c",
+            `
+        sleep() { :; }
+        busctl() {
+          case "$*" in
+            *NameHasOwner*) if [[ $STATE != busy && ! -f "$RUNNER_TEMP/$STATE" ]]; then echo 'b false'; else echo 'b true'; fi ;;
+            *ReadAlias*) if [[ $STATE == missing ]]; then echo 'o "/"'; else echo 'o "/org/freedesktop/secrets/collection/login"'; fi ;;
+            *Locked*) if [[ $STATE == locked ]]; then echo 'b true'; else echo 'b false'; fi ;;
+            *) return 1 ;;
+          esac
+        }
+        gnome-keyring-daemon() {
+          echo started >&2
+          [[ $STATE == timeout ]] || touch "$RUNNER_TEMP/$STATE"
+          [[ $HOME == "$RUNNER_TEMP"/* && $* == "--unlock --components=secrets" ]] && read -r password && [[ -n $password ]]
+        }
+        ${script}
+      `,
+          ],
+          {
+            encoding: "utf8",
+            env: { PATH: "/usr/bin:/bin", STATE: state, RUNNER_TEMP: dir },
+          },
+        );
+        assert.equal(result.status === 0, state === "ready", state);
+        assert.equal(
+          result.stderr.includes("started"),
+          state !== "busy",
+          state,
+        );
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  },
+);
