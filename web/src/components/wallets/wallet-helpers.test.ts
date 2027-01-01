@@ -694,6 +694,39 @@ describe("A8 venue read projection", () => {
     withdrawableUsd: 55,
     openPositions: 2,
   };
+  it("expires Testnet shared USDC independently of Lighter available funds", async () => {
+    const { portfolioHoldings, nextBalanceExpiry } =
+      await import("./wallet-helpers");
+    const hl = {
+      ...a,
+      network: "testnet",
+      accountMode: "unifiedAccount",
+      spotBalances: [{ coin: "USDC", total: "12.345678", hold: "2" }],
+    };
+    const lt = {
+      ...a,
+      id: "b",
+      network: "testnet",
+      venue: "lighter",
+      lighterAccountIndex: 7,
+      balanceFetchedAt: now + 500,
+      accountValueUsd: 300,
+      withdrawableUsd: 250.654321,
+    };
+    const venues = [hl, lt];
+    const read = (age: number) => portfolioHoldings(venues, [], {}, now + age);
+    const both = read(120000);
+    expect(both.hasLive).toBe(false);
+    expect(both.test).toBe(400);
+    expect(both.readings.get(hl)?.label).toBe("12.345678 USDC");
+    expect(nextBalanceExpiry(venues, now + 120000)).toBe(now + 120001);
+    const partial = read(120001);
+    expect(partial.test).toBeUndefined();
+    expect(partial.readings.get(hl)?.label).toBe("—");
+    expect(partial.readings.get(lt)?.availableLabel).toBe("$250.654321");
+    expect(nextBalanceExpiry(venues, now + 120001)).toBe(now + 120501);
+    expect(read(120501).readings.get(lt)?.availableLabel).toBe("—");
+  });
   it("compares aliases on the same clock and counts one receipt per network", async () => {
     const { portfolioHoldings } = await import("./wallet-helpers");
     const prior = {
