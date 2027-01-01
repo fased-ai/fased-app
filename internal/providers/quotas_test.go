@@ -325,6 +325,7 @@ func TestQuotaColdEvidence(t *testing.T) {
 	now := time.Now().UTC()
 	valid := `{"serviceId":"openai","dayUtc":"` + now.Format(time.DateOnly) + `","monthUtc":"` + now.Format("2006-01") + `","spentTodayUsd":1,"spentMonthUsd":1,"maxDailyUsd":1,"requestsToday":1,"creditsToday":1}`
 	for name, raw := range map[string]string{
+		"folded limit":      "[" + strings.Replace(valid, `"maxDailyUsd":1`, `"maxDailyUsd":1,"maxDailyU\u017fd":0`, 1) + "]",
 		"case duplicate":    "[" + strings.Replace(valid, `"maxDailyUsd":1`, `"maxDailyUsd":1,"MaxDailyUSD":0`, 1) + "]",
 		"null charge":       "[" + strings.Replace(valid, `"spentTodayUsd":1`, `"spentTodayUsd":null`, 1) + "]",
 		"duplicate service": `[{"serviceId":"openai"},` + valid + `]`,

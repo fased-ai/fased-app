@@ -208,3 +208,59 @@ func TestA5PaperResetSkippedDelete(t *testing.T) {
 		t.Fatalf("retry failed %+v err=%v", st, err)
 	}
 }
+
+func TestA5PaperPostingReadback(t *testing.T) {
+	for name, mutation := range map[string]string{
+		"missing": "DELETE FROM paper_predictions WHERE id=NEW.id",
+		"receipt": "UPDATE paper_predictions SET receipt='{}' WHERE id=NEW.id",
+		"shares":  "UPDATE paper_predictions SET shares=shares+1 WHERE id=NEW.id",
+		"basis":   "UPDATE paper_predictions SET basis_delta=0 WHERE id=NEW.id",
+		"retired": "UPDATE paper_predictions SET retired=1 WHERE id=NEW.id",
+		"cash":    "UPDATE paper_account SET cash_usd=cash_usd+1 WHERE id=1",
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx, cfg := t.Context(), reservationConfig(t)
+			s, err := NewService(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { s.Close() }()
+			if _, err = s.ResetPaperAccount(ctx, 100); err != nil {
+				t.Fatal(err)
+			}
+			when := "AFTER INSERT ON paper_predictions"
+			if name == "cash" {
+				when = "AFTER UPDATE OF cash_usd ON paper_account WHEN NEW.cash_usd < 90 AND OLD.cash_usd=100"
+			}
+			if _, err = s.store.db.Exec("CREATE TRIGGER damage " + when + " BEGIN " + mutation + "; END"); err != nil {
+				t.Fatal(err)
+			}
+			p := PaperPrediction{ID: "one", Terms: "terms", Market: "m", Token: "1", Outcome: "YES", Side: "buy", Shares: 100000000, Cost: 60000000, Fee: 10000, Receipt: `{"id":"one"}`}
+			if _, err = s.PostPaperPrediction(ctx, p); err == nil {
+				t.Error("accepted damaged posting")
+			}
+			s.Close()
+			s, err = NewService(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if raw, err := s.PaperPredictionReceipt(ctx, p.ID, p.Terms); err != nil || raw != "" {
+				t.Fatalf("receipt survived rollback: %q %v", raw, err)
+			}
+			if st, err := s.PaperStatement(ctx); err != nil || st.Closing != 100 || st.Calculated != 100 || len(st.Issues) != 0 {
+				t.Fatalf("cash after reopen %v %v", st.Closing, err)
+			}
+			if _, err = s.store.db.Exec("DROP TRIGGER damage"); err != nil {
+				t.Fatal(err)
+			}
+			for range 2 {
+				if raw, err := s.PostPaperPrediction(ctx, p); err != nil || raw != p.Receipt {
+					t.Fatal(raw, err)
+				}
+			}
+			if st, err := s.PaperStatement(ctx); err != nil || st.Closing != 39.99 || st.Calculated != 39.99 || len(st.Issues) != 0 {
+				t.Fatalf("cash after retry %v %v", st.Closing, err)
+			}
+		})
+	}
+}

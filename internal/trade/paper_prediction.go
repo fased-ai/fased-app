@@ -138,5 +138,22 @@ func (st *store) postPrediction(ctx context.Context, p PaperPrediction) error {
 			return e
 		}
 	}
+	// RowsAffected cannot detect a later trigger rewriting the receipt or cash.
+	// Verify both after all writes, before acknowledging this intent.
+	var intact bool
+	e = tx.QueryRowContext(ctx, `SELECT EXISTS (
+		SELECT 1 FROM paper_predictions p JOIN paper_account a ON a.id=1
+		WHERE p.id=? AND p.terms=? AND p.receipt=? AND p.retired=0
+		  AND p.market=? AND p.scope=? AND p.token=? AND p.outcome=? AND p.side=?
+		  AND p.shares=? AND p.cost=? AND p.fee=? AND p.gross=? AND p.basis_delta=? AND p.created_at=?
+		  AND a.cash_usd=? AND a.realized_pnl_usd=? AND a.total_fees_usd=?
+	)`, p.ID, p.Terms, p.Receipt, p.Market, p.Scope, p.Token, p.Outcome, p.Side,
+		p.Shares, p.Cost, p.Fee, gross, cost, now.Unix(), a.CashUSD, a.RealizedPnLUSD, a.TotalFeesUSD).Scan(&intact)
+	if e != nil {
+		return e
+	}
+	if !intact {
+		return errors.New("inconsistent Paper prediction posting")
+	}
 	return tx.Commit()
 }
