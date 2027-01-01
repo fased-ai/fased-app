@@ -43,6 +43,7 @@ type Server struct {
 	backgroundOnce   sync.Once
 	backgroundMu     sync.Mutex
 	closeOnce        sync.Once
+	closeDone        chan struct{}
 	closeErr         error
 	deferBackground  bool
 	selfUpdateMu     sync.Mutex
@@ -77,8 +78,19 @@ func prepareServer(ctx context.Context, dir, listen, publicOrigin string, assets
 	if err = EnsurePrivateDirectory(dir); err != nil {
 		return nil, err
 	}
+	if err = CheckSourceActive(dir); err != nil {
+		return nil, err
+	}
 	lock, err := LockInstance(filepath.Join(dir, "instance.lock"))
 	if err != nil {
+		return nil, err
+	}
+	if err = CheckSourceActive(dir); err != nil {
+		lock.Close()
+		return nil, err
+	}
+	if err = checkColdFinancialWAL(ctx, dir); err != nil {
+		lock.Close()
 		return nil, err
 	}
 	if deferBackground {
@@ -184,6 +196,9 @@ func (s *Server) StartBackground() {
 	s.backgroundOnce.Do(func() {
 		s.deferBackground = false
 		ctx := s.serverCtx
+		if err := s.Store.recoverInterruptedResume(ctx); err != nil {
+			slog.Warn("interrupted trading resume requires reconciliation")
+		}
 		if err := s.Store.recoverVenueAccounts(ctx, ""); err != nil {
 			slog.Warn("venue accounts awaiting signer reconciliation")
 		}
@@ -228,12 +243,14 @@ func waitDelay(ctx context.Context, d time.Duration) bool {
 	}
 }
 
-func evaluateSweep[T any](ctx context.Context, label string, timeout time.Duration, run func(context.Context) (T, error)) {
-	work, stop := context.WithTimeout(ctx, timeout)
-	defer stop()
-	if _, err := run(work); err != nil && !errors.Is(err, context.Canceled) {
-		warnBackground(label+" sweep held", err)
-	}
+func evaluateSweep[T any](health *workerHealth, ctx context.Context, label string, timeout time.Duration, run func(context.Context) (T, error)) {
+	health.check(ctx, label, timeout, 15*time.Second, func(work context.Context) error {
+		_, err := run(work)
+		if err != nil && !errors.Is(err, context.Canceled) {
+			warnBackground(label+" sweep held", err)
+		}
+		return err
+	})
 }
 
 func repeatWork(ctx context.Context, interval time.Duration, immediate bool, run func(context.Context)) {
@@ -260,8 +277,7 @@ func (s *Server) startAgentTasks() {
 	wg.Go(func() { s.Store.runPortfolioDrawdownMonitor(ctx) })
 	launch := func(name string, work func(context.Context)) {
 		wg.Go(func() {
-			defer recoverBackgroundPanic(name)
-			work(ctx)
+			s.Store.workers.supervise(ctx, name, work)
 		})
 	}
 	if !s.agentFixture {
@@ -286,28 +302,28 @@ func (s *Server) startAgentTasks() {
 				svc, _ := s.Store.automationSvc.existing(s.Store, "automation", s.Store.automationService)
 				return svc
 			}
-			isActive := func() bool {
+			if !s.waitForService(ctx, func() bool {
 				return activeService() != nil || s.Store.loadedOrExistingTradeService() != nil
-			}
-
-			if !s.waitForService(ctx, isActive) {
+			}) {
 				return
 			}
 			runSweep := func(scope automation.SweepScope) {
-				if ctx.Err() != nil {
+				if ctx.Err() != nil || s.Store.restorePending.Load() || !s.Store.maintenance.TryRLock() {
 					return
 				}
+				defer s.Store.maintenance.RUnlock()
 				if svc := activeService(); svc != nil {
-					evaluateSweep(ctx, "automation evaluator", 30*time.Second, func(c context.Context) (automation.SweepResult, error) {
+					evaluateSweep(&s.Store.workers, ctx, "automation evaluator", 30*time.Second, func(c context.Context) (automation.SweepResult, error) {
 						return svc.EvaluateScope(c, scope)
 					})
 				}
 				if scope == automation.SweepAll || scope == automation.SweepMarket {
 					if ts := s.Store.loadedOrExistingTradeService(); ts != nil {
-						evaluateSweep(ctx, "trade evaluator", 15*time.Second, ts.EvaluateActive)
-						trigCtx, stopTrigs := context.WithTimeout(ctx, 15*time.Second)
-						_, _ = s.Store.evaluateSolanaTriggers(trigCtx, ts)
-						stopTrigs()
+						evaluateSweep(&s.Store.workers, ctx, "trade evaluator", 15*time.Second, ts.EvaluateActive)
+						s.Store.workers.check(ctx, "solana triggers", 15*time.Second, 15*time.Second, func(trigCtx context.Context) error {
+							_, err := s.Store.evaluateSolanaTriggers(trigCtx, ts)
+							return err
+						})
 					}
 				}
 			}
@@ -375,26 +391,30 @@ func (s *Server) startAgentTasks() {
 					reconcileAlertFeeds()
 				case ev, ok := <-feeds.Events:
 					u := feeds.Observe(ctx, s.Store.marketData.current.Load(), ev, ok)
-					if u.Mids != nil || u.Price > 0 {
-						if ts := s.Store.loadedOrExistingTradeService(); ts != nil {
-							tickCtx, stopTick := context.WithTimeout(ctx, 2*time.Second)
-							var tickErr error
-							if u.Mids != nil {
-								_, tickErr = ts.ProcessAllMids(tickCtx, u.Venue, u.Mids, u.AtSec)
-							} else {
-								_, tickErr = ts.ProcessTick(tickCtx, u.Venue, u.Symbol, u.Price, u.AtSec)
+					if (u.Mids != nil || u.Price > 0) && !s.Store.restorePending.Load() && s.Store.maintenance.TryRLock() {
+						func() {
+							defer s.Store.maintenance.RUnlock()
+							if ts := s.Store.loadedOrExistingTradeService(); ts != nil {
+								tickCtx, stopTick := context.WithTimeout(ctx, 2*time.Second)
+								var tickErr error
+								if u.Mids != nil {
+									_, tickErr = ts.ProcessAllMids(tickCtx, u.Venue, u.Mids, u.AtSec)
+								} else {
+									_, tickErr = ts.ProcessTick(tickCtx, u.Venue, u.Symbol, u.Price, u.AtSec)
+								}
+								stopTick()
+								reportTick("paper", tickErr, &paperHeld)
 							}
-							stopTick()
-							reportTick("paper", tickErr, &paperHeld)
-						}
-						if u.Price > 0 {
+							if u.Price <= 0 {
+								return
+							}
 							if svc := activeService(); svc != nil {
 								tickCtx, stopTick := context.WithTimeout(ctx, 2*time.Second)
 								_, tickErr := svc.EvaluateTick(tickCtx, u.Venue, u.Symbol, u.Price, time.Unix(u.AtSec, 0))
 								stopTick()
 								reportTick("automation", tickErr, &alertHeld)
 							}
-						}
+						}()
 					}
 					if u.Refresh {
 						schedule.Market.Reset()
@@ -519,14 +539,35 @@ func (s *Server) Serve() error {
 	}
 	return err
 }
+
+// Close starts one shutdown. The deadline bounds each caller's wait, while
+// the shutdown retains the database and instance lock until workers finish.
 func (s *Server) Close(ctx context.Context) error {
 	s.closeOnce.Do(func() {
-		// Wait for an in-progress start, or prevent a deferred start after shutdown.
-		s.backgroundOnce.Do(func() {})
+		s.closeDone = make(chan struct{})
 		s.Store.closing.Store(true)
-		s.closeErr = s.closeResources(ctx)
+		if s.serverCancel != nil {
+			s.serverCancel()
+		}
+		go func() {
+			defer close(s.closeDone)
+			// Join any in-progress startup before accessing its resources.
+			s.backgroundOnce.Do(func() {})
+			s.closeErr = s.closeResources(ctx)
+		}()
 	})
-	return s.closeErr
+	select {
+	case <-s.closeDone:
+		return s.closeErr
+	case <-ctx.Done():
+		// A completed close has a stable result even for a canceled retry.
+		select {
+		case <-s.closeDone:
+			return s.closeErr
+		default:
+			return ctx.Err()
+		}
+	}
 }
 
 // Join periodic producers before replacing any database. Serialize against shutdown.
@@ -575,11 +616,6 @@ func (s *Server) closeResources(ctx context.Context) error {
 	s.backgroundMu.Lock()
 	s.stopBackground()
 	s.backgroundMu.Unlock()
-	// Cancel long-lived request contexts (e.g. SSE streams) immediately so
-	// HTTP.Shutdown does not stall waiting for streaming responses to end.
-	if s.serverCancel != nil {
-		s.serverCancel()
-	}
 	err := errors.Join(s.HTTP.Shutdown(ctx), s.IPCServer.Shutdown(ctx))
 	if s.RemoteHTTP != nil {
 		err = errors.Join(err, s.RemoteHTTP.Shutdown(ctx))
@@ -601,6 +637,10 @@ func (s *Server) closeResources(ctx context.Context) error {
 	// Keep a stale endpoint harmless: clients verify the instance ID before sending credentials.
 	_ = os.Remove(filepath.Join(s.dir, "endpoint.json"))
 	_ = os.Remove(filepath.Join(s.dir, localBootstrapNonceFile))
+	// A manual run may still be writing its receipt after HTTP has closed.
+	if e := s.Store.taskSlot.current.Load(); e != nil {
+		e.Stop()
+	}
 	cpCtx, cpCancel := context.WithTimeout(context.Background(), 3*time.Second)
 	if cpErr := s.Store.CheckpointWALOnShutdown(cpCtx); cpErr != nil {
 		warnBackground("sqlite WAL shutdown checkpoint incomplete", cpErr)

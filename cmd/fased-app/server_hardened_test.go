@@ -187,13 +187,23 @@ func TestHardenedServerLifecycleAndUpgradeRollback(t *testing.T) {
 	}
 
 	// 1. Fresh install starts signer + app and records server-config.json.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("restart") != "check" && r.URL.Query().Get("restart") != "hold" {
+			t.Error("missing restart probe")
+		}
+		if r.Method == http.MethodPost {
+			w.Header().Set("X-Fased-Drain", "held")
+		}
+		io.WriteString(w, `{"status":"ok","version":"0.6.0","instanceId":"server","capabilities":{"restartReady":true,"protectedSigner":true}}`)
+	}))
+	defer srv.Close()
 	var installOut bytes.Buffer
 	if err := run([]string{
 		"server", "install", "--hardened",
 		"--service-manager", "systemd",
 		"--transport", "cloudflare",
 		"--domain", "node.example.com",
-		"--listen", "127.0.0.1:7341",
+		"--listen", strings.TrimPrefix(srv.URL, "http://"),
 		"--prefix", binDir,
 		"--data-dir", appData,
 		"--signer-data-dir", signerData,
@@ -225,6 +235,9 @@ func TestHardenedServerLifecycleAndUpgradeRollback(t *testing.T) {
 	beforeHook, afterHook, rollbackHook := buildSelfUpdateLifecycleHooks(appData, binDir, false)
 	if beforeHook == nil || afterHook == nil || rollbackHook == nil {
 		t.Fatal("expected hardened lifecycle hooks for self-update")
+	}
+	if running, err := beforeHook(t.Context()); err != nil || !running {
+		t.Fatalf("pre-stop failed: %v", err)
 	}
 	sysCalls = nil
 	if err := afterHook(context.Background(), true, "0.6.0", nil); err != nil {
@@ -294,7 +307,7 @@ func TestHardenedServerLifecycleAndUpgradeRollback(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "rolled back") {
 		t.Fatalf("expected hardened upgrade rollback error, got %v", err)
 	}
-	if len(probes) != 2 || probes[0] != "127.0.0.1:7342" || probes[1] != "127.0.0.1:7341" {
+	if len(probes) != 2 || probes[0] != "127.0.0.1:7342" || probes[1] != strings.TrimPrefix(srv.URL, "http://") {
 		t.Errorf("missing restored service health check: %v", probes)
 	}
 	if ownershipCalls != 2 {

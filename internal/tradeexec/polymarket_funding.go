@@ -106,7 +106,7 @@ func (f *PredictionFixtures) allowances(id string, chain uint64) (standard, nega
 func (f *PredictionFixtures) Redeemed(id, condition string) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return f.redeemed[id+":"+strings.ToLower(condition)]
+	return f.redeemed["polygon:"+id+":"+strings.ToLower(condition)]
 }
 
 func (s *VenueServices) ApprovePrediction(ctx context.Context, f *PredictionFixtures, id string, req custody.PolymarketApprovalRequest) (custody.PolymarketApprovalResult, error) {
@@ -218,7 +218,11 @@ func (s *VenueServices) RedeemPrediction(ctx context.Context, f *PredictionFixtu
 		if f.redeemed == nil {
 			f.redeemed = make(map[string]bool)
 		}
-		f.redeemed[w.ID+":"+condition] = true
+		key := net + ":" + w.ID + ":" + condition
+		if f.redeemed[key] {
+			return custody.PolymarketRedeemResult{}, errors.New("position already redeemed")
+		}
+		f.redeemed[key] = true
 	}
 	return out, nil
 }

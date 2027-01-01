@@ -1,3 +1,11 @@
+import {
+  confirmEnd,
+  loadEnd,
+  pendingMessage,
+  unconfirmedMessage,
+  saveEnd,
+  type SessionEnd,
+} from "./session-end";
 import { validOwnerHandoff } from "./owner-handoff";
 import { performPasskeyLogin } from "./auth-passkeys";
 import { parseSSEChunkBuffer, type SSEFrame } from "./lib/sse";
@@ -44,11 +52,22 @@ type Health = {
 };
 type Mode = "loading" | "unclaimed" | "locked" | "ready" | "error";
 const sessionKey = "fased.core.session.v1";
+function retryDelay(status: number, header?: string | null) {
+  if ((status !== 429 && status !== 503) || !header) return;
+  const value = header.trim();
+  const max = 3600000;
+  if (/^\d+$/.test(value)) return Math.min(max, Number(value) * 1000);
+  const date = new Date(value);
+  const delay = date.getTime() - Date.now();
+  if (date.toUTCString() === value && delay > 0) return Math.min(max, delay);
+}
+
 export class CoreError extends Error {
   static fromResponse(
     status: number,
     result: Record<string, unknown> | null,
     fallback = "Core request failed",
+    retryAfter?: string | null,
   ) {
     const text = (field: string) =>
       typeof result?.[field] === "string" ? result[field] : undefined;
@@ -59,6 +78,7 @@ export class CoreError extends Error {
       text("bindingDigest"),
       text("action"),
       text("walletId"),
+      retryDelay(status, retryAfter),
     );
   }
 
@@ -69,6 +89,7 @@ export class CoreError extends Error {
     readonly bindingDigest?: string,
     readonly stepUpAction?: string,
     readonly stepUpWalletId?: string,
+    readonly retryAfterMs?: number,
   ) {
     super(message);
   }
@@ -116,6 +137,9 @@ function useCoreState() {
   );
   const record = useRef<CoreSetup | null>(null);
   const csrf = useRef("");
+  const sessionID = useRef("");
+  const ending = useRef<SessionEnd | null>(null);
+  const confirming = useRef(false);
   const token = useRef("");
   const generation = useRef(0);
   const authGeneration = useRef(0);
@@ -137,6 +161,7 @@ function useCoreState() {
     generation.current++;
     token.current = "";
     csrf.current = "";
+    sessionID.current = "";
     record.current = null;
     setSetup(null);
     setInstanceId("");
@@ -186,8 +211,20 @@ function useCoreState() {
         route !== "installation/local-owner"
       ) {
         const message = "Your session ended. Sign in again.";
-        if (epoch === authGeneration.current) lock(message);
+        if (epoch === authGeneration.current && !ending.current) lock(message);
         throw new CoreError(message, 401);
+      }
+      if (
+        route === "stream/ticket" &&
+        (response.status === 429 || response.status === 503)
+      ) {
+        const result = await response.json().catch(() => null);
+        throw CoreError.fromResponse(
+          response.status,
+          result,
+          undefined,
+          response.headers.get("Retry-After"),
+        );
       }
       if (!response.headers.get("content-type")?.includes("application/json"))
         throw new CoreError("Core API is unavailable", 0);
@@ -198,11 +235,7 @@ function useCoreState() {
         route !== "auth/state" &&
         epoch === authGeneration.current
       ) {
-        const nowMs = Date.now();
-        lastApiActivityMsRef.current = nowMs;
-        if (nowMs - lastUiActivityStateMsRef.current >= 5000) {
-          lastUiActivityStateMsRef.current = nowMs;
-        }
+        lastApiActivityMsRef.current = Date.now();
       }
       return result as T;
     },
@@ -270,7 +303,7 @@ function useCoreState() {
       });
       if (response.status === 401) {
         const message = "Your session ended. Sign in again.";
-        if (epoch === authGeneration.current) lock(message);
+        if (epoch === authGeneration.current && !ending.current) lock(message);
         throw new CoreError(message, 401);
       }
       if (!response.ok) {
@@ -285,7 +318,12 @@ function useCoreState() {
         } catch {
           /* ignore parse errors on error bodies */
         }
-        throw new CoreError(message, response.status);
+        throw CoreError.fromResponse(
+          response.status,
+          null,
+          message,
+          response.headers.get("Retry-After"),
+        );
       }
       if (!response.body) {
         throw new CoreError("Streaming body unavailable", response.status);
@@ -359,6 +397,7 @@ function useCoreState() {
     return health;
   }, [request]);
   const refresh = useCallback(async () => {
+    const signInOnly = ending.current !== null;
     const epoch = authGeneration.current;
     try {
       const [health, auth] = await Promise.all([
@@ -367,6 +406,7 @@ function useCoreState() {
           claimed: boolean;
           authenticated: boolean;
           csrfToken?: string;
+          sessionId?: string;
           localAccess?: boolean;
           localAutoEnter?: boolean;
           remoteAccess?: boolean;
@@ -407,11 +447,17 @@ function useCoreState() {
       setRemoteTransport(
         auth.remoteTransport ?? health.connection.remoteTransport ?? "",
       );
-      if (auth.legacyAuthenticated) csrf.current = auth.csrfToken ?? "";
       setPasswordAvailable(auth.passwordAvailable === true);
       setPasskeyLoginAvailable(auth.passkeyLoginAvailable === true);
       setLocalPasswordRequired(auth.localPasswordRequired === true);
       setSignerPasswordConfigured(auth.signerPasswordConfigured === true);
+      if (signInOnly) {
+        setConnection(verifiedConnection);
+        setLocalSignedOut(true);
+        setRemoteSignedOut(true);
+        return;
+      }
+      if (auth.legacyAuthenticated) csrf.current = auth.csrfToken ?? "";
       if (
         auth.remoteAccess &&
         !auth.remoteEnrolled &&
@@ -441,24 +487,21 @@ function useCoreState() {
       }
       if (!auth.legacyAuthenticated || auth.remoteEnrolled)
         csrf.current = auth.csrfToken ?? "";
+      sessionID.current = auth.sessionId ?? "";
       if (typeof auth.sessionAutoLockMinutes === "number") {
         const idleMin = auth.sessionAutoLockMinutes;
         setSessionAutoLockMinutes(idleMin);
-        const nowMs = Date.now();
-        if (
-          idleMin > 0 &&
-          typeof auth.sessionIdleRemainingSec === "number" &&
-          auth.sessionIdleRemainingSec >= 0
-        ) {
-          const elapsedSec = Math.max(
-            0,
-            idleMin * 60 - auth.sessionIdleRemainingSec,
-          );
-          const activityMs = nowMs - elapsedSec * 1000;
-          lastUiActivityStateMsRef.current = activityMs;
-        } else {
-          lastUiActivityStateMsRef.current = nowMs;
-        }
+      }
+      if (!record.current) {
+        const elapsed =
+          typeof auth.sessionIdleRemainingSec === "number"
+            ? Math.max(
+                0,
+                (auth.sessionAutoLockMinutes ?? 0) * 60 -
+                  auth.sessionIdleRemainingSec,
+              )
+            : 0;
+        lastUiActivityStateMsRef.current = Date.now() - elapsed * 1000;
       }
       const current = await request<CoreSetup>("setup");
       if (epoch !== authGeneration.current) return;
@@ -473,25 +516,54 @@ function useCoreState() {
       if (epoch === authGeneration.current) throw e;
     }
   }, [request, lock, inspect]);
+  const finishEnd = useCallback(async () => {
+    const end = ending.current;
+    if (!end || confirming.current) return;
+    confirming.current = true;
+    try {
+      const confirmed = await confirmEnd(end);
+      // Reloaded markers have no connection metadata. Recover just the
+      // sign-in options, never the previous workspace or a replacement session.
+      if (!end.csrf) await refresh();
+      ending.current = null;
+      saveEnd(null);
+      lock(confirmed ? "" : unconfirmedMessage);
+    } catch {
+      setMode("error");
+      setError(pendingMessage);
+    } finally {
+      confirming.current = false;
+    }
+  }, [lock, refresh]);
   useEffect(() => {
     let active = true;
-    try {
-      token.current = sessionStorage.getItem(sessionKey) ?? "";
-    } catch {
-      token.current = "";
-    }
-    refresh().catch(() => {
-      if (!active) return;
-      setLocalAutoEnter(false);
+    const online = () => void finishEnd();
+    window.addEventListener("online", online);
+    ending.current ??= loadEnd();
+    if (ending.current) {
+      lock(pendingMessage);
       setMode("error");
-      setError(
-        "The Fased instance is unavailable. Restart it or retry the connection.",
-      );
-    });
+      void finishEnd();
+    } else {
+      try {
+        token.current = sessionStorage.getItem(sessionKey) ?? "";
+      } catch {
+        token.current = "";
+      }
+      refresh().catch(() => {
+        if (!active) return;
+        setLocalAutoEnter(false);
+        setMode("error");
+        setError(
+          "The Fased instance is unavailable. Restart it or retry the connection.",
+        );
+      });
+    }
     return () => {
       active = false;
+      window.removeEventListener("online", online);
     };
-  }, [refresh]);
+  }, [refresh, lock, finishEnd]);
   const unlockLocalWalletPassword = useCallback(
     async (password: string) => {
       const epoch = ++authGeneration.current;
@@ -801,81 +873,61 @@ function useCoreState() {
     },
     [refresh, request, changePending],
   );
-  const lockNow = useCallback(async () => {
-    const epoch = authGeneration.current;
-    changePending(epoch, 1);
-    try {
-      await request("auth/lock", "POST", {});
-      if (epoch === authGeneration.current) {
-        if (remoteAccess || pairingAvailable) {
-          setRemoteSignedOut(true);
-          try {
-            sessionStorage.setItem("fased.remote.signed-out", "1");
-          } catch {}
+  const endSession = useCallback(
+    (action: SessionEnd["action"]) => {
+      if (!ending.current && record.current) {
+        ending.current = {
+          action,
+          instance: connectedID.current,
+          session: sessionID.current,
+          bearer: token.current,
+          csrf: csrf.current,
+        };
+        saveEnd(ending.current);
+        lock(pendingMessage);
+        setMode("error");
+        setLocalSignedOut(true);
+        setRemoteSignedOut(true);
+        try {
+          sessionStorage.setItem("fased.remote.signed-out", "1");
+          sessionStorage.setItem("fased.local.signed-out", "1");
+        } catch {
+          /* In-memory sign-out is immediate. */
         }
-        if (localAccess) {
-          setLocalSignedOut(true);
-          try {
-            sessionStorage.setItem("fased.local.signed-out", "1");
-          } catch {}
-        }
-        lock();
       }
-    } catch (e) {
-      if (epoch === authGeneration.current)
-        setError(e instanceof Error ? e.message : "Lock failed");
-    } finally {
-      changePending(epoch, -1);
-    }
-  }, [
-    request,
-    lock,
-    remoteAccess,
-    pairingAvailable,
-    localAccess,
-    changePending,
-  ]);
-  const logout = useCallback(async () => {
-    const epoch = authGeneration.current;
-    changePending(epoch, 1);
-    try {
-      await request("auth/logout", "POST", {});
-      if (epoch === authGeneration.current) {
-        if (remoteAccess || pairingAvailable) {
-          setRemoteSignedOut(true);
-          try {
-            sessionStorage.setItem("fased.remote.signed-out", "1");
-          } catch {}
-        }
-        if (localAccess) {
-          setLocalSignedOut(true);
-          try {
-            sessionStorage.setItem("fased.local.signed-out", "1");
-          } catch {}
-        }
-        lock();
-      }
-    } catch (e) {
-      if (epoch === authGeneration.current)
-        setError(e instanceof Error ? e.message : "Logout failed");
-    } finally {
-      changePending(epoch, -1);
-    }
-  }, [
-    request,
-    lock,
-    remoteAccess,
-    pairingAvailable,
-    localAccess,
-    changePending,
-  ]);
+      return finishEnd();
+    },
+    [lock, finishEnd],
+  );
+  const lockNow = useCallback(() => endSession("lock"), [endSession]);
+  const logout = useCallback(() => endSession("logout"), [endSession]);
   useEffect(() => {
     if (mode !== "ready" || sessionAutoLockMinutes <= 0) return;
-    const onActivity = () => {
+    const epoch = authGeneration.current;
+    const timeout = sessionAutoLockMinutes * 60_000;
+    let timer: number;
+    const expired = () => {
+      if (epoch !== authGeneration.current) return true;
+      const elapsed = Date.now() - lastUiActivityStateMsRef.current;
+      if (elapsed >= 0 && elapsed < timeout) return false;
+      void lockNow();
+      return true;
+    };
+    const check = () => {
+      window.clearTimeout(timer);
+      if (!expired())
+        timer = window.setTimeout(
+          check,
+          Math.max(
+            1,
+            timeout - (Date.now() - lastUiActivityStateMsRef.current),
+          ),
+        );
+    };
+    const onActivity = (event: Event) => {
+      if (!event.isTrusted || document.hidden || expired()) return;
       const nowMs = Date.now();
-      if (nowMs - lastUiActivityStateMsRef.current >= 15_000) {
-        lastUiActivityStateMsRef.current = nowMs;
-      }
+      lastUiActivityStateMsRef.current = nowMs;
       if (
         !idleRefreshInFlightRef.current &&
         typeof document !== "undefined" &&
@@ -889,13 +941,12 @@ function useCoreState() {
           sessionIdleRemainingSec?: number;
         }>("auth/state")
           .then((res) => {
+            if (epoch !== authGeneration.current) return;
             if (!res.authenticated) {
               lock();
               return;
             }
-            const t = Date.now();
-            lastApiActivityMsRef.current = t;
-            lastUiActivityStateMsRef.current = t;
+            lastApiActivityMsRef.current = Date.now();
           })
           .catch(() => {})
           .finally(() => {
@@ -903,27 +954,48 @@ function useCoreState() {
           });
       }
     };
+    check();
+    document.addEventListener("visibilitychange", check);
     window.addEventListener("pointerdown", onActivity, { passive: true });
     window.addEventListener("keydown", onActivity, { passive: true });
     return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", check);
       window.removeEventListener("pointerdown", onActivity);
       window.removeEventListener("keydown", onActivity);
     };
-  }, [mode, sessionAutoLockMinutes, request, lock]);
+  }, [mode, sessionAutoLockMinutes, request, lock, lockNow]);
   const updateSessionAutoLock = useCallback(
     async (idleMinutes: number) => {
-      const res = await request<{
-        idleMinutes: number;
-        remainingSec: number;
-      }>("auth/session-lock", "PUT", { idleMinutes });
-      const nowMs = Date.now();
-      setSessionAutoLockMinutes(res.idleMinutes);
-      lastApiActivityMsRef.current = nowMs;
-      lastUiActivityStateMsRef.current = nowMs;
+      const epoch = authGeneration.current;
+      type LockInfo = { idleMinutes: number; remainingSec: number };
+      try {
+        const res = await request<LockInfo>("auth/session-lock", "PUT", {
+          idleMinutes,
+          expectedIdleMinutes: sessionAutoLockMinutes,
+          confirmNever: idleMinutes === 0,
+        });
+        if (authGeneration.current !== epoch) return;
+        setSessionAutoLockMinutes(res.idleMinutes);
+        lastApiActivityMsRef.current = Date.now();
+        lastUiActivityStateMsRef.current = lastApiActivityMsRef.current;
+      } catch (err) {
+        if (
+          err instanceof CoreError &&
+          err.status === 409 &&
+          authGeneration.current === epoch
+        ) {
+          const current = await request<LockInfo>("auth/session-lock");
+          if (authGeneration.current === epoch)
+            setSessionAutoLockMinutes(current.idleMinutes);
+        }
+        throw err;
+      }
     },
-    [request],
+    [request, sessionAutoLockMinutes],
   );
   const retry = useCallback(async () => {
+    if (ending.current) return finishEnd();
     setError("");
     try {
       await refresh();
@@ -932,7 +1004,7 @@ function useCoreState() {
       setMode("error");
       setError("The Fased instance is unavailable. Retry the connection.");
     }
-  }, [refresh]);
+  }, [refresh, finishEnd]);
   const saving =
     pending.generation === authGeneration.current && pending.count > 0;
   return useMemo(

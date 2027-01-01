@@ -705,58 +705,47 @@ func buildHardenedServerInitPlan(transport, domain, listen, appDataDir, signerDa
 	return basePlan, nil
 }
 
-func waitForHardenedHealth(ctx context.Context, listen string, timeout time.Duration) error {
-	normListen, _, err := validateLoopbackListen(listen)
+func readServerHealth(ctx context.Context, listen, route string) (core.Health, error) {
+	var h core.Health
+	addr, _, err := validateLoopbackListen(listen)
 	if err != nil {
-		return err
+		return h, err
 	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+addr+route, nil)
+	if err != nil {
+		return h, err
+	}
+	client := http.Client{Timeout: 3 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	resp, err := client.Do(req)
+	if err != nil {
+		return h, err
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, (1<<20)+1))
+	if resp.StatusCode != http.StatusOK || err != nil || len(raw) > 1<<20 || json.Unmarshal(raw, &h) != nil || h.Status != "ok" || h.Version == "" || h.InstanceID == "" || h.MiningStartupIssue != "" {
+		return h, errors.New("server health or identity unavailable")
+	}
+	return h, nil
+}
+
+func waitForHardenedHealth(ctx context.Context, listen string, timeout time.Duration) error {
 	deadline, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	client := &http.Client{Timeout: 2 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	healthURL := "http://" + normListen + "/api/v1/health"
-	ticker := time.NewTicker(100 * time.Millisecond)
-	defer ticker.Stop()
 	for {
-		req, err := http.NewRequestWithContext(deadline, http.MethodGet, healthURL, nil)
-		if err == nil {
-			resp, dErr := client.Do(req)
-			if dErr == nil {
-				raw, readErr := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-				_ = resp.Body.Close()
-				var health core.Health
-				if resp.StatusCode == http.StatusOK && readErr == nil && json.Unmarshal(raw, &health) == nil &&
-					health.Status == "ok" && health.Version != "" && health.InstanceID != "" {
-					return nil
-				}
-			}
+		if _, err := readServerHealth(deadline, listen, "/api/v1/health"); err == nil {
+			return nil
 		}
 		select {
 		case <-deadline.Done():
-			return fmt.Errorf("hardened server health check at %s timed out after %s", healthURL, timeout)
-		case <-ticker.C:
+			return fmt.Errorf("hardened server health check at %s timed out after %s", listen, timeout)
+		case <-time.After(100 * time.Millisecond):
 		}
 	}
 }
 
 func probeHardenedHealth(ctx context.Context, listen string) bool {
-	normListen, _, err := validateLoopbackListen(listen)
-	if err != nil {
-		return false
-	}
-	pctx, cancel := context.WithTimeout(ctx, 2*time.Second)
-	defer cancel()
-	client := &http.Client{Timeout: 2 * time.Second}
-	req, err := http.NewRequestWithContext(pctx, http.MethodGet, "http://"+normListen+"/api/v1/health", nil)
-	if err != nil {
-		return false
-	}
-	resp, err := client.Do(req)
-	if err != nil {
-		return false
-	}
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-	_ = resp.Body.Close()
-	return resp.StatusCode == http.StatusOK
+	_, err := readServerHealth(ctx, listen, "/api/v1/health")
+	return err == nil
 }
 
 func controlHardenedServerService(ctx context.Context, action string) error {

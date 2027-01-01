@@ -321,6 +321,9 @@ func ParseTradingViewWebhookPayload(raw []byte, defaultVenue string) (TradingVie
 		"action":     alert.Action,
 		"orderType":  alert.OrderType,
 	}
+	if alert.AlertID != "" {
+		norm["alertId"] = alert.AlertID
+	}
 	if alert.Price > 0 {
 		norm["price"] = alert.Price
 		norm["lastPrice"] = alert.Price
@@ -341,8 +344,8 @@ func ParseTradingViewWebhookPayload(raw []byte, defaultVenue string) (TradingVie
 	return alert, secret, norm, nil
 }
 
-// AcceptTradingView authenticates before spending an alert ID. A claim
-// belongs to this automation database and survives a process restart.
+// AcceptTradingView validates the request and checks recent confirmations.
+// Tasks owns admission. A partial fanout must remain immediately retryable.
 func (s *Service) AcceptTradingView(ctx context.Context, raw []byte, secret, signature string) (TradingViewAlert, []byte, int, error) {
 	var empty TradingViewAlert
 	cfg, err := s.GetInboundWebhookConfig(ctx)
@@ -375,22 +378,33 @@ func (s *Service) AcceptTradingView(ctx context.Context, raw []byte, secret, sig
 	if err != nil || st.KillSwitchActive || st.Paused {
 		return empty, nil, 409, errors.New("automation unavailable, paused or kill switch active")
 	}
-	if alert.AlertID != "" {
-		ok, err := s.claimInboundAlert(ctx, alert.AlertID)
-		if err != nil {
-			return empty, nil, 500, errors.New("cannot record alert")
-		}
-		if !ok {
-			return empty, nil, 409, errors.New("duplicate alertId ignored")
-		}
+	if alert.AlertID == "" || len(alert.AlertID) > 256 {
+		return empty, nil, 400, errors.New("TradingView requires a stable alert ID")
+	}
+	var confirmed bool
+	if err = s.store.db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM inbound_alerts WHERE id=? AND claimed_at>=?)", alert.AlertID, s.now().Unix()-300).Scan(&confirmed); err != nil {
+		return empty, nil, 500, errors.New("cannot verify alert")
+	}
+	if confirmed {
+		return empty, nil, 409, errors.New("duplicate alertId ignored")
 	}
 	payload, err := json.Marshal(norm)
 	if err != nil {
 		return empty, nil, 400, err
 	}
+	return alert, payload, 200, nil
+}
+
+// ConfirmTradingView records receipt only after durable task admission.
+// A failed confirmation never rolls back a task's replay protection.
+func (s *Service) ConfirmTradingView(ctx context.Context, alert TradingViewAlert) error {
+	ok, err := s.claimInboundAlert(ctx, alert.AlertID)
+	if err != nil || !ok {
+		return errors.New("cannot confirm alert")
+	}
 	s.RecordInboundWebhookDelivery(ctx, fmt.Sprintf("%s %s %s", strings.ToUpper(alert.Side), alert.Symbol, alert.Venue))
 	s.PublishStream(StreamEvent{Type: "inbound_webhook", Timestamp: s.now().UnixMilli()})
-	return alert, payload, 200, nil
+	return nil
 }
 
 func (s *Service) claimInboundAlert(ctx context.Context, id string) (bool, error) {
@@ -410,6 +424,12 @@ func (s *Service) claimInboundAlert(ctx context.Context, id string) (bool, error
 	n, err := r.RowsAffected()
 	if err != nil {
 		return false, err
+	}
+	if n == 1 {
+		var intact bool
+		if err = tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM inbound_alerts WHERE id=? AND claimed_at=?)", id, now).Scan(&intact); err != nil || !intact {
+			return false, errors.New("alert confirmation missing")
+		}
 	}
 	return n == 1, tx.Commit()
 }

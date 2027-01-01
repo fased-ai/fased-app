@@ -3,6 +3,7 @@ package localinstall
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -61,5 +62,16 @@ func TestInstallRegistersAndRemovesOwnDesktopShortcut(t *testing.T) {
 	}
 	if _, err = os.Lstat(link); !os.IsNotExist(err) {
 		t.Fatal("own shortcut was not removed", err)
+	}
+}
+
+func TestDeviceProtectionShortcut(t *testing.T) {
+	p := Paths{Root: "/some location", Data: "/user profile"}
+	for _, release := range []string{"test\nID=fedora\nVERSION_ID=45\n", "test\nID=ubuntu\nVERSION_ID=45\n", "test\nID=fedora\nVERSION_ID=44\n"} {
+		got := string(shortcutForRelease(p, release))
+		want := strings.Contains(release, "fedora") && strings.Contains(release, "=45")
+		if strings.Contains(got, "[Desktop Action CheckVersion]\nName=Check installed version\nExec=\"/some location/fased-desktop\" --check-installed-version\n") != want || strings.Count(got, "%u") != 1 {
+			t.Fatal(got)
+		}
 	}
 }

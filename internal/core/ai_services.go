@@ -29,7 +29,8 @@ func (s *Store) bindAI() {
 		return a.DB, nil
 	}}
 	s.AI = &providers.Connections{
-		State: providers.State{ApiCredentials: providers.ActivationEnabled}, Dir: s.dir, InstanceID: func() string { return s.instanceID }, Db: s.db, Now: now, TaskSecrets: s.taskSecretSource,
+		Quotas: s.Quotas,
+		State:  providers.State{ApiCredentials: providers.ActivationEnabled}, Dir: s.dir, InstanceID: func() string { return s.instanceID }, Db: s.db, Now: now, TaskSecrets: s.taskSecretSource,
 		AgentReader: func(ctx context.Context) (*sql.DB, error) { return s.Memory.Open(ctx, true) },
 		AgentPool: func() *sql.DB {
 			if a := s.agentV2.current.Load(); a != nil {

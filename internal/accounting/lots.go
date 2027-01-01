@@ -1,6 +1,37 @@
 package accounting
 
-import "math"
+import (
+	"math"
+	"math/big"
+	"strconv"
+)
+
+// Combine the decimal quantities from fills. A fixed epsilon loses small
+// lots, while binary subtraction alone can invent a reversal at zero.
+func lotSum(a, b float64) float64 {
+	if a == 0 {
+		return b
+	}
+	if b == 0 || a == -b {
+		return a + b
+	}
+	x, _ := new(big.Rat).SetString(strconv.FormatFloat(a, 'g', -1, 64))
+	y, _ := new(big.Rat).SetString(strconv.FormatFloat(b, 'g', -1, 64))
+	v, _ := x.Add(x, y).Float64()
+	return v
+}
+
+// Anchor on the larger lot. This avoids overflowing price*quantity
+// and preserves the contribution of a small, high-priced lot.
+func lotBasis(base, qty, price, add, total float64) float64 {
+	if qty == 0 {
+		return price
+	}
+	if add > qty {
+		base, price, add = price, base, qty
+	}
+	return base + (price-base)*(add/total)
+}
 
 // Lots belongs to one account, environment and instrument. Trade direction
 // determines whether a fill closes inventory or starts a new lot.
@@ -37,8 +68,7 @@ func (book *Lots) Apply(side string, qty, price, fee float64, at int64, shortabl
 	if !validFill(side, qty, price, fee) {
 		return m
 	}
-	var cost float64
-	for m.Remaining > 1e-12 && len(*book) > 0 && (*book)[0].side != side {
+	for m.Remaining > 0 && len(*book) > 0 && (*book)[0].side != side {
 		m.Touched++
 		l := &(*book)[0]
 		take := math.Min(l.qty, m.Remaining)
@@ -47,21 +77,21 @@ func (book *Lots) Apply(side string, qty, price, fee float64, at int64, shortabl
 			m.Side = l.side
 		}
 		share := l.fee * (take / l.qty)
-		m.Quantity += take
-		cost += take * l.price
+		total := lotSum(m.Quantity, take)
+		m.Entry = lotBasis(m.Entry, m.Quantity, l.price, take, total)
+		m.Quantity = total
 		m.Fees += share
-		m.Remaining -= take
-		l.qty -= take
+		m.Remaining = lotSum(m.Remaining, -take)
+		l.qty = lotSum(l.qty, -take)
 		l.fee -= share
-		if l.qty <= 1e-12 {
+		if l.qty <= 0 {
 			*book = (*book)[1:]
 		}
 	}
 	if m.Quantity > 0 {
-		m.Entry = cost / m.Quantity
 		m.Fees += fee * (m.Quantity / qty)
 	}
-	if m.Remaining > 1e-12 && (side == "BUY" || shortable) {
+	if m.Remaining > 0 && (side == "BUY" || shortable) {
 		*book = append(*book, lot{side, m.Remaining, price, fee * (m.Remaining / qty), at})
 	}
 	return m
@@ -80,8 +110,12 @@ func (a *AverageLot) Open(side string, qty, price, fee float64, at int64) {
 		*l = lot{side, qty, price, fee, at}
 		return
 	}
-	l.price = (l.price*l.qty + price*qty) / (l.qty + qty)
-	l.qty += qty
+	total := lotSum(l.qty, qty)
+	if math.IsInf(total, 0) || math.IsInf(l.fee+fee, 0) {
+		return
+	}
+	l.price = lotBasis(l.price, l.qty, price, qty, total)
+	l.qty = total
 	l.fee += fee
 }
 
@@ -95,13 +129,13 @@ func (a *AverageLot) Close(side string, qty, price, fee float64, at int64, flip 
 	}
 	take := math.Min(qty, l.qty)
 	entryFee := l.fee * (take / l.qty)
-	m := Match{Side: side, Quantity: take, Entry: l.price, OpenedMS: l.at, Fees: entryFee + fee*(take/qty), Remaining: qty - take}
-	l.qty -= take
+	m := Match{Side: side, Quantity: take, Entry: l.price, OpenedMS: l.at, Fees: entryFee + fee*(take/qty), Remaining: lotSum(qty, -take)}
+	l.qty = lotSum(l.qty, -take)
 	l.fee -= entryFee
-	if l.qty <= 1e-12 {
+	if l.qty <= 0 {
 		*l = lot{}
 	}
-	if flip && m.Remaining > 1e-12 {
+	if flip && m.Remaining > 0 {
 		next := "SELL"
 		if side == "SELL" {
 			next = "BUY"

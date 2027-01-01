@@ -118,7 +118,7 @@ test("full race groups retain every package and require parallel scenarios and p
     'node-version: "24"',
     "npm ci",
     "actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5",
-    'go-version: "1.26.x"',
+    'go-version-file: ".go-version"',
     "npm run build",
     "npm run build:core",
     "name: ci-built-binaries",
@@ -248,4 +248,27 @@ test("static vet, fuzz seed regression, and release assembler tests stay wired i
   assert.match(dependabot, /package-ecosystem: "gomod"/);
   assert.match(dependabot, /directory: "\/desktop"/);
   assert.match(dependabot, /package-ecosystem: "npm"/);
+});
+
+test("package, checks and native test jobs use the same exact Go patch", async () => {
+  const read = (path) =>
+    readFile(new URL("../" + path, import.meta.url), "utf8");
+  const pin = (await read(".go-version")).trim();
+  assert.match(pin, /^1\.26\.\d+$/);
+  for (const name of [
+    "checks",
+    "dual-track-package",
+    "desktop-compatibility",
+    "multi-os-soak",
+  ]) {
+    const workflow = await read(".github/workflows/" + name + ".yml");
+    const setups = workflow.split("uses: actions/setup-go@").slice(1);
+    assert.ok(setups.length, name);
+    for (const setup of setups) {
+      const config = setup.split(/\n      - /)[0];
+      assert.match(config, /go-version-file: "\.go-version"/, name);
+      assert.doesNotMatch(config, /go-version:/, name);
+    }
+    assert.match(workflow, /^  GOTOOLCHAIN: local$/m, name);
+  }
 });

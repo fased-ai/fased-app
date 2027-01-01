@@ -18,6 +18,7 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/fased-ai/fased-app/internal/auth"
+	"github.com/fased-ai/fased-app/internal/backup"
 	"github.com/fased-ai/fased-app/internal/connection"
 	"github.com/fased-ai/fased-app/internal/core"
 	"github.com/fased-ai/fased-app/internal/httpapi"
@@ -37,6 +38,7 @@ type acquireFlightCall struct {
 }
 
 type Handler struct {
+	archive        archivePicker
 	openBrowser    func(string, string) error
 	dir            string
 	assets         fs.FS
@@ -206,6 +208,14 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		fail(w, 403, "desktop origin required")
 		return
 	}
+	if r.URL.Path == "/api/v1/installation/backup-file" {
+		if r.URL.RawQuery != "" || r.ContentLength > 0 {
+			fail(w, 400, "unexpected selection input")
+			return
+		}
+		h.archive.selectFile(w)
+		return
+	}
 	isStreamUpload := isStreamingUploadRoute(r.URL.Path)
 	var body []byte
 	if !isStreamUpload {
@@ -345,6 +355,28 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	var response *http.Response
 	if isStreamUpload {
+		if r.ContentLength > maxBackupRestoreUploadBytes {
+			fail(w, http.StatusRequestEntityTooLarge, "backup too large")
+			return
+		}
+		if len(r.Header.Values("X-Fased-Archive-SHA256")) > 1 {
+			fail(w, http.StatusBadRequest, "ambiguous archive digest")
+			return
+		}
+		if selections := r.Header.Values("X-Fased-Archive-Selection"); len(selections) > 0 {
+			if len(selections) != 1 || r.ContentLength > 0 {
+				fail(w, 400, "ambiguous selection")
+				return
+			}
+			f := h.archive.open(selections[0])
+			if f == nil {
+				fail(w, 409, "select the archive again")
+				return
+			}
+			defer f.Close()
+			r.Body = f
+			r.ContentLength = -1
+		}
 		r.Body = http.MaxBytesReader(w, r.Body, maxBackupRestoreUploadBytes)
 		response, err = forwardStream(r.Context(), client, r)
 	} else {
@@ -438,6 +470,10 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if r.URL.Path == "/api/v1/system/backup" && r.Method == http.MethodPost && response.StatusCode == 200 && r.Header.Get("X-Fased-Native-Save") == "1" {
+		h.saveArchive(r.Context(), w, response)
+		return
+	}
 	// Stream all non-mutated proxy responses directly with a pooled 32 KiB buffer (zero full-body RAM copy).
 	if isTokenIcon {
 		w.Header().Set("Content-Type", ct)
@@ -446,6 +482,13 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", ct)
 		if disp := strings.TrimSpace(response.Header.Get("Content-Disposition")); disp != "" {
 			w.Header().Set("Content-Disposition", disp)
+		}
+		if r.URL.Path == "/api/v1/system/backup" {
+			for _, key := range []string{"X-Fased-Archive-Bytes", "X-Fased-Archive-SHA256"} {
+				for _, value := range response.Header.Values(key) {
+					w.Header().Add(key, value)
+				}
+			}
 		}
 		if fmtHdr := strings.TrimSpace(response.Header.Get("X-Fased-Backup-Format")); fmtHdr != "" {
 			w.Header().Set("X-Fased-Backup-Format", fmtHdr)
@@ -1115,7 +1158,7 @@ func allowed(method, route string) bool {
 	switch route {
 	case "/api/v1/health", "/api/v1/auth/state", "/api/v1/signer/status", "/api/v1/installation/claim-code", "/api/v1/installation/browser-url":
 		return method == "GET"
-	case "/api/v1/installation/connect", "/api/v1/installation/local-owner":
+	case "/api/v1/installation/backup-file", "/api/v1/installation/connect", "/api/v1/installation/local-owner":
 		return method == "POST"
 	case "/api/v1/mcp":
 		return method == "GET" || method == "POST"
@@ -1205,7 +1248,7 @@ func allowed(method, route string) bool {
 		return method == http.MethodGet
 	case "/api/v1/lab/scripts":
 		return method == http.MethodGet || method == http.MethodPut
-	case "/api/v1/lab/evaluate", "/api/v1/lab/backtest", "/api/v1/lab/validate", "/api/v1/lab/walk-forward", "/api/v1/lab/monte-carlo", "/api/v1/lab/news-event-study":
+	case "/api/v1/lab/historical", "/api/v1/lab/evaluate", "/api/v1/lab/backtest", "/api/v1/lab/validate", "/api/v1/lab/walk-forward", "/api/v1/lab/monte-carlo", "/api/v1/lab/news-event-study":
 		return method == http.MethodPost
 	case "/api/v1/lab/runs":
 		return method == http.MethodGet
@@ -1243,7 +1286,7 @@ func PublicRequestAllowed(r *http.Request) bool {
 	return !strings.HasPrefix(r.URL.Path, "/api/v1/installation/") && allowed(r.Method, r.URL.Path) && allowedQuery(r)
 }
 
-const maxBackupRestoreUploadBytes int64 = 2 * 1024 * 1024 * 1024
+const maxBackupRestoreUploadBytes = backup.MaxArchiveBytes
 
 func isStreamingUploadRoute(route string) bool {
 	return route == "/api/v1/system/restore" || route == "/api/v1/system/restore/verify"
@@ -1266,7 +1309,9 @@ func forwardStream(ctx context.Context, client *core.Client, original *http.Requ
 		"X-Fased-Step-Up",
 		"If-Match",
 		"X-Fased-Backup-Passphrase",
+		"X-Fased-Backup-Passphrase-B64",
 		"X-Fased-Backup-Filename",
+		"X-Fased-Archive-SHA256",
 		"X-Fased-Claim-Code",
 	} {
 		if value := original.Header.Get(name); value != "" {
@@ -1367,7 +1412,7 @@ func responseLimit(route string) int64 {
 	// The agent view includes the bounded 512 KiB document plus JSON escaping,
 	// progress and view fields. Other routes keep their original small bound.
 	if route == "/api/v1/system/backup" {
-		return 2 * 1024 * 1024 * 1024
+		return backup.MaxArchiveBytes
 	}
 	if route == "/api/v1/market/storage/export" {
 		return 64 * 1024 * 1024

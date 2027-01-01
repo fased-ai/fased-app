@@ -1,3 +1,5 @@
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -142,4 +144,39 @@ test("RPM signing is confined to signed release assembly and final RPMs are atte
       release.indexOf("secrets.FASED_RPM_PRIVATE_KEY"),
   );
   assert.match(release, /\.evidence\/dual-track-release\/\*\.rpm/);
+});
+
+test("Linux credential inventory checks only Linux names and never certifies signatures", () => {
+  const names = [
+    "FASED_MANIFEST_PUBKEY_HEX",
+    "FASED_MANIFEST_ED25519_PRIVATE_KEY",
+    "FASED_RPM_FINGERPRINT",
+    "FASED_RPM_PRIVATE_KEY",
+  ];
+  const check = (keys, ...extra) =>
+    spawnSync(
+      process.execPath,
+      [
+        fileURLToPath(
+          new URL("./check-signing-readiness.mjs", import.meta.url),
+        ),
+        "--json",
+        "--secrets-json",
+        JSON.stringify(keys),
+        "--require-linux-credentials",
+        ...extra,
+      ],
+      { encoding: "utf8" },
+    );
+  const complete = check(names);
+  assert.equal(complete.status, 0, complete.stderr);
+  const result = JSON.parse(complete.stdout);
+  assert.equal(result.linuxDesktopSigned, false);
+  assert.equal(result.allSignedReady, false);
+  for (const key of names) {
+    const missing = check(names.filter((k) => k !== key));
+    assert.equal(missing.status, 1);
+    assert.equal(JSON.parse(missing.stdout).linuxCredentialsPresent, false);
+  }
+  assert.equal(check(names, "--require-signed").status, 1);
 });

@@ -51,9 +51,9 @@ func paperSignal(t tasks.Task, run tasks.TaskRun, now int64) (trade.PaperSignal,
 		if n.Subtype != "fasedscript" {
 			continue
 		}
-		venue := nonEmpty(configString(n.Config, "venue"), nonEmpty(t.ExecutionBinding.Venue, "hyperliquid"))
-		symbol := nonEmpty(configString(n.Config, "symbol"), nonEmpty(t.ExecutionBinding.Symbol, "BTC"))
-		if sig.Symbol != "" && (sig.Symbol != symbol || sig.Venue != venue) {
+		venue := nonEmpty(configString(n.Config, "venue"), t.ExecutionBinding.Venue)
+		symbol := nonEmpty(configString(n.Config, "symbol"), t.ExecutionBinding.Symbol)
+		if venue == "" || symbol == "" || sig.Symbol != "" && (sig.Symbol != symbol || sig.Venue != venue) {
 			return sig, invalid
 		}
 		sig.Venue, sig.Symbol = venue, symbol

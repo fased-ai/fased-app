@@ -3746,6 +3746,7 @@ test("Step 4 depth Paper ticket records an isolated simulated receipt", async ({
   isMobile,
 }) => {
   test.skip(isMobile, "Desktop ticket");
+  test.setTimeout(90000);
   await start(true, "127.0.0.1:0", "local", false);
   await page.goto(url + "/#trade");
   const ticket = page.getByTestId("trade-ticket-pane");
@@ -3770,6 +3771,43 @@ test("Step 4 depth Paper ticket records an isolated simulated receipt", async ({
     depth: { source: "fixture", levels: 1 },
   });
   expect(plan.filledQty).toBeGreaterThan(0);
+
+  const reopen = async () => {
+    await page.goto("about:blank");
+    await stop();
+    await start(true, "127.0.0.1:0", "local", false);
+    const state = page.waitForResponse(
+      (r) => new URL(r.url()).pathname === "/api/v1/trade/state" && r.ok(),
+    );
+    await page.goto(url + "/#trade");
+    const snapshot = await (await state).json();
+    return snapshot.paperFills as import("../src/trade-engine").TradePaperFill[];
+  };
+  const entry = await reopen();
+  expect(entry).toHaveLength(1);
+  expect(entry[0].planId).toBe(plan.id);
+  expect(entry[0].quantity).toBe(plan.filledQty);
+  const dock = page.getByTestId("trade-bottom-dock");
+  const closed = page.waitForResponse(
+    (r) =>
+      r
+        .url()
+        .endsWith("/trade/paper/positions/" + entry[0].positionId + "/close") &&
+      r.request().method() === "POST",
+  );
+  await dock.getByRole("button", { name: "Close", exact: true }).click();
+  expect((await closed).ok()).toBe(true);
+  const fills = await reopen();
+  expect(fills).toHaveLength(2);
+  expect(fills).toContainEqual(entry[0]);
+  expect(fills.find((fill) => fill.id !== entry[0].id)).toMatchObject({
+    positionId: entry[0].positionId,
+    quantity: entry[0].quantity,
+    reduceOnly: true,
+  });
+  await expect(
+    dock.getByText("No open positions", { exact: true }),
+  ).toBeVisible();
 });
 
 test("Step 4 refuses gaps visibly before opening chart replay", async ({

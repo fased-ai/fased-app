@@ -23,8 +23,12 @@ import (
 	"github.com/fased-ai/fased-app/internal/privateaccess"
 )
 
+var ErrRecoveryRequired = errors.New("Upgrade paused before stopping services. Use System to save a new verified encrypted backup with custody keys and candle history. Keep the protected signer and Paper Core running. If this version cannot confirm the backup, preserve the existing installation.")
+
 type Paths struct{ Root, Data string }
 type Options struct {
+	SetupProtection                                 func(context.Context, Paths) error
+	SelectBackup                                    func(context.Context) (string, error)
 	ApplicationSequence                             uint64
 	ApplicationReleaseSHA256                        string
 	Engine, Desktop, Listen, PublicOrigin, Location string
@@ -379,6 +383,11 @@ func Install(ctx context.Context, paths Paths, options Options) (Manifest, error
 			if err = verify(m); err != nil {
 				return m, err
 			}
+			if options.Location == "local" && !options.ProviderFixture && options.SelectBackup != nil {
+				if err = checkUpgradeBackup(ctx, p, options.SelectBackup); err != nil {
+					return m, err
+				}
+			}
 			if options.Start || options.Autostart || m.Autostart {
 				if m.Files[definitionName] != files[definitionName] {
 					if err = unregister(ctx, m); err != nil {
@@ -429,6 +438,13 @@ func Install(ctx context.Context, paths Paths, options Options) (Manifest, error
 			}
 			if entry.Name() != "install.lock" {
 				return m, errors.New("installation directory contains unclassified files; refusing adoption")
+			}
+		}
+		// Only prompt after the package, target and both private directories
+		// have passed validation. No manifest or service on refusal.
+		if options.Location == "local" && (options.Start || options.Autostart) && !options.ProviderFixture {
+			if err = localProtection(ctx, p, options); err != nil {
+				return m, err
 			}
 		}
 		m = Manifest{ApplicationSequence: options.ApplicationSequence, ApplicationReleaseSHA256: options.ApplicationReleaseSHA256, Schema: 1, Phase: "preparing", Version: core.Version, Root: p.Root, Data: p.Data, Files: files, Listen: options.Listen, PublicOrigin: options.PublicOrigin, Location: options.Location, ProviderFixture: options.ProviderFixture}

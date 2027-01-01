@@ -159,34 +159,42 @@ var (
 	idPattern       = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
 )
 
+// MarginBand gives the marginal maintenance rate above a USD threshold.
+type MarginBand struct {
+	From float64 `json:"from"`
+	Rate float64 `json:"rate"`
+}
+
 // Instrument describes a tradeable asset or tracked feed on a venue.
 type Instrument struct {
-	Venue           string  `json:"venue"`
-	Symbol          string  `json:"symbol"`
-	CoinID          string  `json:"coinId,omitempty"`
-	Base            string  `json:"base"`
-	Quote           string  `json:"quote"`
-	AssetClass      string  `json:"assetClass"`
-	TickSize        float64 `json:"tickSize,omitempty"`
-	LotSize         float64 `json:"lotSize,omitempty"`
-	MaxLeverage     float64 `json:"maxLeverage,omitempty"`
-	MarkPrice       float64 `json:"markPrice,omitempty"`
-	OraclePrice     float64 `json:"oraclePrice,omitempty"`
-	PrevDayPrice    float64 `json:"prevDayPrice,omitempty"`
-	Change24hPct    float64 `json:"change24hPct,omitempty"`
-	Volume24hUSD    float64 `json:"volume24hUsd,omitempty"`
-	FundingRate     float64 `json:"fundingRate,omitempty"`
-	OpenInterestUSD float64 `json:"openInterestUsd,omitempty"`
-	SzDecimals      int     `json:"szDecimals,omitempty"`
-	AssetIndex      int     `json:"assetIndex,omitempty"`
-	IsSpot          bool    `json:"isSpot,omitempty"`
-	OnlyIsolated    bool    `json:"onlyIsolated,omitempty"`
-	Dex             string  `json:"dex,omitempty"`
-	Category        string  `json:"category,omitempty"`
-	IsHip3          bool    `json:"isHip3,omitempty"`
-	Strict          bool    `json:"strict,omitempty"`
-	Funding8hRate   float64 `json:"funding8hRate,omitempty"`
-	UpdatedAt       int64   `json:"updatedAt"`
+	Maintenance     []MarginBand `json:"maintenance,omitempty"`
+	FundingKnown    bool         `json:"fundingKnown,omitempty"`
+	Venue           string       `json:"venue"`
+	Symbol          string       `json:"symbol"`
+	CoinID          string       `json:"coinId,omitempty"`
+	Base            string       `json:"base"`
+	Quote           string       `json:"quote"`
+	AssetClass      string       `json:"assetClass"`
+	TickSize        float64      `json:"tickSize,omitempty"`
+	LotSize         float64      `json:"lotSize,omitempty"`
+	MaxLeverage     float64      `json:"maxLeverage,omitempty"`
+	MarkPrice       float64      `json:"markPrice,omitempty"`
+	OraclePrice     float64      `json:"oraclePrice,omitempty"`
+	PrevDayPrice    float64      `json:"prevDayPrice,omitempty"`
+	Change24hPct    float64      `json:"change24hPct,omitempty"`
+	Volume24hUSD    float64      `json:"volume24hUsd,omitempty"`
+	FundingRate     float64      `json:"fundingRate,omitempty"`
+	OpenInterestUSD float64      `json:"openInterestUsd,omitempty"`
+	SzDecimals      int          `json:"szDecimals,omitempty"`
+	AssetIndex      int          `json:"assetIndex,omitempty"`
+	IsSpot          bool         `json:"isSpot,omitempty"`
+	OnlyIsolated    bool         `json:"onlyIsolated,omitempty"`
+	Dex             string       `json:"dex,omitempty"`
+	Category        string       `json:"category,omitempty"`
+	IsHip3          bool         `json:"isHip3,omitempty"`
+	Strict          bool         `json:"strict,omitempty"`
+	Funding8hRate   float64      `json:"funding8hRate,omitempty"`
+	UpdatedAt       int64        `json:"updatedAt"`
 }
 
 // Candle represents a single OHLCV or transformed price bar.
@@ -220,6 +228,7 @@ type TransformOptions struct {
 // CandleQuery parameterizes extended candle queries including pagination, Solana pool selection,
 // market-cap scaling, and OHLCV provider override.
 type CandleQuery struct {
+	trading  bool
 	Venue    string
 	Symbol   string
 	Interval string
@@ -275,6 +284,9 @@ type OrderBookLevel struct {
 
 // OrderBookSnapshot captures L2 bid/ask depth and derived top-of-book metrics.
 type OrderBookSnapshot struct {
+	// Local continuity check only. An incremental update cannot refresh
+	// levels inherited from a snapshot preceding a known gap.
+	streamSeedMs  int64
 	AvailableAtMs int64            `json:"availableAtMs,omitempty"`
 	Sequence      int64            `json:"sequence,omitempty"`
 	Quality       string           `json:"quality,omitempty"`
@@ -420,15 +432,16 @@ type Watchlist struct {
 
 // Event is pushed over the in-process Bus to SSE subscribers.
 type Event struct {
-	Delivery  uint64 `json:"-"`             // Per-subscription sequence, including skipped deliveries.
-	Gap       bool   `json:"gap,omitempty"` // This subscriber lost earlier updates. Reload durable state.
-	Type      string `json:"type"`
-	Venue     string `json:"venue,omitempty"`
-	Symbol    string `json:"symbol,omitempty"`
-	Interval  string `json:"interval,omitempty"`
-	Style     string `json:"style,omitempty"`
-	Timestamp int64  `json:"timestamp"`
-	Payload   any    `json:"payload,omitempty"`
+	withheldTradeMs int64  // Recorder evidence only. Never expose a rejected tick as a payload.
+	Delivery        uint64 `json:"-"`             // Per-subscription sequence, including skipped deliveries.
+	Gap             bool   `json:"gap,omitempty"` // This subscriber lost earlier updates. Reload durable state.
+	Type            string `json:"type"`
+	Venue           string `json:"venue,omitempty"`
+	Symbol          string `json:"symbol,omitempty"`
+	Interval        string `json:"interval,omitempty"`
+	Style           string `json:"style,omitempty"`
+	Timestamp       int64  `json:"timestamp"`
+	Payload         any    `json:"payload,omitempty"`
 }
 
 // Filter restricts Bus subscriptions when fields are non-empty.
@@ -460,6 +473,9 @@ func NormalizeSymbol(raw string) (string, error) {
 
 // NormalizeInterval validates and canonicalizes a bar interval.
 func NormalizeInterval(raw string) (string, error) {
+	if strings.HasSuffix(strings.TrimSpace(raw), "M") {
+		return "", fmt.Errorf("unsupported calendar-month interval %q", raw)
+	}
 	iv := strings.ToLower(strings.TrimSpace(raw))
 	if iv == "" {
 		return "1h", nil
@@ -1056,27 +1072,27 @@ func parseCSVTimestamp(raw string) (int64, error) {
 	if s == "" {
 		return 0, errors.New("empty timestamp")
 	}
-	if n, err := strconv.ParseInt(s, 10, 64); err == nil {
-		if n >= 1_000_000_000_000_000 {
-			n /= 1_000_000
-		} else if n >= 1_000_000_000_000 {
-			n /= 1000
+	n, err := strconv.ParseInt(s, 10, 64)
+	if err != nil {
+		if f, e := strconv.ParseFloat(s, 64); e == nil && f > 0 && f < math.MaxInt64 {
+			n, err = int64(f), nil
+		}
+	}
+	if err == nil {
+		// Retain integer precision for nanosecond timestamps. Include the
+		// shorter epoch values used by pre-2001 market data.
+		switch {
+		case n >= 1e17:
+			n /= 1e9
+		case n >= 1e14:
+			n /= 1e6
+		case n >= 1e11:
+			n /= 1e3
 		}
 		if n <= 0 {
 			return 0, errors.New("timestamp must be positive")
 		}
 		return n, nil
-	}
-	if f, err := strconv.ParseFloat(s, 64); err == nil && !math.IsNaN(f) && !math.IsInf(f, 0) {
-		n := int64(f)
-		if n >= 1_000_000_000_000_000 {
-			n /= 1_000_000
-		} else if n >= 1_000_000_000_000 {
-			n /= 1000
-		}
-		if n > 0 {
-			return n, nil
-		}
 	}
 	for _, layout := range []string{time.RFC3339Nano, time.RFC3339, "2006-01-02 15:04:05", "2006-01-02 15:04", "2006-01-02"} {
 		if t, err := time.Parse(layout, s); err == nil {
@@ -1106,27 +1122,32 @@ func detectCSVColMap(parts []string) (csvColMap, bool) {
 	for idx, raw := range parts {
 		k := strings.ToLower(strings.TrimSpace(strings.Trim(raw, `"'`)))
 		k = strings.ReplaceAll(k, " ", "_")
+		var col *int
 		switch k {
 		case "time", "timestamp", "ts", "ts_sec", "date", "datetime", "open_time", "t":
-			if m.timeCol < 0 {
-				m.timeCol = idx
-			}
+			col = &m.timeCol
 		case "open", "o":
-			m.openCol = idx
+			col = &m.openCol
 		case "high", "h":
-			m.highCol = idx
+			col = &m.highCol
 		case "low", "l":
-			m.lowCol = idx
+			col = &m.lowCol
 		case "close", "c":
-			m.closeCol = idx
+			col = &m.closeCol
 		case "volume", "vol", "v":
-			m.volCol = idx
+			col = &m.volCol
 		case "buy_volume", "buyvolume":
-			m.buyVolCol = idx
+			col = &m.buyVolCol
 		case "sell_volume", "sellvolume":
-			m.sellVolCol = idx
+			col = &m.sellVolCol
 		case "trades", "count", "number_of_trades":
-			m.tradesCol = idx
+			col = &m.tradesCol
+		}
+		if col != nil {
+			if *col >= 0 {
+				return m, false
+			}
+			*col = idx
 		}
 	}
 	ok := m.timeCol >= 0 && m.openCol >= 0 && m.highCol >= 0 && m.lowCol >= 0 && m.closeCol >= 0
@@ -1142,6 +1163,7 @@ func ParseCSVOHLCV(raw string) ([]Candle, error) {
 	lines := strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n")
 	out := make([]Candle, 0, min(len(lines), maxCandlesLimit))
 	sawData := false
+	headerLen := 0
 	cols := defaultCSVColMap()
 	for idx, line := range lines {
 		trimmed := strings.TrimSpace(line)
@@ -1152,19 +1174,19 @@ func ParseCSVOHLCV(raw string) ([]Candle, error) {
 		if len(parts) < 5 || len(parts) > 16 {
 			return nil, fmt.Errorf("line %d: expected 5..16 comma-separated columns", idx+1)
 		}
-		if !sawData {
+		if !sawData && headerLen == 0 {
 			if detected, ok := detectCSVColMap(parts); ok {
+				headerLen = len(parts)
 				cols = detected
 				continue
 			}
 		}
+		if headerLen > 0 && len(parts) != headerLen {
+			return nil, fmt.Errorf("line %d: column count differs from header", idx+1)
+		}
 		col0 := strings.TrimSpace(strings.Trim(parts[cols.timeCol], `"'`))
 		ts, tsErr := parseCSVTimestamp(col0)
 		if tsErr != nil {
-			low := strings.ToLower(col0)
-			if !sawData && (strings.Contains(low, "time") || strings.Contains(low, "date") || low == "ts") {
-				continue
-			}
 			return nil, fmt.Errorf("line %d: %w", idx+1, tsErr)
 		}
 		parseF := func(col int, name string) (float64, error) {
@@ -1216,6 +1238,8 @@ func ParseCSVOHLCV(raw string) ([]Candle, error) {
 		if cols.tradesCol >= 0 && cols.tradesCol < len(parts) && strings.TrimSpace(parts[cols.tradesCol]) != "" {
 			if tv, tErr := strconv.ParseInt(strings.TrimSpace(strings.Trim(parts[cols.tradesCol], `"'`)), 10, 64); tErr == nil && tv >= 0 {
 				trades = tv
+			} else {
+				return nil, fmt.Errorf("line %d: invalid trades", idx+1)
 			}
 		}
 		if !isFinitePositive(o) || !isFinitePositive(h) || !isFinitePositive(l) || !isFinitePositive(c) || !isFiniteNonNeg(vol) || !isFiniteNonNeg(buyVol) || !isFiniteNonNeg(sellVol) {

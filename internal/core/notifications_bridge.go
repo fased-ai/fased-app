@@ -132,47 +132,9 @@ func (s *Store) handleWorldIntelNotificationEvent(ctx context.Context, ev worldi
 	if err != nil || autoSvc == nil {
 		return
 	}
-	prefs, pErr := autoSvc.GetNotificationPreferences(ctx)
-	minUrgency := 0.75
-	if pErr == nil {
-		if newsPref, ok := prefs.Engines[automation.SourceNews]; ok {
-			if !newsPref.Enabled {
-				return
-			}
-			if newsPref.MinUrgency > 0 {
-				minUrgency = newsPref.MinUrgency
-			}
-		}
+	if err := autoSvc.ProjectNewsEvent(ctx, ev); err != nil {
+		autoSvc.PublishStream(automation.StreamEvent{Type: "notifications_changed", Source: automation.SourceNews, Gap: true})
 	}
-	if ev.Event.Urgency < minUrgency {
-		return
-	}
-	ticker := ""
-	if len(ev.Event.Tickers) > 0 {
-		ticker = ev.Event.Tickers[0]
-	}
-	sev := automation.SeverityInfo
-	tone := "info"
-	if ev.Event.Urgency >= 0.85 {
-		sev = automation.SeverityWarn
-		tone = "warn"
-	}
-	_, _ = autoSvc.RecordNotification(ctx, automation.Notification{
-		Source:      automation.SourceNews,
-		Category:    "breaking",
-		EventKey:    "breaking",
-		Kind:        automation.KindNews,
-		Severity:    sev,
-		Tone:        tone,
-		Title:       ev.Event.Title,
-		Body:        strings.TrimSpace(ev.Event.SourceName + " · " + ev.Event.Category),
-		Ticker:      ticker,
-		ActionRoute: "news",
-		ActionLabel: "Read",
-		DedupeKey:   "news:" + ev.Event.ID,
-		Urgency:     ev.Event.Urgency,
-		Untrusted:   ev.Event.Untrusted,
-	})
 }
 
 func (s *Store) handleMiningNotificationEvent(ctx context.Context, ev wenmining.MiningEvent) {

@@ -208,6 +208,34 @@ func TestDispatchRecovery(t *testing.T) {
 			if got, err := svc.ReconcileLedgerEntry(ctx, w.ID, signed.ID); err != nil || got.State != LedgerConfirmed || sends != 1 {
 				t.Fatalf("replayed receipt %s sends=%d: %v", got.State, sends, err)
 			}
+			if late {
+				// Two independent approvals can describe the exact same signed packet.
+				// Once confirmed, the pending gate no longer protects against replay.
+				var reviews [2]WalletReview
+				for i := range reviews {
+					reviews[i], err = svc.PrepareReview(ctx, PrepareReviewRequest{WalletID: w.ID, Operation: "solana.nativeTransfer", Destination: dest.PublicKey, AmountHuman: "0.2"})
+					if err != nil {
+						t.Fatal(err)
+					}
+				}
+				if reviews[0].ID == reviews[1].ID {
+					t.Fatal("expected independent review identities")
+				}
+				results := make(chan error, 2)
+				for _, r := range reviews {
+					go func() { _, e := svc.ExecuteNativeReview(ctx, w.ID, r.ID, "owner"); results <- e }()
+				}
+				for range reviews {
+					if e := <-results; e == nil {
+						t.Error("duplicate transaction accepted")
+					}
+				}
+				reopen()
+				var n int
+				if err = svc.db.QueryRow("SELECT count(*) FROM ledger WHERE wallet_id=?", w.ID).Scan(&n); err != nil || n != 1 || sends != 1 {
+					t.Errorf("duplicate ledger=%d sends=%d %v", n, sends, err)
+				}
+			}
 			usage(0, debit)
 		})
 	}

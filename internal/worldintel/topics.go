@@ -375,7 +375,7 @@ func isNoisyStoredOddsShiftEvent(ev IntelEvent) bool {
 // IsSignalEvent returns true when a headline represents actionable market signal rather
 // than opinion, clickbait speculation, historical retrospectives, or low-signal chatter.
 func IsSignalEvent(ev IntelEvent) bool {
-	if ev.IsOpinion || ev.IsHistorical {
+	if ev.IsOpinion || ev.IsHistorical || ev.RevisionNumber() > 0 {
 		return false
 	}
 	flags := ClassifyNoise(ev.Title, ev.Summary, ev.URL, time.Time{})

@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { CoreError } from "./core";
 import type { SSEFrame } from "./agents-v2";
 import {
   CrosshairBus,
@@ -58,6 +59,290 @@ describe("FasedStreamClient and CrosshairBus", () => {
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
   });
+
+  it("bounds overload hints and ignores malformed or unrelated headers", () => {
+    vi.setSystemTime(new Date("2026-12-01T00:00:00Z"));
+    const hint = (status: number, value: string) =>
+      CoreError.fromResponse(status, null, undefined, value).retryAfterMs;
+    expect(hint(429, "12")).toBe(12000);
+    expect(hint(503, "Tue, 01 Dec 2026 00:00:17 GMT")).toBe(17000);
+    expect(hint(503, "999999999999999")).toBe(3600000);
+    expect(hint(400, "15")).toBeUndefined();
+    for (const bad of [
+      "-1",
+      "2.5",
+      "garbage",
+      "12 seconds",
+      "Sun, 01 Jan 2023 00:00:00 GMT",
+    ])
+      expect(hint(429, bad)).toBeUndefined();
+  });
+
+  it.each(["ws", "sse"])(
+    "respects %s server backoff across topic churn",
+    async (mode) => {
+      vi.spyOn(Math, "random").mockReturnValue(0.5);
+      const failed = vi
+        .fn()
+        .mockRejectedValue(CoreError.fromResponse(429, null, undefined, "5"));
+      const client = new FasedStreamClient({
+        isWails: () => mode === "sse",
+        createWebSocket: (url, p) => new MockWebSocket(url, p),
+      });
+      client.setCore({ mode: "ready", request: failed, streamGet: failed });
+      const stop = client.subscribe("tasks", vi.fn());
+      await vi.advanceTimersByTimeAsync(100);
+      stop();
+      client.subscribe("automation", vi.fn());
+      await vi.advanceTimersByTimeAsync(4900);
+      expect(failed).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(failed).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(3900);
+      expect(failed).toHaveBeenCalledTimes(2);
+      client.dispose();
+    },
+  );
+
+  it("uses independent tickets per tab and backs off repeated brief opens", async () => {
+    vi.spyOn(Math, "random").mockReturnValue(0);
+    let calls = 0;
+    const request = vi
+      .fn()
+      .mockImplementation(async () => ({ ticket: "tab-" + ++calls }));
+    const clients = Array.from(
+      { length: 2 },
+      () =>
+        new FasedStreamClient({
+          isWails: () => false,
+          createWebSocket: (url, p) => new MockWebSocket(url, p),
+        }),
+    );
+    for (const c of clients) {
+      c.setCore({ mode: "ready", request, streamGet: vi.fn() });
+      for (let i = 0; i < 70; i++)
+        c.subscribe("trade:hyperliquid:" + i, vi.fn());
+    }
+    await vi.advanceTimersByTimeAsync(0);
+    expect(calls).toBe(2);
+    expect(MockWebSocket.instances.map((s) => s.protocols[1])).toEqual([
+      "fased.ticket.tab-1",
+      "fased.ticket.tab-2",
+    ]);
+    const flap = () => {
+      const ws = MockWebSocket.instances.at(-1)!;
+      ws.triggerOpen();
+      ws.triggerClose();
+    };
+    flap();
+    await vi.advanceTimersByTimeAsync(500);
+    expect(calls).toBe(3);
+    flap();
+    await vi.advanceTimersByTimeAsync(999);
+    expect(calls).toBe(3);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(calls).toBe(4);
+    for (const c of clients) c.dispose();
+  });
+
+  it.each(["ws", "sse"])(
+    "accounts for every %s topic and fences replacement traffic",
+    async (mode) => {
+      const topics = [
+        ...Array.from({ length: 66 }, (_, i) => "trade:hyperliquid:SYMBOL" + i),
+        "hl_user:acct",
+        "lighter_user:530",
+        "tasks",
+        "automation",
+      ];
+      const request = vi.fn().mockResolvedValue({ ticket: "test" });
+      const seen = vi.fn();
+      let sent: string[] = [];
+      let send = (_frame: unknown) => {};
+      const binding = {
+        mode: "ready",
+        request,
+        streamGet: (
+          route: string,
+          opts: { signal?: AbortSignal; onEvent: (frame: SSEFrame) => void },
+        ) =>
+          new Promise<void>((resolve) => {
+            sent = new URLSearchParams(route.split("?")[1])
+              .get("topics")!
+              .split(",");
+            send = (frame) =>
+              opts.onEvent({ event: "frame", data: JSON.stringify(frame) });
+            opts.signal?.addEventListener("abort", () => resolve(), {
+              once: true,
+            });
+          }),
+      };
+      const client = new FasedStreamClient({
+        isWails: () => mode === "sse",
+        createWebSocket: (url, p) => new MockWebSocket(url, p),
+      });
+      try {
+        client.setCore(binding);
+        const stops = topics.map((topic) => client.subscribe(topic, seen));
+        await vi.advanceTimersByTimeAsync(50);
+        if (mode === "ws") {
+          expect(request).toHaveBeenCalledTimes(1);
+          const ws = MockWebSocket.instances[0];
+          ws.triggerOpen();
+          sent = JSON.parse(ws.sent[0]).topics;
+          const cb = ws.onmessage!;
+          send = (frame) => cb({ data: JSON.stringify(frame) });
+        }
+        expect(sent).toHaveLength(64);
+        expect(sent).toEqual(expect.arrayContaining(topics.slice(-4)));
+        expect(
+          seen.mock.calls.filter(([m]) => m.type === "error"),
+        ).toHaveLength(6);
+        const topic = "hl_user:acct";
+        const ready = {
+          type: "event",
+          topic,
+          event: "riskSync",
+          payload: { data: "ready" },
+        };
+        seen.mockClear();
+        send(ready);
+        expect(seen).not.toHaveBeenCalled();
+        send({ type: "ack", event: "sub", topics: sent.slice(0, 63) });
+        send({ type: "ack", event: "sub", topics: [topic, "unknown"] });
+        send({ type: "error", topic: sent[63], error: "permission denied" });
+        expect(seen).toHaveBeenCalledWith(ready);
+        const coverage = client.getCoverage();
+        expect(coverage.desired).toHaveLength(70);
+        expect(coverage.acknowledged).toHaveLength(63);
+        expect(coverage.rejected.size).toBe(7);
+        expect(coverage.pending).toEqual([]);
+        const old = send;
+        send({
+          type: "event",
+          topic,
+          event: "userFills",
+          payload: { data: "old" },
+        });
+        seen.mockClear();
+        client.setCore({
+          ...binding,
+          request: vi.fn().mockResolvedValue({ ticket: "next" }),
+        });
+        old(ready);
+        await vi.advanceTimersByTimeAsync(60);
+        expect(
+          seen.mock.calls.map(([m]) => m.payload?.data).filter(Boolean),
+        ).toEqual(["pending", "pending"]);
+        expect(client.getCoverage().acknowledged).toEqual([]);
+        stops.forEach((stop) => stop());
+      } finally {
+        client.dispose();
+      }
+    },
+  );
+
+  it("rejects missing acknowledgements and promotes omitted topics after unsubscribe", async () => {
+    const client = new FasedStreamClient({
+      isWails: () => false,
+      createWebSocket: (url, p) => new MockWebSocket(url, p),
+    });
+    const topics = Array.from(
+      { length: 65 },
+      (_, i) => "trade:hyperliquid:T" + i,
+    );
+    try {
+      const stops = topics.map((t) => client.subscribe(t, vi.fn()));
+      client.setCore({
+        mode: "ready",
+        request: vi.fn().mockResolvedValue({ ticket: "local" }),
+        streamGet: vi.fn(),
+      });
+      await Promise.resolve();
+      const ws = MockWebSocket.instances[0];
+      ws.triggerOpen();
+      ws.triggerMessage({
+        type: "ack",
+        event: "sub",
+        topics: topics.slice(0, 64),
+      });
+      expect(client.getCoverage().acknowledged).toHaveLength(64);
+      expect([...client.getCoverage().rejected.keys()]).toEqual([topics[64]]);
+      stops[0]();
+      expect(ws.sent.slice(-2).map((r) => JSON.parse(r))).toEqual([
+        { op: "unsub", topics: [topics[0]] },
+        { op: "sub", topics: [topics[64]] },
+      ]);
+      expect(client.getCoverage().pending).toEqual([topics[64]]);
+      await vi.advanceTimersByTimeAsync(10001);
+      ws.triggerMessage({ type: "ack", event: "sub", topics: [topics[64]] });
+      expect(client.getCoverage().rejected.get(topics[64])).toMatch(
+        /timed out/,
+      );
+    } finally {
+      client.dispose();
+    }
+  });
+
+  it.each([
+    ["gap", "hl_user:acct"],
+    ["overflow", "hl_user:acct"],
+    ["event gap", "lighter_user:530"],
+    ["overflow", "lighter_user:530"],
+  ])(
+    "revokes private readiness synchronously on %s for %s",
+    async (loss, topic) => {
+      const seen = vi.fn();
+      const client = new FasedStreamClient({
+        isWails: () => false,
+        createWebSocket: (url, p) => new MockWebSocket(url, p),
+      });
+      try {
+        client.setCore({
+          mode: "ready",
+          request: vi.fn().mockResolvedValue({ ticket: "test" }),
+          streamGet: vi.fn(),
+        });
+        client.subscribe(topic, seen);
+        await Promise.resolve();
+        const ws = MockWebSocket.instances[0];
+        ws.triggerOpen();
+        ws.triggerMessage({ type: "ack", event: "sub", topics: [topic] });
+        ws.triggerMessage({
+          type: "event",
+          topic,
+          event: "riskSync",
+          payload: { data: "ready" },
+        });
+        if (loss === "gap") ws.triggerMessage({ type: "gap", gap: true });
+        else if (loss === "event gap")
+          ws.triggerMessage({
+            type: "event",
+            topic,
+            event: "account",
+            payload: { kind: "positions" },
+            gap: true,
+          });
+        else
+          for (let i = 0; i < 257; i++)
+            ws.triggerMessage({
+              type: "event",
+              topic,
+              event: "userFills",
+              payload: i,
+            });
+        expect(seen.mock.calls.map(([m]) => m.payload.data)).toEqual([
+          "ready",
+          "pending",
+        ]);
+        expect(client.getStatus()).toBe("reconnecting");
+        await vi.advanceTimersByTimeAsync(50);
+        expect(seen).toHaveBeenCalledTimes(2);
+      } finally {
+        client.dispose();
+      }
+    },
+  );
 
   it("cancels queued workspace refreshes on hide and reloads once on resume", async () => {
     const { subscribeWorkspaceRefresh } = await import("./stream-store");
@@ -173,7 +458,11 @@ describe("FasedStreamClient and CrosshairBus", () => {
       event: "riskSync",
       payload: { data: "pending" },
     });
-    expect(other).not.toHaveBeenCalled();
+    expect(other.mock.lastCall?.[0]).toMatchObject({
+      topic: "lighter_user:530",
+      event: "riskSync",
+      payload: { data: "pending" },
+    });
     client.dispose();
   });
 
@@ -247,21 +536,20 @@ describe("FasedStreamClient and CrosshairBus", () => {
     },
   );
 
-  it.each(["ws", "sse"])(
-    "coalesces %s gaps into one workspace refresh without replay",
-    async (mode) => {
-      const target = new EventTarget();
-      vi.stubGlobal("window", target);
-      const refresh = vi.fn();
-      target.addEventListener("fased:workspace-refresh", refresh);
-      let send: (data: unknown) => void = () => {
-        throw Error("not connected");
-      };
-      const client = new FasedStreamClient({
-        createWebSocket: (url, protocols) => new MockWebSocket(url, protocols),
-        isWails: () => mode === "sse",
-        resolveWSURL: () => "ws://127.0.0.1:8080/api/v1/stream",
-      });
+  async function gapStream(mode: string, topic: string) {
+    const target = new EventTarget();
+    vi.stubGlobal("window", target);
+    const refresh = vi.fn();
+    target.addEventListener("fased:workspace-refresh", refresh);
+    let send: (data: unknown) => void = () => {
+      throw Error("not connected");
+    };
+    const client = new FasedStreamClient({
+      createWebSocket: (url, protocols) => new MockWebSocket(url, protocols),
+      isWails: () => mode === "sse",
+      resolveWSURL: () => "ws://127.0.0.1:8080/api/v1/stream",
+    });
+    const bind = () =>
       client.setCore({
         mode: "ready",
         request: vi.fn().mockResolvedValue({ ticket: "local" }),
@@ -274,14 +562,93 @@ describe("FasedStreamClient and CrosshairBus", () => {
             });
           }),
       });
-      const seen = vi.fn();
-      const unsubscribe = client.subscribe("intel", seen);
+    bind();
+    const seen = vi.fn();
+    const unsubscribe = client.subscribe(topic, seen);
+    const connect = async () => {
       await vi.advanceTimersByTimeAsync(250);
       if (mode === "ws") {
-        const sock = MockWebSocket.instances[0];
+        const sock = MockWebSocket.instances.at(-1)!;
         sock.triggerOpen();
         send = (data) => sock.triggerMessage(data);
       }
+    };
+    await connect();
+    return {
+      client,
+      seen,
+      unsubscribe,
+      refresh,
+      send: (data: unknown) => send(data),
+      replace: async () => {
+        bind();
+        await connect();
+      },
+    };
+  }
+
+  it.each(["ws", "sse"])(
+    "preserves only the strongest %s task lookup gap across same-frame logs",
+    async (mode) => {
+      const { client, send, refresh, seen, replace } = await gapStream(
+        mode,
+        "tasks",
+      );
+      const withheld =
+        "Task subscription lookup failed. Refresh the source before acting.";
+      const limited =
+        "Task subscription lookup failed. Replay protection is limited. Refresh the source before acting.";
+      const gap = (reason: string) => ({
+        type: "event",
+        topic: "tasks",
+        event: "tasks.resync",
+        gap: true,
+        payload: { reason, privateData: "never copy" },
+      });
+      const log = { type: "event", topic: "tasks", event: "task.log" };
+      send(gap(withheld));
+      send(log);
+      await vi.advanceTimersByTimeAsync(199);
+      expect(refresh).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(seen).toHaveBeenLastCalledWith(log);
+      expect(refresh.mock.calls[0][0].detail).toEqual({
+        taskLookupGap: "withheld",
+      });
+      for (const reason of [withheld, limited, limited, withheld])
+        send(gap(reason));
+      send(log);
+      await vi.advanceTimersByTimeAsync(200);
+      expect(refresh).toHaveBeenCalledTimes(2);
+      expect(refresh.mock.calls[1][0].detail).toEqual({
+        taskLookupGap: "limited",
+      });
+      send(gap(withheld + " private error"));
+      send({ ...gap(limited), event: "task.log" });
+      send({ ...gap(limited), gap: false });
+      await vi.advanceTimersByTimeAsync(200);
+      expect(refresh).toHaveBeenCalledTimes(3);
+      expect(refresh.mock.calls[2][0].detail).toBeUndefined();
+      send(gap(limited));
+      await replace();
+      expect(refresh).toHaveBeenCalledTimes(3);
+      send({ type: "gap", gap: true });
+      await vi.advanceTimersByTimeAsync(200);
+      expect(refresh.mock.calls[3][0].detail).toBeUndefined();
+      send(gap(withheld));
+      client.dispose();
+      await vi.advanceTimersByTimeAsync(250);
+      expect(refresh).toHaveBeenCalledTimes(4);
+    },
+  );
+
+  it.each(["ws", "sse"])(
+    "coalesces %s gaps into one workspace refresh without replay",
+    async (mode) => {
+      const { client, seen, unsubscribe, refresh, send } = await gapStream(
+        mode,
+        "intel",
+      );
       send({ type: "event", topic: "inactive", gap: true });
       await vi.advanceTimersByTimeAsync(1000);
       expect(refresh).not.toHaveBeenCalled();
@@ -909,12 +1276,17 @@ describe("FasedStreamClient and CrosshairBus", () => {
     expect(decoded).toContain("liquidation:BTC");
     expect(decoded).toContain("composite:BTC");
 
-    // Simulate elevated backoff before ready frame and confirm ready resets retryAttempt to 0.
+    // Only sustained traffic resets backoff after a flapping transport.
     (wailsClient as unknown as { retryAttempt: number }).retryAttempt = 5;
     handlers.get(latestRoute)?.({
       event: "ready",
       data: JSON.stringify({ type: "ready" }),
     });
+    expect(
+      (wailsClient as unknown as { retryAttempt: number }).retryAttempt,
+    ).toBe(5);
+    vi.setSystemTime(Date.now() + 10000);
+    handlers.get(latestRoute)?.({ event: "heartbeat", data: "{}" });
     expect(
       (wailsClient as unknown as { retryAttempt: number }).retryAttempt,
     ).toBe(0);

@@ -65,14 +65,15 @@ type ConnectionInfo struct {
 }
 
 type Health struct {
-	Connection         *ConnectionInfo `json:"connection,omitempty"`
-	Status             string          `json:"status"`
-	APIVersion         string          `json:"apiVersion"`
-	Version            string          `json:"version"`
-	InstanceID         string          `json:"instanceId"`
-	Capabilities       map[string]bool `json:"capabilities"`
-	MiningStartupIssue string          `json:"miningStartupIssue,omitempty"`
-	InFlightMining     bool            `json:"inFlightMining,omitempty"`
+	MarketPartitions   []SQLiteHealthReport `json:"marketPartitions,omitempty"`
+	Connection         *ConnectionInfo      `json:"connection,omitempty"`
+	Status             string               `json:"status"`
+	APIVersion         string               `json:"apiVersion"`
+	Version            string               `json:"version"`
+	InstanceID         string               `json:"instanceId"`
+	Capabilities       map[string]bool      `json:"capabilities"`
+	MiningStartupIssue string               `json:"miningStartupIssue,omitempty"`
+	InFlightMining     bool                 `json:"inFlightMining,omitempty"`
 }
 
 func (s *Store) Health() Health {

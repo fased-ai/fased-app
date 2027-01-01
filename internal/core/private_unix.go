@@ -33,7 +33,10 @@ func LockInstance(path string) (*InstanceLock, error) {
 	}
 	if err = unix.Flock(int(file.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
 		file.Close()
-		return nil, errors.New("an engine already owns this state directory")
+		if errors.Is(err, unix.EWOULDBLOCK) {
+			return nil, errInstanceOwned
+		}
+		return nil, err
 	}
 	return &InstanceLock{file: file}, nil
 }

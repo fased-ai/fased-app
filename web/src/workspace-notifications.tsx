@@ -480,9 +480,32 @@ export function WorkspaceNotificationsProvider({
     void refreshNotificationPrefs();
   }, [core.mode, core.instanceId, refreshNotificationPrefs]);
 
+  const noticeGeneration = useRef(0);
+  const refreshLiveNotices = useCallback(async (limitOverride?: number) => {
+    const curCore = coreRef.current;
+    if (curCore.mode !== "ready") return;
+    if (typeof document !== "undefined" && document.hidden) return;
+    const generation = ++noticeGeneration.current;
+    const limit = limitOverride ?? noticeLimitRef.current;
+    try {
+      const res = await listNotifications(curCore, { limit });
+      if (
+        generation !== noticeGeneration.current ||
+        coreRef.current.mode !== "ready" ||
+        coreRef.current.instanceId !== curCore.instanceId
+      )
+        return;
+      setLiveNotices(res.notifications ?? []);
+      setLiveUnreadCount(res.unreadCount ?? 0);
+    } catch {
+      // Non-fatal: keep last known notification state.
+    }
+  }, []);
+
   useEffect(() => {
     if (core.mode !== "ready" || !streamClient) return;
-    return streamClient.subscribe("automation", (msg) => {
+    let pending: ReturnType<typeof setTimeout> | undefined;
+    const unsubscribe = streamClient.subscribe("automation", (msg) => {
       const payload = msg.payload as
         | {
             type?: string;
@@ -491,7 +514,18 @@ export function WorkspaceNotificationsProvider({
             state?: { killSwitchActive?: boolean };
           }
         | undefined;
-      if (!payload) return;
+      const changed =
+        payload?.type === "notifications_changed" ||
+        msg.event === "notifications_changed";
+      if (changed || msg.gap) {
+        // Revisions update an existing receipt. Never replay its toast or sound.
+        noticeGeneration.current++;
+        pending ??= setTimeout(() => {
+          pending = undefined;
+          void refreshLiveNotices();
+        }, 60);
+      }
+      if (changed || !payload) return;
       if (payload.type === "state_changed") {
         if (payload.state && !payload.state.killSwitchActive) {
           setOverlayQueue((prev) =>
@@ -510,6 +544,7 @@ export function WorkspaceNotificationsProvider({
         return;
       }
       if (payload.type === "notifications_cleared") {
+        noticeGeneration.current++;
         const clearedSource = (payload.source || "").trim();
         if (clearedSource) {
           const next = liveNoticesRef.current.filter(
@@ -554,21 +589,18 @@ export function WorkspaceNotificationsProvider({
         pushNotification(serverNotificationToPush(ntf));
       }
     });
-  }, [core.mode, streamClient, refreshNotificationPrefs, pushNotification]);
-
-  const refreshLiveNotices = useCallback(async (limitOverride?: number) => {
-    const curCore = coreRef.current;
-    if (curCore.mode !== "ready") return;
-    if (typeof document !== "undefined" && document.hidden) return;
-    const limit = limitOverride ?? noticeLimitRef.current;
-    try {
-      const res = await listNotifications(curCore, { limit });
-      setLiveNotices(res.notifications ?? []);
-      setLiveUnreadCount(res.unreadCount ?? 0);
-    } catch {
-      // Non-fatal: keep last known notification state.
-    }
-  }, []);
+    return () => {
+      clearTimeout(pending);
+      unsubscribe();
+    };
+  }, [
+    core.mode,
+    core.instanceId,
+    streamClient,
+    refreshNotificationPrefs,
+    refreshLiveNotices,
+    pushNotification,
+  ]);
 
   const loadMoreLiveNotices = useCallback(async () => {
     const nextLimit = Math.min(200, noticeLimitRef.current + 50);
@@ -591,8 +623,11 @@ export function WorkspaceNotificationsProvider({
       if (document.visibilityState === "visible") void refreshLiveNotices();
     };
     document.addEventListener("visibilitychange", onVisible);
-    return () => document.removeEventListener("visibilitychange", onVisible);
-  }, [core.mode, refreshLiveNotices]);
+    return () => {
+      noticeGeneration.current++;
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, [core.mode, core.instanceId, refreshLiveNotices]);
 
   useEffect(() => {
     if (noticesOpen && core.mode === "ready") {

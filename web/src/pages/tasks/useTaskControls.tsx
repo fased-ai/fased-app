@@ -15,6 +15,8 @@ import {
   runUniversalTaskNow,
   isHubDraft,
   replayDraft,
+  signalPreviewScript,
+  previewHubSignal,
   runReviewedPaper,
   type PaperReview,
   stopUniversalTask,
@@ -57,10 +59,15 @@ export function useTaskControls(session: TaskSession, taskData: TaskData) {
   async function reviewPaper(task: UniversalTask, result?: PaperReview) {
     session.setBusyId(task.id);
     try {
-      if (!result) {
+      if (signalPreviewScript(task)) {
+        const preview = await previewHubSignal(session.reqCore, task);
+        session.setReview((prev) =>
+          prev?.task === task ? { task, preview } : prev,
+        );
+      } else if (!result) {
         const response = await replayDraft(session.reqCore, task);
         session.setReview((prev) =>
-          prev?.task.id === task.id ? { task, result: response } : prev,
+          prev?.task === task ? { task, result: response } : prev,
         );
       } else {
         const { run } = await runReviewedPaper(
@@ -81,11 +88,14 @@ export function useTaskControls(session: TaskSession, taskData: TaskData) {
       }
     } catch (err) {
       session.setReview((prev) =>
-        prev?.task.id === task.id
+        prev?.task === task
           ? {
               task,
-              error:
-                err instanceof Error ? err.message : session.t("Run failed"),
+              error: signalPreviewScript(task)
+                ? session.t("Signal preview unavailable")
+                : err instanceof Error
+                  ? err.message
+                  : session.t("Run failed"),
             }
           : prev,
       );

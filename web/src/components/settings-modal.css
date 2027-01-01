@@ -1488,3 +1488,25 @@
   padding: 10px 0;
   border-block: 1px solid var(--wt-border);
 }
+
+/* Keep translated controls and remote tool identifiers inside the settings pane. */
+.wt :is(.sys-admin-card, .external-mcp-card) {
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+  overflow-wrap: anywhere;
+}
+.wt :is(.sys-admin-card, .external-mcp-card) .settings-modal-row,
+.wt .external-mcp-card .settings-mcp-server-meta {
+  flex-wrap: wrap;
+}
+.wt :is(.sys-admin-card, .external-mcp-card) :is(button, .pill) {
+  max-width: 100%;
+  height: auto;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.wt
+  .external-mcp-card
+  :is(.settings-mcp-server-list, .settings-mcp-server-row, .settings-mcp-form) {
+  grid-template-columns: minmax(0, 1fr);
+}

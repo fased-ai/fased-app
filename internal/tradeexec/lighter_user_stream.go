@@ -40,8 +40,89 @@ type lighterUserStreamRunner struct {
 	nextID         uint64
 	cancel         context.CancelFunc
 	margin         marginCache
+	lastRisk       *lighter.UserWSEvent
+	riskEpoch      uint64
+	riskCancel     context.CancelFunc
+	needsRisk      bool
 	lastAccountAll *lighter.UserWSEvent
 	lastOrders     *lighter.UserWSEvent
+}
+
+func (r *lighterUserStreamRunner) riskFrame(state string) lighter.UserWSEvent {
+	return lighter.UserWSEvent{Channel: "riskSync", Kind: "riskSync", Network: r.network, AccountIndex: r.accountIndex, Timestamp: time.Now().UnixMilli(), Data: state}
+}
+
+func (r *lighterUserStreamRunner) invalidateLocked() {
+	if r.riskCancel != nil {
+		r.riskCancel()
+		r.riskCancel = nil
+	}
+	r.riskEpoch++
+	r.lastAccountAll, r.lastOrders = nil, nil
+	pending := r.riskFrame("pending")
+	r.lastRisk = &pending
+}
+
+func (r *lighterUserStreamRunner) publishLocked(ev lighter.UserWSEvent) {
+	publishPrivate(r.subs, ev, func() lighter.UserWSEvent {
+		r.invalidateLocked()
+		r.needsRisk = true
+		gap := *r.lastRisk
+		gap.Gap = true
+		return gap
+	})
+}
+
+func (r *lighterUserStreamRunner) finishRiskSync(epoch uint64, err error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.riskEpoch != epoch {
+		return
+	}
+	state := "ready"
+	if err != nil {
+		state = "failed"
+	}
+	ev := r.riskFrame(state)
+	r.lastRisk = &ev
+	r.publishLocked(ev)
+}
+
+func (s *LighterAdapter) recoverStreamRisk(parent context.Context, r *lighterUserStreamRunner, rec tradeaccounts.Record) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.cancel == nil || s.Closing() || parent.Err() != nil {
+		return
+	}
+	r.invalidateLocked()
+	r.publishLocked(*r.lastRisk)
+	r.needsRisk = false
+	ctx, cancel := context.WithTimeout(parent, 20*time.Second)
+	r.riskCancel = cancel
+	epoch := r.riskEpoch
+	s.BeginVenueWork()
+	go func() {
+		defer s.FinishVenueWork()
+		defer cancel()
+		rows, names, err := s.AccountTrades(ctx, rec)
+		if err == nil && !lighterHistoryComplete(rows, rec.LighterAccountIndex, s.Now()) {
+			err = trade.ErrLossReconciliation
+		}
+		if err == nil {
+			err = s.Accounts.RecheckIdentity(rec)
+		}
+		if err == nil {
+			var ts *trade.Service
+			ts, err = s.TradeService()
+			if err == nil {
+				err = ReconcileLighterFills(ctx, ts, rec.ID, rec.Network, rec.LighterAccountIndex, rows, names)
+			}
+		}
+		if err == nil {
+			err = s.Accounts.RecheckIdentity(rec)
+		}
+		r.finishRiskSync(epoch, errors.Join(err, ctx.Err()))
+	}()
 }
 
 func (s *LighterAdapter) SubscribeLighterUserStream(ctx context.Context, accountID string) (<-chan lighter.UserWSEvent, func(), error) {
@@ -91,6 +172,9 @@ func (s *LighterAdapter) SubscribeLighterUserStream(ctx context.Context, account
 	runner.nextID++
 	subID := runner.nextID
 	runner.subs[subID] = ch
+	if runner.lastRisk != nil {
+		ch <- *runner.lastRisk
+	}
 	if runner.lastAccountAll != nil {
 		cp := *runner.lastAccountAll
 		select {
@@ -149,6 +233,10 @@ func (s *LighterAdapter) runLighterUserStreamLoop(ctx context.Context, runner *l
 			return
 		}
 		err := s.runLighterUserStreamSession(ctx, runner, rec)
+		runner.mu.Lock()
+		runner.invalidateLocked()
+		runner.publishLocked(*runner.lastRisk)
+		runner.mu.Unlock()
 		if ctx.Err() != nil || s.Accounts.RecheckIdentity(rec) != nil {
 			return
 		}
@@ -242,6 +330,7 @@ func (s *LighterAdapter) runLighterUserStreamSession(ctx context.Context, runner
 		}
 	}
 
+	tradesSubscribed := false
 	for {
 		msgType, raw, err := conn.Read(sessCtx)
 		if err != nil {
@@ -271,7 +360,7 @@ func (s *LighterAdapter) runLighterUserStreamSession(ctx context.Context, runner
 		ev.Network = runner.network
 		ev.AccountIndex = runner.accountIndex
 		ev.Timestamp = s.Now().UTC().UnixMilli()
-		s.HandleLighterUserStreamNotifications(runner.accountID, ev)
+		lossErr := s.HandleLighterUserStreamNotifications(runner.accountID, ev)
 		runner.mu.Lock()
 		switch ev.Kind {
 		case "account":
@@ -281,21 +370,14 @@ func (s *LighterAdapter) runLighterUserStreamSession(ctx context.Context, runner
 			cp := ev
 			runner.lastOrders = &cp
 		}
-		for _, subCh := range runner.subs {
-			select {
-			case subCh <- ev:
-			default:
-				select {
-				case <-subCh:
-				default:
-				}
-				select {
-				case subCh <- ev:
-				default:
-				}
-			}
-		}
+		runner.publishLocked(ev)
+		firstTrades := !tradesSubscribed && ev.IsSnapshot && ev.Kind == "trades"
+		tradesSubscribed = tradesSubscribed || firstTrades
+		recoverRisk := tradesSubscribed && (firstTrades || runner.needsRisk || lossErr != nil && ev.Kind == "trades")
 		runner.mu.Unlock()
+		if recoverRisk {
+			s.recoverStreamRisk(sessCtx, runner, rec)
+		}
 	}
 }
 
@@ -325,8 +407,8 @@ func (s *LighterAdapter) HandleLighterUserStreamNotifications(accountID string, 
 		}
 	}
 	if evt.IsSnapshot {
-		// Recover fills missed while disconnected without replaying notifications.
-		if evt.Kind == "trades" && evt.AccountIndex > 0 && strings.TrimSpace(accountID) != "" && s.SyncJournal != nil {
+		// Reconnect may supply only the account snapshot. Coalesce both by account.
+		if (evt.Kind == "account" || evt.Kind == "trades") && evt.AccountIndex > 0 && s.SyncJournal != nil {
 			s.ScheduleLighterJournalAutoSync(accountID)
 		}
 		return lossErr

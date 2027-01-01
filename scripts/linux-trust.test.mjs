@@ -1,7 +1,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { generateKeyPairSync, sign, createHash } from "node:crypto";
-import { admit, verifyInventory, prove, verifyOrigin } from "./linux-trust.mjs";
+import { readFileSync } from "node:fs";
+import {
+  bootstrapFiles,
+  admit,
+  verifyInventory,
+  prove,
+  verifyOrigin,
+} from "./linux-trust.mjs";
 
 function identity() {
   const { publicKey, privateKey } = generateKeyPairSync("ed25519");
@@ -118,8 +125,18 @@ test("independent inventory verifies bytes, release, source, validity, pinned RP
       },
     },
   ];
-  verifyOrigin(proof, "45/attempts/2");
-  assert.throws(() => verifyOrigin(proof, "45/attempts/1"));
+  const statement = proof[0].verificationResult.statement;
+  statement.subject = [{ digest: { sha256 } }];
+  verifyOrigin(proof, "45/attempts/2", sha256);
+  assert.throws(() => verifyOrigin(proof, "45/attempts/1", sha256));
+  const earlier = structuredClone(proof[0]);
+  earlier.verificationResult.statement.predicate.runDetails.metadata.invocationId =
+    "https://github.com/fased-ai/fased-app/actions/runs/45/attempts/1";
+  statement.subject[0].digest.sha256 = "b".repeat(64);
+  assert.throws(() =>
+    verifyOrigin([...proof, earlier], "45/attempts/2", sha256),
+  );
+  assert.throws(() => verifyOrigin([], "45/attempts/2", sha256));
 });
 
 test("policy cannot drop a revocation or silently abandon a signing identity", async () => {
@@ -165,4 +182,55 @@ test("0.7.6 manual recovery requires the independently confirmed successor and r
     );
   assert.throws(() => recovery076(policy, "0".repeat(64), "0.7.7"));
   assert.throws(() => recovery076(policy, fingerprint, "0.7.6"));
+});
+
+test("Linux candidate verifies the complete signed x64 inventory", () => {
+  assert.deepEqual(
+    bootstrapFiles("linux-x64").sort(),
+    [
+      "install.sh",
+      "fased-app-linux-amd64.tar.gz",
+      "fased-desktop-linux-amd64.tar.gz",
+      "fased-app-linux-amd64.rpm",
+      "fased-rpm-signing-key.asc",
+      "fased-app-linux-amd64.deb",
+      "fased-app-linux-amd64.AppImage",
+    ].sort(),
+  );
+});
+test("hosted packaging binds reviewed checkout and exact attempt before signing and upload", () => {
+  const flow = readFileSync(
+    new URL("../.github/workflows/dual-track-package.yml", import.meta.url),
+    "utf8",
+  );
+  const [build, assembly] = flow.split("  assemble-release:");
+  assert.match(build, /reviewed_tree:\s+description: [^\n]+\s+required: true/);
+  assert.match(build, /git rev-parse HEAD\^\{tree\}/);
+  for (const job of ["cli-archives", "desktop-installers"])
+    assert.match(
+      build.split("  " + job + ":")[1].split("    steps:")[0],
+      /needs: reviewed-source/,
+    );
+  const before = assembly.split("Verify approved signing identities")[0];
+  for (const arg of [
+    "--source-digest",
+    "--source-ref",
+    "--deny-self-hosted-runners",
+    "--format json",
+    "linux-trust.mjs origin",
+    "GITHUB_RUN_ID",
+    "GITHUB_RUN_ATTEMPT",
+  ])
+    assert.ok(before.includes(arg), arg);
+  const after = assembly
+    .split("Attest final installers")[1]
+    .split("uses: actions/upload-artifact")[0];
+  for (const arg of [
+    "linux-trust.mjs bootstrap",
+    "linux-x64",
+    "GITHUB_SHA",
+    "GITHUB_RUN_ID",
+    "GITHUB_RUN_ATTEMPT",
+  ])
+    assert.ok(after.includes(arg), arg);
 });

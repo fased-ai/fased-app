@@ -1,6 +1,7 @@
 package providers
 
 import (
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -8,7 +9,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/iotest"
 
+	"github.com/fased-ai/fased-app/internal/agents"
 	"github.com/fased-ai/fased-app/internal/localprovider"
 )
 
@@ -159,5 +162,88 @@ func TestLocalCatalogFollowsServerInventory(t *testing.T) {
 	d.Models = nil
 	if len(DiscoveredProviderCatalog(v, d, d.FetchedAt).Models) != 0 {
 		t.Fatal("empty server advertised uninstalled models")
+	}
+}
+
+func TestPaidStreamEvidence(t *testing.T) {
+	const start = "data: " + `{"type":"message_start","message":{"id":"a","model":"m","usage":{"input_tokens":8}}}` + "\n\n"
+	const delta = "data: " + `{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":4}}` + "\n\n"
+	const stop = "data: " + `{"type":"message_stop"}` + "\n\n"
+	const usage = "data: " + `{"id":"a","model":"m","usage":{"prompt_tokens":8,"completion_tokens":4}}` + "\n\n"
+	const done = "data: [DONE]\n\n"
+	const created = "data: " + `{"type":"response.created","response":{"id":"a","model":"m"}}` + "\n\n"
+	const terminal = "data: " + `{"type":"response.completed","response":{"id":"a","model":"m","usage":{"input_tokens":8,"output_tokens":4}}}` + "\n\n"
+	for _, tc := range []struct {
+		name  string
+		parse func(io.Reader, agents.Callbacks) (Result, error)
+		body  string
+		valid bool
+	}{
+		{"native", ParseAnthropicV2SSE, start + delta + stop, true},
+		{"matching final counters", ParseAnthropicV2SSE, start + strings.Replace(delta, `"output_tokens":4`, `"input_tokens":8,"cache_read_input_tokens":0,"cache_creation_input_tokens":0,"output_tokens":4`, 1) + stop, true},
+		{"repeated cached counters", ParseAnthropicV2SSE, strings.Replace(start, `"input_tokens":8`, `"input_tokens":6,"cache_read_input_tokens":2`, 1) + strings.Replace(delta, `"output_tokens":4`, `"input_tokens":6,"cache_read_input_tokens":2,"output_tokens":4`, 1) + stop, true},
+		{"different final input", ParseAnthropicV2SSE, start + strings.Replace(delta, `"output_tokens":4`, `"input_tokens":9,"output_tokens":4`, 1) + stop, false},
+		{"different final cache", ParseAnthropicV2SSE, start + strings.Replace(delta, `"output_tokens":4`, `"cache_read_input_tokens":3,"output_tokens":4`, 1) + stop, false},
+		{"late cache write", ParseAnthropicV2SSE, start + strings.Replace(delta, `"output_tokens":4`, `"cache_creation_input_tokens":3,"output_tokens":4`, 1) + stop, false},
+		{"input overflow", ParseAnthropicV2SSE, strings.Replace(start, `"input_tokens":8`, `"input_tokens":9223372036854775807,"cache_read_input_tokens":2`, 1) + delta + stop, false},
+		{"negative initial output", ParseAnthropicV2SSE, strings.Replace(start, `"input_tokens":8`, `"input_tokens":8,"output_tokens":-1`, 1) + delta + stop, false},
+		{"regressed output", ParseAnthropicV2SSE, strings.Replace(start, `"input_tokens":8`, `"input_tokens":8,"output_tokens":5`, 1) + delta + stop, false},
+		{"second charge in stop", ParseAnthropicV2SSE, start + delta + strings.Replace(stop, `"message_stop"`, `"message_stop","usage":{"output_tokens":19}`, 1), false},
+		{"native disconnect", ParseAnthropicV2SSE, start + delta, false},
+		{"second start", ParseAnthropicV2SSE, start + start + delta + stop, false},
+		{"repeated delta", ParseAnthropicV2SSE, start + delta + strings.Replace(delta, ":4", ":1", 1) + stop, false},
+		{"native duplicate", ParseAnthropicV2SSE, strings.Replace(start, `"input_tokens":8`, `"input_tokens":8,"INPUT_TOKENS":1`, 1) + delta + stop, false},
+		{"compatible", ParseCompatibleV2SSE, usage + done, true},
+		{"compatible disconnect", ParseCompatibleV2SSE, usage, false},
+		{"two totals", ParseCompatibleV2SSE, usage + strings.Replace(usage, ":8", ":1", 1) + done, false},
+		{"mixed IDs", ParseCompatibleV2SSE, "data: {\"id\":\"b\"}\n\n" + usage + done, false},
+		{"after done", ParseCompatibleV2SSE, done + usage, false},
+		{"responses", ParseResponsesV2SSE, created + terminal, true},
+		{"different ID", ParseResponsesV2SSE, strings.Replace(created, `"a"`, `"b"`, 1) + terminal, false},
+		{"different model", ParseResponsesV2SSE, strings.Replace(created, `"m"`, `"x"`, 1) + terminal, false},
+		{"duplicate terminal", ParseResponsesV2SSE, created + terminal + terminal, false},
+		{"two values", ParseResponsesV2SSE, created + strings.Replace(terminal, `"input_tokens":8`, `"input_tokens":8,"input_tokens":1`, 1), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			result, err := tc.parse(strings.NewReader(tc.body), agents.Callbacks{})
+			if !tc.valid {
+				if err == nil {
+					t.Fatalf("ambiguous settlement accepted for %d/%d", result.InputTokens, result.OutputTokens)
+				}
+				return
+			}
+			// A read failure after a complete receipt is still an application error.
+			// Keep only the billable facts from this response, never its answer or tools.
+			late, lateErr := tc.parse(io.MultiReader(strings.NewReader(tc.body), iotest.ErrReader(io.ErrUnexpectedEOF)), agents.Callbacks{})
+			if !errors.Is(lateErr, io.ErrUnexpectedEOF) || late.ResponseID != "a" || late.ReportedModel != "m" || late.InputTokens != 8 || late.OutputTokens != 4 || late.Text != "" || len(late.ToolCalls) != 0 {
+				t.Errorf("lost terminal receipt: %d/%d %v", late.InputTokens, late.OutputTokens, lateErr)
+			}
+			if err != nil || result.InputTokens != 8 || result.OutputTokens != 4 || result.ReportedModel != "m" {
+				t.Fatal("valid usage lost", err)
+			}
+		})
+	}
+}
+
+func TestGuardedBillingReceipt(t *testing.T) {
+	const key = "synthetic-private-token"
+	const receipt = "data: " + `{"id":"a","model":"m","usage":{"prompt_tokens":8,"completion_tokens":4}}` + "\n\ndata: [DONE]\n\n"
+	for _, tc := range []struct {
+		name, tail string
+		complete   bool
+	}{
+		{"complete", receipt, true},
+		{"partial", strings.TrimSuffix(receipt, "\n\n"), false},
+		{"refused", receipt + key + "\n\n", false},
+		{"error after terminal", receipt + "data: {", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := &guardedAIBody{key: []byte(key), body: io.NopCloser(io.MultiReader(iotest.OneByteReader(strings.NewReader(tc.tail)), iotest.ErrReader(errors.New(key))))}
+			defer r.Close()
+			result, err := ParseCompatibleV2SSE(r, agents.Callbacks{})
+			if err == nil || strings.Contains(err.Error(), key) || result.Text != "" || (result.InputTokens == 8 && result.OutputTokens == 4) != tc.complete {
+				t.Fatal("unexpected metering or unsafe response")
+			}
+		})
 	}
 }

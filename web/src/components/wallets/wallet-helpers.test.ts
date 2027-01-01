@@ -680,3 +680,189 @@ it("scopes venue reads to the encoded account and optional vault only", async ()
   await api.fetchVenueAccountSubAccounts(core, "acct/a?");
   expect(calls).toEqual([["wallets/venues/acct%2Fa%3F/subaccounts", "GET"]]);
 });
+
+describe("A8 venue read projection", () => {
+  const now = 1798500551000;
+  const a = {
+    id: "a",
+    venue: "hyperliquid",
+    network: "mainnet",
+    mainAddress: "0xabc",
+    hasCredentials: true,
+    balanceFetchedAt: now / 1000,
+    accountValueUsd: 100,
+    withdrawableUsd: 55,
+    openPositions: 2,
+  };
+  it("compares aliases on the same clock and counts one receipt per network", async () => {
+    const { portfolioHoldings } = await import("./wallet-helpers");
+    const prior = {
+      ...a,
+      id: "old",
+      balanceFetchedAt: now - 1000,
+      accountValueUsd: 200,
+    };
+    const result = portfolioHoldings(
+      [prior, a, { ...a, id: "test", network: "testnet", accountValueUsd: -1 }],
+      [],
+      {},
+      now,
+    );
+    expect(result.live).toBe(100);
+    expect(result.test).toBe(-1);
+    expect(result.accounts).toEqual([a]);
+    expect(result.liveAvailable).toBe(55);
+    expect(result.livePositions).toBe(2);
+    expect(
+      portfolioHoldings([prior, a], [], {}, now + 120001).liveAvailable,
+    ).toBeUndefined();
+  });
+  it("distinguishes stale, failed, missing and exact zero with signed tiny receipts", async () => {
+    const { venueBalance } = await import("./wallet-helpers");
+    expect(
+      venueBalance({ ...a, accountValueUsd: -0.00000001 }, now + 120000),
+    ).toMatchObject({
+      source: "hyperliquid",
+      ageMs: 120000,
+      status: "current",
+      label: "-$0.00000001",
+    });
+    expect(
+      venueBalance(
+        { ...a, venue: "lighter", accountValueUsd: 0, withdrawableUsd: 0 },
+        now,
+      ),
+    ).toMatchObject({ label: "$0.00", availableLabel: "$0.00" });
+    expect(venueBalance({ ...a, accountValueUsd: undefined }, now).label).toBe(
+      "—",
+    );
+    expect(
+      venueBalance({ ...a, lastConnectionOk: false, lastTestedAt: now }, now)
+        .status,
+    ).toBe("failed");
+    for (const at of [undefined, NaN, now + 1, now - 120001]) {
+      expect(venueBalance({ ...a, balanceFetchedAt: at }, now)).toMatchObject({
+        label: "—",
+        availableLabel: "—",
+      });
+    }
+  });
+  it("keeps shared USDC separate from equity and never substitutes a missing shared receipt", async () => {
+    const { venueBalance, portfolioHoldings } =
+      await import("./wallet-helpers");
+    const shared = {
+      ...a,
+      accountMode: "unifiedAccount",
+      spotBalances: [{ coin: "USDC", total: "9.123456", hold: "2" }],
+    };
+    expect(venueBalance(shared, now).label).toBe("9.123456 USDC");
+    expect(venueBalance({ ...shared, spotBalances: [] }, now).label).toBe("—");
+    expect(portfolioHoldings([shared], [], {}, now).live).toBe(100);
+  });
+});
+
+it("A8 schedules expiry from the original observation and preserves reported margin", async () => {
+  const { venueBalance, nextBalanceExpiry } = await import("./wallet-helpers");
+  const now = 1798500551000;
+  const a = {
+    venue: "lighter",
+    balanceFetchedAt: now / 1000,
+    accountValueUsd: 100,
+    withdrawableUsd: 50,
+    marginUsedUsd: 3.01234567,
+  };
+  const b = { ...a, balanceFetchedAt: now - 1000 };
+  expect(venueBalance(a, now).marginLabel).toBe("$3.01234567");
+  expect(
+    venueBalance({ ...a, marginUsedUsd: undefined }, now).marginLabel,
+  ).toBe("—");
+  const first = nextBalanceExpiry([a, b], now);
+  expect(first).toBe(now + 119001);
+  expect(venueBalance(b, first).marginLabel).toBe("—");
+  expect(nextBalanceExpiry([a, b], first)).toBe(now + 120001);
+  expect(nextBalanceExpiry([a, b], now + 120001)).toBe(Infinity);
+});
+
+it("renders the selected receipt consistently with the wallet list and invalidates a quiet feed", async () => {
+  const { createElement } = await import("react");
+  const { renderToStaticMarkup } = await import("react-dom/server");
+  const { useVenueBalance, portfolioHoldings } =
+    await import("./wallet-helpers");
+  const now = Date.now();
+  const account = {
+    id: "test",
+    name: "Test",
+    network: "testnet",
+    venue: "lighter",
+    accountType: "lighter_api",
+    lighterAccountIndex: 530,
+    hasCredentials: true,
+    accountValueUsd: 9999.999999,
+    withdrawableUsd: 0,
+    balanceFetchedAt: now,
+  } as import("../../wallets").VenueAccountPublic;
+  function Read() {
+    const v = useVenueBalance(account);
+    return createElement("span", null, v?.label, " / ", v?.availableLabel);
+  }
+  const render = () => renderToStaticMarkup(createElement(Read));
+  const summary = portfolioHoldings([account], [], {}, now);
+  expect(render()).toBe("<span>$9,999.999999 / $0.00</span>");
+  expect(summary.readings.get(account)?.label).toBe("$9,999.999999");
+  account.balanceFetchedAt = now - 120001;
+  expect(render()).toBe("<span>— / —</span>");
+});
+
+it("withholds conflicting same-time venue totals until a newer verified zero arrives", async () => {
+  const { portfolioHoldings, venueBalance } = await import("./wallet-helpers");
+  const now = 1798500551000;
+  const zero = {
+    id: "zero",
+    venue: "lighter",
+    lighterAccountIndex: 530,
+    network: "mainnet",
+    hasCredentials: true,
+    balanceFetchedAt: now / 1000,
+    accountValueUsd: 0,
+    withdrawableUsd: 0,
+  };
+  const positive = {
+    ...zero,
+    id: "positive",
+    balanceFetchedAt: now,
+    accountValueUsd: 0.00000001,
+    withdrawableUsd: 0.00000001,
+  };
+  const newer = { ...zero, id: "new", balanceFetchedAt: now + 1 };
+  const partial = portfolioHoldings(
+    [zero, { ...positive, accountValueUsd: 0 }],
+    [],
+    {},
+    now,
+  );
+  expect(partial.live).toBe(0);
+  expect(partial.liveAvailable).toBeUndefined();
+  for (const rows of [
+    [positive, zero],
+    [zero, positive],
+  ]) {
+    const conflict = portfolioHoldings(rows, [], {}, now);
+    expect(conflict.live).toBeUndefined();
+    expect(conflict.liveAvailable).toBeUndefined();
+    expect(conflict.readings.get(zero)?.label).toBe("$0.00");
+    expect(conflict.readings.get(positive)?.label).toBe("$0.00000001");
+    for (const refreshed of [
+      [...rows, newer],
+      [newer, ...rows],
+    ]) {
+      const atExpiry = portfolioHoldings(refreshed, [], {}, now + 120001);
+      expect(atExpiry.live).toBe(0);
+      expect(atExpiry.liveAvailable).toBe(0);
+      expect(venueBalance(newer, now + 120001).label).toBe("$0.00");
+      expect(
+        portfolioHoldings(refreshed, [], {}, now + 120002).live,
+      ).toBeUndefined();
+      expect(venueBalance(newer, now + 120002).label).toBe("—");
+    }
+  }
+});

@@ -1,3 +1,5 @@
+import { useEffect, useMemo, useReducer } from "react";
+import { hyperliquidFunds, formatUSDC } from "../../wallets";
 import type {
   ApprovalMode,
   CustodyMode,
@@ -209,14 +211,19 @@ export function reportedFillTotal(values: readonly number[]): number {
     : NaN;
 }
 
+const dollars = new Intl.NumberFormat("en-US", {
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 8,
+});
+const fractionalDollars = new Intl.NumberFormat("en-US", {
+  minimumFractionDigits: 6,
+  maximumFractionDigits: 8,
+});
 export function formatFillUsd(value: number): string {
   if (!Number.isFinite(value)) return "—";
   const abs = Math.abs(value);
   if (abs === 0) return "$0.00";
-  const amount = abs.toLocaleString("en-US", {
-    minimumFractionDigits: abs < 1 ? 6 : 2,
-    maximumFractionDigits: 8,
-  });
+  const amount = (abs < 1 ? fractionalDollars : dollars).format(abs);
   return (value < 0 ? "-$" : "$") + amount;
 }
 
@@ -1051,6 +1058,102 @@ export function canRemoveWallet(
   );
 }
 
+const balanceLifetime = 120_000;
+export function balanceTimestamp(at?: number) {
+  return at && Number.isFinite(at) && at > 0 ? (at < 1e12 ? at * 1000 : at) : 0;
+}
+
+// Invalidate memoized reads at the next expiry, even when a feed goes quiet.
+// This clock never refreshes a receipt or initiates network work.
+type TimedAccount = Pick<VenueAccountPublic, "balanceFetchedAt">;
+type ClockInput = TimedAccount | TimedAccount[] | null | undefined;
+export function nextBalanceExpiry(input: ClockInput, now: number) {
+  let next = Infinity;
+  for (const a of Array.isArray(input) ? input : input ? [input] : []) {
+    const at = balanceTimestamp(a.balanceFetchedAt);
+    if (at <= now && at + balanceLifetime >= now)
+      next = Math.min(next, at + balanceLifetime + 1);
+  }
+  return next;
+}
+export function useVenueClock(input: ClockInput) {
+  const [tick, expire] = useReducer((n: number) => n + 1, 0);
+  const now = useMemo(() => Date.now(), [input, tick]);
+  useEffect(() => {
+    const next = nextBalanceExpiry(input, now);
+    if (!Number.isFinite(next)) return;
+    const timer = setTimeout(expire, Math.max(1, next - Date.now()));
+    return () => clearTimeout(timer);
+  }, [input, now]);
+  return now;
+}
+
+// A shared USDC balance is a display unit, never additional NAV, order
+// capacity or withdrawal authority. Missing and zero are distinct.
+export function venueBalance(
+  a: Pick<
+    VenueAccountPublic,
+    | "venue"
+    | "accountMode"
+    | "spotBalances"
+    | "balanceFetchedAt"
+    | "lastTestedAt"
+    | "lastConnectionOk"
+    | "accountValueUsd"
+    | "withdrawableUsd"
+    | "marginUsedUsd"
+    | "crossMaintenanceMarginUsedUsd"
+  >,
+  now: number,
+) {
+  const at = balanceTimestamp(a.balanceFetchedAt);
+  const ageMs = at ? now - at : undefined;
+  const status =
+    a.lastTestedAt && a.lastConnectionOk === false
+      ? "failed"
+      : ageMs === undefined || ageMs < 0
+        ? "unknown"
+        : ageMs > balanceLifetime
+          ? "stale"
+          : "current";
+  const amount = (v?: number) =>
+    status === "current" && Number.isFinite(v) ? v : undefined;
+  const equity = amount(a.accountValueUsd),
+    available = amount(a.withdrawableUsd);
+  const funds =
+    a.venue === "hyperliquid"
+      ? hyperliquidFunds(
+          status === "current" ? a : { accountMode: a.accountMode },
+        )
+      : null;
+  const margin = amount(a.marginUsedUsd),
+    maintenance = amount(a.crossMaintenanceMarginUsedUsd);
+  return {
+    source: a.venue,
+    ageMs,
+    status,
+    equity,
+    available,
+    funds,
+    margin,
+    maintenance,
+    marginLabel: formatFillUsd(margin ?? NaN),
+    maintenanceLabel: formatFillUsd(maintenance ?? NaN),
+    label: funds?.shared
+      ? formatUSDC(funds.total)
+      : formatFillUsd(equity ?? NaN),
+    availableLabel: formatFillUsd(available ?? NaN),
+  };
+}
+
+export function useVenueBalance(account?: VenueAccountPublic | null) {
+  const now = useVenueClock(account);
+  return useMemo(
+    () => (account ? venueBalance(account, now) : null),
+    [account, now],
+  );
+}
+
 type HoldingAccount = Pick<
   VenueAccountPublic,
   | "id"
@@ -1061,6 +1164,8 @@ type HoldingAccount = Pick<
   | "mainAddress"
   | "lighterAccountIndex"
   | "accountValueUsd"
+  | "withdrawableUsd"
+  | "openPositions"
   | "balanceFetchedAt"
   | "lastConnectionOk"
   | "lastTestedAt"
@@ -1082,10 +1187,15 @@ type HoldingBalance = Pick<
   | "tokens"
 >;
 
-export function portfolioAccounts<T extends HoldingAccount>(venues: T[]) {
+export function portfolioAccounts<T extends HoldingAccount>(
+  venues: T[],
+  observe?: (a: T) => void,
+) {
   const missing: string[] = [];
   const unique = new Map<string, T>();
+  const ties = new Map<T, T[]>();
   for (const a of venues) {
+    observe?.(a);
     if (
       !a.hasCredentials ||
       (a.network !== "mainnet" && a.network !== "testnet")
@@ -1105,10 +1215,18 @@ export function portfolioAccounts<T extends HoldingAccount>(venues: T[]) {
     }
     const key = [a.venue, a.network, ref].join("|");
     const prev = unique.get(key);
-    if (!prev || (a.balanceFetchedAt ?? 0) > (prev.balanceFetchedAt ?? 0))
+    const at = balanceTimestamp(a.balanceFetchedAt);
+    const latest = balanceTimestamp(prev?.balanceFetchedAt);
+    if (!prev || at > latest) {
+      if (prev) ties.delete(prev);
       unique.set(key, a);
+    } else if (at === latest) {
+      const aliases = ties.get(prev);
+      if (aliases) aliases.push(a);
+      else ties.set(prev, [a]);
+    }
   }
-  return { unique, missing };
+  return { unique, missing, ties };
 }
 
 // Reporting identities never merge grants. Choose one observation per account
@@ -1117,26 +1235,35 @@ export function portfolioHoldings<T extends HoldingAccount>(
   venues: T[],
   wallets: HoldingWallet[],
   balances: Record<string, HoldingBalance | undefined>,
+  now = Date.now(),
 ) {
   const live: number[] = [];
   const test: number[] = [];
   const accounts: T[] = [];
-  const { unique, missing } = portfolioAccounts(venues);
+  const readings = new Map<T, ReturnType<typeof venueBalance>>();
+  const { unique, missing, ties } = portfolioAccounts(venues, (a) =>
+    readings.set(a, venueBalance(a, now)),
+  );
   for (const network of missing)
     (network === "mainnet" ? live : test).push(NaN);
-  const now = Date.now();
+  let available = missing.includes("mainnet") ? NaN : 0,
+    livePositions = 0;
+
   for (const a of unique.values()) {
-    const at = a.balanceFetchedAt;
-    const age = at == null ? NaN : now - (at < 1e12 ? at * 1000 : at);
-    const value =
-      !Number.isFinite(age) ||
-      age < 0 ||
-      age > 120_000 ||
-      (a.lastTestedAt && a.lastConnectionOk === false)
-        ? NaN
-        : (a.accountValueUsd ?? NaN);
+    const view = readings.get(a)!;
+    // Equal timestamps establish no precedence. Keep the original rows
+    // visible and withhold only the totals that cannot be reconciled.
+    let value = view.equity ?? NaN;
+    let free = view.available ?? NaN;
+    for (const alias of ties.get(a) ?? []) {
+      const other = readings.get(alias)!;
+      if (other.equity !== view.equity) value = NaN;
+      if (other.available !== view.available) free = NaN;
+    }
     if (a.network === "mainnet") {
       live.push(value);
+      available += free;
+      livePositions += a.openPositions ?? 0;
       accounts.push(a);
     } else test.push(value);
   }
@@ -1189,6 +1316,10 @@ export function portfolioHoldings<T extends HoldingAccount>(
   }
   return {
     live: sum(live),
+    readings,
+    livePositions,
+    liveAvailable:
+      accounts.length && Number.isFinite(available) ? available : undefined,
     liveSol: sum([...native.values()]),
     liveWalletCount: native.size,
     test: sum(test),

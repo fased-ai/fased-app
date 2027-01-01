@@ -10,6 +10,7 @@ import {
   consumeTaskDraft,
   type TaskComposerDraftSeed,
   type PaperReview,
+  type HubSignalPreview,
   type GoalDomain,
   type TaskEdge,
   type TaskLibraries,
@@ -69,6 +70,7 @@ export function useTaskSession() {
   const [review, setReview] = useState<{
     task: UniversalTask;
     result?: PaperReview;
+    preview?: HubSignalPreview;
     error?: string;
   } | null>(null);
   const [tasks, setTasks] = useState<UniversalTask[]>([]);

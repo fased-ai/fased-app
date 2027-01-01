@@ -19,59 +19,52 @@ func FormatHyperliquidPrice(price float64, szDecimals int, isSpot bool) string {
 	if math.IsNaN(price) || math.IsInf(price, 0) || price <= 0 {
 		return "0"
 	}
-	baseDec := 6
-	if isSpot {
-		baseDec = 8
-	}
-	maxDec := baseDec - szDecimals
-	if maxDec < 0 {
-		maxDec = 0
-	}
-	exp := int(math.Floor(math.Log10(price)))
-	sigDec := 5 - 1 - exp
-	dec := sigDec
-	if dec > maxDec {
-		dec = maxDec
-	}
-	if dec < 0 {
-		factor := math.Pow10(-dec)
-		rounded := math.Round(price/factor) * factor
-		return strconv.FormatFloat(rounded, 'f', 0, 64)
-	}
-	scale := math.Pow10(dec)
-	rounded := math.Round(price*scale) / scale
-	out := strconv.FormatFloat(rounded, 'f', dec, 64)
-	if strings.ContainsRune(out, '.') {
-		out = strings.TrimRight(out, "0")
-		out = strings.TrimRight(out, ".")
-	}
-	return out
+	return formatPrice(price, szDecimals, isSpot, "")
 }
+
+// Limit orders never round through the user's price. Quantize the decimal
+// representation so a price already on the tick cannot drift a tick.
+func formatPrice(price float64, size int, spot bool, side string) string {
+	if !isFinitePos(price) {
+		return "0"
+	}
+	places := 6
+	if spot {
+		places = 8
+	}
+	decimals := max(0, min(places-size, 4-int(math.Floor(math.Log10(price)))))
+	scale := math.Pow10(decimals)
+	ticks := math.Round(price * scale)
+	if side == trade.SideBuy && ticks/scale > price {
+		ticks--
+	}
+	if side == trade.SideSell && ticks/scale < price {
+		ticks++
+	}
+	return strconv.FormatFloat(ticks/scale, 'f', -1, 64)
+}
+
 func FormatHyperliquidSize(qty float64, szDecimals int) (string, error) {
-	if math.IsNaN(qty) || math.IsInf(qty, 0) || qty <= 0 {
+	if !isFinitePos(qty) {
 		return "", errors.New("order size must be positive")
 	}
-	dec := szDecimals
-	if dec < 0 {
-		dec = 0
+	scale := math.Pow10(max(0, min(szDecimals, 8)))
+	size := math.Round(qty*scale) / scale
+	if !isFinitePos(size) {
+		return "", fmt.Errorf("invalid order size at szDecimals=%d", szDecimals)
 	}
-	if dec > 8 {
-		dec = 8
+	return strconv.FormatFloat(size, 'f', -1, 64), nil
+}
+
+func exactHyperliquidSize(qty float64, decimals int) (string, error) {
+	size, err := FormatHyperliquidSize(qty, decimals)
+	if err != nil {
+		return "", err
 	}
-	factor := math.Pow10(dec)
-	rounded := math.Round(qty*factor) / factor
-	if rounded <= 0 {
-		return "", fmt.Errorf("order size %.8f rounds to zero at szDecimals=%d", qty, dec)
+	if parsed, _ := strconv.ParseFloat(size, 64); parsed != qty {
+		return "", fmt.Errorf("quantity must match the venue lot (%d decimal places)", decimals)
 	}
-	s := strconv.FormatFloat(rounded, 'f', dec, 64)
-	if strings.Contains(s, ".") {
-		s = strings.TrimRight(s, "0")
-		s = strings.TrimRight(s, ".")
-	}
-	if s == "" || s == "0" {
-		return "", fmt.Errorf("order size rounds to zero at szDecimals=%d", dec)
-	}
-	return s, nil
+	return size, nil
 }
 
 func (q ModifyTerms) HyperliquidTerms() OrderTerms {
@@ -138,9 +131,13 @@ func PrepareHyperliquid(mkt hyperliquid.MarketMeta, req OrderTerms, modify bool)
 		if math.IsNaN(req.TriggerPrice) || math.IsInf(req.TriggerPrice, 0) || req.TriggerPrice <= 0 {
 			return HyperliquidDraft{}, errors.New("triggerPrice must be positive")
 		}
+		trigger := FormatHyperliquidPrice(req.TriggerPrice, mkt.SzDecimals, isSpot)
+		if v, _ := strconv.ParseFloat(trigger, 64); v != req.TriggerPrice {
+			return HyperliquidDraft{}, errors.New("trigger price must match the venue tick")
+		}
 		trig = &venuecrypto.HyperliquidOrderTrigger{
 			IsMarket:     req.TriggerIsMarket,
-			TriggerPrice: FormatHyperliquidPrice(req.TriggerPrice, mkt.SzDecimals, isSpot),
+			TriggerPrice: trigger,
 			TPSL:         tpsl,
 		}
 	}
@@ -155,11 +152,7 @@ func PrepareHyperliquid(mkt hyperliquid.MarketMeta, req OrderTerms, modify bool)
 		if anchorPx <= 0 {
 			return HyperliquidDraft{}, errors.New("price required when mark price is unavailable")
 		}
-		if side == trade.SideBuy {
-			px = anchorPx * 1.015
-		} else {
-			px = anchorPx * 0.985
-		}
+		px = trade.MarketLimit(anchorPx, side, trade.MarketSlippageBPS)
 	}
 
 	tif := "Gtc"
@@ -176,9 +169,14 @@ func PrepareHyperliquid(mkt hyperliquid.MarketMeta, req OrderTerms, modify bool)
 		}
 	}
 
-	sizeStr, szErr := FormatHyperliquidSize(req.Quantity, mkt.SzDecimals)
+	sizeStr, szErr := exactHyperliquidSize(req.Quantity, mkt.SzDecimals)
 	if szErr != nil {
 		return HyperliquidDraft{}, szErr
+	}
+	limit := formatPrice(px, mkt.SzDecimals, isSpot, side)
+	px, _ = strconv.ParseFloat(limit, 64)
+	if !isFinitePos(px) {
+		return HyperliquidDraft{}, errors.New("price below the venue tick")
 	}
 	grouping := strings.TrimSpace(req.Grouping)
 	if grouping == "" {
@@ -188,7 +186,7 @@ func PrepareHyperliquid(mkt hyperliquid.MarketMeta, req OrderTerms, modify bool)
 		Asset:          mkt.Symbol,
 		IsBuy:          side == trade.SideBuy,
 		IsCross:        isCrossPtr,
-		LimitPrice:     FormatHyperliquidPrice(px, mkt.SzDecimals, isSpot),
+		LimitPrice:     limit,
 		Size:           sizeStr,
 		Leverage:       lev,
 		ReduceOnly:     reduceOnly,
@@ -211,11 +209,7 @@ func HyperliquidLeg(mkt hyperliquid.MarketMeta, req trade.OrderRequest, refPrice
 	if terms.TriggerPrice > 0 && terms.TriggerIsMarket {
 		terms.Price = 0
 	} else if req.Strategy == trade.StrategyMarket && tif != "alo" && tif != "gtc" && refPrice > 0 {
-		if req.Side == trade.SideBuy {
-			terms.Price *= 1.015
-		} else {
-			terms.Price *= 0.985
-		}
+		terms.Price = trade.MarketLimit(refPrice, req.Side, trade.MarketSlippageBPS)
 	}
 	prepared, err := PrepareHyperliquid(mkt, terms, false)
 	if err != nil {
@@ -286,7 +280,7 @@ func (req TWAPTerms) PrepareHyperliquid(mkt hyperliquid.MarketMeta) (Hyperliquid
 	} else if lev == 0 {
 		lev = 1
 	}
-	sizeStr, szErr := FormatHyperliquidSize(req.Quantity, mkt.SzDecimals)
+	sizeStr, szErr := exactHyperliquidSize(req.Quantity, mkt.SzDecimals)
 	if szErr != nil {
 		return HyperliquidTWAP{}, szErr
 	}

@@ -47,6 +47,7 @@ type Connections struct {
 	persistentTaskAccessAvailable                 bool
 	Bridge                                        func() (*agents.Bridge, error)
 	GetAgentProfile                               func(context.Context, string) (Route, error)
+	Quotas                                        *QuotaBook
 	CheckQuota                                    func(context.Context, string) error
 	RecordServiceUsage                            func(context.Context, string, float64, int64)
 	MetadataError                                 func(error) error

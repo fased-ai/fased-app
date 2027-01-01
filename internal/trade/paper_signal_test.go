@@ -80,12 +80,28 @@ func TestPaperSignalCommitAndRecovery(t *testing.T) {
 	if _, err = s.ReviewSignalExit(cancelled, "task", r, func(fn func(context.Context, PaperSignal) error) error { cancel(); return fn(cancelled, sig) }); err == nil {
 		t.Fatal("cancelled commit")
 	}
-	if _, err = s.store.db.ExecContext(ctx, `CREATE TRIGGER interrupt BEFORE INSERT ON paper_signal_exits BEGIN SELECT RAISE(ABORT, 'interrupted'); END`); err != nil {
+	before, err := s.store.getPaperAccount(ctx)
+	if err != nil {
 		t.Fatal(err)
 	}
-	reject(r)
-	if _, err = s.store.db.ExecContext(ctx, "DROP TRIGGER interrupt"); err != nil {
+	for _, fault := range []string{"ABORT,'interrupted'", "IGNORE"} {
+		if _, err = s.store.db.ExecContext(ctx, "CREATE TRIGGER interrupt BEFORE INSERT ON paper_signal_exits BEGIN SELECT RAISE("+fault+"); END"); err != nil {
+			t.Fatal(err)
+		}
+		reject(r)
+		if _, err = s.store.db.ExecContext(ctx, "DROP TRIGGER interrupt"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err = s.Close(); err != nil {
 		t.Fatal(err)
+	}
+	s, err = NewService(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a, e := s.store.getPaperAccount(ctx); e != nil || a.CashUSD != before.CashUSD || a.TotalFeesUSD != before.TotalFeesUSD || a.RealizedPnLUSD != before.RealizedPnLUSD {
+		t.Fatal("unreceipted Paper exit", a, e)
 	}
 	check := func(positions, fills int) {
 		p, err := s.store.openPaperPositions(ctx)

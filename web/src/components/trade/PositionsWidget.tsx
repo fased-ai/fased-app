@@ -1,10 +1,11 @@
 import {
+  formatUsdValue,
+  useVenueBalance,
   reportedFillTotal,
   formatFillUsd,
   solscanTxUrl,
   solscanAddressUrl,
 } from "../wallets/wallet-helpers";
-import { hyperliquidFunds, formatUSDC } from "../../wallets";
 import {
   useMemoFillRows,
   useMemoOrderHistoryRows,
@@ -48,7 +49,6 @@ import type {
   WalletSolanaPnLResponse,
 } from "../../wallets";
 import { TokenAvatar } from "../wallets/TokenAvatar";
-import { formatUsdValue } from "../wallets/wallet-helpers";
 import { sortDockRows, type SortDir } from "./pr5c2-helpers";
 import { canSnapToBreakeven } from "./trader-edge-helpers";
 
@@ -569,10 +569,10 @@ export function PositionsWidget({
     selectedVenueAccount?.venue?.trim().toLowerCase() || "hyperliquid";
   const selectedVenueName = venueDisplayName(selectedVenueId);
   const selectedVenueShort = selectedVenueId === "lighter" ? "Lighter" : "HL";
-  const funds =
-    selectedVenueAccount?.accountType === "hyperliquid_api"
-      ? hyperliquidFunds(selectedVenueAccount)
-      : null;
+  const balance = useVenueBalance(
+    isSelectedVenueApi ? selectedVenueAccount : null,
+  );
+  const funds = balance?.funds;
   const spotLabel = (coin: string) =>
     selectedVenueShort +
     " " +
@@ -1025,16 +1025,11 @@ export function PositionsWidget({
   const accountStats = useMemo(() => {
     const totalPosNotional = posRows.reduce((acc, r) => acc + r.notional, 0);
     const totalPosUpnl = posRows.reduce((acc, r) => acc + r.uPnl, 0);
-    const totalPosMargin = posRows.reduce((acc, r) => acc + r.marginUsed, 0);
     if (isSelectedVenueApi && selectedVenueAccount) {
-      const equity = selectedVenueAccount.accountValueUsd ?? 0;
-      const marginUsed =
-        selectedVenueAccount.marginUsedUsd &&
-        selectedVenueAccount.marginUsedUsd > 0
-          ? selectedVenueAccount.marginUsedUsd
-          : totalPosMargin;
-      const avail = selectedVenueAccount.withdrawableUsd ?? 0;
-      const maint = selectedVenueAccount.crossMaintenanceMarginUsedUsd ?? 0;
+      const equity = balance?.equity ?? NaN;
+      const marginUsed = balance?.margin ?? NaN;
+      const avail = balance?.available ?? NaN;
+      const maint = balance?.maintenance ?? NaN;
       const ntl =
         selectedVenueAccount.totalNtlPosUsd &&
         selectedVenueAccount.totalNtlPosUsd > 0
@@ -1101,6 +1096,10 @@ export function PositionsWidget({
     paperAccount,
     posRows,
     selectedVenueAccount,
+    balance?.equity,
+    balance?.available,
+    balance?.margin,
+    balance?.maintenance,
     solanaBalance,
     solanaPnL,
   ]);
@@ -1268,8 +1267,8 @@ export function PositionsWidget({
           selectedVenueAccount.network === "testnet"
             ? `${selectedVenueShort} Perp (Testnet)`
             : `${selectedVenueShort} Perp`,
-          selectedVenueAccount.accountValueUsd ?? 0,
-          selectedVenueAccount.withdrawableUsd ?? 0,
+          balance?.equity ?? "",
+          balance?.available ?? "",
           0,
         ]);
       }
@@ -1620,9 +1619,7 @@ export function PositionsWidget({
                   : t("Equity")}
             </span>
             <strong className="mono">
-              {funds?.shared
-                ? formatUSDC(funds.total)
-                : formatCurrencyUSD(accountStats.equity)}
+              {balance?.label ?? formatCurrencyUSD(accountStats.equity)}
             </strong>
           </span>
           <span className="trd-dock-stat">
@@ -1640,7 +1637,8 @@ export function PositionsWidget({
               <span className="trd-dock-stat">
                 <span className="subtle">{t("Margin Used")}</span>
                 <strong className="mono">
-                  {formatCurrencyUSD(accountStats.marginUsed)}
+                  {balance?.marginLabel ??
+                    formatCurrencyUSD(accountStats.marginUsed)}
                 </strong>
               </span>
               <span className="trd-dock-stat">
@@ -1654,7 +1652,9 @@ export function PositionsWidget({
                         : ""
                   }`}
                 >
-                  {funds?.shared
+                  {funds?.shared ||
+                  !(accountStats.equity > 0) ||
+                  !Number.isFinite(accountStats.marginRatioPct)
                     ? "—"
                     : accountStats.marginRatioPct.toFixed(1) + "%"}
                 </strong>
@@ -1666,7 +1666,10 @@ export function PositionsWidget({
               {accountStats.mode === "solana" ? t("SOL Value") : t("Avail")}
             </span>
             <strong className="mono">
-              {funds?.shared ? "—" : formatCurrencyUSD(accountStats.avail)}
+              {funds?.shared
+                ? "—"
+                : (balance?.availableLabel ??
+                  formatCurrencyUSD(accountStats.avail))}
             </strong>
           </span>
           {accountStats.mode !== "solana" && (
@@ -1674,13 +1677,16 @@ export function PositionsWidget({
               <span className="trd-dock-stat">
                 <span className="subtle">{t("Cross Lev")}</span>
                 <strong className="mono">
-                  {funds?.shared ? "—" : accountStats.crossLev.toFixed(2) + "x"}
+                  {funds?.shared || !(accountStats.equity > 0)
+                    ? "—"
+                    : accountStats.crossLev.toFixed(2) + "x"}
                 </strong>
               </span>
               <span className="trd-dock-stat">
                 <span className="subtle">{t("Maint. Margin")}</span>
                 <strong className="mono">
-                  {formatCurrencyUSD(accountStats.maint)}
+                  {balance?.maintenanceLabel ??
+                    formatCurrencyUSD(accountStats.maint)}
                 </strong>
               </span>
             </>
@@ -3038,16 +3044,12 @@ export function PositionsWidget({
                           ? `${selectedVenueShort} Perp (Testnet)`
                           : `${selectedVenueShort} Perp`}
                       </td>
-                      <td className="is-num mono">
-                        {formatCurrencyUSD(
-                          selectedVenueAccount.accountValueUsd ?? 0,
-                        )}
+                      <td className="is-num mono">{balance?.label}</td>
+                      <td className="is-num mono subtle">
+                        {`${t("Avail")} ${balance?.availableLabel}`}
                       </td>
                       <td className="is-num mono subtle">
-                        {`${t("Avail")} ${formatCurrencyUSD(selectedVenueAccount.withdrawableUsd ?? 0)}`}
-                      </td>
-                      <td className="is-num mono subtle">
-                        {`${t("Margin")} ${formatCurrencyUSD(selectedVenueAccount.marginUsedUsd ?? 0)}`}
+                        {`${t("Margin")} ${balance?.marginLabel}`}
                       </td>
                       <td className="is-num">
                         {onOpenHlFunding && (

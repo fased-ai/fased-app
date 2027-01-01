@@ -1,5 +1,9 @@
 import { useEffect, useState } from "react";
 import {
+  approveExternalMCPTool,
+  canApproveTool,
+  needsToolReview,
+  type ExternalMCPRemoteTool,
   deleteExternalMCPClient,
   listExternalMCPClients,
   parseAllowedToolsInput,
@@ -93,6 +97,25 @@ export function IntegrationsPanel() {
     }
   }
 
+  async function handleApprove(
+    server: ExternalMCPServer,
+    tool: ExternalMCPRemoteTool,
+  ) {
+    if (mcpBusyId) return;
+    setMcpBusyId(server.id);
+    setMcpError("");
+    try {
+      const updated = await approveExternalMCPTool(core, server, tool);
+      setClients((prev) =>
+        prev.map((item) => (item === server ? updated : item)),
+      );
+    } catch {
+      setMcpError(t("Sync again to review the latest definition."));
+    } finally {
+      setMcpBusyId("");
+    }
+  }
+
   async function handleDelete(id: string) {
     if (mcpBusyId) return;
     setMcpBusyId(id);
@@ -109,7 +132,10 @@ export function IntegrationsPanel() {
 
   return (
     <>
-      <div className="settings-modal-card" data-testid="external-mcp-card">
+      <div
+        className="settings-modal-card external-mcp-card"
+        data-testid="external-mcp-card"
+      >
         <div className="settings-modal-row">
           <strong>{t("External MCP")}</strong>
           <span className="pill">{clients.length}</span>
@@ -243,6 +269,64 @@ export function IntegrationsPanel() {
                     {srv.tools.map((item) => item.name).join(", ")}
                   </div>
                 )}
+                {srv.tools?.filter(needsToolReview).map((tool) => (
+                  <details
+                    key={JSON.stringify([
+                      srv.endpoint,
+                      tool.name,
+                      tool.schemaSha256,
+                      tool.pendingSchemaSha256,
+                    ])}
+                    style={{ minWidth: 0, overflowWrap: "anywhere" }}
+                  >
+                    <summary>
+                      {t("Review tool changes")} · <bdi>{tool.name}</bdi> ·{" "}
+                      {t("Calls blocked until approval")}
+                    </summary>
+                    <dl>
+                      <dt>{t("Previous SHA-256")}</dt>
+                      <dd className="mono">
+                        {tool.schemaSha256 || t("No previous definition")}
+                      </dd>
+                      <dt>{t("Pending SHA-256")}</dt>
+                      <dd className="mono">
+                        {tool.pendingSchemaSha256 || t("Unavailable")}
+                      </dd>
+                    </dl>
+                    <pre
+                      dir="ltr"
+                      style={{
+                        whiteSpace: "pre-wrap",
+                        overflowWrap: "anywhere",
+                        maxHeight: "20rem",
+                        overflow: "auto",
+                      }}
+                    >
+                      {JSON.stringify(
+                        {
+                          name: tool.name,
+                          description: tool.description ?? "",
+                          inputSchema: tool.inputSchema ?? null,
+                          annotations: tool.annotations ?? null,
+                        },
+                        null,
+                        2,
+                      )}
+                    </pre>
+                    {canApproveTool(tool) ? (
+                      <button
+                        type="button"
+                        className="secondary"
+                        disabled={Boolean(mcpBusyId)}
+                        onClick={() => void handleApprove(srv, tool)}
+                      >
+                        {t("Approve tool definition")}
+                      </button>
+                    ) : (
+                      <p>{t("Sync again to review the latest definition.")}</p>
+                    )}
+                  </details>
+                ))}
                 {srv.lastError && <p role="alert">{srv.lastError}</p>}
               </article>
             ))}

@@ -152,6 +152,31 @@ export function SettingsModal() {
   const [updateRecoveryOpen, setUpdateRecoveryOpen] = useState(false);
   const [sessionLockBusy, setSessionLockBusy] = useState(false);
   const [sessionLockError, setSessionLockError] = useState("");
+  const [confirmNever, setConfirmNever] = useState(false);
+  useEffect(() => {
+    setConfirmNever(false);
+  }, [
+    settingsModalTab,
+    activeTab,
+    core.sessionAutoLockMinutes,
+    core.mode,
+    core.connection?.instanceId,
+  ]);
+  function saveDuration(mins: number) {
+    setConfirmNever(false);
+    setSessionLockBusy(true);
+    setSessionLockError("");
+    void core
+      .updateSessionAutoLock(mins)
+      .catch((err) =>
+        setSessionLockError(
+          err instanceof Error
+            ? err.message
+            : "Failed to update session auto-lock",
+        ),
+      )
+      .finally(() => setSessionLockBusy(false));
+  }
   const [mainnetLive, setMainnetLive] = useState<MainnetLiveStatus | null>(
     null,
   );
@@ -376,24 +401,34 @@ export function SettingsModal() {
                           disabled={sessionLockBusy}
                           aria-pressed={core.sessionAutoLockMinutes === mins}
                           onClick={() => {
-                            setSessionLockBusy(true);
-                            setSessionLockError("");
-                            void core
-                              .updateSessionAutoLock(mins)
-                              .catch((err) =>
-                                setSessionLockError(
-                                  err instanceof Error
-                                    ? err.message
-                                    : "Failed to update session auto-lock",
-                                ),
-                              )
-                              .finally(() => setSessionLockBusy(false));
+                            if (mins === 0) setConfirmNever(true);
+                            else saveDuration(mins);
                           }}
                         >
                           {mins === 0 ? t(label) : label}
                         </button>
                       ))}
                     </div>
+                    {confirmNever && (
+                      <div className="settings-actions">
+                        <strong>
+                          {t("Session Auto-Lock")} · {t("Never")}
+                        </strong>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmNever(false)}
+                        >
+                          {t("Cancel")}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={sessionLockBusy}
+                          onClick={() => saveDuration(0)}
+                        >
+                          {t("Confirm")}
+                        </button>
+                      </div>
+                    )}
                     {sessionLockError && (
                       <p className="field-error" role="alert">
                         {sessionLockError}

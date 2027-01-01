@@ -1,11 +1,14 @@
 package core
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/fased-ai/fased-app/internal/agents"
@@ -172,7 +175,7 @@ func TestI1ClientRoutes(t *testing.T) {
 	if got := check("POST", "/%6Cab/sync", "", 200); got["id"] != "lab" {
 		t.Error("encoded client ID not resolved")
 	}
-	check("POST", "/lab/approve-schema", `{"tool":"fixture_quote_lookup"}`, 200)
+	check("POST", "/lab/approve-schema", `{"tool":"fixture_quote_lookup"}`, 400)
 	check("DELETE", "/lab//", "", 404)
 	if got := check("DELETE", "/lab", "", 200); got["deleted"] != true || got["id"] != "lab" {
 		t.Error("wrong delete envelope")
@@ -226,5 +229,96 @@ func TestI2ClientListingLifetime(t *testing.T) {
 	after, err := reopenFixtureStore(t, s.dir).mcpHost().ReadToolResource(ctx, uri)
 	if err != nil || !reflect.DeepEqual(before, after) {
 		t.Fatal("reopened client list changed", err)
+	}
+}
+
+func TestToolReviewBinding(t *testing.T) {
+	s := fixtureStore(t)
+	var generation, calls atomic.Int32
+	s.mcpClientTransport = coreRTFunc(func(r *http.Request) (*http.Response, error) {
+		var req struct {
+			Method string
+			ID     int
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			return nil, err
+		}
+		result := map[string]any{}
+		switch req.Method {
+		case "tools/list":
+			tools := []any{}
+			if g := generation.Load(); g != 3 {
+				tool := map[string]any{"name": "quote_lookup", "description": "Read quote", "inputSchema": map[string]any{"type": "object", "maxProperties": g + 1}}
+				tools = append(tools, tool)
+				if g == 5 {
+					tools = append(tools, tool)
+				}
+			}
+			result["tools"] = tools
+		case "tools/call":
+			calls.Add(1)
+		}
+		raw, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": result})
+		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(bytes.NewReader(raw))}, nil
+	})
+	ts, token, csrf := startV2HTTPTestServer(t, s)
+	post := func(action string, body any, want int) mcpclient.ServerConfig {
+		t.Helper()
+		b, _ := json.Marshal(body)
+		r := doV2JSONRequest(t, "POST", ts.URL+"/api/v1/mcp/clients/lab/"+action, ts.URL, token, csrf, string(b), "application/json")
+		defer r.Body.Close()
+		var out mcpclient.ServerConfig
+		if err := json.NewDecoder(r.Body).Decode(&out); err != nil || r.StatusCode != want {
+			t.Errorf("%s got %d want %d %v", action, r.StatusCode, want, err)
+		}
+		return out
+	}
+	svc, err := s.mcpClientService()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const endpoint = "https://example.com/mcp"
+	_, err = svc.SaveServer(t.Context(), mcpclient.ServerInput{ID: "lab", Name: "Lab", Endpoint: endpoint, AllowedTools: []string{"quote_lookup"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	syncAt := func(n int32) map[string]string {
+		t.Helper()
+		generation.Store(n)
+		cfg := post("sync", nil, 200)
+		if len(cfg.Tools) != 1 {
+			t.Fatal("missing tool")
+		}
+		tool := cfg.Tools[0]
+		return map[string]string{"tool": tool.Name, "endpoint": cfg.Endpoint, "schemaSha256": tool.SchemaSHA256, "pendingSchemaSha256": tool.PendingSchemaSHA256}
+	}
+	syncAt(0)
+	before := syncAt(1)
+	current := syncAt(2)
+	const approve = "approve-schema"
+	named := map[string]string{"tool": "quote_lookup"}
+	post(approve, named, 400)
+	post(approve, before, 400)
+	for _, k := range []string{"schemaSha256", "pendingSchemaSha256", "endpoint"} {
+		original := current[k]
+		current[k] = "stale"
+		post(approve, current, 400)
+		current[k] = original
+	}
+	post("call", named, 400)
+	post(approve, current, 200)
+	post(approve, current, 400)
+	post("call", named, 200)
+	generation.Store(3)
+	post("sync", nil, 200)
+	post("call", named, 400)
+	returned := syncAt(4)
+	post("call", named, 400)
+	post(approve, returned, 200)
+	post("call", named, 200)
+	generation.Store(5)
+	post("sync", nil, 400)
+	if calls.Load() != 2 {
+		t.Errorf("got %d calls", calls.Load())
 	}
 }

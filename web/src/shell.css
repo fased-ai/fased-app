@@ -1545,3 +1545,33 @@
 .wt ::-webkit-scrollbar-thumb:hover {
   background: var(--wt-sb-thumb-hover);
 }
+
+.wt .shell-account-context {
+  display: grid;
+  text-align: start;
+  font-size: 12px;
+  line-height: 1.2;
+}
+.wt .shell-account-context [data-mode="Live"] {
+  color: var(--wt-warn);
+}
+.wt .shell-account-context [data-mode="Paper"] {
+  color: var(--shell-accent-text);
+}
+.wt .shell-account-context .shell-wallet-eq {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--wt-text-2);
+}
+@media (max-width: 1050px) {
+  .wt button.shell-wallets-pill .shell-wallet-eq,
+  .wt button.shell-wallets-pill .shell-wallet-pos-badge,
+  .wt button.shell-wallets-pill .shell-wallet-ord-badge {
+    display: none;
+  }
+  .wt .shell-account-context {
+    white-space: normal;
+    max-width: 130px;
+    font-size: 11px;
+  }
+}

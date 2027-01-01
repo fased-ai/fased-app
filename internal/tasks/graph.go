@@ -201,7 +201,7 @@ func TopologicalOrder(g *WorkflowGraph) ([]WorkflowNode, error) {
 		// Mappings can carry observations, never change reviewed authority.
 		for key := range e.PayloadMap {
 			switch strings.ToLower(strings.TrimSpace(key)) {
-			case "provider", "model", "prompt", "failclosed", "account", "accountid", "wallet", "wallethandle", "recipient", "recipients", "notificationchannels", "channel", "destination", "url", "scope", "tools", "mcpread", "venue", "symbol", "cluster", "amountusd", "ordertype", "notionalusd", "entryprice", "side", "qty", "quantity", "reduceonly":
+			case "params", "limit", "interval", "evalmode", "scriptid", "scriptdigest", "provider", "model", "prompt", "failclosed", "account", "accountid", "wallet", "wallethandle", "recipient", "recipients", "notificationchannels", "channel", "destination", "url", "scope", "tools", "mcpread", "venue", "symbol", "cluster", "amountusd", "ordertype", "notionalusd", "entryprice", "side", "qty", "quantity", "reduceonly":
 				return nil, fmt.Errorf("workflow edge %q cannot override %s", e.ID, key)
 			}
 		}
@@ -235,17 +235,32 @@ func TopologicalOrder(g *WorkflowGraph) ([]WorkflowNode, error) {
 // EvalPayloadMap projects selected keys/dot-paths from parentOutputJSON using payloadMapJSON.
 // When payloadMapJSON is empty or invalid, returns parentOutputJSON unchanged.
 func EvalPayloadMap(payloadMapJSON, parentOutputJSON string) string {
+	parent := parentPayload{raw: parentOutputJSON}
+	return parent.project(payloadMapJSON)
+}
+
+// One parent result feeds multiple links. Decode it only for mappings, on
+// the dispatch goroutine. Children receive independent serialized projections.
+type parentPayload struct {
+	raw     string
+	decoded bool
+	fields  map[string]any
+}
+
+func (p *parentPayload) project(payloadMapJSON string) string {
 	rawMap := strings.TrimSpace(payloadMapJSON)
 	if rawMap == "" {
-		return parentOutputJSON
+		return p.raw
 	}
 	var spec map[string]string
 	if err := json.Unmarshal([]byte(rawMap), &spec); err != nil || len(spec) == 0 {
-		return parentOutputJSON
+		return p.raw
 	}
-	var src map[string]any
-	if strings.TrimSpace(parentOutputJSON) != "" {
-		_ = json.Unmarshal([]byte(parentOutputJSON), &src)
+	if !p.decoded {
+		p.decoded = true
+		if strings.TrimSpace(p.raw) != "" {
+			_ = json.Unmarshal([]byte(p.raw), &p.fields)
+		}
 	}
 	projected := make(map[string]any, len(spec))
 	for dstKey, expr := range spec {
@@ -253,14 +268,14 @@ func EvalPayloadMap(payloadMapJSON, parentOutputJSON string) string {
 		if cleanDst == "" {
 			continue
 		}
-		projected[cleanDst] = evalPayloadExpr(strings.TrimSpace(expr), src)
+		projected[cleanDst] = evalPayloadExpr(strings.TrimSpace(expr), p.fields)
 	}
 	if len(projected) == 0 {
-		return parentOutputJSON
+		return p.raw
 	}
 	out, err := json.Marshal(projected)
 	if err != nil {
-		return parentOutputJSON
+		return p.raw
 	}
 	return string(out)
 }

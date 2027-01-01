@@ -253,25 +253,12 @@ func (s *Service) SetFreeze(ctx context.Context, walletID string, frozen bool, r
 	cur.Policy.PolicyHash = ComputePolicyHash(cur.Policy)
 	polBytes, _ := json.Marshal(cur.Policy)
 	nowSec := s.now().UTC().Unix()
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return WalletPublic{}, err
-	}
-	defer func() { _ = tx.Rollback() }()
-	if _, err := tx.ExecContext(ctx,
-		`UPDATE wallets SET policy_json = ?, updated_at = ? WHERE id = ?`,
-		string(polBytes), nowSec, cur.ID,
-	); err != nil {
-		return WalletPublic{}, err
-	}
 	action := "wallet_frozen"
 	if !frozen {
 		action = "wallet_unfrozen"
 	}
-	if err := s.appendAuditExecLocked(ctx, tx, cur.ID, action, firstStr(actor, "owner"), fmt.Sprintf("%s: %s", action, cur.Policy.FreezeReason), cur.Policy.PolicyHash); err != nil {
-		return WalletPublic{}, err
-	}
-	if err := tx.Commit(); err != nil {
+	if err := s.vaultControlLocked(ctx, frozen, cur.ID, action, firstStr(actor, "owner"), fmt.Sprintf("%s: %s", action, cur.Policy.FreezeReason), cur.Policy.PolicyHash,
+		"UPDATE wallets SET policy_json=?,updated_at=? WHERE id=?", string(polBytes), nowSec, cur.ID); err != nil {
 		return WalletPublic{}, err
 	}
 	return s.getWalletLocked(ctx, cur.ID)

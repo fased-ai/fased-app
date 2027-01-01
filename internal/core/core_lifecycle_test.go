@@ -874,6 +874,48 @@ func TestD3ServiceNotification(t *testing.T) {
 
 // Missing optional stores are normal. A persisted stop that cannot be
 // inspected must never be reported as permission to execute.
+func TestColdControlDuringFirstOpen(t *testing.T) {
+	s := &Store{dir: t.TempDir()}
+	dir := filepath.Join(s.dir, "automation")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "automation.sqlite"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	var slot serviceSlot[int]
+	ready := new(int)
+	lookup := func() error {
+		v, err := slot.existing(s, "automation", func() (*int, error) {
+			return slot.get(s, func(serviceInputs) (*int, error) {
+				return nil, errors.New("unexpected second open")
+			})
+		})
+		if err == nil && v != ready {
+			return errors.New("control did not use the published service")
+		}
+		return err
+	}
+	if err := lookup(); !errors.Is(err, venuecrypto.ErrUnavailable) {
+		t.Fatalf("unowned empty control: %v", err)
+	}
+	// Hold publication at the point where SQLite has created its file.
+	slot.mu.Lock()
+	done := make(chan error, 1)
+	go func() { done <- lookup() }()
+	select {
+	case err := <-done:
+		slot.mu.Unlock()
+		t.Fatalf("control decided before publication: %v", err)
+	case <-time.After(50 * time.Millisecond):
+	}
+	slot.current.Store(ready)
+	slot.mu.Unlock()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestCompletion2ColdControls(t *testing.T) {
 	for _, owner := range []string{"trade", "automation"} {
 		t.Run(owner, func(t *testing.T) {

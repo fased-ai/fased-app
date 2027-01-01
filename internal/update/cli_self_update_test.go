@@ -513,8 +513,8 @@ func TestStreamExtractZipTraversalAndAtomicPrevCopy(t *testing.T) {
 	if err := os.WriteFile(orig, payload, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := copyExecutableFileSynced(orig, prev); err != nil {
-		t.Fatalf("copyExecutableFileSynced: %v", err)
+	if err := copyBinarySynced(orig, prev, 0600); err != nil {
+		t.Fatalf("copyBinarySynced: %v", err)
 	}
 	if err := os.WriteFile(orig, []byte("new-broken"), 0o755); err != nil {
 		t.Fatal(err)
@@ -569,5 +569,23 @@ func TestResolveLatestDesktopManifestURLCanonicalAndLegacyFallback(t *testing.T)
 	m, pErr := ParseDesktopManifest(raw)
 	if pErr != nil || m.ReleaseTag != "v0.9.0-desktop" || m.Version != "0.9.0" {
 		t.Fatalf("ParseDesktopManifest failed on legacy fallback: m=%+v err=%v", m, pErr)
+	}
+}
+
+func TestOnlineUpdateRequiresPinBeforeDownload(t *testing.T) {
+	old := ManifestPubKeyHex
+	ManifestPubKeyHex = ""
+	defer func() { ManifestPubKeyHex = old }()
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Error("contacted mirror without a trusted publisher")
+		w.WriteHeader(http.StatusBadRequest)
+	}))
+	defer srv.Close()
+	_, err := SelfUpdateCLI(t.Context(), CLISelfUpdateOptions{
+		CurrentVersion: "0.7.7", ManifestURL: srv.URL + "/desktop-release-manifest.json",
+		HTTPClient: srv.Client(), AllowCustomHosts: true, TargetDir: t.TempDir(),
+	})
+	if err == nil || !strings.Contains(err.Error(), "manifest public key") {
+		t.Fatalf("publisher guard: %v", err)
 	}
 }

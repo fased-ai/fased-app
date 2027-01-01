@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { computeRiskPositionSize } from "./position-sizer";
+import { computeRiskPositionSize, scaledOrderLots } from "./position-sizer";
 
 describe("computeRiskPositionSize", () => {
   it("sizes a Long position cleanly from Risk % and floors to szDecimals", () => {
@@ -84,5 +84,50 @@ describe("computeRiskPositionSize", () => {
     });
     expect(shortBad.valid).toBe(false);
     expect(shortBad.error).toContain("above entry");
+  });
+});
+
+describe("scaled order lots", () => {
+  it("conserves entered lots at every level count", () => {
+    const market = { szDecimals: 2, lotSize: 0.01 };
+    expect(scaledOrderLots("1.000", 6, market)).toEqual({
+      scaledQuantity: "1",
+      quantities: [0.17, 0.17, 0.17, 0.17, 0.16, 0.16],
+    });
+    for (let n = 2; n <= 20; n++) {
+      for (const lots of [n, n + 1, 100, 123456]) {
+        const legs = scaledOrderLots(
+          (lots / 100).toFixed(2),
+          n,
+          market,
+        )!.quantities;
+        expect(legs).toHaveLength(n);
+        expect(legs.reduce((sum, v) => sum + Math.round(v * 100), 0)).toBe(
+          lots,
+        );
+      }
+    }
+    expect(scaledOrderLots("5", 2, { lotSize: 1 })?.quantities).toEqual([3, 2]);
+    expect(
+      scaledOrderLots(".00000003", 2, { szDecimals: 8 })?.quantities,
+    ).toEqual([2e-8, 1e-8]);
+  });
+  it("requires known lot precision and enough whole lots", () => {
+    for (const qty of [
+      "",
+      "0",
+      "0.05",
+      "1.001",
+      "1.0000000000000000001",
+      "1e3",
+      "-2",
+      "1000000000000000",
+    ]) {
+      expect(scaledOrderLots(qty, 6, { szDecimals: 2 })).toBeNull();
+    }
+    expect(scaledOrderLots("1", 2)).toBeNull();
+    expect(scaledOrderLots("1", 2, { szDecimals: 2, lotSize: 0.1 })).toBeNull();
+    for (const n of [0, 1, 2.5, 21, NaN])
+      expect(scaledOrderLots("10", n, { szDecimals: 2 })).toBeNull();
   });
 });

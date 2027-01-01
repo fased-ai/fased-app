@@ -11,7 +11,9 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/fased-ai/fased-app/internal/onchain"
 	"github.com/fased-ai/fased-app/internal/providersecrets"
@@ -257,10 +259,16 @@ type EncryptWriter struct {
 	closed      bool
 }
 
+// ValidNewPassphrase counts code points, not encoded bytes. Never apply
+// creation policy to old archives or trim the bytes used to derive the key.
+func ValidNewPassphrase(pass string) bool {
+	return utf8.ValidString(pass) && utf8.RuneCountInString(pass) >= MinPassphraseLength && strings.TrimSpace(pass) != ""
+}
+
 // NewEncryptWriter initializes an encrypted .fasedbackup stream and writes the authenticated header.
 // The returned streamKey copy may be used to seal keybag.enc and must be cleared by the caller.
 func NewEncryptWriter(dst io.Writer, passphrase string, hdr ArchiveHeader) (*EncryptWriter, []byte, error) {
-	if len(passphrase) < MinPassphraseLength {
+	if !ValidNewPassphrase(passphrase) {
 		return nil, nil, ErrWeakPassphrase
 	}
 	salt, err := vault.RandomBytes(16)

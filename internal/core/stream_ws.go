@@ -492,9 +492,9 @@ func moduleFrame[T any](event string, gap bool, ts int64, payload *T) streamOutb
 	return f
 }
 
-func userStreamFrame[T interface{ StreamMetadata() (string, int64) }](event T) streamOutboundFrame {
-	channel, timestamp := event.StreamMetadata()
-	return moduleFrame(channel, false, timestamp, &event)
+func userStreamFrame[T interface{ StreamMetadata() (string, int64, bool) }](event T) streamOutboundFrame {
+	channel, timestamp, gap := event.StreamMetadata()
+	return moduleFrame(channel, gap, timestamp, &event)
 }
 
 // Reserve before opening a provider. stopAll closes admission under the same

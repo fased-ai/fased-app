@@ -41,6 +41,7 @@ type Backend interface {
 	CreateNativeWalletCluster(ctx context.Context, namePrefix string, count int, role, primaryRPCURL string, policyTmpl ...ClusterPolicyTemplate) (rootID string, wallets []WalletPublic, err error)
 	DeriveNextClusterWallet(ctx context.Context, hdRootID, name, role, primaryRPCURL string, policyTmpl ...ClusterPolicyTemplate) (WalletPublic, error)
 	ExportEncryptedHDRootRecovery(ctx context.Context, hdRootID, passphrase, actor string) ([]byte, string, error)
+	PreviewEncryptedHDRootRecovery(ctx context.Context, raw []byte, passphrase string) ([]HDRecoveryAddress, error)
 	ImportEncryptedHDRootRecovery(ctx context.Context, archiveRaw []byte, passphrase, namePrefix string, count int, role, primaryRPCURL string) (rootID string, wallets []WalletPublic, err error)
 	RegisterHyperliquidAgentKey(ctx context.Context, req HyperliquidKeyRegisterRequest) (HyperliquidKeyPublic, error)
 	GenerateHyperliquidAgentKey(ctx context.Context, req HyperliquidKeyRegisterRequest) (HyperliquidKeyPublic, error)

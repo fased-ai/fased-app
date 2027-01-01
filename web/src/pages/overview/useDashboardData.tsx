@@ -3,7 +3,7 @@ import type { DashboardSession } from "./useDashboardSession";
 import type { OverviewLayout } from "./useOverviewLayout";
 import { portfolioHoldings } from "../../components/wallets/wallet-helpers";
 import { useLiveMargin } from "../../components/trade/useLiveMargin";
-import { useCallback, useEffect, useMemo } from "react";
+import { useCallback, useEffect, useMemo, useRef } from "react";
 import { mapWithConcurrency } from "../../lib/rpc-pace";
 import { fetchInstruments } from "../../market-data";
 import {
@@ -13,11 +13,7 @@ import {
   type WalletBalanceResult,
 } from "../../wallets";
 import { fetchMiningPortfolio, fetchMiningStatus } from "../../wen-mining";
-import {
-  getTradeState,
-  listTradeBots,
-  setGlobalKillSwitch,
-} from "../../trade-engine";
+import { getTradeState, listTradeBots } from "../../trade-engine";
 import { listUniversalTasks } from "../../tasks";
 import {
   automationStateLabel,
@@ -273,44 +269,47 @@ export function useDashboardData(
   );
 
   const totalUnrealizedPnl = useLiveMargin();
-  const emergencyTripped = Boolean(
-    session.autoState?.killSwitchActive || session.tradeSnap?.killSwitchActive,
-  );
+  const tradingStopped =
+    session.isReady && typeof session.tradeSnap?.killSwitchActive === "boolean"
+      ? session.tradeSnap.killSwitchActive
+      : null;
+  const automation =
+    session.isReady &&
+    typeof session.autoState?.killSwitchActive === "boolean" &&
+    typeof session.autoState.paused === "boolean"
+      ? session.autoState
+      : null;
+  const automationAction = !automation
+    ? null
+    : automation.killSwitchActive
+      ? "unkill"
+      : automation.paused
+        ? "resume"
+        : "pause";
+  const automationActionLabel = !automationAction
+    ? "Automation status unknown"
+    : automationAction === "pause"
+      ? "Pause automation"
+      : "Resume automation";
+  const pending = useRef(false);
+  const controlDisabled = session.controlBusy || !automationAction;
 
-  const controlDisabled =
-    !session.isReady ||
-    session.controlBusy ||
-    !session.autoState ||
-    !session.tradeSnap;
-  async function toggleAutomationState() {
-    if (controlDisabled) return;
+  async function applyAutomationAction() {
+    if (controlDisabled || pending.current || !automationAction) return;
+    pending.current = true;
     session.setControlBusy(true);
     session.setLoadError("");
     try {
-      if (emergencyTripped) {
-        if (session.autoState?.killSwitchActive) {
-          session.setAutoState(
-            await setAutomationState(session.core, "unkill"),
-          );
-        }
-        if (session.tradeSnap?.killSwitchActive) {
-          await setGlobalKillSwitch(
-            session.core,
-            false,
-            "Cleared from Dashboard",
-          );
-          session.setTradeSnap(await getTradeState(session.core));
-        }
-      } else {
-        const action = session.autoState?.paused ? "resume" : "pause";
-        const next = await setAutomationState(session.core, action);
-        session.setAutoState(next);
-      }
+      session.setAutoState(
+        await setAutomationState(session.core, automationAction),
+      );
     } catch (err) {
+      session.setAutoState(null);
       session.setLoadError(
         err instanceof Error ? err.message : "Failed to update control state",
       );
     } finally {
+      pending.current = false;
       session.setControlBusy(false);
     }
   }
@@ -327,13 +326,15 @@ export function useDashboardData(
   );
 
   const round = session.mining?.round;
-  const automationLabel = session.autoState
-    ? automationStateLabel(session.autoState)
-    : "—";
+  const automationLabel = automation
+    ? automationStateLabel(automation)
+    : "Automation status unknown";
 
   return {
     controlDisabled,
-    toggleAutomationState,
+    applyAutomationAction,
+    automationActionLabel,
+    automationAction,
     reload,
     totalSol,
     liveWalletCount,
@@ -341,7 +342,7 @@ export function useDashboardData(
     runningBotsCount,
     activePlans,
     totalUnrealizedPnl,
-    emergencyTripped,
+    tradingStopped,
     handleBridgeSelectSymbol,
     round,
     automationLabel,

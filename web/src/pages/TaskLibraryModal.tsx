@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { formatHubPrice, hubKindLabel, type HubPackage } from "../hub-library";
 import { Dialog } from "../components/shared";
-import { parseTaskFlowMeta } from "../hub-library";
+import { hubReplayLabel, parseTaskFlowMeta } from "../hub-library";
 import {
   Check,
   Download,
@@ -192,6 +192,7 @@ export function TaskLibraryModal({
               ) : (
                 hubPackages.map((pkg) => {
                   const meta = parseTaskFlowMeta(pkg);
+                  const replay = hubReplayLabel(pkg, t);
                   return (
                     <div key={pkg.id} className="f-row tsk-lib-row">
                       <div className="tsk-lib-main">
@@ -220,9 +221,10 @@ export function TaskLibraryModal({
                           {meta?.capabilities?.requiresRuleAudit && (
                             <span className="f-pill">{t("Rule Audit")}</span>
                           )}
-                          {meta?.proofReceipts?.paperJournal?.anonymized && (
-                            <span className="f-pill is-ok">
-                              {t("Paper Proof")}
+                          {(replay ||
+                            meta?.proofReceipts?.paperJournal?.anonymized) && (
+                            <span className="f-pill">
+                              {replay || t("Paper Proof")}
                             </span>
                           )}
                           {meta?.forkedFrom?.packageId && (

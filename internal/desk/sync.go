@@ -162,10 +162,13 @@ func (s *Sources) Sync(ctx context.Context, svc *Service) (map[string]any, error
 	}
 
 	// 2. Sync round-trip matched Hyperliquid & Lighter fills (Mainnet + Testnet, FIFO Perp + Spot, candle MAE/MFE).
-	if venues, vErr := s.Accounts.List(); vErr == nil {
+	venues, vErr := s.Accounts.List()
+	hlPartial := vErr != nil
+	if vErr == nil {
 		for _, v := range venues {
 			if strings.EqualFold(v.Venue, marketdata.VenueHyperliquid) || strings.EqualFold(v.Venue, marketdata.VenueHyperliquidTestnet) {
-				hlSynced, hlSkipped, _ := s.syncHyperliquidVenueAccountToJournal(ctx, svc, v.ID, v.Network, nowMs, "")
+				hlSynced, hlSkipped, hlErr := s.syncHyperliquidVenueAccountToJournal(ctx, svc, v.ID, v.Network, nowMs, "")
+				hlPartial = hlPartial || hlErr != nil
 				synced += hlSynced
 				skipped += hlSkipped
 				continue
@@ -200,6 +203,7 @@ func (s *Sources) Sync(ctx context.Context, svc *Service) (map[string]any, error
 		return nil, err
 	}
 	return map[string]any{
+		"hyperliquidHistoryPartial": hlPartial,
 		"walletHistoryPartial":      partial || solErr != nil,
 		"predictionHistoryPartial":  predictionErr != nil || writeErr != nil,
 		"predictionFeesUnavailable": len(polyEntries) > 0,
@@ -335,8 +339,9 @@ func closedVenueEntry(e JournalEntry, f tradeexec.JournalFill, mode string, entr
 	e.Mode, e.Symbol = mode, f.Symbol
 	e.Score, e.Outcome = 8, classifyClosedOutcome(net)
 	e.EntryPrice, e.ExitPrice, e.Quantity = entry, f.Price, qty
-	e.FeeUSD = math.Round(fees*1e6) / 1e6
-	e.PnLUSD = math.Round(net*1e6) / 1e6
+	// Partial closes share the opening fee. Preserve the risk ledger's precision.
+	e.FeeUSD = math.Round(fees*1e8) / 1e8
+	e.PnLUSD = math.Round(net*1e8) / 1e8
 	e.CreatedAt, e.ClosedAt, e.UpdatedAt = opened, f.AtMS, f.AtMS
 	return e
 }

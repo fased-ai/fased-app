@@ -1,6 +1,8 @@
 package window
 
 import (
+	"context"
+	wr "github.com/wailsapp/wails/v2/pkg/runtime"
 	"runtime"
 
 	fasedapp "github.com/fased-ai/fased-app"
@@ -32,6 +34,14 @@ func MacApplicationMenu() *menu.Menu {
 func Options(data string) *options.App {
 	h := desktop.NewHandler(data, fasedapp.UI())
 	return &options.App{
+		OnDomReady: func(ctx context.Context) {
+			h.SetArchiveSaver(func() (string, error) {
+				return wr.SaveFileDialog(ctx, wr.SaveDialogOptions{DefaultFilename: "fased-backup.fasedbackup", Filters: []wr.FileFilter{{DisplayName: "Fased backup", Pattern: "*.fasedbackup"}}})
+			})
+			h.SetArchivePicker(func() (string, error) {
+				return wr.OpenFileDialog(ctx, wr.OpenDialogOptions{Filters: []wr.FileFilter{{DisplayName: "Fased backup", Pattern: "*.fasedbackup"}}})
+			})
+		},
 		Title:            "Fased App",
 		Width:            1440,
 		Height:           940,

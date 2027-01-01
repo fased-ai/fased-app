@@ -11,11 +11,15 @@ import {
   type FootprintBar,
   type FootprintSeries,
   type OrderBookSnapshot,
-  type OrderbookHeatmap,
   type TPOSessionProfile,
 } from "../../market-data";
 import { mergeBookSnapshotIntoHeatmap } from "./orderflow-primitives";
 
+import {
+  depthResult,
+  recordingReadError,
+  type DepthRead,
+} from "./ChartDepthStatus";
 import type { useChartSeries } from "./useChartSeries";
 export function useChartDepth({
   tile,
@@ -53,17 +57,26 @@ export function useChartDepth({
   const enabled = effectiveActive && core.mode === "ready";
   const live = decisionTime == null;
   const depthKey = seriesKey + "|" + (decisionTime ?? "live");
-  const [book, setBook] = useState<{
-    key: string;
-    data: OrderbookHeatmap;
-  } | null>(null);
+  const [book, setBook] = useState<(DepthRead & { key: string }) | null>(null);
   const [flow, setFlow] = useState<{
     key: string;
     data: FootprintSeries;
   } | null>(null);
-  const [failure, setFailure] = useState("");
+  const [failedFlow, setFailure] = useState<{
+    key: string;
+    label: string;
+  } | null>(null);
   const footprint = flow?.key === depthKey ? flow.data : null;
-  const heatmap = book?.key === depthKey ? book.data : null;
+  const failure =
+    !footprint &&
+    failedFlow?.key === depthKey &&
+    (isFootprint || showOnCandleFootprint)
+      ? t(failedFlow.label)
+      : "";
+  const depthRead =
+    enabled && showHeatmap && !isFootprint && book?.key === depthKey
+      ? book
+      : null;
   const [tpoProfile, setTpoProfile] = useState<TPOSessionProfile | null>(null);
   const visibleFootprint = useMemo(() => {
     if (decisionTime == null)
@@ -79,12 +92,7 @@ export function useChartDepth({
         (b.sourceKind === "ticks" || b.sourceKind === "partial_ticks"),
     );
   }, [footprint, decisionTime, barSeconds]);
-  const visibleHeatmap =
-    decisionTime == null
-      ? heatmap
-      : heatmap?.source === "recorder-sqlite" && heatmap.to === decisionTime
-        ? heatmap
-        : null;
+  const visibleHeatmap = depthRead?.data?.slices.length ? depthRead.data : null;
 
   useEffect(() => {
     if (!enabled || !showHeatmap || isFootprint) {
@@ -100,9 +108,17 @@ export function useChartDepth({
       to: decisionTime ?? undefined,
     })
       .then((data) => {
-        if (!ac.signal.aborted && !received) setBook({ key: depthKey, data });
+        if (!ac.signal.aborted && !received)
+          setBook({ key: depthKey, ...depthResult(data, decisionTime) });
       })
-      .catch(() => {});
+      .catch((err) => {
+        if (!ac.signal.aborted && !received)
+          setBook({
+            key: depthKey,
+            data: null,
+            failure: recordingReadError(err, "depth"),
+          });
+      });
     const stop = live
       ? streamClient?.subscribe(
           `heatmap:${streamVenue}:${streamSymbol}`,
@@ -154,7 +170,7 @@ export function useChartDepth({
 
   useEffect(() => {
     setFlow(null);
-    setFailure("");
+    setFailure(null);
     if (!enabled || (!isFootprint && !showOnCandleFootprint)) return;
     const ac = new AbortController();
     void fetchFootprint(
@@ -178,9 +194,10 @@ export function useChartDepth({
       })
       .catch((err) => {
         if (!ac.signal.aborted)
-          setFailure(
-            err instanceof Error ? err.message : "Failed to load footprint",
-          );
+          setFailure({
+            key: depthKey,
+            label: recordingReadError(err, "trades"),
+          });
       });
     const stop = live
       ? streamClient?.subscribe(
@@ -259,6 +276,8 @@ export function useChartDepth({
     footprint,
     visibleFootprint,
     visibleHeatmap,
+    depthRead,
+    tradeFailure: failure,
     tpoProfile: live ? tpoProfile : null,
     loading: isFootprint ? loading : series.loading,
     error: isFootprint ? failure : series.error,

@@ -16,14 +16,17 @@ import (
 )
 
 type wfNodeState struct {
-	executed   bool
-	unreached  bool
-	failed     bool
-	condPassed bool
-	sigEmitted bool
-	thrHit     bool
-	outJSON    string
-	evidence   []observation
+	// Only evaluated script exits on matched edges can constrain Paper orders.
+	// Payload maps and unrelated branches must not supply this flag.
+	paperExitSide string
+	executed      bool
+	unreached     bool
+	failed        bool
+	condPassed    bool
+	sigEmitted    bool
+	thrHit        bool
+	outJSON       string
+	evidence      []observation
 }
 
 func matchesWorkflowEdge(e tasks.WorkflowEdge, srcNode, dstNode tasks.WorkflowNode, st wfNodeState) bool {
@@ -113,7 +116,7 @@ func macroSizeScaleFromCtx(ctx context.Context) float64 {
 // RunGraph runs a task's visual n8n-style WorkflowGraph in deterministic topological order
 // with real per-edge condition/branch routing, PayloadMap projection, fail-closed AI governor gating,
 // bar-close FasedScript dedupe, and live node pulses.
-func (s Runtime) RunGraph(ctx context.Context, task tasks.Task, input tasks.RunInput) (tasks.RunOutput, error) {
+func (s Runtime) RunGraph(ctx context.Context, task tasks.Task, input tasks.RunInput) (result tasks.RunOutput, runErr error) {
 	if input.MacroGuardActive && input.MacroGuardAction == "reduce_size" && input.MacroSizeMultiplier > 0 && input.MacroSizeMultiplier < 1 {
 		ctx = withMacroSizeScale(ctx, input.MacroSizeMultiplier)
 	}
@@ -127,7 +130,7 @@ func (s Runtime) RunGraph(ctx context.Context, task tasks.Task, input tasks.RunI
 		}
 	}
 	records := map[string]researchRecord{}
-	var researchErr error
+	var researchErr, nodeErr error
 	frame := workspaceFrame(ctx)
 	if task.Imported() && frame == nil {
 		return tasks.RunOutput{}, errors.New("imported graph requires Paper review")
@@ -139,6 +142,7 @@ func (s Runtime) RunGraph(ctx context.Context, task tasks.Task, input tasks.RunI
 	eng, _ := s.Tasks()
 	nodeByID := make(map[string]tasks.WorkflowNode, len(ordered))
 	inEdges := make(map[string][]tasks.WorkflowEdge, len(ordered))
+	var mappedSources map[string]bool
 	for _, n := range ordered {
 		if !research && task.ExecMode != tasks.ExecStandalone && n.Kind == tasks.NodeKindAIGovernor && !isNewsAIGovernorSubtype(n.Subtype) {
 			if _, _, err := task.AISelection(n); err != nil {
@@ -150,12 +154,27 @@ func (s Runtime) RunGraph(ctx context.Context, task tasks.Task, input tasks.RunI
 	if task.WorkflowGraph != nil {
 		for _, e := range task.WorkflowGraph.Edges {
 			inEdges[e.Target] = append(inEdges[e.Target], e)
+			if len(e.PayloadMap) > 0 {
+				if mappedSources == nil {
+					mappedSources = make(map[string]bool)
+				}
+				mappedSources[e.Source] = true
+			}
 		}
 	}
 
 	traces := make([]tasks.NodeTrace, 0, len(ordered))
 	nodeStates := make(map[string]wfNodeState, len(ordered))
 	var finalOut tasks.RunOutput
+	// Only the graph knows what prior nodes already consumed. Keep their
+	// counters even on an early, redacted return. Never publish a partial action.
+	defer func() {
+		if recover() != nil {
+			result = tasks.RunOutput{Status: "uncertain"}
+			runErr = errors.New("workflow interrupted, reconcile the outcome before retrying")
+		}
+		result.TokensIn, result.TokensOut, result.CostMicroUSD = finalOut.TokensIn, finalOut.TokensOut, finalOut.CostMicroUSD
+	}()
 	finalOut.Status = "completed"
 	var firstRejection *tasks.WorkflowRejection
 	var anyActionExecuted bool
@@ -194,6 +213,9 @@ func (s Runtime) RunGraph(ctx context.Context, task tasks.Task, input tasks.RunI
 	}
 
 	for _, node := range ordered {
+		if err := ctx.Err(); err != nil {
+			return tasks.RunOutput{}, err
+		}
 		nStart := time.Now()
 		trace := tasks.NodeTrace{
 			NodeID:  node.ID,
@@ -203,6 +225,7 @@ func (s Runtime) RunGraph(ctx context.Context, task tasks.Task, input tasks.RunI
 			Status:  "completed",
 		}
 		effectiveCfg := cloneNodeConfig(node.Config)
+		var paperExitSide string
 
 		if edges := inEdges[node.ID]; len(edges) > 0 {
 			matchedAny := false
@@ -215,6 +238,13 @@ func (s Runtime) RunGraph(ctx context.Context, task tasks.Task, input tasks.RunI
 					continue
 				}
 				matchedAny = true
+				if side := srcState.paperExitSide; side != "" {
+					if paperExitSide != "" && paperExitSide != side {
+						paperExitSide = "conflict"
+					} else {
+						paperExitSide = side
+					}
+				}
 				if len(e.PayloadMap) > 0 && strings.TrimSpace(srcState.outJSON) != "" {
 					if pmB, pmErr := json.Marshal(e.PayloadMap); pmErr == nil {
 						mappedStr := tasks.EvalPayloadMap(string(pmB), srcState.outJSON)
@@ -248,12 +278,15 @@ func (s Runtime) RunGraph(ctx context.Context, task tasks.Task, input tasks.RunI
 				return finalOut, err
 			}
 		}
-		st := wfNodeState{executed: true, condPassed: true}
+		st := wfNodeState{executed: true, condPassed: true, paperExitSide: paperExitSide}
 
 		switch node.Kind {
 		case tasks.NodeKindTrigger:
 			if isNewsTriggerSubtype(node.Subtype) {
 				sig, thr, sum := s.evalNewsTriggerNode(ctx, node, effectiveCfg, task, input, graphContext)
+				if strings.EqualFold(strings.TrimSpace(node.Subtype), tasks.SubtypeNewsEvent) && !sig {
+					st.unreached, trace.Status = true, "skipped"
+				}
 				st.sigEmitted = sig
 				st.thrHit = thr
 				finalOut.SignalEmitted = finalOut.SignalEmitted || sig
@@ -275,6 +308,15 @@ func (s Runtime) RunGraph(ctx context.Context, task tasks.Task, input tasks.RunI
 			}
 
 		case tasks.NodeKindData:
+			if strings.EqualFold(strings.TrimSpace(node.Subtype), tasks.SubtypeStoryCluster) {
+				available, thr, sum := s.evalStoryCluster(ctx, effectiveCfg, graphContext)
+				if !available {
+					st.unreached, trace.Status = true, "skipped"
+				}
+				st.thrHit, trace.Summary = thr, sum
+				finalOut.ThresholdHit = finalOut.ThresholdHit || thr
+				break
+			}
 			if isNewsDataSubtype(node.Subtype) {
 				thr, sum := s.evalNewsDataNode(ctx, node, effectiveCfg, task, graphContext)
 				st.thrHit = thr
@@ -542,6 +584,16 @@ func (s Runtime) RunGraph(ctx context.Context, task tasks.Task, input tasks.RunI
 						finalOut.ThresholdHit = true
 						if sigSide != "" {
 							graphContext["signalSide"] = sigSide
+							if task.ExecutionBinding.OrderAccount() == trade.ExecutionModePaper {
+								switch graphContext["strategySignal"] {
+								case "exit_long", "exit_short":
+									if st.paperExitSide != "" && st.paperExitSide != sigSide {
+										st.paperExitSide = "conflict"
+									} else {
+										st.paperExitSide = sigSide
+									}
+								}
+							}
 						}
 						graphContext["scriptId"] = scriptID
 						trace.Summary = sigSummary
@@ -623,9 +675,9 @@ func (s Runtime) RunGraph(ctx context.Context, task tasks.Task, input tasks.RunI
 				st.sigEmitted = true
 			} else if isNewsAIGovernorSubtype(node.Subtype) {
 				approved, rejCode, sum, an, gErr := s.evalNewsAIGovernorNode(ctx, node, effectiveCfg, task, graphContext)
-				finalOut.TokensIn += int64(an.TokensIn)
-				finalOut.TokensOut += int64(an.TokensOut)
-				finalOut.CostMicroUSD += an.CostMicroUSD
+				if err := finalOut.AddUsage(int64(an.TokensIn), int64(an.TokensOut), an.CostMicroUSD); err != nil {
+					return finalOut, err
+				}
 				if gErr != nil {
 					trace.Status = "failed"
 					trace.Summary = sum
@@ -699,6 +751,13 @@ func (s Runtime) RunGraph(ctx context.Context, task tasks.Task, input tasks.RunI
 					govInput.ParentOutputJSON = string(ctxBytes)
 				}
 				govOut, gErr := s.govern(ctx, govTask, personas, skills, finalOut, govInput, failClosed)
+				if err := finalOut.AddUsage(govOut.TokensIn, govOut.TokensOut, govOut.CostMicroUSD); err != nil {
+					return finalOut, err
+				}
+				if govOut.Status == "uncertain" {
+					finalOut.Status, finalOut.RecommendPause, finalOut.PauseReason = govOut.Status, true, govOut.PauseReason
+					return finalOut, gErr
+				}
 				if gErr != nil {
 					trace.Status = "failed"
 					trace.Summary = gErr.Error()
@@ -709,9 +768,6 @@ func (s Runtime) RunGraph(ctx context.Context, task tasks.Task, input tasks.RunI
 						finalOut.PauseReason = gErr.Error()
 					}
 				} else {
-					finalOut.TokensIn += govOut.TokensIn
-					finalOut.TokensOut += govOut.TokensOut
-					finalOut.CostMicroUSD += govOut.CostMicroUSD
 					finalOut.RecommendPause = finalOut.RecommendPause || govOut.RecommendPause
 					if govOut.PauseReason != "" {
 						finalOut.PauseReason = govOut.PauseReason
@@ -742,7 +798,7 @@ func (s Runtime) RunGraph(ctx context.Context, task tasks.Task, input tasks.RunI
 				st.condPassed = false
 				break
 			}
-			if err := node.ValidateOrderTarget(effectiveCfg, task.ExecutionBinding); err != nil {
+			if err := task.ValidateOrderTarget(node, effectiveCfg); err != nil {
 				finalOut.Status = "failed"
 				finalOut.ActionTaken = "invalid_order_target"
 				return finalOut, err
@@ -1138,6 +1194,10 @@ func (s Runtime) RunGraph(ctx context.Context, task tasks.Task, input tasks.RunI
 						finalOut.Status, finalOut.ActionTaken = "failed", "trade_order_failed"
 						return finalOut, errors.New("order outside task spend limit")
 					}
+					if st.paperExitSide != "" && st.paperExitSide != side {
+						finalOut.Status, finalOut.ActionTaken = "failed", "trade_order_failed"
+						return finalOut, errors.New("order side conflicts with Paper strategy exit")
+					}
 					qty := boundedQuantity(notionalUSD, refPrice)
 					req := trade.OrderRequest{
 						Venue:      venue,
@@ -1146,6 +1206,7 @@ func (s Runtime) RunGraph(ctx context.Context, task tasks.Task, input tasks.RunI
 						Strategy:   orderType,
 						Side:       side,
 						Quantity:   qty,
+						ReduceOnly: st.paperExitSide != "",
 						StoryID:    contextString(graphContext, "storyId"),
 						ClusterKey: contextString(graphContext, "clusterKey"),
 					}
@@ -1217,20 +1278,26 @@ func (s Runtime) RunGraph(ctx context.Context, task tasks.Task, input tasks.RunI
 			}
 		}
 
+		if st.failed && nodeErr == nil {
+			nodeErr = fmt.Errorf("workflow node %s failed", node.ID)
+		}
 		trace.DurationMs = time.Since(nStart).Milliseconds()
 		traces = append(traces, trace)
-		nodeOutMap := make(map[string]any, len(graphContext)+5)
-		for k, v := range graphContext {
-			nodeOutMap[k] = v
-		}
-		nodeOutMap["nodeId"] = node.ID
-		nodeOutMap["status"] = trace.Status
-		nodeOutMap["summary"] = trace.Summary
-		nodeOutMap["condPassed"] = st.condPassed
-		nodeOutMap["signalEmitted"] = st.sigEmitted
-		nodeOutMap["thresholdHit"] = st.thrHit
-		if outB, oErr := json.Marshal(nodeOutMap); oErr == nil {
-			st.outJSON = string(outB)
+		// Snapshot mapped outputs now, before another node changes the context.
+		if mappedSources[node.ID] {
+			nodeOutMap := make(map[string]any, len(graphContext)+5)
+			for k, v := range graphContext {
+				nodeOutMap[k] = v
+			}
+			nodeOutMap["nodeId"] = node.ID
+			nodeOutMap["status"] = trace.Status
+			nodeOutMap["summary"] = trace.Summary
+			nodeOutMap["condPassed"] = st.condPassed
+			nodeOutMap["signalEmitted"] = st.sigEmitted
+			nodeOutMap["thresholdHit"] = st.thrHit
+			if outB, oErr := json.Marshal(nodeOutMap); oErr == nil {
+				st.outJSON = string(outB)
+			}
 		}
 		nodeStates[node.ID] = st
 		if node.Kind == tasks.NodeKindAction && input.RunID != "" && eng != nil && task.Attachments.GrantID != "" {
@@ -1288,6 +1355,10 @@ func (s Runtime) RunGraph(ctx context.Context, task tasks.Task, input tasks.RunI
 	}
 	resB, _ := json.Marshal(resPayload)
 	finalOut.ResultJSON = string(resB)
+	if nodeErr != nil && researchErr == nil && (finalOut.Status == "completed" || finalOut.Status == "skipped") {
+		finalOut.Status, finalOut.ActionTaken = "failed", "workflow_graph_failed"
+		return finalOut, nodeErr
+	}
 	return finalOut, researchErr
 }
 

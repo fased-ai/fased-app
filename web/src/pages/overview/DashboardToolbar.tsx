@@ -18,7 +18,7 @@ import {
   OVERVIEW_TEMPLATES,
 } from "../../components/overview/overview-templates";
 import { formatCurrencyUSD } from "../../quantlab-desk";
-import { formatSol, formatUsdPrice, formatCountdown } from "./view";
+import { formatSol } from "./view";
 export function DashboardToolbar({
   dashboardData,
   session,
@@ -32,60 +32,41 @@ export function DashboardToolbar({
     <>
       <header className="wt-subbar dash-topbar">
         <div className="wt-subbar-left dash-subbar-left">
-          {dashboardData.emergencyTripped && (
-            <button
-              type="button"
-              className="dash-alert-pill"
-              disabled={dashboardData.controlDisabled}
-              onClick={() => void dashboardData.toggleAutomationState()}
-            >
-              <Shield size={12} aria-hidden="true" />
-              <span>{session.t("Emergency Stop")}</span>
-              <strong>{session.t("Resume")}</strong>
-            </button>
+          {dashboardData.tradingStopped === null ? (
+            <span role="status">{session.t("Trading status unknown")}</span>
+          ) : (
+            dashboardData.tradingStopped && (
+              <button
+                type="button"
+                className="dash-alert-pill"
+                onClick={() => session.navigate("trade")}
+              >
+                <Shield size={12} aria-hidden="true" />
+                <span>{session.t("Trading stopped")}</span>
+                <strong>{session.t("Open Trade")}</strong>
+              </button>
+            )
+          )}
+          {dashboardData.automationAction === null ? (
+            <span role="status">{session.t("Automation status unknown")}</span>
+          ) : (
+            dashboardData.automationAction === "unkill" && (
+              <button
+                type="button"
+                className="dash-alert-pill"
+                disabled={dashboardData.controlDisabled}
+                onClick={() => void dashboardData.applyAutomationAction()}
+              >
+                <Shield size={12} aria-hidden="true" />
+                <span>{session.t("Automation stopped")}</span>
+                <strong>
+                  {session.t(dashboardData.automationActionLabel)}
+                </strong>
+              </button>
+            )
           )}
 
           <section className="dash-kpis" aria-label={session.t("Status")}>
-            <button
-              type="button"
-              className="dash-kpi"
-              data-kpi="portfolio"
-              onClick={() => session.navigate("wallets/overview")}
-            >
-              <span className="dash-kpi-label">{session.t("Portfolio")}</span>
-              <strong className="dash-kpi-value mono">
-                {dashboardData.totalSol == null
-                  ? "—"
-                  : formatSol(dashboardData.totalSol)}
-              </strong>
-              <small className="dash-kpi-sub mono">
-                {session.t("Live")} · {dashboardData.liveWalletCount}
-              </small>
-            </button>
-
-            <button
-              type="button"
-              className="dash-kpi"
-              data-kpi="mining"
-              onClick={() => session.navigate("mine")}
-            >
-              <span className="dash-kpi-label">{session.t("WEN Mining")}</span>
-              <strong className="dash-kpi-value mono">
-                {dashboardData.round
-                  ? dashboardData.round.markPriceUsd > 0
-                    ? formatUsdPrice(dashboardData.round.markPriceUsd)
-                    : `#${dashboardData.round.roundSlot}`
-                  : "—"}
-              </strong>
-              {dashboardData.round && (
-                <small className="dash-kpi-sub mono">
-                  {dashboardData.round.markPriceUsd > 0
-                    ? `#${dashboardData.round.roundSlot} · ${formatCountdown(dashboardData.round.remainingSec)}`
-                    : `${formatCountdown(dashboardData.round.remainingSec)} · ${formatSol(dashboardData.round.totalPoolSol)}`}
-                </small>
-              )}
-            </button>
-
             <button
               type="button"
               className="dash-kpi"
@@ -125,6 +106,22 @@ export function DashboardToolbar({
                   })}
                 </small>
               )}
+            </button>
+            <button
+              type="button"
+              className="dash-kpi"
+              data-kpi="portfolio"
+              onClick={() => session.navigate("wallets/overview")}
+            >
+              <span className="dash-kpi-label">{session.t("Solana")}</span>
+              <strong className="dash-kpi-value mono">
+                {dashboardData.totalSol == null
+                  ? "—"
+                  : formatSol(dashboardData.totalSol)}
+              </strong>
+              <small className="dash-kpi-sub mono">
+                {session.t("Mainnet")} · {dashboardData.liveWalletCount}
+              </small>
             </button>
           </section>
         </div>

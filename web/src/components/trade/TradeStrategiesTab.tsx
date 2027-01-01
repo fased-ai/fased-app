@@ -1,3 +1,4 @@
+import { HistoricalReplay } from "./HistoricalReplay";
 import { initialRuleSource as DEFAULT_SCRIPT_SOURCE } from "./strategy-rules";
 import { StrategyRules } from "./StrategyRules";
 import { StrategyStudies } from "./StrategyStudies";
@@ -84,6 +85,10 @@ import {
 } from "./HubRegistryControls";
 import {
   buildStrategyWorkflowGraph,
+  buildStudioDraft,
+  studioSaveRevision,
+  applyStudioTask,
+  studioPageSize,
   strategyTemplate,
   workflowSymbol,
   STRATEGY_WORKFLOW_TEMPLATES,
@@ -94,7 +99,6 @@ import {
   TRADE_WORKSPACES_STORAGE_KEY,
 } from "../../trade-workspaces";
 import {
-  buildStrategyTaskDraft,
   exportScriptToHub,
   exportTaskToHub,
   forkHubPackage,
@@ -186,9 +190,12 @@ export function TradeStrategiesTab({
   const [railMode, setRailMode] = useState<"library" | "hub">("library");
   const [studioMode, setStudioMode] = useState<"script" | "workflow">("script");
   const [selectedWorkflowId, setSelectedWorkflowId] = useState("");
-  const [workflowLatestRun, setWorkflowLatestRun] = useState<TaskRun | null>(
-    null,
-  );
+  const [lastRun, setWorkflowLatestRun] = useState<TaskRun | null>(null);
+  const workflowLatestRun =
+    lastRun?.taskId === selectedWorkflowId ? lastRun : null;
+  const runRequest = useRef(0);
+  const workflowIdRef = useRef(selectedWorkflowId);
+  workflowIdRef.current = selectedWorkflowId;
   const [searchQuery, setSearchQuery] = useState("");
   const [scripts, setScripts] = useState<LabScript[]>([]);
   const [hubPackages, setHubPackages] = useState<HubPackage[]>([]);
@@ -208,13 +215,12 @@ export function TradeStrategiesTab({
   const [tradingTasks, setTradingTasks] = useState<UniversalTask[]>([]);
   const [installedTaskNotice, setInstalledTaskNotice] = useState("");
 
-  const [selectedScriptId, setSelectedScriptId] = useState("");
+  const [selectedScript, setSelectedScript] = useState<LabScript | null>(null);
+  const selectedScriptId = selectedScript?.id ?? "";
   const [scriptIdInput, setScriptIdInput] = useState("custom-ema-rsi");
   const [scriptNameInput, setScriptNameInput] = useState("Custom Strategy");
   const [scriptCatInput, setScriptCatInput] = useState("trend");
-  const [scriptSourceInput, setScriptSourceInput] = useState(
-    DEFAULT_SCRIPT_SOURCE,
-  );
+  const [scriptSourceInput, setSource] = useState(DEFAULT_SCRIPT_SOURCE);
 
   const [venue, setVenue] = useState(defaultVenue || "hyperliquid");
   const [symbol, setSymbol] = useState(defaultSymbol || "BTC");
@@ -233,6 +239,11 @@ export function TradeStrategiesTab({
   const [paramOverrides, setParamOverrides] = useState<Record<string, number>>(
     {},
   );
+  // A draft replacement must not inherit another script's trial inputs.
+  function setScriptSourceInput(source: string) {
+    setParamOverrides({});
+    setSource(source);
+  }
   const [customFeeds, setCustomFeeds] = useState<CustomFeedSummary[]>([]);
   const [tradeAccounts, setTradeAccounts] = useState<TradeAccountOption[]>([
     { id: "paper", label: "Paper", kind: "paper", executionMode: "paper" },
@@ -245,8 +256,14 @@ export function TradeStrategiesTab({
   const [deployLossCap, setDeployLossCap] = useState(100);
 
   const [versionsOpen, setVersionsOpen] = useState(false);
-  const [scriptVersions, setScriptVersions] = useState<ScriptVersion[]>([]);
-  const [versionsLoading, setVersionsLoading] = useState(false);
+  const [history, setHistory] = useState<{
+    script: LabScript;
+    versions: ScriptVersion[];
+    failed?: boolean;
+  } | null>(null);
+  const currentHistory = history?.script === selectedScript ? history : null;
+  const scriptVersions = currentHistory?.versions ?? [];
+  const versionsLoading = versionsOpen && !currentHistory;
 
   const [backtest, setBacktest] = useState<BacktestResult | null>(null);
   const [validationRun, setValidationRun] =
@@ -268,11 +285,11 @@ export function TradeStrategiesTab({
 
   const selectScriptRecord = useCallback((s: LabScript) => {
     userEditedScriptRef.current = false;
-    setSelectedScriptId(s.id);
+    setSelectedScript(s);
     setScriptIdInput(s.id);
     setScriptNameInput(s.name);
     setScriptCatInput(s.category || "trend");
-    setScriptSourceInput(s.source);
+    setSource(s.source);
     setParamOverrides({});
     setVersionsOpen(false);
   }, []);
@@ -284,52 +301,69 @@ export function TradeStrategiesTab({
   const onScriptsChangedRef = useRef(onScriptsChanged);
   onScriptsChangedRef.current = onScriptsChanged;
 
+  const scriptRead = useRef(0);
+  const refreshScriptLibrary = useCallback(async () => {
+    const client = coreRef.current;
+    const request = ++scriptRead.current;
+    const { scripts } = await listLabScripts(client);
+    if (
+      client.request !== coreRef.current.request ||
+      request !== scriptRead.current
+    )
+      return;
+    const list = scripts ?? [];
+    setScripts(list);
+    onScriptsChangedRef.current?.(list);
+    return list;
+  }, []);
+  const taskVersion = useRef(0);
+  const applyWorkflow = useCallback((task: UniversalTask) => {
+    ++taskVersion.current;
+    setTradingTasks((rows) => applyStudioTask(rows, task));
+  }, []);
   const loadLab = useCallback(async () => {
     const curCore = coreRef.current;
+    const version = taskVersion.current;
     if (curCore.mode !== "ready") return;
     try {
-      const [
-        scRes,
-        runsRes,
-        hubRes,
-        srcRes,
-        taskRes,
-        newsTaskRes,
-        feedsRes,
-        accRes,
-      ] = await Promise.all([
-        listLabScripts(curCore),
-        listLabRuns(curCore, 12),
-        listHubPackages(curCore).catch(() => ({
-          wenHeld: true,
-          satStatus: "deferred_wen_hold",
-          packages: [] as HubPackage[],
-          fixtureMode: false,
-        })),
-        listHubSources(curCore).catch(() => ({
-          sources: [] as HubSource[],
-          count: 0,
-        })),
-        listUniversalTasks(curCore, { goal: "trading", limit: 15 }).catch(
-          () => [] as UniversalTask[],
-        ),
-        listUniversalTasks(curCore, { goal: "news", limit: 15 }).catch(
-          () => [] as UniversalTask[],
-        ),
-        fetchCustomFeeds(curCore).catch(() => [] as CustomFeedSummary[]),
-        getTradeAccounts(curCore),
-      ]);
-      const list = scRes.scripts ?? [];
-      setScripts(list);
-      onScriptsChangedRef.current?.(list);
+      const [scRes, runsRes, hubRes, srcRes, pages, feedsRes, accRes] =
+        await Promise.all([
+          refreshScriptLibrary(),
+          listLabRuns(curCore, 12),
+          listHubPackages(curCore).catch(() => ({
+            wenHeld: true,
+            satStatus: "deferred_wen_hold",
+            packages: [] as HubPackage[],
+            fixtureMode: false,
+          })),
+          listHubSources(curCore).catch(() => ({
+            sources: [] as HubSource[],
+            count: 0,
+          })),
+          Promise.all(
+            ["trading", "news", "research"].map((goal) =>
+              listUniversalTasks(curCore, {
+                goal,
+                limit: studioPageSize,
+              }).catch(() => [] as UniversalTask[]),
+            ),
+          ),
+          fetchCustomFeeds(curCore).catch(() => [] as CustomFeedSummary[]),
+          getTradeAccounts(curCore),
+        ]);
+      if (curCore.request !== coreRef.current.request) return;
+      const list = scRes ?? [];
       setRecentRuns(runsRes.runs ?? []);
       setHubPackages(hubRes.packages ?? []);
       setHubSources(srcRes.sources ?? []);
-      const mergedTasksMap = new Map<string, UniversalTask>();
-      for (const tk of [...(taskRes ?? []), ...(newsTaskRes ?? [])]) {
-        mergedTasksMap.set(tk.id, tk);
-      }
-      setTradingTasks(Array.from(mergedTasksMap.values()));
+      const loaded = Array.from(
+        new Map(pages.flat().map((task) => [task.id, task])).values(),
+      );
+      const changed = version !== taskVersion.current;
+      // A creation or pause may have committed while these pages were loading.
+      setTradingTasks((current) =>
+        changed ? current.reduceRight(applyStudioTask, loaded) : loaded,
+      );
       setCustomFeeds(feedsRes ?? []);
       setTradeAccounts(accRes.accounts);
       const strategies = list.filter((s) => !isIndicatorScript(s));
@@ -342,12 +376,13 @@ export function TradeStrategiesTab({
           strategies.find((s) => s.id === "ema-rsi-trend") ?? strategies[0],
         );
       }
+      return list;
     } catch (err) {
       setError(
         err instanceof Error ? err.message : t("Failed to load strategies"),
       );
     }
-  }, [core.mode, core.request, selectScriptRecord, t]);
+  }, [core.mode, core.request, refreshScriptLibrary, selectScriptRecord, t]);
 
   useEffect(() => {
     void loadLab();
@@ -362,19 +397,20 @@ export function TradeStrategiesTab({
         interval?: string;
         scriptId?: string;
         scriptName?: string;
+        limit?: number;
+        params?: Record<string, number>;
         lowerPrice?: number;
         upperPrice?: number;
         levels?: number;
         accountId?: string;
         walletHandle?: string;
-        triggerMode?: "bar_close" | "webhook";
+        studio?: NonNullable<ReturnType<typeof buildStudioDraft>>;
         dailyLossCapUsd?: number;
       },
     ) => {
       if (coreRef.current.mode !== "ready") return;
-      const effectiveTplId =
-        opts?.triggerMode === "webhook" ? "wf-tv-webhook" : templateId;
-      const tpl = strategyTemplate(effectiveTplId);
+      const studio = opts?.studio;
+      const tpl = strategyTemplate(templateId);
       if (!tpl) {
         setError(t("Unavailable"));
         return;
@@ -384,47 +420,48 @@ export function TradeStrategiesTab({
         useVenue,
         opts?.symbol || symbol || "BTC",
       );
-      const schedKind =
-        opts?.triggerMode === "webhook" ? "event" : tpl.scheduleKind;
+      const schedKind = studio?.scheduleKind ?? tpl.scheduleKind;
       const schedSpec =
         schedKind === "interval"
-          ? { intervalSec: tpl.intervalSec }
+          ? { intervalSec: studio?.intervalSec ?? tpl.intervalSec }
           : {
               eventFilter:
-                opts?.triggerMode === "webhook"
-                  ? "webhook.tradingview"
-                  : tpl.eventFilter || "world.urgent",
+                studio?.eventFilter ?? tpl.eventFilter ?? "world.urgent",
             };
-      const lossCap =
-        opts?.dailyLossCapUsd && opts.dailyLossCapUsd > 0
-          ? opts.dailyLossCapUsd
-          : undefined;
+      const lossCap = studio?.dailyLossCapUsd ?? opts?.dailyLossCapUsd;
       setBusy(true);
       setError("");
       setNotice("");
       try {
-        const graph = buildStrategyWorkflowGraph(tpl.id, {
-          venue: useVenue,
-          symbol: useSymbol,
-          interval: opts?.interval || interval,
-          scriptId: opts?.scriptId,
-          scriptName: opts?.scriptName,
-          lowerPrice: opts?.lowerPrice,
-          upperPrice: opts?.upperPrice,
-          levels: opts?.levels,
-        });
+        const graph =
+          studio?.workflowGraph ??
+          buildStrategyWorkflowGraph(tpl.id, {
+            venue: useVenue,
+            symbol: useSymbol,
+            interval: opts?.interval || interval,
+            scriptId: opts?.scriptId,
+            scriptName: opts?.scriptName,
+            limit: opts?.limit,
+            params: opts?.params,
+            lowerPrice: opts?.lowerPrice,
+            upperPrice: opts?.upperPrice,
+            levels: opts?.levels,
+          });
         const research = tpl.category === "research";
-        const created = await createUniversalTask(coreRef.current, {
-          ...(research ? { workflowGraph: graph } : {}),
-          name: opts?.scriptName
-            ? `${opts.scriptName} · ${useSymbol}`
-            : `${useSymbol} ${tpl.name}`,
+        const client = coreRef.current;
+        const created = await createUniversalTask(client, {
+          workflowGraph: graph,
+          name:
+            studio?.name ??
+            (opts?.scriptName
+              ? `${opts.scriptName} · ${useSymbol}`
+              : `${useSymbol} ${tpl.name}`),
           goalDomain: research
             ? "research"
             : tpl.category === "news"
               ? "news"
               : "trading",
-          goalObjective: tpl.description,
+          goalObjective: studio?.goalObjective ?? tpl.description,
           scheduleKind: schedKind,
           scheduleSpec: schedSpec,
           execMode: tpl.execMode,
@@ -448,19 +485,17 @@ export function TradeStrategiesTab({
             ...(tpl.macroBlackoutMin
               ? { macroBlackoutMin: tpl.macroBlackoutMin }
               : {}),
-            ...(lossCap ? { dailyLossCapUsd: lossCap } : {}),
+            ...(lossCap && lossCap > 0 ? { dailyLossCapUsd: lossCap } : {}),
             stopOnReversal: true,
           },
           status: "draft",
           createdVia: "ui",
         });
-        const withGraph = research
-          ? { task: created }
-          : await saveTaskGraph(coreRef.current, created.id, graph);
-        await loadLab();
+        if (client.request !== coreRef.current.request) return;
+        applyWorkflow(created);
         setDeployOpen(false);
         setStudioMode("workflow");
-        setSelectedWorkflowId(withGraph.task.id);
+        setSelectedWorkflowId(created.id);
         setNotice(`${tpl.name} (${useSymbol})`);
       } catch (err) {
         setError(err instanceof Error ? err.message : t("Error"));
@@ -468,7 +503,7 @@ export function TradeStrategiesTab({
         setBusy(false);
       }
     },
-    [venue, symbol, interval, loadLab, t],
+    [venue, symbol, interval, applyWorkflow, t],
   );
 
   // Pick up Copilot or visual action workflow handoff and require explicit confirmation
@@ -526,26 +561,34 @@ export function TradeStrategiesTab({
       setWorkflowLatestRun(null);
       return;
     }
-    let mounted = true;
-    getTaskDetail(core, selectedWorkflowId)
-      .then((det) => {
-        if (mounted) setWorkflowLatestRun(det.runs[0] ?? null);
+    const request = ++runRequest.current;
+    const controller = new AbortController();
+    setWorkflowLatestRun(null);
+    coreRef.current
+      .request<{ runs: TaskRun[] }>(
+        `tasks/${encodeURIComponent(selectedWorkflowId)}/runs?limit=1`,
+        "GET",
+        undefined,
+        controller.signal,
+      )
+      .then(({ runs }) => {
+        if (request === runRequest.current && !controller.signal.aborted)
+          setWorkflowLatestRun(runs?.[0] ?? null);
       })
       .catch(() => {
-        if (mounted) setWorkflowLatestRun(null);
+        if (request === runRequest.current && !controller.signal.aborted)
+          setError(t("Unavailable"));
       });
-    return () => {
-      mounted = false;
-    };
-  }, [core, core.mode, studioMode, selectedWorkflowId]);
+    return () => controller.abort();
+  }, [core.request, core.mode, studioMode, selectedWorkflowId, t]);
 
   const handleSaveWorkflowGraph = async (
     taskId: string,
     graph: WorkflowGraph,
     policyHash: string,
   ) => {
-    await saveTaskGraph(core, taskId, graph, policyHash);
-    await loadLab();
+    const { task } = await saveTaskGraph(core, taskId, graph, policyHash);
+    if (core.request === coreRef.current.request) applyWorkflow(task);
   };
 
   function workflowAccount(task: UniversalTask, options: TradeAccountOption[]) {
@@ -568,12 +611,33 @@ export function TradeStrategiesTab({
 
   const handleRunWorkflowNow = async (task: UniversalTask) => {
     setBusy(true);
+    setError("");
+    setNotice("");
     try {
       await reviewWorkflowAccount(task);
-      const run = await runUniversalTaskNow(core, task.id);
-      setWorkflowLatestRun(run);
-      await loadLab();
-      setNotice(run.decisionSummary || t("Run completed"));
+      let run: TaskRun | undefined;
+      try {
+        run = await runUniversalTaskNow(core, task.id);
+        if (run.status === "failed" || run.status === "uncertain") {
+          setError(run.error || run.decisionSummary || t("Error"));
+        } else {
+          setNotice(
+            run.decisionSummary ||
+              (run.status === "completed" ? t("Run completed") : run.status),
+          );
+        }
+      } finally {
+        // A failed run can still commit a receipt and pause its task.
+        const detail = await getTaskDetail(core, task.id).catch(() => null);
+        if (core.request === coreRef.current.request) {
+          if (detail) applyWorkflow(detail.task);
+          else setError(t("Unavailable"));
+          if (workflowIdRef.current === task.id) {
+            ++runRequest.current;
+            setWorkflowLatestRun(run ?? detail?.runs?.[0] ?? null);
+          }
+        }
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : t("Error"));
     } finally {
@@ -587,12 +651,13 @@ export function TradeStrategiesTab({
     setError("");
     try {
       if (task.status === "active") {
-        await pauseUniversalTask(core, task.id);
+        const paused = await pauseUniversalTask(core, task.id);
+        if (core.request !== coreRef.current.request) return;
+        applyWorkflow(paused);
         setNotice(`${t("Paused")}: ${task.name}`);
       } else {
         return (onOpenTasks ?? onOpenTasksTrigger)();
       }
-      await loadLab();
     } catch (err) {
       setError(err instanceof Error ? err.message : t("Error"));
     } finally {
@@ -672,57 +737,76 @@ export function TradeStrategiesTab({
     });
   }, [tradingTasks, selectedScriptId, scriptIdInput]);
 
-  async function saveCurrentScript(): Promise<LabScript | null> {
+  async function saveCurrentScript(
+    category = scriptCatInput === "indicator" ? "trend" : scriptCatInput,
+  ): Promise<LabScript | null> {
     if (core.mode !== "ready") return null;
+    const id = slugifyScriptId(scriptIdInput || scriptNameInput);
     const saved = await saveLabScript(core, {
-      id: slugifyScriptId(scriptIdInput || scriptNameInput),
+      id,
+      expectedRevision: studioSaveRevision(selectedScript, id),
       name: scriptNameInput.trim() || "Custom Strategy",
-      category: scriptCatInput === "indicator" ? "trend" : scriptCatInput,
+      category,
       source: scriptSourceInput,
     });
-    await loadLab();
+    if (core.request !== coreRef.current.request) return null;
     selectScriptRecord(saved);
+    await refreshScriptLibrary().catch(() =>
+      setError(t("Failed to load strategies")),
+    );
     return saved;
   }
 
-  async function refreshVersions(targetId: string) {
-    if (core.mode !== "ready" || !targetId) {
-      setScriptVersions([]);
+  useEffect(() => {
+    if (!versionsOpen || !selectedScript || core.mode !== "ready") {
+      setHistory(null);
       return;
     }
-    setVersionsLoading(true);
-    try {
-      const res = await listScriptVersions(core, targetId, 25);
-      setScriptVersions(res.versions ?? []);
-    } catch {
-      setScriptVersions([]);
-    } finally {
-      setVersionsLoading(false);
-    }
-  }
+    const controller = new AbortController();
+    const { signal } = controller;
+    setHistory(null);
+    listScriptVersions(coreRef.current, selectedScript.id, 25, signal)
+      .then(({ versions }) => {
+        if (!signal.aborted)
+          setHistory({
+            script: selectedScript,
+            versions: (versions ?? []).filter(
+              (v) => v.scriptId === selectedScript.id,
+            ),
+          });
+      })
+      .catch(() => {
+        if (!signal.aborted)
+          setHistory({ script: selectedScript, versions: [], failed: true });
+      });
+    return () => controller.abort();
+  }, [versionsOpen, selectedScript, core.request, core.mode]);
 
-  async function onToggleVersions() {
-    const nextOpen = !versionsOpen;
-    setVersionsOpen(nextOpen);
-    if (nextOpen) {
-      const targetId =
-        selectedScriptId || slugifyScriptId(scriptIdInput || scriptNameInput);
-      await refreshVersions(targetId);
-    }
-  }
-
-  async function onRestoreVersion(version: number) {
-    if (core.mode !== "ready") return;
-    const targetId =
-      selectedScriptId || slugifyScriptId(scriptIdInput || scriptNameInput);
-    if (!targetId) return;
+  async function onRestoreVersion(version: ScriptVersion) {
+    if (
+      core.mode !== "ready" ||
+      !selectedScript?.revision ||
+      !currentHistory ||
+      version.scriptId !== selectedScript.id ||
+      !scriptVersions.includes(version)
+    )
+      return;
     setBusy(true);
     setError("");
     try {
-      const restored = await restoreScriptVersion(core, targetId, version);
-      await loadLab();
-      selectScriptRecord(restored);
-      setNotice(`${t("Restored")} v${version}`);
+      const restored = await restoreScriptVersion(
+        core,
+        selectedScript.id,
+        version.version,
+        selectedScript.revision,
+      );
+      if (core.request !== coreRef.current.request) return;
+      if (selectedScriptIdRef.current === restored.id)
+        selectScriptRecord(restored);
+      setNotice(`${t("Restored")} v${version.version}`);
+      await refreshScriptLibrary().catch(() =>
+        setError(t("Failed to load strategies")),
+      );
     } catch (err) {
       setError(
         err instanceof Error ? err.message : t("Failed to restore version"),
@@ -738,17 +822,7 @@ export function TradeStrategiesTab({
     setError("");
     setNotice("");
     try {
-      const saved = await saveLabScript(core, {
-        id: slugifyScriptId(scriptIdInput || scriptNameInput),
-        name: scriptNameInput.trim() || "Custom Strategy",
-        category: scriptCatInput,
-        source: scriptSourceInput,
-      });
-      await loadLab();
-      selectScriptRecord(saved);
-      if (versionsOpen) {
-        await refreshVersions(saved.id);
-      }
+      await saveCurrentScript(scriptCatInput);
     } catch (err) {
       setError(err instanceof Error ? err.message : t("Failed to save script"));
     } finally {
@@ -756,15 +830,23 @@ export function TradeStrategiesTab({
     }
   }
 
-  async function onDeleteScript(id: string) {
-    if (core.mode !== "ready") return;
+  async function onDeleteScript(row: LabScript) {
+    // A refreshed library row may be newer than the open editor.
+    const script = selectedScript?.id === row.id ? selectedScript : row;
+    if (core.mode !== "ready" || !script.revision) return;
     setBusy(true);
     setError("");
     setNotice("");
     try {
-      await deleteLabScript(core, id);
-      if (selectedScriptId === id) setSelectedScriptId("");
-      await loadLab();
+      await deleteLabScript(core, script.id, script.revision);
+      if (core.request !== coreRef.current.request) return;
+      if (selectedScriptIdRef.current === script.id) {
+        setSelectedScript(null);
+        setVersionsOpen(false);
+      }
+      await refreshScriptLibrary().catch(() =>
+        setError(t("Failed to load strategies")),
+      );
     } catch (err) {
       setError(
         err instanceof Error ? err.message : t("Failed to delete script"),
@@ -839,9 +921,18 @@ export function TradeStrategiesTab({
 
   function handleApplyParams(params: Record<string, number>) {
     if (!params || Object.keys(params).length === 0) return;
+    let next: string;
+    try {
+      next = applyParamsToScriptSource(scriptSourceInput, params);
+    } catch {
+      setNotice("");
+      setError(t("Parameters do not match this script."));
+      return;
+    }
+    setError("");
     userEditedScriptRef.current = true;
     setParamOverrides(params);
-    setScriptSourceInput((prev) => applyParamsToScriptSource(prev, params));
+    setSource(next);
     const summary = Object.entries(params)
       .map(([k, v]) => `${k}=${v}`)
       .join(", ");
@@ -916,18 +1007,15 @@ export function TradeStrategiesTab({
         overwriteConfirm: pin?.overwriteConfirm,
         installAsCopy: pin?.installAsCopy,
       });
-      await loadLab();
+      const refreshed = await loadLab();
       if (pkg.kind === "task_flow") {
         setInstalledTaskNotice(pkg.deployedSummary || pkg.name);
         setNotice(`${t("Installed")}: ${pkg.name}`);
       } else if (pkg.kind === "fasedscript") {
         setRailMode("library");
         const scriptId = pkg.deployedId ?? pkg.id;
-        setSelectedScriptId(scriptId);
-        setScriptIdInput(scriptId);
-        setScriptNameInput(pkg.name);
-        setScriptCatInput(pkg.category || "trend");
-        setScriptSourceInput(pkg.payload);
+        const installed = refreshed?.find((s) => s.id === scriptId);
+        if (installed) selectScriptRecord(installed);
         setNotice(`${t("Installed")}: ${pkg.name}`);
       } else if (pkg.kind === "desk_blueprint") {
         const save = () => installHubDeskBlueprintTemplate(pkg);
@@ -1025,7 +1113,7 @@ export function TradeStrategiesTab({
     setError("");
     try {
       const parsed = parseScriptBundle(importRaw);
-      setSelectedScriptId("");
+      setSelectedScript(null);
       setScriptIdInput(parsed.id);
       setScriptNameInput(parsed.name);
       setScriptCatInput(
@@ -1070,93 +1158,98 @@ export function TradeStrategiesTab({
     return selected;
   }
 
-  async function handleAutomateInTasks() {
-    const activeScript =
-      selectedScriptId || slugifyScriptId(scriptIdInput || scriptNameInput);
-    const seed = buildStrategyTaskDraft({
-      scriptId: activeScript,
-      scriptName: scriptNameInput,
-      venue,
-      symbol,
-      interval,
-    });
-    const wfGraph = buildStrategyWorkflowGraph("wf-fasedscript-live", {
-      venue,
-      symbol,
-      interval,
-      scriptId: activeScript || "ema-rsi-trend",
-      scriptName: scriptNameInput.trim() || activeScript || "FasedScript",
-    });
-    const selAcc = await reviewDeployment();
-    if (!selAcc) return;
-    const isLiveAcc = selAcc.executionMode === "live";
-    const enrichedSeed = {
-      ...seed,
-      walletHandle: isLiveAcc
-        ? deployAccountId.startsWith("venue:")
-          ? "@" + deployAccountId
-          : deployAccountId
-        : undefined,
-      workflowGraph: wfGraph,
-    };
-    if (
-      !handoffTaskDraftToTasks(enrichedSeed, () => {
-        setDeployOpen(false);
-        (onOpenTasks ?? onOpenTasksTrigger)();
-      })
-    )
-      setError(t("Unavailable"));
-  }
-
-  async function handleDeployScriptWorkflow() {
-    if (core.mode !== "ready") return;
-    let activeScript = selectedScriptId;
-    const currentRec = scripts.find((s) => s.id === selectedScriptId);
-    const dirtyCustom =
-      !currentRec ||
-      (!currentRec.builtIn &&
-        (currentRec.source !== scriptSourceInput ||
-          currentRec.name !== scriptNameInput));
-    if (!activeScript || dirtyCustom) {
-      setBusy(true);
-      setError("");
-      try {
-        const saved = await saveCurrentScript();
-        if (saved) activeScript = saved.id;
-      } catch (err) {
+  async function deployScript(destination: "composer" | "workflow") {
+    if (core.mode !== "ready" || busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      const fresh = await listLabScripts(core);
+      const scriptId = slugifyScriptId(scriptIdInput || scriptNameInput);
+      const scriptName = scriptNameInput.trim() || "Custom Strategy";
+      let saved = fresh.scripts.find((s) => s.id === scriptId);
+      const original = selectedScript;
+      // Keep direct custom autosave, but never replace a different or newer record.
+      if (
+        destination === "workflow" &&
+        ((!saved && !scripts.some((s) => s.id === scriptId)) ||
+          (saved &&
+            !saved.builtIn &&
+            saved.id === original?.id &&
+            saved.revision === original.revision &&
+            saved.source === original.source &&
+            saved.name === original.name &&
+            (saved.source !== scriptSourceInput || saved.name !== scriptName)))
+      ) {
+        saved = (await saveCurrentScript()) ?? undefined;
+        setParamOverrides(paramOverrides);
+      }
+      const studio = buildStudioDraft(saved, {
+        scriptId,
+        scriptName,
+        source: scriptSourceInput,
+        venue,
+        symbol,
+        interval,
+        limit: barsLimit,
+        params: paramOverrides,
+        triggerMode: deployTrigger,
+        dailyLossCapUsd: deployLossCap,
+      });
+      if (!studio) {
         setError(
-          err instanceof Error ? err.message : t("Failed to save script"),
+          t(
+            "Save the current script before creating a task. Use a new ID for an edited built-in script.",
+          ),
         );
-        setBusy(false);
         return;
       }
+      if (core.request !== coreRef.current.request) return;
+      const account = await reviewDeployment();
+      if (!account || core.request !== coreRef.current.request) return;
+      const live = account.executionMode === "live";
+      if (destination === "composer") {
+        const walletHandle = live
+          ? deployAccountId.startsWith("venue:")
+            ? "@" + deployAccountId
+            : deployAccountId
+          : undefined;
+        if (
+          !handoffTaskDraftToTasks({ ...studio, walletHandle }, () => {
+            setDeployOpen(false);
+            (onOpenTasks ?? onOpenTasksTrigger)();
+          })
+        )
+          setError(t("Unavailable"));
+        return;
+      }
+      await deployWorkflowTemplate("wf-fasedscript-live", {
+        studio,
+        venue: studio.venue,
+        symbol: studio.symbol,
+        scriptId: studio.scriptId,
+        accountId:
+          live && account.kind !== "solana" ? deployAccountId : undefined,
+        walletHandle:
+          live && account.kind === "solana" ? deployAccountId : undefined,
+      });
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message === "Invalid strategy settings"
+            ? t("Invalid strategy settings")
+            : err.message
+          : t("Error"),
+      );
+    } finally {
+      setBusy(false);
     }
-    const selAcc = await reviewDeployment();
-    if (!selAcc) return;
-    const isLiveAcc = selAcc.executionMode === "live";
-    await deployWorkflowTemplate("wf-fasedscript-live", {
-      venue,
-      symbol,
-      interval,
-      scriptId: activeScript || "ema-rsi-trend",
-      scriptName: scriptNameInput.trim() || activeScript || "FasedScript",
-      accountId:
-        isLiveAcc && selAcc?.kind !== "solana" ? deployAccountId : undefined,
-      walletHandle:
-        isLiveAcc && selAcc?.kind === "solana" ? deployAccountId : undefined,
-      triggerMode: deployTrigger,
-      dailyLossCapUsd: deployLossCap,
-    });
   }
 
-  const activeScriptSpec = useMemo(
-    () => scripts.find((s) => s.id === selectedScriptId) ?? null,
-    [scripts, selectedScriptId],
-  );
+  const activeScriptSpec = selectedScript;
   const equityPolyline = buildEquityPolyline(backtest?.equity ?? [], 360, 84);
   return (
     <div className="trd-subview-wrap">
-      {error && (
+      {error && !deployOpen && (
         <div className="trd-banner-error" role="alert">
           {error}
         </div>
@@ -1443,7 +1536,7 @@ export function TradeStrategiesTab({
                   onClick={() => {
                     userEditedScriptRef.current = true;
                     setRailMode("library");
-                    setSelectedScriptId("");
+                    setSelectedScript(null);
                     setScriptIdInput("custom-script");
                     setScriptNameInput("Custom Strategy");
                     setScriptCatInput("trend");
@@ -1517,8 +1610,8 @@ export function TradeStrategiesTab({
                           type="button"
                           className="icon-button"
                           aria-label={`${t("Delete")} ${s.name}`}
-                          disabled={busy}
-                          onClick={() => void onDeleteScript(s.id)}
+                          disabled={busy || !s.revision}
+                          onClick={() => void onDeleteScript(s)}
                         >
                           <Trash2 size={13} aria-hidden="true" />
                         </button>
@@ -1536,7 +1629,9 @@ export function TradeStrategiesTab({
                   busy={busy}
                   lastPublished={lastPublishedPkg}
                   onSyncComplete={(pkgs) => setHubPackages(pkgs)}
-                  onSourcesChanged={loadLab}
+                  onSourcesChanged={async () => {
+                    await loadLab();
+                  }}
                   onBusy={setBusy}
                   onError={setError}
                   onNotice={setNotice}
@@ -1562,7 +1657,7 @@ export function TradeStrategiesTab({
                       title={pkg.description || pkg.name}
                       onClick={() => {
                         if (pkg.kind === "fasedscript") {
-                          setSelectedScriptId("");
+                          setSelectedScript(null);
                           setScriptIdInput(pkg.id);
                           setScriptNameInput(pkg.name);
                           setScriptCatInput(pkg.category || "trend");
@@ -1630,8 +1725,8 @@ export function TradeStrategiesTab({
                   type="button"
                   className={`trade-mini-btn ${versionsOpen ? "is-active" : ""}`}
                   data-testid="lab-versions-btn"
-                  disabled={busy || core.mode !== "ready"}
-                  onClick={() => void onToggleVersions()}
+                  disabled={busy || core.mode !== "ready" || !selectedScript}
+                  onClick={() => setVersionsOpen((open) => !open)}
                 >
                   <History size={13} aria-hidden="true" />
                   <span>{t("Versions")}</span>
@@ -1665,7 +1760,7 @@ export function TradeStrategiesTab({
               </div>
             </div>
 
-            {versionsOpen && (
+            {versionsOpen && selectedScript && (
               <div
                 className="trd-version-drawer"
                 data-testid="lab-version-history"
@@ -1680,7 +1775,9 @@ export function TradeStrategiesTab({
                       : `${scriptVersions.length}`}
                   </span>
                 </div>
-                {scriptVersions.length === 0 ? (
+                {currentHistory?.failed ? (
+                  <div role="alert">{t("Unavailable")}</div>
+                ) : scriptVersions.length === 0 ? (
                   <div className="subtle">
                     {versionsLoading
                       ? t("Loading versions...")
@@ -1705,8 +1802,8 @@ export function TradeStrategiesTab({
                           type="button"
                           className="trade-mini-btn"
                           data-testid={`lab-restore-ver-${ver.version}`}
-                          disabled={busy}
-                          onClick={() => void onRestoreVersion(ver.version)}
+                          disabled={busy || !selectedScript.revision}
+                          onClick={() => void onRestoreVersion(ver)}
                         >
                           <RotateCcw size={12} aria-hidden="true" />
                           <span>{t("Restore")}</span>
@@ -1717,6 +1814,11 @@ export function TradeStrategiesTab({
                 )}
               </div>
             )}
+
+            <HistoricalReplay
+              source={scriptSourceInput}
+              params={paramOverrides}
+            />
 
             <div className="trd-field-grid">
               <label className="wt-field">
@@ -1785,7 +1887,7 @@ export function TradeStrategiesTab({
 
           <section className="trd-pane-card trd-strat-validation">
             <div className="trd-pane-head">
-              <h2>{t("Validation")}</h2>
+              <h2>{t("Candle backtest")}</h2>
               <div className="trd-inline-actions">
                 <button
                   type="button"
@@ -1911,128 +2013,138 @@ export function TradeStrategiesTab({
               </label>
             </div>
 
-            <div className="trd-config-grid">
-              <label className="wt-field">
-                <span>{t("Initial capital")}</span>
-                <input
-                  type="number"
-                  min={100}
-                  step={500}
-                  aria-label={t("Initial capital")}
-                  data-testid="strat-capital-input"
-                  value={initialCapital}
-                  onChange={(e) =>
-                    setInitialCapital(
-                      Math.max(100, Number(e.target.value) || 10000),
-                    )
-                  }
-                />
-              </label>
-              <label className="wt-field">
-                <span>{t("Maker bps")}</span>
-                <input
-                  type="number"
-                  min={0}
-                  max={100}
-                  step={0.5}
-                  aria-label={t("Maker bps")}
-                  value={makerFeeBps}
-                  onChange={(e) =>
-                    setMakerFeeBps(Math.max(0, Number(e.target.value) || 0))
-                  }
-                />
-              </label>
-              <label className="wt-field">
-                <span>{t("Taker bps")}</span>
-                <input
-                  type="number"
-                  min={0}
-                  max={100}
-                  step={0.5}
-                  aria-label={t("Taker bps")}
-                  value={takerFeeBps}
-                  onChange={(e) =>
-                    setTakerFeeBps(Math.max(0, Number(e.target.value) || 0))
-                  }
-                />
-              </label>
-              <label className="wt-field">
-                <span>{t("Slippage bps")}</span>
-                <input
-                  type="number"
-                  min={0}
-                  max={200}
-                  step={1}
-                  aria-label={t("Slippage bps")}
-                  value={slippageBps}
-                  onChange={(e) =>
-                    setSlippageBps(Math.max(0, Number(e.target.value) || 0))
-                  }
-                />
-              </label>
-              <label className="wt-field">
-                <span>{t("Funding bps/8h")}</span>
-                <input
-                  type="number"
-                  min={-50}
-                  max={50}
-                  step={0.5}
-                  aria-label={t("Funding bps/8h")}
-                  value={fundingBps8h}
-                  onChange={(e) => setFundingBps8h(Number(e.target.value) || 0)}
-                />
-              </label>
-              <label className="wt-field">
-                <span>{t("Leverage")}</span>
-                <input
-                  type="number"
-                  min={1}
-                  max={50}
-                  step={1}
-                  aria-label={t("Leverage")}
-                  data-testid="strat-leverage-input"
-                  value={leverage}
-                  onChange={(e) =>
-                    setLeverage(
-                      Math.min(50, Math.max(1, Number(e.target.value) || 1)),
-                    )
-                  }
-                />
-              </label>
-              <label className="wt-field">
-                <span>{t("Pyramiding")}</span>
-                <input
-                  type="number"
-                  min={1}
-                  max={10}
-                  step={1}
-                  aria-label={t("Pyramiding")}
-                  value={pyramiding}
-                  onChange={(e) =>
-                    setPyramiding(
-                      Math.min(10, Math.max(1, Number(e.target.value) || 1)),
-                    )
-                  }
-                />
-              </label>
-              <label className="wt-field">
-                <span>{t("Holdout %")}</span>
-                <input
-                  type="number"
-                  min={10}
-                  max={35}
-                  step={5}
-                  aria-label={t("Holdout %")}
-                  value={holdoutPct}
-                  onChange={(e) =>
-                    setHoldoutPct(
-                      Math.min(35, Math.max(10, Number(e.target.value) || 30)),
-                    )
-                  }
-                />
-              </label>
-            </div>
-
+            <details className="study-costs">
+              <summary>
+                {t("Costs and risk")} · {initialCapital} USD · {leverage}× ·{" "}
+                {t("Taker bps")} {takerFeeBps}
+              </summary>
+              <div className="trd-config-grid">
+                <label className="wt-field">
+                  <span>{t("Initial capital")}</span>
+                  <input
+                    type="number"
+                    min={100}
+                    step={500}
+                    aria-label={t("Initial capital")}
+                    data-testid="strat-capital-input"
+                    value={initialCapital}
+                    onChange={(e) =>
+                      setInitialCapital(
+                        Math.max(100, Number(e.target.value) || 10000),
+                      )
+                    }
+                  />
+                </label>
+                <label className="wt-field">
+                  <span>{t("Maker bps")}</span>
+                  <input
+                    type="number"
+                    min={0}
+                    max={100}
+                    step={0.5}
+                    aria-label={t("Maker bps")}
+                    value={makerFeeBps}
+                    onChange={(e) =>
+                      setMakerFeeBps(Math.max(0, Number(e.target.value) || 0))
+                    }
+                  />
+                </label>
+                <label className="wt-field">
+                  <span>{t("Taker bps")}</span>
+                  <input
+                    type="number"
+                    min={0}
+                    max={100}
+                    step={0.5}
+                    aria-label={t("Taker bps")}
+                    value={takerFeeBps}
+                    onChange={(e) =>
+                      setTakerFeeBps(Math.max(0, Number(e.target.value) || 0))
+                    }
+                  />
+                </label>
+                <label className="wt-field">
+                  <span>{t("Slippage bps")}</span>
+                  <input
+                    type="number"
+                    min={0}
+                    max={200}
+                    step={1}
+                    aria-label={t("Slippage bps")}
+                    value={slippageBps}
+                    onChange={(e) =>
+                      setSlippageBps(Math.max(0, Number(e.target.value) || 0))
+                    }
+                  />
+                </label>
+                <label className="wt-field">
+                  <span>{t("Funding bps/8h")}</span>
+                  <input
+                    type="number"
+                    min={-50}
+                    max={50}
+                    step={0.5}
+                    aria-label={t("Funding bps/8h")}
+                    value={fundingBps8h}
+                    onChange={(e) =>
+                      setFundingBps8h(Number(e.target.value) || 0)
+                    }
+                  />
+                </label>
+                <label className="wt-field">
+                  <span>{t("Leverage")}</span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={50}
+                    step={1}
+                    aria-label={t("Leverage")}
+                    data-testid="strat-leverage-input"
+                    value={leverage}
+                    onChange={(e) =>
+                      setLeverage(
+                        Math.min(50, Math.max(1, Number(e.target.value) || 1)),
+                      )
+                    }
+                  />
+                </label>
+                <label className="wt-field">
+                  <span>{t("Pyramiding")}</span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={10}
+                    step={1}
+                    aria-label={t("Pyramiding")}
+                    value={pyramiding}
+                    onChange={(e) =>
+                      setPyramiding(
+                        Math.min(10, Math.max(1, Number(e.target.value) || 1)),
+                      )
+                    }
+                  />
+                </label>
+                <label className="wt-field">
+                  <span>{t("Holdout %")}</span>
+                  <input
+                    type="number"
+                    min={10}
+                    max={35}
+                    step={5}
+                    aria-label={t("Holdout %")}
+                    value={holdoutPct}
+                    onChange={(e) =>
+                      setHoldoutPct(
+                        Math.min(
+                          35,
+                          Math.max(10, Number(e.target.value) || 30),
+                        ),
+                      )
+                    }
+                  />
+                </label>
+              </div>
+            </details>
             {activeScriptSpec &&
               activeScriptSpec.inputs &&
               activeScriptSpec.inputs.length > 0 && (
@@ -2406,13 +2518,14 @@ export function TradeStrategiesTab({
                 }
               />
             </label>
+            {error && <div role="alert">{error}</div>}
             <div className="trd-inline-actions">
               <button
                 type="button"
                 className="trade-mini-btn"
                 data-testid="deploy-task-open-composer-btn"
                 disabled={!deployAccount || busy}
-                onClick={handleAutomateInTasks}
+                onClick={() => void deployScript("composer")}
               >
                 <ExternalLink size={13} aria-hidden="true" />
                 <span>{t("Open in Tasks Composer")}</span>
@@ -2422,7 +2535,7 @@ export function TradeStrategiesTab({
                 className="wt-btn-rose-sm"
                 data-testid="deploy-task-confirm-btn"
                 disabled={!deployAccount || busy || core.mode !== "ready"}
-                onClick={() => void handleDeployScriptWorkflow()}
+                onClick={() => void deployScript("workflow")}
               >
                 <Zap size={13} aria-hidden="true" />
                 <span>{t("Deploy workflow")}</span>

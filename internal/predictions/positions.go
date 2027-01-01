@@ -6,10 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math"
 	"math/big"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -68,6 +68,7 @@ type PolymarketPositionsSummary struct {
 
 // PolymarketTradeFill represents an executed Polymarket fill from Data API v2 /v2/trades.
 type PolymarketTradeFill struct {
+	FeeMicros       *int64  `json:"-"` // nil until linked to a finalized exchange event
 	ProxyWallet     string  `json:"proxyWallet,omitempty"`
 	Side            string  `json:"side"` // BUY | SELL
 	TokenID         string  `json:"tokenId"`
@@ -132,6 +133,10 @@ func (c *PolymarketClient) FetchUserPositions(ctx context.Context, walletID, add
 			c.mu.RUnlock()
 			out := entry.val
 			out.WalletID = strings.TrimSpace(walletID)
+			out.Positions = slices.Clone(out.Positions)
+			for i := range out.Positions {
+				out.Positions[i].WalletID = out.WalletID
+			}
 			return out, nil
 		}
 		c.mu.RUnlock()
@@ -142,69 +147,25 @@ func (c *PolymarketClient) FetchUserPositions(ctx context.Context, walletID, add
 		return out, nil
 	}
 
-	endpoint := c.dataBase + "/v2/positions?user=" + url.QueryEscape(canonAddr) + "&limit=100"
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	rows, err := c.positionRows(ctx, canonAddr)
 	if err != nil {
+		c.InvalidatePositionsCache(canonAddr)
 		return PolymarketPositionsSummary{}, err
 	}
-	req.Header.Set("Accept", "application/json")
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return PolymarketPositionsSummary{}, fmt.Errorf("polymarket data-api v2 positions failed: %w", err)
-	}
-	defer resp.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 2*1024*1024))
-	if err != nil {
-		return PolymarketPositionsSummary{}, err
-	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return PolymarketPositionsSummary{}, fmt.Errorf("polymarket data-api v2 positions HTTP %d", resp.StatusCode)
-	}
-
-	var payload struct {
-		Data []struct {
-			ProxyWallet   string  `json:"proxy_wallet"`
-			TokenID       string  `json:"token_id"`
-			PositionID    string  `json:"position_id"`
-			ConditionID   string  `json:"condition_id"`
-			CurrentSize   float64 `json:"current_size"`
-			AvgPrice      float64 `json:"avg_price"`
-			EntryCostUSDC float64 `json:"entry_cost_usdc"`
-			EntryFeesUSDC float64 `json:"entry_fees_usdc"`
-			CurrentPrice  float64 `json:"current_price"`
-			CurrentValue  float64 `json:"current_value"`
-			RealizedPnL   float64 `json:"realized_pnl"`
-			UnrealizedPnL float64 `json:"unrealized_pnl"`
-			TotalPnL      float64 `json:"total_pnl"`
-			PercentPnL    float64 `json:"percent_pnl"`
-			Status        string  `json:"status"`
-			Redeemable    bool    `json:"redeemable"`
-			Mergeable     bool    `json:"mergeable"`
-			NegativeRisk  bool    `json:"negative_risk"`
-			Archived      bool    `json:"archived"`
-			Title         string  `json:"title"`
-			Slug          string  `json:"slug"`
-			EventSlug     string  `json:"event_slug"`
-			Outcome       string  `json:"outcome"`
-			OutcomeIndex  int     `json:"outcome_index"`
-			EndDate       string  `json:"end_date"`
-			FirstEntryAt  int64   `json:"first_entry_at"`
-			LastEventAt   int64   `json:"last_event_at"`
-		} `json:"data"`
-	}
-	if err := json.Unmarshal(body, &payload); err != nil {
-		return PolymarketPositionsSummary{}, fmt.Errorf("decode polymarket positions: %w", err)
-	}
-
-	positions := make([]PolymarketPosition, 0, len(payload.Data))
+	seen := map[string]bool{}
+	positions := make([]PolymarketPosition, 0, len(rows))
 	var totalVal, totalCost, totalUPnL, totalRPnL, redeemVal float64
 	redeemCount := 0
-	for _, item := range payload.Data {
+	for _, item := range rows {
 		if item.Archived {
 			continue
 		}
-		// Keep active positions or redeemable winners (skip tiny dust < 0.01 shares).
-		if item.CurrentSize < 0.01 && !item.Redeemable {
+		// A residual position matters when verifying redemption.
+		if item.CurrentSize == nil || *item.CurrentSize < 0 || item.CurrentPrice < 0 || item.CurrentPrice > 1 {
+			c.InvalidatePositionsCache(canonAddr)
+			return PolymarketPositionsSummary{}, errors.New("invalid Polymarket position amount")
+		}
+		if *item.CurrentSize == 0 && !item.Redeemable {
 			continue
 		}
 		evSlug := nonEmptyStr(item.EventSlug, item.Slug)
@@ -225,6 +186,12 @@ func (c *PolymarketClient) FetchUserPositions(ctx context.Context, walletID, add
 			}
 			item.TokenID = item.PositionID
 		}
+		token := strings.TrimSpace(item.TokenID)
+		if token == "" || seen[token] || !strings.EqualFold(strings.TrimSpace(item.ProxyWallet), canonAddr) {
+			c.InvalidatePositionsCache(canonAddr)
+			return PolymarketPositionsSummary{}, errors.New("ambiguous Polymarket position")
+		}
+		seen[token] = true
 		pos := PolymarketPosition{
 			WalletID:        strings.TrimSpace(walletID),
 			ProxyWallet:     strings.TrimSpace(item.ProxyWallet),
@@ -233,17 +200,17 @@ func (c *PolymarketClient) FetchUserPositions(ctx context.Context, walletID, add
 			Title:           strings.TrimSpace(item.Title),
 			Slug:            strings.TrimSpace(item.Slug),
 			EventSlug:       evSlug,
-			Outcome:         nonEmptyStr(item.Outcome, "YES"),
+			Outcome:         strings.TrimSpace(item.Outcome),
 			OutcomeIndex:    item.OutcomeIndex,
-			CurrentSize:     item.CurrentSize,
+			CurrentSize:     *item.CurrentSize,
 			AvgPrice:        round4(item.AvgPrice),
-			CurrentPrice:    round4(item.CurrentPrice),
-			EntryCostUSD:    round2(item.EntryCostUSDC),
+			CurrentPrice:    item.CurrentPrice,
+			EntryCostUSD:    item.EntryCostUSDC,
 			EntryFeesUSD:    item.EntryFeesUSDC,
-			CurrentValueUSD: round2(item.CurrentValue),
-			UnrealizedPnL:   round2(item.UnrealizedPnL),
-			RealizedPnL:     round2(item.RealizedPnL),
-			TotalPnL:        round2(item.TotalPnL),
+			CurrentValueUSD: item.CurrentValue,
+			UnrealizedPnL:   item.UnrealizedPnL,
+			RealizedPnL:     item.RealizedPnL,
+			TotalPnL:        item.TotalPnL,
 			PercentPnL:      round2(item.PercentPnL),
 			Status:          nonEmptyStr(strings.ToUpper(item.Status), "OPEN"),
 			Redeemable:      item.Redeemable,
@@ -296,9 +263,115 @@ func (c *PolymarketClient) FetchUserPositions(ctx context.Context, walletID, add
 			}
 		}
 	}
-	c.positionsCache[cacheKey] = cachedPositions{val: out, expiresAt: now.Add(positionsCacheTTL)}
+	cached := out
+	cached.Positions = slices.Clone(positions)
+	c.positionsCache[cacheKey] = cachedPositions{val: cached, expiresAt: now.Add(positionsCacheTTL)}
 	c.mu.Unlock()
 	return out, nil
+}
+
+type pageCursor struct {
+	Next json.RawMessage `json:"next_cursor"`
+	More *bool           `json:"has_more"`
+}
+
+func (p pageCursor) check(count, limit int) (string, error) {
+	var next string
+	raw := p.Next
+	if len(raw) > 0 && (json.Unmarshal(raw, &next) != nil || (string(raw) != "null" && strings.TrimSpace(next) == "")) {
+		return "", errors.New("invalid Polymarket data cursor")
+	}
+	more := p.More
+	if count > limit || (more != nil && *more != (next != "")) || (count == limit && more == nil && len(raw) == 0) {
+		return "", errors.New("incomplete Polymarket data page")
+	}
+	return next, nil
+}
+func (c *PolymarketClient) dataPage(ctx context.Context, resource, canonAddr string, limit int, cursor string) ([]byte, error) {
+	endpoint := fmt.Sprintf("%s/v2/%s?user=%s&limit=%d", c.dataBase, resource, url.QueryEscape(canonAddr), limit)
+	if cursor != "" {
+		endpoint += "&cursor=" + url.QueryEscape(cursor)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Accept", "application/json")
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("polymarket data-api v2 request failed: %w", err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, (2<<20)+1))
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("polymarket data-api v2 %s HTTP %d", resource, resp.StatusCode)
+	}
+	if len(body) > 2<<20 {
+		return nil, errors.New("Polymarket data response too large")
+	}
+	return body, nil
+}
+
+type positionRow struct {
+	ProxyWallet   string   `json:"proxy_wallet"`
+	TokenID       string   `json:"token_id"`
+	PositionID    string   `json:"position_id"`
+	ConditionID   string   `json:"condition_id"`
+	CurrentSize   *float64 `json:"current_size"`
+	AvgPrice      float64  `json:"avg_price"`
+	EntryCostUSDC float64  `json:"entry_cost_usdc"`
+	EntryFeesUSDC float64  `json:"entry_fees_usdc"`
+	CurrentPrice  float64  `json:"current_price"`
+	CurrentValue  float64  `json:"current_value"`
+	RealizedPnL   float64  `json:"realized_pnl"`
+	UnrealizedPnL float64  `json:"unrealized_pnl"`
+	TotalPnL      float64  `json:"total_pnl"`
+	PercentPnL    float64  `json:"percent_pnl"`
+	Status        string   `json:"status"`
+	Redeemable    bool     `json:"redeemable"`
+	Mergeable     bool     `json:"mergeable"`
+	NegativeRisk  bool     `json:"negative_risk"`
+	Archived      bool     `json:"archived"`
+	Title         string   `json:"title"`
+	Slug          string   `json:"slug"`
+	EventSlug     string   `json:"event_slug"`
+	Outcome       string   `json:"outcome"`
+	OutcomeIndex  int      `json:"outcome_index"`
+	EndDate       string   `json:"end_date"`
+	FirstEntryAt  int64    `json:"first_entry_at"`
+	LastEventAt   int64    `json:"last_event_at"`
+}
+
+func (c *PolymarketClient) positionRows(ctx context.Context, addr string) ([]positionRow, error) {
+	var rows []positionRow
+	seen := map[string]bool{}
+	for cursor := ""; !seen[cursor] && len(seen) < 100; {
+		seen[cursor] = true
+		body, err := c.dataPage(ctx, "positions", addr, 100, cursor)
+		if err != nil {
+			return nil, err
+		}
+		var page struct {
+			Data       []positionRow `json:"data"`
+			Pagination pageCursor    `json:"pagination"`
+		}
+		if json.Unmarshal(body, &page) != nil || page.Data == nil {
+			return nil, errors.New("invalid Polymarket position page")
+		}
+		next, err := page.Pagination.check(len(page.Data), 100)
+		if err != nil {
+			return nil, err
+		}
+		rows = append(rows, page.Data...)
+		if next == "" {
+			return rows, nil
+		}
+		cursor = next
+	}
+	return nil, errors.New("incomplete Polymarket positions")
 }
 
 // FetchUserTrades reads a complete cursor chain. Never hand a prefix to FIFO.
@@ -368,36 +441,13 @@ func (c *PolymarketClient) FetchUserTrades(ctx context.Context, address string, 
 }
 
 func (c *PolymarketClient) tradePage(ctx context.Context, canonAddr string, limit int, cursor string) ([]PolymarketTradeFill, string, error) {
-	endpoint := fmt.Sprintf("%s/v2/trades?user=%s&limit=%d", c.dataBase, url.QueryEscape(canonAddr), limit)
-	if cursor != "" {
-		endpoint += "&cursor=" + url.QueryEscape(cursor)
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	body, err := c.dataPage(ctx, "trades", canonAddr, limit, cursor)
 	if err != nil {
 		return nil, "", err
-	}
-	req.Header.Set("Accept", "application/json")
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return nil, "", fmt.Errorf("polymarket data-api v2 trades failed: %w", err)
-	}
-	defer resp.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, (2<<20)+1))
-	if err != nil {
-		return nil, "", err
-	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, "", fmt.Errorf("polymarket data-api v2 trades HTTP %d", resp.StatusCode)
-	}
-	if len(body) > 2<<20 {
-		return nil, "", errors.New("Polymarket trades response too large")
 	}
 	var payload struct {
-		Pagination struct {
-			Next json.RawMessage `json:"next_cursor"`
-			More *bool           `json:"has_more"`
-		} `json:"pagination"`
-		Data []struct {
+		Pagination pageCursor `json:"pagination"`
+		Data       []struct {
 			ProxyWallet     string  `json:"proxy_wallet"`
 			Side            string  `json:"side"`
 			TokenID         string  `json:"token_id"`
@@ -416,13 +466,8 @@ func (c *PolymarketClient) tradePage(ctx context.Context, canonAddr string, limi
 	if err := json.Unmarshal(body, &payload); err != nil {
 		return nil, "", fmt.Errorf("decode polymarket trades: %w", err)
 	}
-	var next string
-	raw := payload.Pagination.Next
-	if len(raw) > 0 && (json.Unmarshal(raw, &next) != nil || (string(raw) != "null" && strings.TrimSpace(next) == "")) {
-		return nil, "", errors.New("invalid Polymarket trade cursor")
-	}
-	more := payload.Pagination.More
-	if payload.Data == nil || len(payload.Data) > limit || (more != nil && *more != (next != "")) || (len(payload.Data) == limit && more == nil && len(raw) == 0) {
+	next, err := payload.Pagination.check(len(payload.Data), limit)
+	if err != nil || payload.Data == nil {
 		return nil, "", errors.New("incomplete Polymarket trade page")
 	}
 	out := make([]PolymarketTradeFill, 0, len(payload.Data))
@@ -442,7 +487,7 @@ func (c *PolymarketClient) tradePage(ctx context.Context, canonAddr string, limi
 			Title:           strings.TrimSpace(t.Title),
 			Slug:            strings.TrimSpace(t.Slug),
 			EventSlug:       nonEmptyStr(t.EventSlug, t.Slug),
-			Outcome:         nonEmptyStr(t.Outcome, "YES"),
+			Outcome:         strings.TrimSpace(t.Outcome),
 			OutcomeIndex:    t.OutcomeIndex,
 			TransactionHash: strings.TrimSpace(t.TransactionHash),
 		})
@@ -514,17 +559,21 @@ func (c *PolymarketClient) SearchGammaMarkets(ctx context.Context, query string,
 			if _, dup := seen[key]; dup {
 				continue
 			}
-			seen[key] = struct{}{}
-
+			labels := parseStringSliceAny(m.Outcomes)
 			prices := parseFloatSliceAny(m.OutcomePrices)
-			yesProb := 0.50
-			if len(prices) > 0 && prices[0] >= 0 && prices[0] <= 1 {
-				yesProb = round4(prices[0])
+			if len(labels) != 2 || len(prices) != 2 {
+				continue
 			}
-			noProb := round4(math.Max(0, math.Min(1, 1.0-yesProb)))
-			if len(prices) > 1 && prices[1] >= 0 && prices[1] <= 1 {
-				noProb = round4(prices[1])
+			if strings.EqualFold(labels[0], "no") && strings.EqualFold(labels[1], "yes") {
+				prices[0], prices[1] = prices[1], prices[0]
+			} else if !strings.EqualFold(labels[0], "yes") || !strings.EqualFold(labels[1], "no") {
+				continue
 			}
+			if !(prices[0] >= 0 && prices[0] <= 1 && prices[1] >= 0 && prices[1] <= 1) {
+				continue
+			}
+			seen[key] = struct{}{}
+			yesProb, noProb := round4(prices[0]), round4(prices[1])
 			liq := parseFloatAny(m.LiquidityNum)
 			if liq <= 0 {
 				liq = parseFloatAny(m.Liquidity)

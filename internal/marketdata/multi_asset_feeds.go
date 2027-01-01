@@ -8,7 +8,6 @@ import (
 	"math"
 	"net/url"
 	"sort"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -48,6 +47,7 @@ type LighterMarketStats struct {
 	MidPrice        float64
 	LastTradePrice  float64
 	FundingRate     float64
+	FundingKnown    bool
 	OpenInterestUSD float64
 	Volume24hUSD    float64
 	Change24hPct    float64
@@ -341,6 +341,7 @@ type lighterOrderBookDetail struct {
 	SupportedSizeDecimals  *int   `json:"supported_size_decimals"`
 	SupportedPriceDecimals *int   `json:"supported_price_decimals"`
 	DefaultInitialMargin   int    `json:"default_initial_margin_fraction"`
+	MaintenanceMargin      int    `json:"maintenance_margin_fraction"`
 }
 
 // ParseLighterOrderBookDetailsForVenue decodes Lighter /api/v1/orderBookDetails (perps + spot)
@@ -390,10 +391,9 @@ func ParseLighterOrderBookDetailsForVenue(raw []byte, venue string, nowSec int64
 			meta = curatedMeta
 		}
 		px, _ := parseFloatStrict(row.LastTradePrice)
-		if mp, ok := parseFloatStrict(row.MarkPrice); ok && mp > 0 {
-			if px <= 0 {
-				px = mp
-			}
+		mark, hasMark := parseFloatStrict(row.MarkPrice)
+		if hasMark && mark > 0 {
+			px = mark
 		}
 		chg, _ := parseFloatStrict(row.DailyPriceChange)
 		volQuote, _ := parseFloatStrict(row.DailyQuoteTokenVolume)
@@ -419,11 +419,13 @@ func ParseLighterOrderBookDetailsForVenue(raw []byte, venue string, nowSec int64
 		} else if oiBase > 0 && px > 0 {
 			oiUSD = oiBase * px
 		}
-		funding := 0.0
-		if fr, ok := parseFloatStrict(row.FundingRate); ok {
-			funding = fr
-		} else if fr, ok := parseFloatStrict(row.CurrentFundingRate); ok {
-			funding = fr
+		funding, known := parseSignedFloatStrict(row.FundingRate)
+		if !known {
+			funding, known = parseSignedFloatStrict(row.CurrentFundingRate)
+		}
+		var bands []MarginBand
+		if !isSpot && row.MaintenanceMargin > 0 && row.MaintenanceMargin < 10000 {
+			bands = []MarginBand{{Rate: float64(row.MaintenanceMargin) / 10000}}
 		}
 		baseSym := sym
 		quoteSym := "USDC"
@@ -446,12 +448,12 @@ func ParseLighterOrderBookDetailsForVenue(raw []byte, venue string, nowSec int64
 			Change24hPct:    chg,
 			Volume24hUSD:    volQuote,
 			OpenInterestUSD: oiUSD,
-			FundingRate:     funding,
-			Funding8hRate:   funding * 8,
-			SzDecimals:      sizeDec,
-			AssetIndex:      row.MarketID,
-			IsSpot:          isSpot,
-			UpdatedAt:       nowSec,
+			Maintenance:     bands, FundingKnown: known && hasMark && mark > 0 && !isSpot, FundingRate: funding,
+			Funding8hRate: funding * 8,
+			SzDecimals:    sizeDec,
+			AssetIndex:    row.MarketID,
+			IsSpot:        isSpot,
+			UpdatedAt:     nowSec,
 		})
 	}
 	for _, row := range doc.OrderBookDetails {
@@ -660,6 +662,8 @@ func (c *upstreamClient) resolveLighterMarketIDForVenue(ctx context.Context, ven
 	return 0, fmt.Errorf("lighter market %q not found on %s", sym, canonVenue)
 }
 
+func lighterOrderLimit(levels int) int { return min(250, max(50, levels*4)) }
+
 func ParseLighterOrderBookForVenue(raw []byte, venue, symbol string, limit int, nowMs int64) (OrderBookSnapshot, error) {
 	canonVenue := lighterCanonicalVenue(venue)
 	if limit <= 0 || limit > 100 {
@@ -681,6 +685,10 @@ func ParseLighterOrderBookForVenue(raw []byte, venue, symbol string, limit int, 
 	if err := json.Unmarshal(raw, &doc); err != nil {
 		return OrderBookSnapshot{}, fmt.Errorf("decode lighter orderBookOrders: %w", err)
 	}
+	if doc.Code != 0 && doc.Code != 200 {
+		return OrderBookSnapshot{}, fmt.Errorf("lighter orderBookOrders status %d", doc.Code)
+	}
+	incomplete := false
 	agg := func(rows []struct {
 		Price               string `json:"price"`
 		RemainingBaseAmount string `json:"remaining_base_amount"`
@@ -695,9 +703,17 @@ func ParseLighterOrderBookForVenue(raw []byte, venue, symbol string, limit int, 
 			}
 			sz, okS := parseFloatStrict(szStr)
 			if !okP || !okS || px <= 0 || sz <= 0 {
-				continue
+				return nil
 			}
 			byPx[px] += sz
+			if !isFinitePositive(byPx[px]) {
+				return nil
+			}
+		}
+		// A full order page proves the last requested aggregate only
+		// when we saw a worse price beyond it, before truncating.
+		if len(rows) >= lighterOrderLimit(limit) && len(byPx) <= limit {
+			incomplete = true
 		}
 		out := make([]OrderBookLevel, 0, len(byPx))
 		for px, sz := range byPx {
@@ -715,64 +731,49 @@ func ParseLighterOrderBookForVenue(raw []byte, venue, symbol string, limit int, 
 		var running float64
 		for i := range out {
 			running += out[i].Size
+			if !isFinitePositive(running) {
+				return nil
+			}
 			out[i].Total = running
 		}
 		return out
 	}
 	bids := agg(doc.Bids, true)
 	asks := agg(doc.Asks, false)
-	if len(bids) == 0 && len(asks) == 0 {
-		return OrderBookSnapshot{}, errors.New("lighter orderBookOrders returned empty book")
+	if nowMs <= 0 || len(bids) == 0 || len(asks) == 0 {
+		return OrderBookSnapshot{}, errors.New("lighter orderBookOrders returned invalid depth")
 	}
-	return buildOrderBookSnapshot(canonVenue, symbol, nowMs, bids, asks, canonVenue), nil
+	book := buildOrderBookSnapshot(canonVenue, symbol, nowMs, bids, asks, canonVenue)
+	if incomplete {
+		book.Quality = "incomplete"
+	}
+	return book, nil
 }
 
 // ParseLighterTrades decodes Lighter /api/v1/recentTrades responses into ascending TradeTicks.
 func ParseLighterTrades(raw []byte) ([]TradeTick, error) {
+	return parseLighterTrades(raw, -1, "")
+}
+func parseLighterTrades(raw []byte, id int, symbol string) ([]TradeTick, error) {
 	var doc struct {
-		Code   int `json:"code"`
-		Trades []struct {
-			TradeID    int64  `json:"trade_id"`
-			TradeIDStr string `json:"trade_id_str"`
-			Price      string `json:"price"`
-			Size       string `json:"size"`
-			IsMakerAsk *bool  `json:"is_maker_ask"`
-			Timestamp  int64  `json:"timestamp"`
-		} `json:"trades"`
+		Code   int                `json:"code"`
+		Trades []lighterTradeWire `json:"trades"`
 	}
 	if err := json.Unmarshal(raw, &doc); err != nil {
 		return nil, fmt.Errorf("decode lighter recentTrades: %w", err)
 	}
+	if doc.Code != 0 && doc.Code != 200 {
+		return nil, fmt.Errorf("lighter recentTrades status %d", doc.Code)
+	}
 	out := make([]TradeTick, 0, len(doc.Trades))
 	for _, r := range doc.Trades {
-		px, okP := parseFloatStrict(r.Price)
-		sz, okS := parseFloatStrict(r.Size)
-		if !okP || !okS || px <= 0 || sz <= 0 {
-			continue
+		t, ok := r.tick(id, symbol)
+		if !ok {
+			return nil, errors.New("invalid Lighter trade or market")
 		}
-		side := lighterTradeSide(r.IsMakerAsk)
-		id := strings.TrimSpace(r.TradeIDStr)
-		if id == "" && r.TradeID > 0 {
-			id = strconv.FormatInt(r.TradeID, 10)
-		}
-		ts := r.Timestamp
-		if ts > 0 && ts < 1_000_000_000_000 {
-			ts *= 1000
-		}
-		out = append(out, TradeTick{
-			ID:    id,
-			Time:  ts,
-			Price: px,
-			Size:  sz,
-			Side:  side,
-		})
+		out = append(out, t)
 	}
-	sort.SliceStable(out, func(i, j int) bool {
-		if out[i].Time != out[j].Time {
-			return out[i].Time < out[j].Time
-		}
-		return out[i].ID < out[j].ID
-	})
+	sort.SliceStable(out, func(i, j int) bool { return compareTrades(out[i], out[j]) < 0 })
 	return out, nil
 }
 
@@ -782,13 +783,7 @@ func (c *upstreamClient) fetchLighterOrderBookForVenue(ctx context.Context, venu
 	if err != nil {
 		return OrderBookSnapshot{}, err
 	}
-	orderLimit := limit * 4
-	if orderLimit < 50 {
-		orderLimit = 50
-	}
-	if orderLimit > 250 {
-		orderLimit = 250
-	}
+	orderLimit := lighterOrderLimit(limit)
 	u := fmt.Sprintf("%s/api/v1/orderBookOrders?market_id=%d&limit=%d", lighterBaseURLForVenue(canonVenue), marketID, orderLimit)
 	raw, err := c.get(ctx, u)
 	if err != nil {
@@ -811,7 +806,7 @@ func (c *upstreamClient) fetchLighterTradesForVenue(ctx context.Context, venue, 
 	if err != nil {
 		return nil, err
 	}
-	return ParseLighterTrades(raw)
+	return parseLighterTrades(raw, marketID, symbol)
 }
 
 func (c *upstreamClient) fetchLighterCandlesForVenue(ctx context.Context, venue, symbol, interval string, startSec, endSec int64, limit int) ([]Candle, error) {
@@ -1005,15 +1000,15 @@ func (s *Service) applyLighterLiveStatsOverlay(venue string, items []Instrument)
 	out := make([]Instrument, len(items))
 	copy(out, items)
 	for i := range out {
-		if st, ok := bySym[out[i].Symbol]; ok {
+		if st, ok := bySym[out[i].Symbol]; ok && st.UpdatedAtSec >= out[i].UpdatedAt {
 			if st.MarkPrice > 0 {
 				out[i].MarkPrice = st.MarkPrice
 			} else if st.LastTradePrice > 0 {
 				out[i].MarkPrice = st.LastTradePrice
 			}
-			if st.FundingRate != 0 {
-				out[i].FundingRate = st.FundingRate
-			}
+			out[i].FundingKnown = st.FundingKnown && st.MarkPrice > 0
+			out[i].FundingRate = st.FundingRate
+			out[i].Funding8hRate = st.FundingRate * 8
 			if st.OpenInterestUSD > 0 {
 				out[i].OpenInterestUSD = st.OpenInterestUSD
 			}

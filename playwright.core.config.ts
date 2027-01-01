@@ -3,6 +3,7 @@ import prototype from "./playwright.config";
 export default defineConfig({
   ...prototype,
   testMatch: [
+    "paper-readiness.spec.ts",
     "core-auth-owner.spec.ts",
     "core-remote-pair.spec.ts",
     "core-agent-v2.spec.ts",

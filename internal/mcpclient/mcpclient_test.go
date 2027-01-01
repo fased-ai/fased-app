@@ -434,7 +434,7 @@ func TestMCPDiscoveryIsNotPermission(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.store.updateCapabilities(ctx, saved, []RemoteTool{{Name: "submit_order"}}, nil, 1, ""); err != nil {
+	if _, err := svc.store.updateCapabilities(ctx, saved, []RemoteTool{{Name: "submit_order", SchemaSHA256: hashRemoteToolSchema(RemoteTool{Name: "submit_order"})}}, nil, 1, ""); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = svc.CallReadTool(ctx, in.ID, "submit_order", nil); err == nil {
@@ -475,7 +475,7 @@ func TestMCPOutboundRecheckAfterRead(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = svc.store.updateCapabilities(ctx, saved, []RemoteTool{{Name: "quote_lookup"}}, nil, 1, ""); err != nil {
+	if _, err = svc.store.updateCapabilities(ctx, saved, []RemoteTool{{Name: "quote_lookup", SchemaSHA256: hashRemoteToolSchema(RemoteTool{Name: "quote_lookup"})}}, nil, 1, ""); err != nil {
 		t.Fatal(err)
 	}
 	svc.setSession(in.ID, "", true)
@@ -537,7 +537,7 @@ func TestI1SyncReplacementAndRecovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	svc.now = func() time.Time {
-		if _, err := svc.ApproveToolSchema(ctx, in.ID, "fixture_quote_lookup"); err != nil {
+		if _, err := svc.ApproveToolSchema(ctx, in.ID, SchemaReview{"fixture_quote_lookup", in.Endpoint, "previous", approved}); err != nil {
 			t.Fatal(err)
 		}
 		return time.Unix(2, 0)
@@ -600,7 +600,7 @@ func TestI1NoWriteReplay(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.store.updateCapabilities(ctx, saved, []RemoteTool{{Name: "submit_order"}}, nil, 1, ""); err != nil {
+	if _, err := svc.store.updateCapabilities(ctx, saved, []RemoteTool{{Name: "submit_order", SchemaSHA256: hashRemoteToolSchema(RemoteTool{Name: "submit_order"})}}, nil, 1, ""); err != nil {
 		t.Fatal(err)
 	}
 	svc.setSession(in.ID, "expired", true)

@@ -164,7 +164,7 @@ func ParseHyperliquidCandles(raw []byte) ([]Candle, error) {
 			continue
 		}
 		ts := r.T
-		if ts > 1e12 {
+		if ts > 9_999_999_999 { // Millisecond opens can have twelve digits.
 			ts /= 1000
 		}
 		out = append(out, Candle{
@@ -183,7 +183,8 @@ func ParseHyperliquidCandles(raw []byte) ([]Candle, error) {
 // ParseHyperliquidBook parses Hyperliquid l2Book JSON responses.
 func ParseHyperliquidBook(raw []byte, venue, symbol string) (OrderBookSnapshot, error) {
 	var resp struct {
-		Time   int64 `json:"time"`
+		Coin   string `json:"coin"`
+		Time   int64  `json:"time"`
 		Levels [][]struct {
 			Px string `json:"px"`
 			Sz string `json:"sz"`
@@ -192,11 +193,17 @@ func ParseHyperliquidBook(raw []byte, venue, symbol string) (OrderBookSnapshot, 
 	if err := json.Unmarshal(raw, &resp); err != nil {
 		return OrderBookSnapshot{}, fmt.Errorf("decode hyperliquid l2Book: %w", err)
 	}
-	if len(resp.Levels) < 2 {
+	if resp.Coin != "" && venueQuerySymbol(venue, resp.Coin) != venueQuerySymbol(venue, symbol) {
+		return OrderBookSnapshot{}, errors.New("hyperliquid book instrument mismatch")
+	}
+	if resp.Time <= 0 || len(resp.Levels) != 2 {
 		return OrderBookSnapshot{}, errors.New("hyperliquid l2Book missing bid/ask levels")
 	}
 	bids := parseBookLevels(resp.Levels[0], true)
 	asks := parseBookLevels(resp.Levels[1], false)
+	if len(bids) == 0 || len(asks) == 0 {
+		return OrderBookSnapshot{}, errors.New("invalid hyperliquid depth")
+	}
 	source := venue
 	if source == "" {
 		source = VenueHyperliquid
@@ -213,8 +220,8 @@ func parseBookLevels(raw []struct {
 	for _, lv := range raw {
 		px, okP := parseFloatStrict(lv.Px)
 		sz, okS := parseFloatStrict(lv.Sz)
-		if !okP || !okS || px <= 0 {
-			continue
+		if !okP || !okS || px <= 0 || sz <= 0 {
+			return nil
 		}
 		out = append(out, OrderBookLevel{Price: px, Size: sz})
 	}
@@ -226,6 +233,9 @@ func parseBookLevels(raw []struct {
 	})
 	for i := range out {
 		running += out[i].Size
+		if !isFinitePositive(running) {
+			return nil
+		}
 		out[i].Total = running
 	}
 	return out
@@ -235,7 +245,7 @@ func buildOrderBookSnapshot(venue, symbol string, ts int64, bids, asks []OrderBo
 	var spread, mid float64
 	if len(bids) > 0 && len(asks) > 0 {
 		spread = asks[0].Price - bids[0].Price
-		mid = (asks[0].Price + bids[0].Price) / 2.0
+		mid = bids[0].Price + spread/2
 	}
 	return OrderBookSnapshot{Quality: "sampled",
 		Venue:    venue,
@@ -799,12 +809,12 @@ func (c *upstreamClient) getBinance(ctx context.Context, pathAndQuery string) ([
 	// Prefer Binance's official unauthenticated public market-data mirror first so
 	// US-hosted deployments avoid api.binance.com HTTP 451 geo-blocks.
 	raw, err := c.get(ctx, "https://data-api.binance.vision"+pathAndQuery)
-	if err == nil || ctx.Err() != nil {
+	if err == nil || ctx.Err() != nil || retryBlocked(err) {
 		return raw, err
 	}
 	fallbackRaw, fallbackErr := c.get(ctx, "https://api.binance.com"+pathAndQuery)
-	if fallbackErr == nil {
-		return fallbackRaw, nil
+	if fallbackErr == nil || retryBlocked(fallbackErr) {
+		return fallbackRaw, fallbackErr
 	}
 	return nil, err
 }
@@ -876,11 +886,11 @@ func (c *upstreamClient) fetchCandles(ctx context.Context, venue, symbol, interv
 		if isBinancePerpSymbol(symbol) {
 			fu := fmt.Sprintf("https://fapi.binance.com/fapi/v1/klines?symbol=%s&interval=%s&limit=%d",
 				url.QueryEscape(qSym), url.QueryEscape(interval), minInt(limit, 1000))
-			if fRaw, fErr := c.get(ctx, fu); fErr == nil {
-				if bars, pErr := ParseBinanceKlines(fRaw); pErr == nil && len(bars) > 0 {
-					return bars, nil
-				}
+			raw, err := c.get(ctx, fu)
+			if err != nil {
+				return nil, err
 			}
+			return ParseBinanceKlines(raw)
 		}
 		u := fmt.Sprintf("/api/v3/klines?symbol=%s&interval=%s&limit=%d",
 			url.QueryEscape(qSym), url.QueryEscape(interval), minInt(limit, 1000))
@@ -1141,6 +1151,8 @@ func (c *upstreamClient) fetchOrderBook(ctx context.Context, venue, symbol strin
 				if snap, pErr := ParseBinanceDepth(fRaw, venue, symbol, nowMs); pErr == nil {
 					return snap, nil
 				}
+			} else if retryBlocked(fErr) {
+				return OrderBookSnapshot{}, fErr
 			}
 		}
 		u := fmt.Sprintf("/api/v3/depth?symbol=%s&limit=%d", url.QueryEscape(qSym), minInt(limit, 100))
@@ -1222,31 +1234,17 @@ func (c *upstreamClient) fetchTrades(ctx context.Context, venue, symbol string, 
 				return nil, err
 			}
 		}
-		var rows []struct {
-			Px   string `json:"px"`
-			Sz   string `json:"sz"`
-			Side string `json:"side"`
-			Time int64  `json:"time"`
-			Tid  int64  `json:"tid"`
-		}
+		var rows []hyperliquidTradeWire
 		if err := json.Unmarshal(raw, &rows); err != nil {
 			return nil, err
 		}
 		out := make([]TradeTick, 0, len(rows))
 		for _, r := range rows {
-			px, okP := parseFloatStrict(r.Px)
-			sz, okS := parseFloatStrict(r.Sz)
-			if !okP || !okS || px <= 0 {
-				continue
+			tick, ok := r.tick()
+			if !ok || r.Coin.set && venueQuerySymbol(venue, r.Coin.v) != qSym {
+				return nil, errors.New("invalid Hyperliquid trade or market")
 			}
-			side := hyperliquidTradeSide(r.Side)
-			out = append(out, TradeTick{
-				ID:    strconv.FormatInt(r.Tid, 10),
-				Time:  r.Time,
-				Price: px,
-				Size:  sz,
-				Side:  side,
-			})
+			out = append(out, tick)
 		}
 		return out, nil
 	case VenueBinance:
@@ -1255,6 +1253,9 @@ func (c *upstreamClient) fetchTrades(ctx context.Context, venue, symbol string, 
 		if isBinancePerpSymbol(symbol) {
 			fu := fmt.Sprintf("https://fapi.binance.com/fapi/v1/trades?symbol=%s&limit=%d", url.QueryEscape(qSym), minInt(limit, 100))
 			raw, err = c.get(ctx, fu)
+			if retryBlocked(err) {
+				return nil, err
+			}
 		}
 		if len(raw) == 0 || err != nil {
 			u := fmt.Sprintf("/api/v3/trades?symbol=%s&limit=%d", url.QueryEscape(qSym), minInt(limit, 100))

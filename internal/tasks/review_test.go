@@ -2,6 +2,7 @@ package tasks
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"testing"
 	"time"
@@ -486,15 +487,12 @@ func TestDeploymentActivationScriptReview(t *testing.T) {
 func TestDeploymentLateResultIsolation(t *testing.T) {
 	ctx := t.Context()
 	var eng *Engine
-	var replacement Task
 	e, err := NewEngine(Config{DataDir: t.TempDir(), ReadPaperExposure: flatPaperExposure(time.Now), DomainRunner: func(_ context.Context, a Task, _ RunInput) (RunOutput, error) {
 		if _, err := eng.Pause(ctx, a.ID, "revoked"); err != nil {
 			t.Fatal(err)
 		}
-		var err error
-		replacement, err = eng.Activate(ctx, a.ID)
-		if err != nil {
-			t.Fatal(err)
+		if _, err := eng.Activate(ctx, a.ID); !errors.Is(err, errSpendUnknown) {
+			t.Fatal("replacement allowed during unsettled admission", err)
 		}
 		return RunOutput{Status: "completed", RecommendPause: true, PauseReason: "old grant"}, nil
 	}})
@@ -507,13 +505,31 @@ func TestDeploymentLateResultIsolation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	run, _ := e.RunTaskNow(ctx, task.ID, RunInput{TriggerSource: "manual"})
+	run, err := e.RunTaskNow(ctx, task.ID, RunInput{TriggerSource: "manual"})
+	if !errors.Is(err, errRunReplaced) || run.ID == "" {
+		t.Fatal("revoked result was not isolated", err)
+	}
+	paused, err := e.GetTask(ctx, task.ID)
+	if err != nil || paused.Status != StatusPaused || paused.RunCount != task.RunCount {
+		t.Fatal("late result changed paused deployment", err)
+	}
+	replacement, err := e.Activate(ctx, task.ID)
+	if err != nil || replacement.PolicyHash == task.PolicyHash {
+		t.Fatal("settled admission did not permit a fresh grant", err)
+	}
+	// A legacy deployment could already have been replaced before its
+	// result arrived. Exercise that storage boundary without issuing a run.
+	late := run
+	late.ID = "legacy-late"
+	if _, err = e.store.recordRun(ctx, late, 0, false, &task); !errors.Is(err, errRunReplaced) {
+		t.Fatal("old result accepted by new deployment", err)
+	}
 	current, err := e.Store().GetTask(ctx, task.ID)
 	if err != nil || current.Status != StatusActive || current.RunCount != replacement.RunCount || current.PolicyHash != replacement.PolicyHash {
 		t.Errorf("late result mutated new deployment: %s runs=%d %v", current.Status, current.RunCount, err)
 	}
 	runs, err := e.Store().ListRuns(ctx, task.ID, 10)
-	if err != nil || len(runs) != 1 || runs[0].ID != run.ID {
+	if err != nil || len(runs) != 2 || (runs[0].ID != run.ID && runs[1].ID != run.ID) || (runs[0].ID != late.ID && runs[1].ID != late.ID) {
 		t.Error("lost original run evidence", err)
 	}
 }
@@ -1333,4 +1349,513 @@ func TestPaperSignalDraftScriptReview(t *testing.T) {
 		t.Fatal("renewal accepted a stale script")
 	}
 
+}
+
+func TestAdmittedScheduleBlocksManualAfterRestart(t *testing.T) {
+	ctx := t.Context()
+	cfg := Config{DataDir: t.TempDir(), DomainRunner: func(context.Context, Task, RunInput) (RunOutput, error) {
+		t.Error("dispatched over an unresolved run")
+		return RunOutput{}, nil
+	}}
+	e, err := NewEngine(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	job, err := e.CreateTask(ctx, Task{Name: "Recovery", GoalDomain: GoalMonitoring, Status: StatusActive, ScheduleKind: ScheduleOnce, ExecMode: ExecStandalone})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := e.store.admitTrigger(ctx, job, "schedule:"+job.PolicyHash, job.NextRunAt, "", "scheduler")
+	if err != nil || id == "" {
+		t.Fatal(id, err)
+	}
+	if err = e.Close(); err != nil {
+		t.Fatal(err)
+	}
+	e, err = NewEngine(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	if _, err = e.RunTaskNow(ctx, job.ID, RunInput{}); err == nil {
+		t.Error("manual bypassed scheduled claim")
+	}
+	if _, err = e.Pause(ctx, job.ID, "review interrupted run"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = e.RunTaskNow(ctx, job.ID, RunInput{}); err == nil {
+		t.Error("paused task bypassed scheduled claim")
+	}
+	if _, err = e.StopTask(ctx, job.ID, "stop interrupted run"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = e.RunTaskNow(ctx, job.ID, RunInput{}); err == nil {
+		t.Error("stopped task bypassed scheduled claim")
+	}
+	runs, err := e.store.ListRuns(ctx, job.ID, 2)
+	if err != nil || len(runs) != 1 || runs[0].ID != id || runs[0].Status != "uncertain" || runs[0].DecisionSummary == "" {
+		t.Fatal(runs, err)
+	}
+}
+
+func TestWebhookDurableIdentity(t *testing.T) {
+	ctx := t.Context()
+	now := time.Unix(1900000000, 0)
+	calls := 0
+	cfg := Config{DataDir: t.TempDir(), Now: func() time.Time { return now }, DomainRunner: func(context.Context, Task, RunInput) (RunOutput, error) {
+		calls++
+		return RunOutput{Status: "completed"}, nil
+	}}
+	e, err := NewEngine(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	task, err := e.CreateTask(ctx, Task{Name: "Alerts", Status: StatusActive, GoalDomain: GoalMonitoring, ScheduleKind: ScheduleEvent, ScheduleSpec: ScheduleSpec{EventFilter: "webhook.tradingview"}, ExecMode: ExecStandalone})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err = e.DispatchWebhook(ctx, task.ID, `{"source":"tradingview"}`); err == nil {
+		t.Error("accepted absent alert ID")
+	}
+	const payload = `{"source":"tradingview","alertId":"a"}`
+	if _, err = e.store.db.Exec("CREATE TRIGGER fail_claim BEFORE INSERT ON task_runs BEGIN SELECT RAISE(ABORT,'fault'); END"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err = e.DispatchWebhook(ctx, task.ID, payload); err == nil || calls != 0 {
+		t.Error("failed admission dispatched", err, calls)
+	}
+	if _, err = e.store.db.Exec("DROP TRIGGER fail_claim"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err = e.DispatchWebhook(ctx, task.ID, payload); err != nil {
+		t.Fatal(err)
+	}
+	if err = e.Close(); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(32 * 24 * time.Hour)
+	e, err = NewEngine(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	if _, err = e.store.ClaimTaskSignal(ctx, task.ID, "other", 1, "signal"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err = e.DispatchWebhook(ctx, task.ID, payload); err == nil || calls != 1 {
+		t.Error("replayed after restart and cleanup", err, calls)
+	}
+}
+
+func TestStudioDraftRejectsSourceChangeBeforeReview(t *testing.T) {
+	ctx := t.Context()
+	source := "new"
+	eng, err := NewEngine(Config{DataDir: t.TempDir(), ScriptSource: func(context.Context, string) (string, error) { return source, nil }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer eng.Close()
+	graph := &WorkflowGraph{Version: 1, Nodes: []WorkflowNode{{ID: "cond", Kind: NodeKindCondition, Subtype: "fasedscript", Config: map[string]any{"scriptId": "custom", "scriptDigest": digest([]byte("original"))}}}}
+	job, err := eng.CreateTask(ctx, Task{Name: "Studio", GoalDomain: GoalMonitoring, WorkflowGraph: graph, Status: StatusDraft, ExecMode: ExecStandalone, ScheduleKind: ScheduleOnce})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if job.CheckSource("custom", source) == nil {
+		t.Error("draft consumed edited bytes")
+	}
+	if _, _, err = eng.ReviewControl(ctx, Control{TaskID: job.ID, Action: "activate"}); err == nil {
+		t.Error("review pinned another script")
+	}
+	if _, err = eng.Activate(ctx, job.ID); err == nil {
+		t.Fatal("activated wrong script")
+	}
+	source = "original"
+	if _, err = eng.Activate(ctx, job.ID); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestApprovalDeadlineAfterRiskRead(t *testing.T) {
+	for _, mode := range []string{"expired", "rollback", "task expired", "valid"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx := t.Context()
+			start := time.Unix(1900000000, 0)
+			now := start
+			observed := false
+			e, err := NewEngine(Config{DataDir: t.TempDir(), Now: func() time.Time { return now },
+				ReadPaperExposure: func(_ context.Context, id string) (PaperExposure, error) {
+					observed = true
+					if mode == "expired" {
+						now = start.Add(300 * time.Second)
+					}
+					if mode == "valid" {
+						now = start.Add(299 * time.Second)
+					}
+					return PaperExposure{TaskID: id, AsOf: now, InitialCapitalUSD: 1000}, nil
+				},
+				IsKillActive: func(context.Context) bool {
+					if observed {
+						if mode == "rollback" {
+							now = start.Add(-time.Second)
+						}
+						if mode == "task expired" {
+							now = start.Add(time.Minute)
+						}
+					}
+					return false
+				}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer e.Close()
+			limits := TaskConstraints{DailyLossCapUSD: 10}
+			if mode == "task expired" {
+				limits.ExpiresAt = start.Unix() + 60
+			}
+			task, err := e.CreateTask(ctx, Task{Name: "Deadline", GoalDomain: GoalTrading, Status: StatusActive, Constraints: limits})
+			if err != nil {
+				t.Fatal(err)
+			}
+			run := TaskRun{TaskID: task.ID, ID: "run", Status: "pending_approval", ResultJSON: `{"context":{"pendingOrder":{"approvalId":"review"}}}`}
+			if _, err = e.Store().RecordRun(ctx, run, 0); err != nil {
+				t.Fatal(err)
+			}
+			err = e.ClaimOrder(ctx, task.ID, run.ID, "review", task.PolicyHash, start.Unix())
+			want := "pending_approval"
+			if mode == "valid" {
+				want = "uncertain"
+			}
+			rows, readErr := e.ListRuns(ctx, task.ID, 1)
+			if !observed || (err == nil) != (mode == "valid") || readErr != nil || len(rows) != 1 || rows[0].Status != want {
+				t.Fatalf("claim %v, want %s, got %v, read %v", err, want, rows, readErr)
+			}
+		})
+	}
+}
+
+func TestApprovalStopDuringRiskRead(t *testing.T) {
+	for _, mode := range []string{"claim", "review", "refresh"} {
+		t.Run(mode, func(t *testing.T) { testApprovalStopDuringRiskRead(t, mode) })
+	}
+}
+
+func testApprovalStopDuringRiskRead(t *testing.T, mode string) {
+	ctx := t.Context()
+	now := time.Unix(1900000000, 0)
+	entered, stopped := make(chan struct{}), make(chan struct{})
+	e, err := NewEngine(Config{DataDir: t.TempDir(), Now: func() time.Time { return now },
+		ReadPaperExposure: func(c context.Context, id string) (PaperExposure, error) {
+			close(entered)
+			select {
+			case <-stopped:
+			case <-c.Done():
+			case <-time.After(3 * time.Second):
+				return PaperExposure{}, fmt.Errorf("stop did not cancel risk reader")
+			}
+			// A delayed reader may return valid data even after shutdown.
+			return PaperExposure{TaskID: id, AsOf: now, InitialCapitalUSD: 1000}, nil
+		}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	task, err := e.CreateTask(ctx, Task{Name: "Shutdown", GoalDomain: GoalTrading, Status: StatusActive, Constraints: TaskConstraints{DailyLossCapUSD: 10}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := TaskRun{TaskID: task.ID, ID: "run", Status: "pending_approval", ResultJSON: `{"context":{"pendingOrder":{"approvalId":"review"}}}`}
+	if _, err = e.Store().RecordRun(ctx, run, 0); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		switch mode {
+		case "claim":
+			done <- e.ClaimOrder(ctx, task.ID, run.ID, "review", task.PolicyHash, now.Unix())
+		case "review":
+			done <- e.CheckPendingOrder(ctx, task, run.ID, "review", now.Unix())
+		case "refresh":
+			done <- e.CheckReviewBinding(ctx, task, run.ID, "review")
+		}
+	}()
+	select {
+	case <-entered:
+	case err := <-done:
+		t.Fatal("missing risk read", err)
+	}
+	e.Stop()
+	close(stopped)
+	if err = <-done; !errors.Is(err, context.Canceled) {
+		t.Fatalf("shutdown left approval check active: %v", err)
+	}
+	rows, err := e.store.ListRuns(ctx, task.ID, 1)
+	if err != nil || len(rows) != 1 || rows[0].Status != "pending_approval" {
+		t.Fatal("lost pending review", rows, err)
+	}
+}
+
+func TestReceiptOnlyChangesPreserveSubscriptions(t *testing.T) {
+	ctx := t.Context()
+	e, err := NewEngine(Config{DataDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	task, err := e.CreateTask(ctx, Task{Name: "Reviews", GoalDomain: GoalTrading, Status: StatusActive, ScheduleKind: ScheduleEvent, ScheduleSpec: ScheduleSpec{EventFilter: "market.trade"}, Constraints: TaskConstraints{MaxRuns: 2}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"first", "last"} {
+		run := TaskRun{TaskID: task.ID, ID: id, Status: "pending_approval", ResultJSON: `{"context":{"pendingOrder":{"approvalId":"` + id + `"}}}`}
+		if _, err = e.store.RecordRun(ctx, run, 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(want int) {
+		t.Helper()
+		e.ensureActiveCounts(ctx)
+		rows, err := e.eventTasks(ctx, "market.trade")
+		if err != nil || len(rows) != want {
+			t.Fatalf("want %d subscriptions, got %d: %v", want, len(rows), err)
+		}
+	}
+	check(1)
+	if err = e.RecordPaperSettlement(ctx, PaperSettlement{TaskID: task.ID, PositionID: "closed", ClosedAt: 1700000000, MicroUSD: -3}); err != nil {
+		t.Fatal(err)
+	}
+	if e.activeCacheDirty.Load() {
+		t.Error("paper loss invalidated subscriptions")
+	}
+	check(1)
+	if err = e.ResolveOrder(ctx, task.ID, "first", "first", "rejected", "declined"); err != nil {
+		t.Fatal(err)
+	}
+	if e.activeCacheDirty.Load() {
+		t.Error("nonfinal decision invalidated subscriptions")
+	}
+	check(1)
+	if err = e.ResolveOrder(ctx, task.ID, "last", "last", "rejected", "declined"); err != nil {
+		t.Fatal(err)
+	}
+	if !e.activeCacheDirty.Load() {
+		t.Fatal("completion left stale subscription")
+	}
+	check(0)
+}
+
+func TestReviewRevokedDuringStopProbe(t *testing.T) {
+	ctx := t.Context()
+	e, err := NewEngine(Config{DataDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	task, err := e.CreateTask(ctx, Task{Name: "Review", GoalDomain: GoalPortfolio, Status: StatusActive, ExecMode: ExecStandalone})
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := TaskRun{TaskID: task.ID, ID: "run", Status: "pending_approval", ResultJSON: `{"context":{"pendingOrder":{"approvalId":"review"}}}`}
+	if _, err = e.store.RecordRun(ctx, run, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err = e.CheckReviewBinding(ctx, task, run.ID, "review"); err != nil {
+		t.Fatal(err)
+	}
+	paused := false
+	e.isKillActive = func(c context.Context) bool {
+		if _, err := e.Pause(c, task.ID, "revoked"); err != nil {
+			t.Error(err)
+		}
+		paused = true
+		return false
+	}
+	if err = e.CheckPendingOrder(ctx, task, run.ID, "review", e.now().Unix()); err == nil || !paused {
+		t.Fatal("stale review accepted", err)
+	}
+}
+
+func TestTaskRollbackEvidence(t *testing.T) {
+	for _, mode := range []string{"retention", "rejected", "proposed", "malformed", "missing snapshot", "invalid graph", "empty baseline", "lost baseline"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx := t.Context()
+			cfg := Config{DataDir: t.TempDir()}
+			e, err := NewEngine(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer e.Close()
+			task, err := e.CreateTask(ctx, Task{Name: "Restore", GoalDomain: GoalMonitoring, ScheduleKind: ScheduleInterval, ScheduleSpec: ScheduleSpec{IntervalSec: 60}, Status: StatusDraft, ExecMode: ExecStandalone, Constraints: TaskConstraints{MaxSpendUSD: 3}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			propose := func(snapshot string) TaskRevision {
+				r, err := e.store.CreateRevision(ctx, TaskRevision{TaskID: task.ID, SnapshotJSON: snapshot})
+				if err != nil {
+					t.Fatal(err)
+				}
+				return r
+			}
+			promote := func(r TaskRevision) {
+				if _, _, err := e.SelectRevision(ctx, task.ID, r.ID, false); err != nil {
+					t.Fatal(err)
+				}
+			}
+			first := propose(`{"intervalSec":120,"strategyId":"first"}`)
+			promote(first)
+			history, err := e.store.ListRevisions(ctx, task.ID, 5)
+			if err != nil || len(history) != 2 {
+				t.Fatal("baseline missing", err)
+			}
+			base := history[1]
+			if mode == "empty baseline" {
+				back, _, err := e.SelectRevision(ctx, task.ID, base.ID, true)
+				if err != nil || back.Attachments.StrategyID != "" || back.ScheduleSpec.IntervalSec != 60 {
+					t.Fatal("baseline retained newer strategy", back.Attachments.StrategyID, err)
+				}
+				return
+			}
+			if mode == "lost baseline" {
+				if _, err = e.store.db.ExecContext(ctx, "DELETE FROM task_revisions WHERE id=?", base.ID); err != nil {
+					t.Fatal(err)
+				}
+			}
+			current := propose(`{"intervalSec":180,"strategyId":"next"}`)
+			promote(current)
+			if mode == "lost baseline" {
+				rows, err := e.store.ListRevisions(ctx, task.ID, 5)
+				if err != nil || len(rows) != 2 {
+					t.Fatal("recreated missing baseline from newer deployment", err)
+				}
+				return
+			}
+			other := propose(`{"intervalSec":240}`)
+			if mode == "retention" {
+				propose(`{"intervalSec":300}`)
+				if _, err = e.store.PruneRetention(ctx, 0, 1); err != nil {
+					t.Fatal(err)
+				}
+				if err = e.Close(); err != nil {
+					t.Fatal(err)
+				}
+				e, err = NewEngine(cfg)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer e.Close()
+				for _, target := range []TaskRevision{first, base} {
+					back, r, err := e.SelectRevision(ctx, task.ID, "", true)
+					if err != nil || r.ID != target.ID || back.Status != StatusDraft || back.Attachments.GrantID != "" || back.Constraints.MaxSpendUSD != 3 {
+						t.Fatal("lost rollback path", target.Version, err)
+					}
+				}
+				return
+			}
+			target := other.ID
+			switch mode {
+			case "rejected":
+				if _, err = e.RejectRevision(ctx, task.ID, other.ID); err != nil {
+					t.Fatal(err)
+				}
+			case "malformed", "invalid graph", "missing snapshot":
+				target = first.ID
+				snapshot := "{"
+				if mode == "missing snapshot" {
+					snapshot = ""
+				}
+				if mode == "invalid graph" {
+					snapshot = `{"intervalSec":90,"workflowGraph":{"nodes":[{"id":"dup"},{"id":"dup"}]}}`
+				}
+				if _, err = e.store.db.ExecContext(ctx, "UPDATE task_revisions SET snapshot_json=? WHERE id=?", snapshot, target); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, _, err = e.SelectRevision(ctx, task.ID, target, true); err == nil {
+				t.Error("accepted invalid rollback")
+			}
+			saved, err := e.GetTask(ctx, task.ID)
+			if err != nil || saved.ActiveRevision != current.Version || saved.ScheduleSpec.IntervalSec != 180 {
+				t.Fatal("changed draft on refusal", err)
+			}
+			if lessons, err := e.ListLessons(ctx, task.ID, 5); err != nil || len(lessons) != 0 {
+				t.Fatal("recorded false rollback", err)
+			}
+		})
+	}
+}
+
+func TestRevisionSelectionRefreshesActiveIndex(t *testing.T) {
+	ctx := t.Context()
+	for _, schedule := range []ScheduleKind{ScheduleInterval, ScheduleEvent} {
+		t.Run(string(schedule), func(t *testing.T) {
+			e, err := NewEngine(Config{DataDir: t.TempDir()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer e.Close()
+			job, err := e.CreateTask(ctx, Task{Name: "Review", GoalDomain: GoalMonitoring, Status: StatusActive, ScheduleKind: schedule, ScheduleSpec: ScheduleSpec{IntervalSec: 300, EventFilter: "market.trade"}, ExecMode: ExecStandalone})
+			if err != nil {
+				t.Fatal(err)
+			}
+			rev, err := e.store.CreateRevision(ctx, TaskRevision{TaskID: job.ID, SnapshotJSON: `{"intervalSec":600}`})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, rollback := range []bool{false, true} {
+				if rollback {
+					if _, err = e.Activate(ctx, job.ID); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if !e.HasActiveTasks(ctx) {
+					t.Fatal("missing active task")
+				}
+				if _, _, err = e.SelectRevision(ctx, job.ID, "missing", rollback); err == nil || e.activeCacheDirty.Load() {
+					t.Fatal("failed selection disturbed active index")
+				}
+				if _, _, err = e.SelectRevision(ctx, job.ID, rev.ID, rollback); err != nil {
+					t.Fatal(err)
+				}
+				if e.HasActiveTasks(ctx) || e.HasActiveEventTasks(ctx) || e.hasTimedTasks(ctx) {
+					t.Errorf("draft still scheduled after rollback=%v", rollback)
+				}
+			}
+			if _, _, err = e.SelectRevision(ctx, job.ID, rev.ID, false); err != nil {
+				t.Fatal(err)
+			}
+			if e.activeCacheDirty.Load() {
+				t.Error("draft-only selection dirtied the scheduler")
+			}
+		})
+	}
+}
+
+func TestFirstPromotionAfterDraftEdit(t *testing.T) {
+	ctx := t.Context()
+	e, err := NewEngine(Config{DataDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	job, err := e.CreateTask(ctx, Task{Name: "Edited", GoalDomain: GoalMonitoring, Status: StatusDraft, ScheduleKind: ScheduleInterval, ScheduleSpec: ScheduleSpec{IntervalSec: 60}, ExecMode: ExecStandalone})
+	if err != nil {
+		t.Fatal(err)
+	}
+	job.ScheduleSpec.IntervalSec = 90
+	edited, err := e.store.UpdateTask(ctx, job)
+	if err != nil || edited.ActiveRevision <= 1 {
+		t.Fatal("missing edit", err)
+	}
+	rev, err := e.store.CreateRevision(ctx, TaskRevision{TaskID: job.ID, SnapshotJSON: `{"intervalSec":180}`})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err = e.SelectRevision(ctx, job.ID, rev.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	restored, base, err := e.SelectRevision(ctx, job.ID, "", true)
+	if err != nil || base.Version != edited.ActiveRevision || restored.ScheduleSpec.IntervalSec != 90 || restored.Status != StatusDraft {
+		t.Fatal("lost edited baseline", base.Version, err)
+	}
 }

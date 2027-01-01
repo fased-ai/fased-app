@@ -11,10 +11,12 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/fased-ai/fased-app/internal/custody"
 	"github.com/fased-ai/fased-app/internal/onchain"
 	"github.com/fased-ai/fased-app/internal/trade"
+	walletsvc "github.com/fased-ai/fased-app/internal/wallets"
 )
 
 func solanaOwnerFixture(t *testing.T) (*Store, *custody.Service, *httptest.Server, string, string, string) {
@@ -579,5 +581,96 @@ func TestSolanaTradeOwnerReview(t *testing.T) {
 		if _, err := s.liveRouter().Execute(ctx, req, 120); err == nil {
 			t.Fatalf("unassigned %s ran", mode)
 		}
+	}
+}
+
+func TestClusterRecoveryPreviewScope(t *testing.T) {
+	ctx := t.Context()
+	_, dst, ts, token, csrf, password := solanaOwnerFixture(t)
+	source, err := custody.NewService(custody.Config{DataDir: t.TempDir(), FixtureMode: true, FastKDF: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer source.Close()
+	id, original, err := source.CreateNativeWalletCluster(ctx, "Preview", 2, custody.RoleTrading, custody.OfficialDevnetRPC)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const pass = "synthetic-archive-test"
+	archive, _, err := source.ExportEncryptedHDRootRecovery(ctx, id, pass, "owner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	post := func(route, proof string) (int, []byte) {
+		return doPR5G1Req(t, http.MethodPost, ts.URL+"/api/v1/wallets/clusters/"+route, ts.URL, token, csrf, proof, map[string]any{"archive": json.RawMessage(archive), "passphrase": pass, "rpcUrl": custody.OfficialDevnetRPC})
+	}
+	step := func() string { return mintPR5G1StepUp(t, ts.URL, token, csrf, password, "restore-preview", "*", "") }
+	if code, _ := post("preview-recovery", ""); code != 403 {
+		t.Fatalf("preview without owner approval returned %d", code)
+	}
+	restore := func() string { return mintPR5G1StepUp(t, ts.URL, token, csrf, password, "restore", "*", "") }
+	if code, _ := post("import-recovery", restore()); code != 409 {
+		t.Fatalf("unpreviewed restore HTTP %d", code)
+	}
+	proof := step()
+	status, body := post("preview-recovery", proof)
+	var rows []custody.HDRecoveryAddress
+	if status != 200 || json.Unmarshal(body, &rows) != nil || len(rows) != len(original) {
+		t.Fatalf("preview HTTP %d count %d", status, len(rows))
+	}
+	for i, r := range rows {
+		if r.Address != original[i].PublicKey || r.Role != original[i].Role {
+			t.Fatalf("wrong preview at %d", i)
+		}
+	}
+	if code, _ := post("preview-recovery", proof); code != 403 {
+		t.Fatalf("reused preview approval returned %d", code)
+	}
+	if code, _ := post("import-recovery", step()); code != 403 {
+		t.Fatalf("preview proof on import returned %d", code)
+	}
+	if rows, err := dst.ListWallets(ctx); err != nil || len(rows) != 0 {
+		t.Fatal("preview mutated custody", err)
+	}
+	if code, _ := post("import-recovery", restore()); code != 201 {
+		t.Fatalf("reviewed restore HTTP %d", code)
+	}
+	if code, _ := post("import-recovery", restore()); code != 409 {
+		t.Fatalf("replayed restore HTTP %d", code)
+	}
+
+}
+
+func TestClusterReviewBinding(t *testing.T) {
+	h := new(HTTPHandler)
+	now := time.Now()
+	raw := []byte("synthetic")
+	consume := func(h *HTTPHandler, k string, b []byte, at time.Time) bool {
+		_, ok := h.consumeClusterReview(k, b, at)
+		return ok
+	}
+	remember := func() {
+		if !h.rememberClusterReview("s", raw, now, walletsvc.RecoveryEvidence{}) {
+			t.Fatal("missing preview")
+		}
+	}
+	remember()
+	if consume(h, "other", raw, now) || consume(new(HTTPHandler), "s", raw, now) {
+		t.Fatal("other session or restart accepted review")
+	}
+	if consume(h, "s", []byte("changed"), now) || consume(h, "s", raw, now) {
+		t.Fatal("changed or consumed archive accepted")
+	}
+	remember()
+	if consume(h, "s", raw, now.Add(5*time.Minute)) {
+		t.Fatal("expired review accepted")
+	}
+	remember()
+	results := make(chan bool, 2)
+	for range 2 {
+		go func() { results <- consume(h, "s", raw, now) }()
+	}
+	if <-results == <-results {
+		t.Fatal("expected exactly one consumer")
 	}
 }

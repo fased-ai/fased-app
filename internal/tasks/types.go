@@ -533,6 +533,25 @@ func (t Task) NeedsOwnerStepUpToActivate() bool {
 
 // ComputeTaskPolicyHash returns a deterministic SHA-256 commitment over security-critical fields.
 func ComputeTaskPolicyHash(t Task) string {
+	b, err := canonicalTaskPolicy(t)
+	if err != nil {
+		return ""
+	}
+	return digest(b)
+}
+
+// Compare the actual reviewed policies without constructing two hex digests.
+// Two failed encodings must never authorize a late result.
+func sameReceiptPolicy(current, original Task) bool {
+	a, err := canonicalTaskPolicy(current)
+	if err != nil {
+		return false
+	}
+	b, err := canonicalTaskPolicy(original)
+	return err == nil && slices.Equal(a, b)
+}
+
+func canonicalTaskPolicy(t Task) ([]byte, error) {
 	canonical := struct {
 		GoalDomain       GoalDomain       `json:"goalDomain"`
 		GoalObjective    string           `json:"goalObjective"`
@@ -569,11 +588,7 @@ func ComputeTaskPolicyHash(t Task) string {
 			Reflection ReflectionPolicy
 		}{canonical, t.WorkflowGraph, t.ActiveRevision, t.ReflectionPolicy}
 	}
-	b, err := json.Marshal(payload)
-	if err != nil {
-		return ""
-	}
-	return digest(b)
+	return json.Marshal(payload)
 }
 
 // Execution targets are independent of watchlists and read-only data sources.
@@ -613,7 +628,8 @@ func (b ExecutionBinding) OrderAccount() string {
 
 // ValidateOrderTarget checks action configuration both at import and after
 // edge payload mapping. Market data nodes may use independent public feeds.
-func (n WorkflowNode) ValidateOrderTarget(config map[string]any, binding ExecutionBinding) error {
+func (t Task) ValidateOrderTarget(n WorkflowNode, config map[string]any) error {
+	binding := t.ExecutionBinding
 	if n.Kind != NodeKindAction {
 		return nil
 	}
@@ -643,6 +659,9 @@ func (n WorkflowNode) ValidateOrderTarget(config map[string]any, binding Executi
 			}
 			return nil
 		}
+		if err := t.validateNewsMarket(n, config); err != nil {
+			return err
+		}
 		id := binding.OrderAccount()
 		expected := "live"
 		if id == "paper" {
@@ -665,7 +684,7 @@ func (t Task) validateExecutionTarget() error {
 	}
 	if t.WorkflowGraph != nil {
 		for _, n := range t.WorkflowGraph.Nodes {
-			if err := n.ValidateOrderTarget(n.Config, t.ExecutionBinding); err != nil {
+			if err := t.ValidateOrderTarget(n, n.Config); err != nil {
 				return err
 			}
 		}
@@ -749,6 +768,9 @@ func NormalizeAndValidate(t *Task) error {
 	}
 	if t.CreatedVia == "" {
 		t.CreatedVia = "ui"
+	}
+	if _, err := spendMicros(t.Constraints.MaxSpendUSD); err != nil {
+		return err
 	}
 	if t.Constraints.MaxSpendUSD < 0 || t.Constraints.DailyLossCapUSD < 0 || t.Constraints.MaxRuns < 0 || t.Constraints.CooldownSec < 0 || t.Constraints.MacroBlackoutMin < 0 {
 		return errors.New("task constraints cannot be negative")
@@ -859,11 +881,31 @@ func digest(data []byte) string {
 // Compare the actual bytes consumed by the evaluator too, in case an edit
 // races with admission. Replay of an undeployed draft has its own input frame.
 func (t Task) CheckSource(id, source string) error {
-	if (t.Attachments.GrantID != "" || t.Status == StatusActive) && t.Attachments.ScriptDigests[id] != digest([]byte(source)) {
+	actual := digest([]byte(source))
+	if err := t.checkStudioSource(id, actual); err != nil {
+		return err
+	}
+	if (t.Attachments.GrantID != "" || t.Status == StatusActive) && t.Attachments.ScriptDigests[id] != actual {
 		return errors.New("strategy changed, review and reactivate the task")
 	}
 	return nil
 }
+
+// A Studio draft can predate its first activation review. Do not silently
+// bind that review to source edited after the graph was created.
+func (t Task) checkStudioSource(id, actual string) error {
+	if t.WorkflowGraph == nil {
+		return nil
+	}
+	for _, node := range t.WorkflowGraph.Nodes {
+		script, _ := node.Config["scriptId"].(string)
+		if expected, ok := node.Config["scriptDigest"]; ok && strings.TrimSpace(script) == id && expected != actual {
+			return errors.New("strategy changed, rebuild the workflow from the saved script")
+		}
+	}
+	return nil
+}
+
 func (t Task) scripts() map[string]string {
 	ids := map[string]string{}
 	add := func(id string) {
@@ -1012,6 +1054,9 @@ func (s *Store) pinScripts(ctx context.Context, t *Task) error {
 			return err
 		}
 		ids[id] = digest([]byte(src))
+		if err := t.checkStudioSource(id, ids[id]); err != nil {
+			return err
+		}
 	}
 	t.Attachments.ScriptDigests = ids
 	return nil

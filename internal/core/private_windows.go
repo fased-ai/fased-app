@@ -39,7 +39,10 @@ func LockInstance(path string) (*InstanceLock, error) {
 	lock := &InstanceLock{file: file}
 	if err = windows.LockFileEx(windows.Handle(file.Fd()), windows.LOCKFILE_EXCLUSIVE_LOCK|windows.LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, &lock.overlapped); err != nil {
 		file.Close()
-		return nil, errors.New("an engine already owns this state directory")
+		if errors.Is(err, windows.ERROR_LOCK_VIOLATION) {
+			return nil, errInstanceOwned
+		}
+		return nil, err
 	}
 	return lock, nil
 }

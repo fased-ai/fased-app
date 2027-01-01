@@ -1,3 +1,5 @@
+import { useEffect, useState } from "react";
+import { useUI } from "../../ui-preferences";
 import type { TaskControls } from "./useTaskControls";
 import type { TaskSession } from "./useTaskSession";
 import { Layers, Plus, Settings, Shield } from "../../icons";
@@ -151,4 +153,56 @@ export function TaskToolbar({
       </header>
     </>
   );
+}
+
+type LookupGap = "limited" | "withheld" | null;
+export function lookupWarning(previous: LookupGap, detail: unknown): LookupGap {
+  if (!detail || typeof detail !== "object" || !("taskLookupGap" in detail))
+    return previous;
+  if (detail.taskLookupGap === "limited") return "limited";
+  return detail.taskLookupGap === "withheld"
+    ? (previous ?? "withheld")
+    : previous;
+}
+export function TaskGapAlert({
+  gap,
+  dismiss,
+}: {
+  gap: LookupGap;
+  dismiss: () => void;
+}) {
+  const { t } = useUI();
+  if (!gap) return null;
+  return (
+    <div role="alert" className="wt-subbar">
+      <span>
+        {gap === "limited"
+          ? t(
+              "A task event was missed. Replay protection is limited. Check activity before retrying.",
+            )
+          : t("A task event was missed. Refresh the source before acting.")}
+      </span>
+      <button type="button" onClick={dismiss}>
+        {t("Dismiss")}
+      </button>
+    </div>
+  );
+}
+
+export function TaskLookupWarning({
+  client,
+}: {
+  client: TaskSession["streamClient"];
+}) {
+  const [gap, setGap] = useState<LookupGap>(null);
+  useEffect(() => {
+    setGap(null);
+    const receive = (event: Event) => {
+      const detail = (event as CustomEvent<unknown>).detail;
+      setGap((previous) => lookupWarning(previous, detail));
+    };
+    window.addEventListener("fased:workspace-refresh", receive);
+    return () => window.removeEventListener("fased:workspace-refresh", receive);
+  }, [client]);
+  return <TaskGapAlert gap={gap} dismiss={() => setGap(null)} />;
 }

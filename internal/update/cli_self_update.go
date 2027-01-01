@@ -364,6 +364,9 @@ func SelfUpdateCLI(ctx context.Context, opts CLISelfUpdateOptions) (CLISelfUpdat
 			}
 			pubKey = defKey
 		}
+		if len(pubKey) != ed25519.PublicKeySize {
+			return res, errors.New("online updates require a trusted Ed25519 manifest public key")
+		}
 		cli := opts.HTTPClient
 		if cli == nil {
 			var cliErr error
@@ -396,20 +399,14 @@ func SelfUpdateCLI(ctx context.Context, opts CLISelfUpdateOptions) (CLISelfUpdat
 		if err != nil {
 			return CLISelfUpdateResult{}, fmt.Errorf("fetch release manifest: %w", err)
 		}
-		var sigRaw []byte
-		requireSig := RequireManifestSignature()
 		sigURL := strings.TrimSpace(opts.SignatureURL)
-		if requireSig || len(pubKey) > 0 || sigURL != "" {
-			if sigURL == "" {
-				sigURL = manifestURL + ".sig"
-			}
-			sBytes, _, sErr := safeDownloadBytes(metaCtx, cli, sigURL, 1024, opts.AllowCustomHosts, opts.AllowLoopbackMirror)
-			if sErr != nil {
-				return CLISelfUpdateResult{}, fmt.Errorf("fetch manifest signature: %w", sErr)
-			}
-			sigRaw = sBytes
+		if sigURL == "" {
+			sigURL = manifestURL + ".sig"
 		}
-
+		sigRaw, _, sigErr := safeDownloadBytes(metaCtx, cli, sigURL, 1024, opts.AllowCustomHosts, opts.AllowLoopbackMirror)
+		if sigErr != nil {
+			return res, fmt.Errorf("fetch manifest signature: %w", sigErr)
+		}
 		manifest, err = ParseVerifiedDesktopManifest(rawManifest, sigRaw, pubKey)
 		if err != nil {
 			return CLISelfUpdateResult{}, err
@@ -586,6 +583,18 @@ func SelfUpdateCLI(ctx context.Context, opts CLISelfUpdateOptions) (CLISelfUpdat
 			return res, errors.New("resolve the pending update before replacing binaries")
 		}
 	}
+	// A leftover backup without its live counterpart belongs to an
+	// unresolved generation. Do not attach it to a new install or overwrite it.
+	if runtime.GOOS == "linux" && goos != "windows" {
+		for _, name := range binOrder {
+			dst := filepath.Join(targetDir, name)
+			if _, err := os.Lstat(dst); errors.Is(err, os.ErrNotExist) {
+				if _, e := os.Lstat(dst + ".prev"); !errors.Is(e, os.ErrNotExist) {
+					return res, fmt.Errorf("resolve orphaned backup for %s before updating", name)
+				}
+			}
+		}
+	}
 	var wasRunning bool
 	if opts.BeforeSwap != nil {
 		var bErr error
@@ -654,7 +663,9 @@ func SelfUpdateCLI(ctx context.Context, opts CLISelfUpdateOptions) (CLISelfUpdat
 		dst := filepath.Join(targetDir, binName)
 		prev := dst + ".prev"
 		newPath := stagedNew[binName]
-		_ = os.Remove(prev)
+		if runtime.GOOS != "linux" || isWindows {
+			_ = os.Remove(prev)
+		}
 		hadPrev := false
 		var origPerm os.FileMode
 		if statInfo, statErr := os.Stat(dst); statErr == nil {
@@ -665,7 +676,7 @@ func SelfUpdateCLI(ctx context.Context, opts CLISelfUpdateOptions) (CLISelfUpdat
 					return rollback(fmt.Errorf("backup %s: %w", binName, err))
 				}
 			} else {
-				if err := backupExecutableFileZeroCopy(dst, prev); err != nil {
+				if err := backupBinary(dst, prev); err != nil {
 					return rollback(fmt.Errorf("backup %s: %w", binName, err))
 				}
 			}
@@ -721,14 +732,83 @@ func SelfUpdateCLI(ctx context.Context, opts CLISelfUpdateOptions) (CLISelfUpdat
 	return res, nil
 }
 
-// RollbackCLIBinaries atomically restores retained .prev binary backups inside targetDir.
-func RollbackCLIBinaries(targetDir, goos string) ([]string, error) {
+// Stage on the destination filesystem. A full disk or an unusable signer
+// must fail before replacing Core. Keep both originals until both renames
+// are durable so an interrupted publication can be retried while stopped.
+func rollbackLinuxPair(dir string, expected map[string]string, publish func(string, string) error) ([]string, error) {
+	stage, err := os.MkdirTemp(dir, ".fased-rollback-*")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(stage)
+	var targets []string
+	for _, name := range []string{"fased-app", "fased-signer"} {
+		dst := filepath.Join(dir, name)
+		current, liveErr := os.Lstat(dst)
+		source, prevErr := os.Lstat(dst + ".prev")
+		if name == "fased-signer" && os.IsNotExist(liveErr) && os.IsNotExist(prevErr) && len(expected) == 1 {
+			continue
+		}
+		if prevErr != nil || !source.Mode().IsRegular() || expected[name] == "" {
+			return nil, fmt.Errorf("missing or invalid rollback backup for %s", name)
+		}
+		mode := os.FileMode(0700)
+		if liveErr == nil {
+			if !current.Mode().IsRegular() {
+				return nil, fmt.Errorf("invalid rollback destination for %s", name)
+			}
+			mode |= current.Mode().Perm() & 0055
+		} else if !os.IsNotExist(liveErr) {
+			return nil, liveErr
+		}
+		f, err := os.Open(dst + ".prev")
+		if err != nil {
+			return nil, err
+		}
+		if held, e := f.Stat(); e != nil || !os.SameFile(source, held) {
+			f.Close()
+			return nil, errors.New("rollback backup changed before staging")
+		}
+		_, digest, err := streamToFileAtomic(f, filepath.Join(stage, name), ".copy-*", MaxArtifact, mode)
+		if err = errors.Join(err, f.Close()); err != nil {
+			return nil, err
+		}
+		if digest != expected[name] {
+			return nil, fmt.Errorf("rollback digest mismatch for %s", name)
+		}
+		targets = append(targets, dst)
+	}
+	if len(targets) != len(expected) {
+		return nil, errors.New("rollback generation mismatch")
+	}
+	for i, dst := range targets {
+		if err := publish(filepath.Join(stage, filepath.Base(dst)), dst); err != nil {
+			return targets[:i], err
+		}
+	}
+	if err := syncDir(dir); err != nil {
+		return targets, err
+	}
+	for _, dst := range targets {
+		if err := os.Remove(dst + ".prev"); err != nil {
+			return targets, err
+		}
+	}
+	return targets, syncDir(dir)
+}
+
+// RollbackCLIBinaries restores the retained generation. A nonempty result
+// on error means publication started and the service must stay stopped.
+func RollbackCLIBinaries(targetDir, goos string, expected map[string]string) ([]string, error) {
 	dir := strings.TrimSpace(targetDir)
 	if dir == "" {
 		return nil, errors.New("target directory is required for rollback")
 	}
 	if strings.TrimSpace(goos) == "" {
 		goos = runtime.GOOS
+	}
+	if runtime.GOOS == "linux" && goos == "linux" {
+		return rollbackLinuxPair(dir, expected, os.Rename)
 	}
 	isWindows := strings.EqualFold(goos, "windows")
 	var restored []string
@@ -851,7 +931,10 @@ func syncDir(dir string) error {
 	return errors.Join(d.Sync(), d.Close())
 }
 
-func streamToExecutableAtomic(src io.Reader, dstPath, tempPattern string, maxBytes int64) (written int64, sha256Hex string, err error) {
+func streamToExecutableAtomic(src io.Reader, dstPath, tempPattern string, maxBytes int64) (int64, string, error) {
+	return streamToFileAtomic(src, dstPath, tempPattern, maxBytes, 0755)
+}
+func streamToFileAtomic(src io.Reader, dstPath, tempPattern string, maxBytes int64, mode os.FileMode) (written int64, sha256Hex string, err error) {
 	dir := filepath.Dir(dstPath)
 	f, err := os.CreateTemp(dir, tempPattern)
 	if err != nil {
@@ -874,7 +957,7 @@ func streamToExecutableAtomic(src io.Reader, dstPath, tempPattern string, maxByt
 	if n == 0 || n > maxBytes {
 		return n, "", fmt.Errorf("binary %s size %d out of bounds", filepath.Base(dstPath), n)
 	}
-	if err := f.Chmod(0o755); err != nil {
+	if err := f.Chmod(mode); err != nil {
 		return n, "", err
 	}
 	if err := f.Sync(); err != nil {
@@ -884,7 +967,9 @@ func streamToExecutableAtomic(src io.Reader, dstPath, tempPattern string, maxByt
 		return n, "", err
 	}
 	// Replace destination via atomic rename so running/just-exited executables never raise ETXTBSY.
-	_ = os.Remove(dstPath)
+	if runtime.GOOS == "windows" {
+		_ = os.Remove(dstPath)
+	}
 	if err := os.Rename(tmpPath, dstPath); err != nil {
 		return n, "", err
 	}
@@ -895,20 +980,36 @@ func streamToExecutableAtomic(src io.Reader, dstPath, tempPattern string, maxByt
 	return n, hex.EncodeToString(h.Sum(nil)), nil
 }
 
-func backupExecutableFileZeroCopy(srcPath, dstPath string) error {
+func backupBinary(srcPath, dstPath string) error {
+	// An executable hard link is another launcher, and chmod on it would
+	// change the live image and any unrelated links. Snapshot privately.
+	if runtime.GOOS == "linux" {
+		return copyBinarySynced(srcPath, dstPath, 0600)
+	}
 	if err := os.Link(srcPath, dstPath); err == nil {
 		return syncDir(filepath.Dir(dstPath))
 	}
-	return copyExecutableFileSynced(srcPath, dstPath)
+	return copyBinarySynced(srcPath, dstPath, 0755)
 }
 
-func copyExecutableFileSynced(srcPath, dstPath string) error {
+func copyBinarySynced(srcPath, dstPath string, mode os.FileMode) error {
+	st, err := os.Lstat(srcPath)
+	if err != nil {
+		return err
+	}
+	if !st.Mode().IsRegular() {
+		return errors.New("not a regular binary")
+	}
+
 	src, err := os.Open(srcPath)
 	if err != nil {
 		return err
 	}
 	defer src.Close()
-	_, _, err = streamToExecutableAtomic(src, dstPath, ".fased-prev-*", MaxArtifact)
+	if held, e := src.Stat(); e != nil || !os.SameFile(st, held) {
+		return errors.New("binary changed before copy")
+	}
+	_, _, err = streamToFileAtomic(src, dstPath, ".fased-prev-*", MaxArtifact, mode)
 	return err
 }
 
@@ -926,6 +1027,26 @@ func restoreBackedUpBinary(prevPath, dstPath string, isWindows bool) error {
 		}
 		_ = os.Remove(badPath)
 		return nil
+	}
+	if runtime.GOOS == "linux" {
+		// Publish an executable only at the normal destination. Keep the
+		// rollback source inert even when the restore fails.
+		mode := os.FileMode(0700)
+		if st, e := os.Lstat(dstPath); e == nil {
+			if !st.Mode().IsRegular() {
+				return errors.New("invalid rollback destination")
+			}
+			mode |= st.Mode().Perm() & 0055
+		} else if !os.IsNotExist(e) {
+			return e
+		}
+		if err := copyBinarySynced(prevPath, dstPath, mode); err != nil {
+			return err
+		}
+		if err := os.Remove(prevPath); err != nil {
+			return err
+		}
+		return syncDir(filepath.Dir(dstPath))
 	}
 	if err := os.Rename(prevPath, dstPath); err != nil {
 		return err

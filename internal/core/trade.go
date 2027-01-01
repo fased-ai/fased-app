@@ -44,11 +44,11 @@ func (s *Store) tradeService() (*trade.Service, error) {
 			DataDir:            in.dir,
 			FixtureMode:        s.providerFixture,
 			Now:                in.now,
-			MarketReader:       history.Standard,
+			MarketReader:       history.Trading,
 			DepthReader:        history.Depth,
 			BookReader:         live.Top,
 			FastLaneReader:     s.hl.HyperliquidFastLaneTelemetry,
-			FundingRateReader:  live.FundingBPS,
+			PaperInstrument:    live.PaperInstrument,
 			ExternalKillActive: s.isExternalKillActiveForTrade,
 			PauseTrading: func(ctx context.Context, reason string) error {
 				eng, err := s.existingTasksEngine()
@@ -177,24 +177,46 @@ func (s *Store) changeGlobalStop(ctx context.Context, active bool, reason, actor
 		return trade.KillState{}, nil, err
 	}
 	var ids []string
-	state, err := ts.ChangeStop(ctx, active, reason, actor,
-		trade.StopControl{Name: "tasks", Apply: func() error {
+	state, err := ts.ChangeStop(ctx, active, reason, actor, s.stopControls(ctx, actor, &ids)...)
+	return state, ids, err
+}
+
+func (s *Store) recoverInterruptedResume(ctx context.Context) error {
+	if !trade.StopMayNeedRecovery(ctx, s.dir) {
+		return nil
+	}
+	ts, err := s.tradeSlot.existing(s, "trade", s.tradeService)
+	if err != nil || ts == nil {
+		return err
+	}
+	var ids []string
+	return ts.RecoverResume(ctx, s.stopControls(ctx, "resume-recovery", &ids)...)
+}
+
+func (s *Store) stopControls(ctx context.Context, actor string, ids *[]string) []trade.StopControl {
+	return []trade.StopControl{
+		{Name: "tasks", Apply: func(ctx context.Context, active bool, reason string) error {
 			var e error
-			ids, e = s.syncTasksKill(ctx, active, reason, actor)
+			*ids, e = s.syncTasksKill(ctx, active, reason, actor)
 			return e
 		}},
-		trade.StopControl{Name: "signer", Apply: func() error { return tradeexec.SyncTradeFreeze(ctx, s.stopSigner, active, reason) }},
-		trade.StopControl{Name: "automation", CheckResume: func() error {
+		{Name: "automation", CheckResume: func() error {
 			auto, err := s.automationService()
 			if err != nil {
 				return err
 			}
 			_, err = auto.GetState(ctx)
 			return err
-		}, Apply: func() error {
+		}, Apply: func(ctx context.Context, active bool, reason string) error {
 			auto, err := s.automationService()
 			if err != nil {
 				return err
+			}
+			// A repeated cold repair must not replay an existing kill alert.
+			if active && actor == "resume-recovery" {
+				if st, e := auto.GetState(ctx); e == nil && st.KillSwitchActive {
+					return nil
+				}
 			}
 			action := automation.StateActionKill
 			if !active {
@@ -203,8 +225,15 @@ func (s *Store) changeGlobalStop(ctx context.Context, active bool, reason, actor
 			_, err = auto.SetState(ctx, action, reason, actor)
 			return err
 		}},
-	)
-	return state, ids, err
+		{Name: "signer", AfterCancel: true, Apply: func(ctx context.Context, active bool, reason string) error {
+			if !active {
+				return tradeexec.SyncTradeFreeze(ctx, s.stopSigner, false, reason)
+			}
+			freezeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
+			return tradeexec.SyncTradeFreeze(freezeCtx, s.stopSigner, true, reason)
+		}},
+	}
 }
 
 func writeStopError(w http.ResponseWriter, k trade.KillState, ids []string) {
@@ -222,10 +251,17 @@ type tradeHTTP struct {
 
 func (h *HTTPHandler) tradeAPI(w http.ResponseWriter, r *http.Request, token string) {
 	rel := strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/v1/trade/"), "/")
-	// Background snapshots must not consume the allowance for trade controls.
+	// Keep stop available even during a burst of scoped cancellations.
+	parts := strings.Split(rel, "/")
+	cancelOrder := len(parts) == 3 && parts[0] == "orders" && parts[1] != "" && parts[2] == "cancel"
 	bucket := "trade"
-	if r.Method == http.MethodGet && (rel == "accounts" || rel == "state") {
+	switch {
+	case r.Method == http.MethodGet && (rel == "accounts" || rel == "state"):
 		bucket = "trade-snapshots"
+	case r.Method == http.MethodPost && rel == "kill":
+		bucket = "trade-stop"
+	case r.Method == http.MethodPost && cancelOrder:
+		bucket = "trade-cancel"
 	}
 	if !h.allowRate(r, bucket, 180) {
 		writeError(w, 429, ErrRateLimited.Error())
@@ -279,11 +315,10 @@ func (h *HTTPHandler) tradeAPI(w http.ResponseWriter, r *http.Request, token str
 	case "jupiter/quote":
 		h.handleJupiterQuoteAPI(w, r, token, "")
 	default:
-		parts := strings.Split(rel, "/")
 		switch {
 		case len(parts) == 2 && parts[0] == "orders":
 			c.modify(ctx, parts[1])
-		case len(parts) == 3 && parts[0] == "orders" && parts[1] != "" && parts[2] == "cancel":
+		case cancelOrder:
 			c.cancel(ctx, parts[1])
 		case parts[0] == "bots" && (len(parts) == 2 || len(parts) == 3) && parts[1] != "":
 			c.bot(ctx, parts[1:])
@@ -333,11 +368,7 @@ func (c tradeHTTP) decode(dst any) bool {
 }
 
 func (c tradeHTTP) result(value any, err error) {
-	if err != nil {
-		writeError(c.w, 400, err.Error())
-		return
-	}
-	writeJSON(c.w, 200, value)
+	writeInputResult(c.w, 200, value, err)
 }
 
 func (c tradeHTTP) report(value any, err error) {
@@ -463,9 +494,32 @@ func (c tradeHTTP) modify(ctx context.Context, id string) {
 }
 
 func (c tradeHTTP) cancel(ctx context.Context, id string) {
-	if svc := c.open(http.MethodPost, false); svc != nil {
-		c.plan(svc.CancelPlan(ctx, id))
+	svc := c.open(http.MethodPost, false)
+	if svc == nil {
+		return
 	}
+	if c.r.ContentLength != 0 {
+		var in *struct {
+			Revision json.RawMessage `json:"cancelRevision"`
+		}
+		if !c.decode(&in) {
+			return
+		}
+		if in == nil {
+			writeError(c.w, 400, "expected cancellation object")
+			return
+		}
+		if in.Revision != nil {
+			var revision string
+			if json.Unmarshal(in.Revision, &revision) != nil || strings.TrimSpace(revision) == "" {
+				writeError(c.w, 400, "invalid cancellation revision")
+				return
+			}
+			c.plan(svc.CancelPlanAtRevision(ctx, id, revision))
+			return
+		}
+	}
+	c.plan(svc.CancelPlan(ctx, id))
 }
 
 func (c tradeHTTP) plan(plan trade.OrderPlan, err error) {
@@ -745,8 +799,8 @@ func (h *HTTPHandler) reviewVenueOrder(w http.ResponseWriter, r *http.Request, t
 	ctx = marketdata.WithTradeMarketVenue(ctx, market)
 	presented := h.presentedStepUpDigest(r, token, action, rec.ID)
 	owner := h.hasAnyOwnerAuth(ctx)
-	review, err := h.store.execution.ReviewStrategy(ctx, rec, norm, tradeexec.ManualOrder{Session: tokenHash(token), Account: rec.ID, Key: route.ReviewKey, PrepareID: norm.PrepareID, Presented: presented, Owner: owner}, route.Prepare, func() (float64, float64, float64) {
-		return marketdata.LoadedFeed(h.store.marketData.current.Load).ReviewQuote(ctx, marketdata.HistoryReader(h.store.marketDataService), norm.Venue, norm.Symbol, norm.Interval, norm.EntryPrice)
+	review, err := h.store.execution.ReviewStrategy(ctx, rec, norm, tradeexec.ManualOrder{Session: tokenHash(token), Account: rec.ID, Key: route.ReviewKey, PrepareID: norm.PrepareID, Presented: presented, Owner: owner}, route.Prepare, func() (float64, float64, bool) {
+		return marketdata.HistoryReader(h.store.marketDataService).Top(ctx, norm.Venue, norm.Symbol)
 	})
 	if err != nil {
 		writeVenueError(w, err)

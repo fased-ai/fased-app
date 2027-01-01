@@ -37,6 +37,9 @@ const (
 	RiskUnknown = "unknown"
 	RiskHigh    = "high"
 
+	PhaseCorrected  = "corrected"
+	PhaseSuperseded = "superseded"
+	PhaseRetracted  = "retracted"
 	PhaseBreaking   = "breaking"
 	PhaseDeveloping = "developing"
 	PhaseSustained  = "sustained"
@@ -195,6 +198,8 @@ type SourcePack struct {
 // IntelEvent represents a normalized, geo-tagged, structured-scored global event.
 // External event text is strictly flagged untrusted=true.
 type IntelEvent struct {
+	RevisionOf        string   `json:"revisionOf,omitempty"`
+	Revision          int64    `json:"revision,omitempty"`
 	ID                string   `json:"id"`
 	SourceID          string   `json:"sourceId"`
 	SourceName        string   `json:"sourceName"`
@@ -252,6 +257,9 @@ type RawNewsItem struct {
 
 // CanonicalStory represents a layer-2 deduplicated, corroborated story cluster.
 type CanonicalStory struct {
+	RevisionOf        string   `json:"revisionOf,omitempty"`
+	corroborated      bool     // This ingestion added an independent source.
+	syndicated        bool     // This mention repeats a known article or wire text.
 	StoryID           string   `json:"storyId"`
 	Title             string   `json:"title"`
 	Summary           string   `json:"summary,omitempty"`
@@ -671,4 +679,13 @@ func ValidateSourceInput(in SourceInput) (SourceInput, error) {
 		Enabled:         &enabledVal,
 		AllowLocalhost:  allowLocalhost,
 	}, nil
+}
+
+// A delivery receipt belongs to the first report. The individual evidence
+// IDs remain immutable, even when the publisher changes its headline.
+func (ev IntelEvent) RootEventID() string     { return firstNonEmpty(ev.RevisionOf, ev.ID) }
+func (ev IntelEvent) RevisionNumber() int64   { return ev.Revision }
+func (st CanonicalStory) RootStoryID() string { return firstNonEmpty(st.RevisionOf, st.StoryID) }
+func (st CanonicalStory) retired() bool {
+	return st.Phase == PhaseSuperseded || st.Phase == PhaseRetracted
 }

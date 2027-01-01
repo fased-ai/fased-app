@@ -337,6 +337,9 @@ func TestPermissionsTaskRejectsLateResult(t *testing.T) {
 		if attempt == 1 && (err != nil || output.Len() == 0) {
 			t.Fatal("missing baseline result", err)
 		}
+		if attempt == 2 && (!errors.Is(err, permissions.ErrPaidAttemptUnresolved) || res.CostMicroUSD != 90 || res.ResponseID != "" || res.InputTokens != 0) {
+			t.Fatalf("revoked result did not retain only verified cost: cost=%d err=%v", res.CostMicroUSD, err)
+		}
 		if attempt > 1 && (err == nil || res.Text != "" || output.Len() != 0) {
 			t.Fatal("result escaped revoked sharing", attempt)
 		}

@@ -33,6 +33,7 @@ type hlUserStreamRunner struct {
 	client         *hyperliquid.UserStreamClient
 	cancel         context.CancelFunc
 	margin         marginCache
+	needsRisk      bool
 	riskEpoch      uint64
 	riskCancel     context.CancelFunc
 	lastRisk       *hyperliquid.UserStreamEvent
@@ -41,26 +42,60 @@ type hlUserStreamRunner struct {
 	activeTwaps    []hyperliquid.TwapState
 }
 
-func (r *hlUserStreamRunner) publishLocked(evt hyperliquid.UserStreamEvent) {
-	for _, subCh := range r.subs {
+// Producers and channel closure are serialized by the runner lock. If a
+// queue is full, discard stale readiness before any new frame is visible.
+func publishPrivate[T any](subs map[uint64]chan T, evt T, gap func() T) {
+	for _, ch := range subs {
+		if len(ch) != cap(ch) {
+			continue
+		}
+		evt = gap()
+		for _, q := range subs {
+		drain:
+			for range len(q) {
+				select {
+				case <-q:
+				default:
+					break drain
+				}
+			}
+		}
+		break
+	}
+	for _, ch := range subs {
+		// Every production subscriber is buffered, and this is its sole writer.
 		select {
-		case subCh <- evt:
+		case ch <- evt:
 		default:
-			select {
-			case <-subCh:
-			default:
-			}
-			select {
-			case subCh <- evt:
-			default:
-			}
 		}
 	}
 }
 
+func (r *hlUserStreamRunner) riskFrame(state string) hyperliquid.UserStreamEvent {
+	return hyperliquid.UserStreamEvent{Channel: "riskSync", Network: r.network, User: r.address, Timestamp: time.Now().UnixMilli(), Data: json.RawMessage(strconv.Quote(state))}
+}
+
+func (r *hlUserStreamRunner) publishLocked(evt hyperliquid.UserStreamEvent) {
+	publishPrivate(r.subs, evt, func() hyperliquid.UserStreamEvent {
+		if r.riskCancel != nil {
+			r.riskCancel()
+			r.riskCancel = nil
+		}
+		r.riskEpoch++
+		r.needsRisk = true
+		r.lastWebData2, r.lastTwapStates, r.activeTwaps = nil, nil, nil
+		pending := r.riskFrame("pending")
+		r.lastRisk = &pending
+		gap := pending
+		gap.Gap = true
+		return gap
+	})
+}
+
 func (r *hlUserStreamRunner) riskLocked(state string) {
-	r.lastRisk = &hyperliquid.UserStreamEvent{Channel: "riskSync", Network: r.network, User: r.address, Timestamp: time.Now().UnixMilli(), Data: json.RawMessage(strconv.Quote(state))}
-	r.publishLocked(*r.lastRisk)
+	ev := r.riskFrame(state)
+	r.lastRisk = &ev
+	r.publishLocked(ev)
 }
 
 // Each upstream socket owns one history read. Disconnect invalidates any
@@ -73,7 +108,9 @@ func (r *hlUserStreamRunner) beginRiskSync() uint64 {
 		r.riskCancel = nil
 	}
 	r.riskEpoch++
+	r.lastWebData2, r.lastTwapStates, r.activeTwaps = nil, nil, nil
 	r.riskLocked("pending")
+	r.needsRisk = false
 	return r.riskEpoch
 }
 
@@ -93,7 +130,7 @@ func (r *hlUserStreamRunner) finishRiskSync(epoch uint64, err error) {
 func (s *HyperliquidAdapter) recoverStreamRisk(parent context.Context, r *hlUserStreamRunner, rec tradeaccounts.Record) {
 	epoch := r.beginRiskSync()
 	r.mu.Lock()
-	if r.cancel == nil || s.Closing() || s.SyncHyperliquidAddressJournal == nil {
+	if r.riskEpoch != epoch || r.cancel == nil || s.Closing() || s.SyncHyperliquidAddressJournal == nil {
 		r.mu.Unlock()
 		return
 	}
@@ -207,6 +244,7 @@ func (s *HyperliquidAdapter) SubscribeHyperliquidUserStream(ctx context.Context,
 				return
 			}
 			if s.Accounts.RecheckIdentity(rec) != nil {
+				runner.beginRiskSync()
 				return
 			}
 			binding := HLStreamOrderBinding(rec, targetAddr, evt)
@@ -217,7 +255,7 @@ func (s *HyperliquidAdapter) SubscribeHyperliquidUserStream(ctx context.Context,
 				s.recoverStreamRisk(runCtx, runner, rec)
 				return
 			}
-			s.HandleBoundHLNotifications(evt, binding)
+			lossErr := s.HandleBoundHLNotifications(evt, binding)
 			runner.mu.Lock()
 			switch evt.Channel {
 			case "webData2":
@@ -235,7 +273,11 @@ func (s *HyperliquidAdapter) SubscribeHyperliquidUserStream(ctx context.Context,
 				runner.activeTwaps = hyperliquid.ParseTwapStates(evt.Data)
 			}
 			runner.publishLocked(evt)
+			recoverRisk := runner.needsRisk || lossErr != nil
 			runner.mu.Unlock()
+			if recoverRisk {
+				s.recoverStreamRisk(runCtx, runner, rec)
+			}
 		})
 		if startErr != nil {
 			cancel()
@@ -503,11 +545,11 @@ func (s *HyperliquidAdapter) HandleBoundHLNotifications(evt hyperliquid.UserStre
 				return err
 			}
 			lossErr = ReconcileHLFills(ctx, ts, binding, payload.Fills, nil)
-			if !payload.IsSnapshot {
-				if err := recordHLLosses(ctx, ts, binding, user, payload.Fills, nil); err != nil {
-					lossErr = errors.Join(lossErr, err)
-					s.NotifyLossGap(ctx, venue, binding.AccountID, err)
-				}
+			// Snapshots restore risk through the same idempotent ledger. Only
+			// user-facing alerts and auto-sync are suppressed for historical fills.
+			if err := recordHLLosses(ctx, ts, binding, user, payload.Fills, nil); err != nil {
+				lossErr = errors.Join(lossErr, err)
+				s.NotifyLossGap(ctx, venue, binding.AccountID, err)
 			}
 		}
 		if payload.IsSnapshot {

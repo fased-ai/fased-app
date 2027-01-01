@@ -18,6 +18,7 @@ import {
   polymarketQuote,
   maxPolymarketOrderUSD,
   cancelPolymarketOrder,
+  submitPaperOrder,
   canCancelPolymarketOrder,
   derivePolymarketL2Creds,
   fetchPolymarketBook,
@@ -503,16 +504,16 @@ export function PolymarketTradeModal({
           ],
         );
       } else {
-        const res = await submitPolymarketOrder(core, payload);
+        const res = await submitPaperOrder(core, payload);
         setNotice(
           `${res.order.side.toUpperCase()} ${res.order.outcome} $${res.order.notionalUsd.toFixed(2)} @ ${res.order.fillPrice ?? res.order.limitPrice} (${res.order.status})`,
         );
-        const refreshed = await fetchPolymarketOrders(
-          core,
-          payload.marketId,
-          10,
+        setOrders((previous) =>
+          [
+            res.order,
+            ...previous.filter((order) => order.id !== res.order.id),
+          ].slice(0, 10),
         );
-        setOrders(refreshed.orders ?? []);
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));

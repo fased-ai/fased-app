@@ -6,7 +6,7 @@ import (
 )
 
 func openHubService(in serviceInputs) (*hub.Service, error) {
-	return hub.NewService(hub.Config{DataDir: in.dir, FixtureMode: in.fixture, Now: in.now})
+	return hub.NewService(hub.Config{DataDir: in.dir, FixtureMode: in.fixture, IncludePaperExamples: true, Now: in.now})
 }
 func (s *Store) hubService() (*hub.Service, error) {
 	if s == nil {

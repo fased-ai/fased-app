@@ -14,6 +14,8 @@ import {
 import { isReferenceOnlyVenue, venueDisplayName } from "../../market-data";
 import {
   cancelTradeOrder,
+  getTradeState,
+  PendingTradeSubmission,
   submitTradeOrder,
   updatePaperPositionTPSL,
   type OptimisticTradeOrder,
@@ -101,14 +103,14 @@ export function useOrderActions(
         : []),
     ];
     try {
+      const payloadReq: TradeOrderRequest =
+        isHlCustodyLive && session.activeHlVault && !req.vaultAddress
+          ? { ...req, vaultAddress: session.activeHlVault }
+          : req;
       await session.stepUp.runWithStepUp(
         stepAction,
         stepTarget,
         async (stepUpToken) => {
-          const payloadReq: TradeOrderRequest =
-            isHlCustodyLive && session.activeHlVault && !req.vaultAddress
-              ? { ...req, vaultAddress: session.activeHlVault }
-              : req;
           const strat = payloadReq.strategy || "market";
           let tempId: string | null = null;
           if (strat !== "market") {
@@ -132,7 +134,32 @@ export function useOrderActions(
             session.setOptimisticOrders((prev) => [optEntry, ...prev]);
           }
           try {
-            await submitTradeOrder(session.core, payloadReq, stepUpToken);
+            try {
+              await submitTradeOrder(session.core, payloadReq, stepUpToken);
+            } catch (error) {
+              if (!(error instanceof PendingTradeSubmission)) throw error;
+              session.pushNotification({
+                source: "trade",
+                category: "order",
+                tone: "warn",
+                styleOverride: "toast",
+                title: session.t("Pending verification"),
+                detail:
+                  acctLabel +
+                  " · " +
+                  req.symbol +
+                  " · " +
+                  session.t("Check orders and fills before submitting again."),
+                actionLabel: session.t("Orders & fills"),
+                onAction: () => {
+                  session.setActiveBottomDockTab(
+                    strat === "market" ? "fills" : "orders",
+                  );
+                  void catalogs.refreshTrade();
+                },
+              });
+              return;
+            }
             await catalogs.refreshTrade();
             if (session.selectedVenueAccount) {
               await tradeAccountData.refreshVenueAccountState(
@@ -458,28 +485,48 @@ export function useOrderActions(
 
   async function handleCancelAllOrders() {
     if (session.core.mode !== "ready" || session.tradeBusy) return;
-    if (session.selectedVenueAccount && session.venueOrders.length > 0) {
-      await venueActions.handleCancelAllVenueOrders();
+    if (session.selectedVenueAccount || session.selectedAccountId !== "paper") {
+      if (session.selectedVenueAccount && session.venueOrders.length > 0)
+        await venueActions.handleCancelAllVenueOrders();
       return;
     }
-    // Cancel strictly resting limit orders in Open Orders; never silently wipe TP/SL triggers or active algos.
-    const restingPaperLimits = (session.trade?.plans ?? []).filter(
+    const resting = (session.trade?.plans ?? []).filter(
       (pl) =>
-        (pl.status === "active" ||
-          pl.status === "pending" ||
-          pl.status === "queued") &&
+        pl.simulated &&
+        (!pl.executionMode || pl.executionMode === "paper") &&
+        (!pl.accountId || pl.accountId === "paper") &&
+        pl.status === "active" &&
         pl.strategy === "limit" &&
-        !(pl.triggerPrice && pl.triggerPrice > 0),
+        !pl.filledQty &&
+        !pl.reduceOnly &&
+        !pl.triggerPrice &&
+        !pl.tpsl &&
+        !pl.stopOrderId &&
+        !pl.takeProfitLegs?.length,
     );
-    if (restingPaperLimits.length === 0) return;
+    if (!resting.length) return;
     session.setTradeBusy(true);
     session.setTradeError("");
     try {
-      await Promise.all(
-        restingPaperLimits.map((pl) => cancelTradeOrder(session.core, pl.id)),
+      const results = await Promise.allSettled(
+        resting.map(async (pl) => {
+          if (!pl.cancelRevision) throw new Error("missing revision");
+          return cancelTradeOrder(session.core, pl.id, pl.cancelRevision);
+        }),
       );
-      session.setTradeNotice(session.t("Cancelled open orders"));
-      await catalogs.refreshTrade();
+      const epoch = ++session.tradeReqRef.current;
+      const snap = await getTradeState(session.core);
+      if (session.mountedRef.current && epoch === session.tradeReqRef.current)
+        session.setTrade({ ...snap, readEpoch: epoch });
+      const ids = new Set(resting.map((p) => p.id));
+      if (
+        results.some(
+          (r) => r.status === "rejected" || r.value.status !== "cancelled",
+        ) ||
+        snap.plans.some((p) => ids.has(p.id) && p.status === "active")
+      )
+        session.setTradeError(session.t("Cancel all failed"));
+      else session.setTradeNotice(session.t("Cancelled open orders"));
       session.broadcastBusRef.current?.post({
         type: "refresh_orders",
         reason: "order",

@@ -99,7 +99,7 @@ function DeviceList({
               {t(
                 "Private one-time link. Only open it on your own device. It hides after one minute. Hiding does not revoke it.",
               )}{" "}
-              {paired ? t("Valid for 10 minutes.") : t("Valid for 15 minutes.")}
+              {paired ? t("Valid for 3 minutes.") : t("Valid for 15 minutes.")}
             </p>
             <div className="settings-row">
               <label>

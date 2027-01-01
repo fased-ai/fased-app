@@ -476,3 +476,12 @@ func TestParseHyperliquidCandlesUsesOpenTimeNotCloseTime(t *testing.T) {
 		t.Fatalf("expected bar 1 open time 1796180400 (hour aligned), got %d", got[1].Time)
 	}
 }
+
+func TestParseHyperliquidCandlesEpochUnits(t *testing.T) {
+	for _, stamp := range []string{"946684800000", "946684800"} {
+		rows, err := ParseHyperliquidCandles([]byte(`[{"t":` + stamp + `,"o":"10","h":"11","l":"9","c":"10","v":"1"}]`))
+		if err != nil || len(rows) != 1 || rows[0].Time != 946684800 {
+			t.Fatalf("timestamp %s must map to January 2000, got %v, %v", stamp, rows, err)
+		}
+	}
+}

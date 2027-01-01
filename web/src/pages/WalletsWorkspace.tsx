@@ -166,6 +166,9 @@ function WalletContent() {
           onExportBackup={controls.actions.handleExportBackup}
           onCreateCluster={controls.actions.handleCreateCluster}
           onExportClusterRecovery={controls.actions.handleExportClusterRecovery}
+          onPreviewClusterRecovery={
+            controls.actions.handlePreviewClusterRecovery
+          }
           onImportClusterRecovery={controls.actions.handleImportClusterRecovery}
           onRunBatchDisperse={controls.actions.handleRunBatchDisperse}
           onRunBatchConsolidate={controls.actions.handleRunBatchConsolidate}

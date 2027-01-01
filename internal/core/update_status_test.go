@@ -1,6 +1,7 @@
 package core
 
 import (
+	"database/sql"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -105,6 +106,26 @@ func TestUpdateStatusLiveCustodySocketAvailableAndUnavailable(t *testing.T) {
 	}
 	if liveView.WalletSigner || liveView.FinancialExecution || liveView.AutomaticUpdates {
 		t.Fatalf("expected read-only authority flags false, got %+v", liveView)
+	}
+
+	// A pending transfer must hold the updater through the signer socket.
+	db, err := sql.Open("sqlite", filepath.Join(signerSvc.Dir(), "custody.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec("INSERT INTO evm_ledger (id,wallet_id,chain_id,tx_hash,to_address,asset_symbol,amount_raw,kind,state,created_at) VALUES ('receipt','wallet',1,'hash','destination','ETH','1','native_transfer','unknown',1)"); err != nil {
+		t.Fatal(err)
+	}
+	pending := sLive.ReadUpdateStatus(t.Context())
+	if pending.State != "signer-held" || pending.Signer.UpdateHeld == nil || !*pending.Signer.UpdateHeld {
+		t.Errorf("unresolved transfer allowed update: %s", pending.State)
+	}
+	if _, err := db.Exec("UPDATE evm_ledger SET state='confirmed' WHERE id='receipt'"); err != nil {
+		t.Fatal(err)
+	}
+	if settled := sLive.ReadUpdateStatus(t.Context()); settled.State != "observed" {
+		t.Fatalf("unexpected state after settlement: %s", settled.State)
 	}
 
 	// 3. In-flight mining execution reports signer-held.

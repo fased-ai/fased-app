@@ -31,3 +31,15 @@ func TestF1GrantLimitsAndDuplicateConsumption(t *testing.T) {
 		t.Fatal("expiry boundary")
 	}
 }
+
+func TestDefaultPairingExpiry(t *testing.T) {
+	now := time.Unix(1760000000, 0)
+	var st PairingState
+	grant := st.Issue("default", "plaintext", "hash", "phone", now, 0)
+	if !grant.ExpiresAt.Equal(now.Add(3 * time.Minute)) {
+		t.Fatal("unexpected device pairing lifetime")
+	}
+	if _, ok := st.Consume("hash", now.Add(3*time.Minute).Unix()); ok {
+		t.Fatal("expired code accepted")
+	}
+}

@@ -1,6 +1,7 @@
 package decision
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -48,43 +49,123 @@ func BuildClassifyPrompt(req EvaluateRequest) (string, string) {
 	return classifySystemPrompt, b.String()
 }
 
+// JSON decoding normally merges duplicate fields. Inspect decoded keys first
+// so an escaped spelling or case alias cannot replace an earlier decision.
+func checkDecisionKeys(d *json.Decoder, questions map[string]QuestionSpec, root bool) error {
+	token, err := d.Token()
+	if err != nil {
+		return err
+	}
+	if token != json.Delim('{') && token != json.Delim('[') {
+		return nil
+	}
+	seen, aliases := make(map[string]bool), make(map[string]bool)
+	wrapped, flat := false, false
+	for d.More() {
+		var child map[string]QuestionSpec
+		if token == json.Delim('{') {
+			k, err := d.Token()
+			if err != nil {
+				return err
+			}
+			key, ok := k.(string)
+			if !ok {
+				return errors.New("invalid classification key")
+			}
+			id := strings.ToUpper(key)
+			// Only explicitly requested question IDs are case-sensitive.
+			_, requested := questions[key]
+			priorRequested, alias := aliases[id]
+			if seen[key] || alias && (!requested || !priorRequested || (root && id == "ANSWERS")) {
+				return errors.New("duplicate AI classification key")
+			}
+			seen[key], aliases[id] = true, requested
+			if root {
+				if id == "ANSWERS" {
+					wrapped = true
+					child = questions
+				} else {
+					flat = true
+				}
+				if wrapped && flat {
+					return errors.New("mixed flat and nested AI classification")
+				}
+			}
+		}
+		if err := checkDecisionKeys(d, child, false); err != nil {
+			return err
+		}
+	}
+	_, err = d.Token()
+	return err
+}
+
 // ParseClassifyJSON extracts and validates a structured classification JSON response produced
 // by any #data/ai model against the requested question schema.
 func ParseClassifyJSON(raw string, req EvaluateRequest, provider, model string, start time.Time) (EvaluateResponse, error) {
+	if pinned := strings.TrimSpace(req.Model); pinned != "" && pinned != model {
+		return EvaluateResponse{}, errors.New("AI classification model mismatch")
+	}
 	cleaned := strings.TrimSpace(raw)
-	if idx := strings.Index(cleaned, "{"); idx >= 0 {
-		if end := strings.LastIndex(cleaned, "}"); end > idx {
-			cleaned = cleaned[idx : end+1]
+	// Accept one complete Markdown fence, never an object excerpted from prose.
+	if strings.HasPrefix(cleaned, "```") {
+		header, body, ok := strings.Cut(cleaned, "\n")
+		header = strings.TrimSpace(header[3:])
+		if !ok || (header != "" && !strings.EqualFold(header, "json")) || !strings.HasSuffix(body, "\n```") {
+			return EvaluateResponse{}, errors.New("invalid AI classification fence")
 		}
+		cleaned = strings.TrimSpace(strings.TrimSuffix(body, "```"))
 	}
-	var doc struct {
-		Answers map[string]Answer `json:"answers"`
+	if err := checkDecisionKeys(json.NewDecoder(strings.NewReader(cleaned)), req.Questions, true); err != nil {
+		return EvaluateResponse{}, err
 	}
-	if err := json.Unmarshal([]byte(cleaned), &doc); err != nil {
+	type wireAnswer struct {
+		Answer
+		Confidence *float64 `json:"confidence"`
+	}
+	var envelope struct {
+		Answers json.RawMessage `json:"answers"`
+	}
+	data := []byte(cleaned)
+	if err := json.Unmarshal(data, &envelope); err != nil {
 		return EvaluateResponse{}, fmt.Errorf("decode AI classification JSON: %w", err)
 	}
-	// Support compact flat map {"urgency": {"noul": 0.8}, ...} if model omitted outer "answers".
-	if len(doc.Answers) == 0 {
-		var flat map[string]Answer
-		if err := json.Unmarshal([]byte(cleaned), &flat); err == nil && len(flat) > 0 {
-			doc.Answers = flat
-		}
+	// A compact flat answer map has no envelope.
+	if envelope.Answers != nil {
+		data = envelope.Answers
 	}
-	if len(doc.Answers) == 0 {
+	var answers map[string]wireAnswer
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&answers); err != nil {
+		return EvaluateResponse{}, fmt.Errorf("decode AI classification answers: %w", err)
+	}
+	if len(answers) == 0 {
 		return EvaluateResponse{}, errors.New("AI classification returned no answers")
 	}
 
+	if len(answers) != len(req.Questions) {
+		return EvaluateResponse{}, errors.New("AI classification answer set does not match request")
+	}
 	outAnswers := make(map[string]Answer, len(req.Questions))
 	for key, spec := range req.Questions {
-		ans, ok := doc.Answers[key]
+		wire, ok := answers[key]
 		if !ok {
 			return EvaluateResponse{}, fmt.Errorf("AI classification missing answer for %q", key)
 		}
-		ans.Type = spec.Type
-		if math.IsNaN(ans.Confidence) || math.IsInf(ans.Confidence, 0) {
-			ans.Confidence = 0
+		if wire.Confidence == nil || *wire.Confidence < 0 || *wire.Confidence > 1 {
+			return EvaluateResponse{}, fmt.Errorf("missing or invalid confidence for %q", key)
 		}
-		ans.Confidence = round3(clampFloat(ans.Confidence, 0, 1))
+		ans := wire.Answer
+		if (ans.Type != "" && ans.Type != spec.Type) ||
+			(ans.Noul != nil && spec.Type != TypeNoul) ||
+			(ans.Score != nil && spec.Type != TypeScore) ||
+			(ans.Choice != "" && spec.Type != TypeChoice) {
+			return EvaluateResponse{}, fmt.Errorf("conflicting AI classification type for %q", key)
+		}
+		ans.Type = spec.Type
+		// Decision thresholds apply to the original model values.
+		ans.Confidence = *wire.Confidence
 
 		switch spec.Type {
 		case TypeNoul:
@@ -92,13 +173,8 @@ func ParseClassifyJSON(raw string, req EvaluateRequest, provider, model string, 
 				return EvaluateResponse{}, fmt.Errorf("missing noul value for %q", key)
 			}
 			v := *ans.Noul
-			if math.IsNaN(v) || math.IsInf(v, 0) {
-				return EvaluateResponse{}, fmt.Errorf("non-finite noul score for %q", key)
-			}
-			clamped := round3(clampFloat(v, 0, 1))
-			ans.Noul = &clamped
-			if ans.Confidence == 0 {
-				ans.Confidence = round3(clampFloat(math.Max(0.55, math.Abs(clamped-0.5)*2), 0, 1))
+			if !(v >= 0 && v <= 1) {
+				return EvaluateResponse{}, fmt.Errorf("noul score outside [0,1] for %q", key)
 			}
 
 		case TypeChoice:
@@ -107,25 +183,16 @@ func ParseClassifyJSON(raw string, req EvaluateRequest, provider, model string, 
 				return EvaluateResponse{}, fmt.Errorf("choice %q not in allowed options for %q", ans.Choice, key)
 			}
 			ans.Choice = matched
-			if ans.Confidence == 0 {
-				ans.Confidence = 0.7
-			}
 
 		case TypeScore:
 			if ans.Score == nil {
 				return EvaluateResponse{}, fmt.Errorf("missing score value for %q", key)
 			}
 			sc := *ans.Score
-			if sc < 1 {
-				sc = 1
-			} else if sc > len(spec.Rubric) {
-				sc = len(spec.Rubric)
+			if sc < 1 || sc > len(spec.Rubric) {
+				return EvaluateResponse{}, fmt.Errorf("score outside rubric for %q", key)
 			}
-			ans.Score = &sc
 			ans.Legend = spec.Rubric[sc-1]
-			if ans.Confidence == 0 {
-				ans.Confidence = 0.7
-			}
 		}
 
 		if ans.Probabilities != nil {

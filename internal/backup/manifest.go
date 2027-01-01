@@ -2,6 +2,8 @@ package backup
 
 import (
 	"archive/tar"
+	"bufio"
+	"bytes"
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
@@ -23,12 +25,17 @@ import (
 const (
 	// CustodyArchiveEntry is the canonical relative path of custody.sqlite inside archives.
 	CustodyArchiveEntry = "signer-vault/custody.sqlite"
-	// MaxArchiveEntries bounds tar entry count during extraction.
+	// HostConfigEntry is retained for reference only. Service paths, sockets and
+	// the selected signer belong to the destination installation.
+	HostConfigEntry = "server-config.json"
+	// MaxArchiveEntries includes the manifest and optional sealed keybag.
 	MaxArchiveEntries = 512
 	// MaxSingleFileBytes bounds any single extracted file (2 GiB).
 	MaxSingleFileBytes int64 = 2 * 1024 * 1024 * 1024
 	// MaxTotalExtractBytes bounds total uncompressed extracted bytes (4 GiB).
 	MaxTotalExtractBytes int64 = 4 * 1024 * 1024 * 1024
+	// MaxArchiveBytes allows transport overhead above the extracted file limit.
+	MaxArchiveBytes = MaxTotalExtractBytes + 64<<20
 )
 
 // NonSecretUserJSONFiles are all plaintext user/config state JSON files in dataDir.
@@ -40,7 +47,7 @@ var NonSecretUserJSONFiles = []string{
 	"wen-hub-curves.json",
 	"cloud-state.json",
 	"predictions/wallet-config.json",
-	"server-config.json",
+	HostConfigEntry,
 	"model-manifest.json",
 }
 
@@ -100,6 +107,10 @@ type FileRecord struct {
 // Delivery records the last completed encrypted download. Keep the on-disk
 // names compatible with profiles created before backup freshness moved here.
 type Delivery struct {
+	// Present only after a verified, complete encrypted download including
+	// signer keys and market history. Legacy deliveries cannot prove this.
+	RecoverySHA256    string `json:"recoverySha256,omitempty"`
+	unavailable       bool
 	LastBackupAt      int64  `json:"lastBackupAt"`
 	Mode              string `json:"mode"`
 	CustodyIncluded   bool   `json:"custodyIncluded"`
@@ -111,27 +122,108 @@ type Delivery struct {
 const deliveryKey = "backup_status_json"
 
 func LastDelivery(ctx context.Context, db *sql.DB) Delivery {
-	var rec Delivery
+	bad := Delivery{unavailable: true}
+	if db == nil {
+		return bad
+	}
 	var raw []byte
-	if db == nil || db.QueryRowContext(ctx, "SELECT v FROM instance_security_meta WHERE k=?", deliveryKey).Scan(&raw) != nil ||
-		json.Unmarshal(raw, &rec) != nil || rec.LastBackupAt <= 0 {
+	err := db.QueryRowContext(ctx, "SELECT v FROM instance_security_meta WHERE k=?", deliveryKey).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
 		return Delivery{}
+	}
+	if err != nil {
+		return bad
+	}
+
+	// Missing or null counts cannot establish a verified zero. Consume each
+	// field once, including in older records without vaultKeysExcluded.
+	var rec Delivery
+	fields := map[string]any{
+		"recoverySha256":    &rec.RecoverySHA256,
+		"lastBackupAt":      &rec.LastBackupAt,
+		"mode":              &rec.Mode,
+		"custodyIncluded":   &rec.CustodyIncluded,
+		"walletCount":       &rec.WalletCount,
+		"version":           &rec.Version,
+		"vaultKeysExcluded": &rec.VaultKeysExcluded,
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
+		return bad
+	}
+	for dec.More() {
+		key, err := dec.Token()
+		name, ok := key.(string)
+		if err != nil || !ok {
+			return bad
+		}
+		dst := fields[name]
+		if dst == nil {
+			return bad
+		}
+		// Decoding a JSON null clears the destination interface.
+		if dec.Decode(&dst) != nil || dst == nil {
+			return bad
+		}
+		delete(fields, name)
+	}
+	delete(fields, "vaultKeysExcluded")
+	delete(fields, "recoverySha256")
+	if tok, err := dec.Token(); err != nil || tok != json.Delim('}') || len(fields) != 0 || dec.Decode(new(any)) != io.EOF || !rec.valid() {
+		return bad
 	}
 	return rec
 }
 
-func (rec Delivery) Save(ctx context.Context, db *sql.DB) error {
-	raw, err := json.Marshal(rec)
-	if err == nil {
-		_, err = db.ExecContext(ctx, "INSERT OR REPLACE INTO instance_security_meta(k,v) VALUES(?,?)", deliveryKey, raw)
+func (rec Delivery) valid() bool {
+	if rec.RecoverySHA256 != "" {
+		if _, err := hex.DecodeString(rec.RecoverySHA256); err != nil || len(rec.RecoverySHA256) != 64 || !rec.CustodyIncluded || rec.VaultKeysExcluded {
+			return false
+		}
 	}
-	return err
+	return !rec.unavailable && rec.LastBackupAt > 0 && rec.Mode == "full" && rec.WalletCount >= 0 && strings.TrimSpace(rec.Version) != ""
+}
+
+func (rec Delivery) Save(ctx context.Context, db *sql.DB) error {
+	if !rec.valid() {
+		return errors.New("incomplete backup delivery")
+	}
+	raw, err := json.Marshal(rec)
+	if err != nil {
+		return err
+	}
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	result, err := tx.ExecContext(ctx, "INSERT OR REPLACE INTO instance_security_meta(k,v) VALUES(?,?)", deliveryKey, raw)
+	if err != nil {
+		return err
+	}
+	if n, err := result.RowsAffected(); err != nil || n != 1 {
+		return errors.New("backup delivery not recorded")
+	}
+	var intact bool
+	if err := tx.QueryRowContext(ctx, "SELECT v=? FROM instance_security_meta WHERE k=?", raw, deliveryKey).Scan(&intact); err != nil {
+		return err
+	}
+	if !intact {
+		return errors.New("backup delivery changed during write")
+	}
+	return tx.Commit()
 }
 
 func (rec Delivery) Freshness(wallets int, now time.Time) (int, string) {
 	switch {
+	case rec.unavailable:
+		return 0, "delivery_unavailable"
 	case rec.LastBackupAt == 0:
 		return 0, "never_backed_up"
+	case rec.LastBackupAt > now.UnixMilli():
+		return 0, "backup_clock_changed"
+	case rec.VaultKeysExcluded:
+		return 0, "vault_keys_excluded"
 	case wallets > rec.WalletCount:
 		return wallets - rec.WalletCount, "new_wallets"
 	case now.Sub(time.UnixMilli(rec.LastBackupAt)) > 30*24*time.Hour:
@@ -280,7 +372,7 @@ func StageState(ctx context.Context, dir, stage string, dbs []string, sealed boo
 		}
 		src := filepath.Join(dir, filepath.FromSlash(rel))
 		info, err := os.Lstat(src)
-		if rel == "server-config.json" && strings.TrimSpace(fallback) != "" && (errors.Is(err, os.ErrNotExist) || err == nil && !info.Mode().IsRegular()) {
+		if rel == HostConfigEntry && strings.TrimSpace(fallback) != "" && (errors.Is(err, os.ErrNotExist) || err == nil && !info.Mode().IsRegular()) {
 			src = fallback
 			info, err = os.Lstat(src)
 		}
@@ -373,6 +465,20 @@ func StreamPlainArchive(ctx context.Context, dst io.Writer, stage string, files 
 	return cw.n, manifest, nil
 }
 
+// Keep legacy archives' per-file limit. Encrypted archives also bound the
+// complete set of uncompressed tar members, including generated metadata.
+func checkArchiveLimits(encrypted bool, count int, total, size int64) error {
+	switch {
+	case encrypted && count > MaxArchiveEntries:
+		return errors.New("too many entries")
+	case size < 0 || size > MaxSingleFileBytes:
+		return errors.New("entry size out of bounds")
+	case encrypted && total > MaxTotalExtractBytes-size:
+		return errors.New("total extracted size exceeds limit")
+	}
+	return nil
+}
+
 // writeArchive owns framing and checks cancellation through the last write.
 func writeArchive(ctx context.Context, dst io.Writer, dir string, manifest any, names []string) (err error) {
 	raw, err := json.MarshalIndent(manifest, "", "  ")
@@ -383,34 +489,50 @@ func writeArchive(ctx context.Context, dst io.Writer, dir string, manifest any, 
 		return err
 	}
 	sort.Strings(names)
+	_, encrypted := manifest.(ManifestV2)
+	headers := make([]tar.Header, 0, min(len(names), MaxArchiveEntries))
+	var total int64
+	for _, name := range names {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		info, err := os.Lstat(filepath.Join(dir, filepath.FromSlash(name)))
+		if err != nil {
+			return err
+		}
+		if !info.Mode().IsRegular() {
+			return fmt.Errorf("non-regular backup entry %s", name)
+		}
+		if err := checkArchiveLimits(encrypted, len(names), total, info.Size()); err != nil {
+			return fmt.Errorf("backup cannot be restored: %w", err)
+		}
+		total += info.Size()
+		headers = append(headers, tar.Header{Name: name, Mode: 0600, Size: info.Size(), ModTime: info.ModTime().UTC()})
+	}
 	gz, err := gzip.NewWriterLevel(dst, gzip.BestSpeed)
 	if err != nil {
 		return err
 	}
 	tw := tar.NewWriter(gz)
 	defer func() { err = errors.Join(err, tw.Close(), gz.Close(), ctx.Err()) }()
-	for _, name := range names {
+	for i := range headers {
 		if err = ctx.Err(); err != nil {
 			return err
 		}
-		if err = writeEntry(tw, dir, name); err != nil {
+		if err = writeEntry(tw, dir, &headers[i]); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func writeEntry(tw *tar.Writer, dir, name string) error {
-	f, err := os.Open(filepath.Join(dir, filepath.FromSlash(name)))
+func writeEntry(tw *tar.Writer, dir string, header *tar.Header) error {
+	f, err := os.Open(filepath.Join(dir, filepath.FromSlash(header.Name)))
 	if err != nil {
 		return err
 	}
 	defer f.Close()
-	info, err := f.Stat()
-	if err != nil {
-		return err
-	}
-	if err := tw.WriteHeader(&tar.Header{Name: name, Mode: 0600, Size: info.Size(), ModTime: info.ModTime().UTC()}); err != nil {
+	if err := tw.WriteHeader(header); err != nil {
 		return err
 	}
 	_, err = io.Copy(tw, f)
@@ -422,7 +544,10 @@ func writeEntry(tw *tar.Writer, dir, name string) error {
 func StreamEncryptedArchive(ctx context.Context, dst io.Writer, stageDir string, manifest ManifestV2, passphrase string, keybag *PortableKeybag) (int64, error) {
 	hdr := ArchiveHeader{AppVersion: manifest.Version, CreatedAt: manifest.CreatedAt, Mode: manifest.Mode,
 		CustodyIncluded: manifest.CustodyVaultIncluded, VaultKeysExcluded: manifest.VaultKeysExcluded, MarketDataHistory: manifest.MarketDataIncluded}
-	ew, streamKey, err := NewEncryptWriter(dst, passphrase, hdr)
+	// Hold the header until the sealed keybag and final manifest pass preflight.
+	// Keep our buffer separate even when the caller supplies a buffered writer.
+	out := bufio.NewWriterSize(struct{ io.Writer }{dst}, len(MagicV2)+4+MaxHeaderBytes)
+	ew, streamKey, err := NewEncryptWriter(out, passphrase, hdr)
 	if err != nil {
 		return 0, err
 	}
@@ -459,6 +584,10 @@ func StreamEncryptedArchive(ctx context.Context, dst io.Writer, stageDir string,
 	if err := errors.Join(ew.Close(), ctx.Err()); err != nil {
 		return 0, err
 	}
+	// For small archives the final flush can be the first destination write.
+	if err := errors.Join(out.Flush(), ctx.Err()); err != nil {
+		return 0, err
+	}
 	return ew.BytesWritten(), nil
 }
 
@@ -489,9 +618,6 @@ func extractEntries(ctx context.Context, src io.Reader, stageDir string, isAllow
 			return nil, fmt.Errorf("%w: %v", ErrArchiveCorrupt, nextErr)
 		}
 		entryCount++
-		if encrypted && entryCount > MaxArchiveEntries {
-			return nil, fmt.Errorf("%w: too many entries", ErrArchiveCorrupt)
-		}
 		if th.Typeflag != tar.TypeReg {
 			return nil, fmt.Errorf("%w: non-regular entry %s", ErrArchiveCorrupt, th.Name)
 		}
@@ -505,13 +631,10 @@ func extractEntries(ctx context.Context, src io.Reader, stageDir string, isAllow
 		if name != ManifestEntryName && !(encrypted && name == KeybagEntryName) && (isAllowed == nil || !isAllowed(name)) {
 			return nil, fmt.Errorf("%w: unexpected archive entry: %s", ErrArchiveCorrupt, name)
 		}
-		if th.Size < 0 || th.Size > MaxSingleFileBytes {
-			return nil, fmt.Errorf("%w: entry size out of bounds %s", ErrArchiveCorrupt, name)
+		if err := checkArchiveLimits(encrypted, entryCount, totalExtracted, th.Size); err != nil {
+			return nil, fmt.Errorf("%w: %v (%s)", ErrArchiveCorrupt, err, name)
 		}
 		totalExtracted += th.Size
-		if encrypted && totalExtracted > MaxTotalExtractBytes {
-			return nil, fmt.Errorf("%w: total extracted size exceeds limit", ErrArchiveCorrupt)
-		}
 		if _, dup := extracted[name]; dup {
 			return nil, fmt.Errorf("%w: duplicate entry %s", ErrArchiveCorrupt, name)
 		}

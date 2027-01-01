@@ -13,6 +13,7 @@ import (
 	"github.com/fased-ai/fased-app/internal/venuecrypto"
 	"math"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -149,6 +150,44 @@ func batchLeg(snap hyperliquid.MarketSnapshot, leg OrderTerms, network string, n
 	}, nil
 }
 
+// Scaled ladders allocate the remainder to the first (lowest price) levels.
+// Compare venue units, not an approximate sum of the requested floats.
+type scaledLadder struct {
+	lots      int64
+	decimals  int
+	lastPrice float64
+}
+
+func (a *scaledLadder) check(req OrderBatch, i, decimals int, amount int64, price float64) error {
+	leg, first := req.Orders[i], req.Orders[0]
+	n := int64(len(req.Orders))
+	if i == 0 {
+		raw, err := ParseDecimalToAtomic(*req.ScaledQuantity, decimals)
+		if err != nil {
+			return err
+		}
+		a.lots, err = strconv.ParseInt(raw, 10, 64)
+		if err != nil || a.lots < n || a.lots > 1<<53-1 {
+			return errors.New("invalid scaled order lot count")
+		}
+		a.decimals = decimals
+	}
+	if n < 2 || req.Grouping != "na" || leg.OrderType != "limit" || leg.TriggerPrice != 0 || leg.TPSL != "" ||
+		leg.Symbol != first.Symbol || leg.Side != first.Side || leg.ReduceOnly != first.ReduceOnly || leg.Leverage != first.Leverage || leg.MarginMode != first.MarginMode || leg.TimeInForce != first.TimeInForce ||
+		decimals != a.decimals || !isFinitePos(leg.Price) || !isFinitePos(price) || price <= a.lastPrice {
+		return errors.New("scaled orders require distinct ascending limit prices on one market and side")
+	}
+	want := a.lots / n
+	if int64(i) < a.lots%n {
+		want++
+	}
+	if amount != want {
+		return errors.New("scaled order leg does not match the approved total and venue lot")
+	}
+	a.lastPrice = price
+	return nil
+}
+
 func (req OrderBatch) PrepareHyperliquid(snap hyperliquid.MarketSnapshot, network string, nonce uint64, now int64, check func(trade.OrderRequest, float64) error) (HyperliquidBatch, error) {
 	var b HyperliquidBatch
 	grouping := strings.TrimSpace(req.Grouping)
@@ -162,10 +201,26 @@ func (req OrderBatch) PrepareHyperliquid(snap hyperliquid.MarketSnapshot, networ
 		return b, errors.New("orders must contain 1..20 items")
 	}
 	b.Orders = venuecrypto.HyperliquidBatchOrderIntent{Network: network, Grouping: grouping, Nonce: nonce, ExpiresAt: now + 60}
-	for _, leg := range req.Orders {
+	var ladder scaledLadder
+	for index, leg := range req.Orders {
 		i, err := batchLeg(snap, leg, network, nonce, now, false, check)
 		if err != nil {
 			return HyperliquidBatch{}, err
+		}
+		if req.ScaledQuantity != nil {
+			market, _ := snap.LookupMarket(leg.Symbol) // already resolved by batchLeg
+			units, err := ParseDecimalToAtomic(i.Size, market.SzDecimals)
+			if err != nil {
+				return HyperliquidBatch{}, err
+			}
+			amount, err := strconv.ParseInt(units, 10, 64)
+			if err != nil {
+				return HyperliquidBatch{}, err
+			}
+			price, _ := strconv.ParseFloat(i.LimitPrice, 64)
+			if err := ladder.check(req, index, market.SzDecimals, amount, price); err != nil {
+				return HyperliquidBatch{}, err
+			}
 		}
 		if err := b.add(i); err != nil {
 			return HyperliquidBatch{}, err
@@ -249,7 +304,8 @@ func (req OrderBatch) PrepareLighter(nowMs int64, lookup func(string) (lighter.M
 	if len(req.Orders) == 0 || len(req.Orders) > 20 {
 		return b, errors.New("orders must contain 1..20 items")
 	}
-	for _, leg := range req.Orders {
+	var ladder scaledLadder
+	for index, leg := range req.Orders {
 		mkt, ok := lookup(leg.Symbol)
 		if !ok {
 			return LighterBatch{}, fmt.Errorf("unknown Lighter market %q", leg.Symbol)
@@ -260,6 +316,11 @@ func (req OrderBatch) PrepareLighter(nowMs int64, lookup func(string) (lighter.M
 		params, pErr := ResolveLighterOrder(mkt, leg, nowMs, 0)
 		if pErr != nil {
 			return LighterBatch{}, pErr
+		}
+		if req.ScaledQuantity != nil {
+			if err := ladder.check(req, index, mkt.SizeDecimals, params.BaseAmount, params.HumanPrice); err != nil {
+				return LighterBatch{}, err
+			}
 		}
 		modeReq := trade.OrderRequest{
 			Venue:      "lighter",
@@ -297,22 +358,25 @@ func (req OrderBatch) PrepareLighter(nowMs int64, lookup func(string) (lighter.M
 		}
 	}
 	if useGrouped {
-		var groupType uint8
-		switch groupingLower {
-		case "positiontpsl", "oco":
+		groupType := uint8(venuecrypto.LighterGroupingOTO)
+		switch {
+		case groupingLower == "positiontpsl" || groupingLower == "oco":
 			groupType = venuecrypto.LighterGroupingOCO
-		case "oto":
-			groupType = venuecrypto.LighterGroupingOTO
-		case "otoco":
+		case groupingLower == "otoco" || (groupingLower == "normaltpsl" && len(b.Group) == 3):
 			groupType = venuecrypto.LighterGroupingOTOCO
-		default: // normalTpsl
-			if len(b.Group) == 3 {
-				groupType = venuecrypto.LighterGroupingOTOCO
-			} else {
-				groupType = venuecrypto.LighterGroupingOTO
+		}
+		// Attached exits inherit the actual fill. Keep the reviewed size in
+		// Params and risk checks, and encode only the wire amount as zero.
+		if groupType != venuecrypto.LighterGroupingOCO {
+			parent := b.Group[0]
+			for i := 1; i < len(b.Group); i++ {
+				child := &b.Group[i]
+				if child.BaseAmount != parent.BaseAmount || child.IsAsk == parent.IsAsk || child.ReduceOnly != 1 || child.TriggerPrice == 0 {
+					return LighterBatch{}, errors.New("attached exit must protect the entry size")
+				}
+				child.BaseAmount = 0
 			}
 		}
-
 		b.GroupType = groupType
 	}
 	return b, nil

@@ -78,6 +78,10 @@ export function JournalEntryDrawer({
   onReplayOnChart?: (entry: JournalEntry) => void;
 }) {
   const core = useCore();
+  const manual =
+    detailEntry.seat === "USER" &&
+    detailEntry.cycleId === detailEntry.id &&
+    !detailEntry.ticketId;
   const { t } = useUI();
   const [dSetupTag, setDSetupTag] = useState(detailEntry.setupTag || "");
   const [dTags, setDTags] = useState((detailEntry.tags ?? []).join(", "));
@@ -128,20 +132,22 @@ export function JournalEntryDrawer({
           .split(",")
           .map((s) => s.trim())
           .filter(Boolean),
-        outcome: dOutcome,
-        ...(Number.isFinite(entryP) && entryP > 0
-          ? { entryPrice: entryP }
-          : {}),
-        ...(Number.isFinite(exitP) && exitP >= 0 ? { exitPrice: exitP } : {}),
-        ...(Number.isFinite(stopP) && stopP >= 0 ? { stopPrice: stopP } : {}),
-        ...(Number.isFinite(targetP) && targetP >= 0
-          ? { targetPrice: targetP }
-          : {}),
-        ...(Number.isFinite(qtyV) && qtyV > 0 ? { quantity: qtyV } : {}),
-        ...(Number.isFinite(feeV) ? { feeUsd: feeV } : {}),
-        ...(Number.isFinite(pnlV) ? { pnlUsd: pnlV } : {}),
-        ...(Number.isFinite(maeV) && maeV >= 0 ? { maeUsd: maeV } : {}),
-        ...(Number.isFinite(mfeV) && mfeV >= 0 ? { mfeUsd: mfeV } : {}),
+        ...(manual && {
+          outcome: dOutcome,
+          ...(Number.isFinite(entryP) && entryP > 0
+            ? { entryPrice: entryP }
+            : {}),
+          ...(Number.isFinite(exitP) && exitP >= 0 ? { exitPrice: exitP } : {}),
+          ...(Number.isFinite(stopP) && stopP >= 0 ? { stopPrice: stopP } : {}),
+          ...(Number.isFinite(targetP) && targetP >= 0
+            ? { targetPrice: targetP }
+            : {}),
+          ...(Number.isFinite(qtyV) && qtyV > 0 ? { quantity: qtyV } : {}),
+          ...(Number.isFinite(feeV) ? { feeUsd: feeV } : {}),
+          ...(Number.isFinite(pnlV) ? { pnlUsd: pnlV } : {}),
+          ...(Number.isFinite(maeV) && maeV >= 0 ? { maeUsd: maeV } : {}),
+          ...(Number.isFinite(mfeV) && mfeV >= 0 ? { mfeUsd: mfeV } : {}),
+        }),
         notes: dNotes.trim(),
         lesson: dLesson.trim(),
         screenshots: dScreenshots.slice(0, 4),
@@ -279,6 +285,7 @@ export function JournalEntryDrawer({
             <label className="jrn-field">
               <span>{t("Outcome")}</span>
               <select
+                disabled={!manual}
                 value={dOutcome}
                 onChange={(e) => setDOutcome(e.target.value)}
               >
@@ -290,6 +297,7 @@ export function JournalEntryDrawer({
             <label className="jrn-field">
               <span>{t("Quantity")}</span>
               <input
+                readOnly={!manual}
                 type="number"
                 step="any"
                 value={dQty}
@@ -299,6 +307,7 @@ export function JournalEntryDrawer({
             <label className="jrn-field">
               <span>{t("Entry price")}</span>
               <input
+                readOnly={!manual}
                 type="number"
                 step="any"
                 value={dEntryPx}
@@ -308,6 +317,7 @@ export function JournalEntryDrawer({
             <label className="jrn-field">
               <span>{t("Exit price")}</span>
               <input
+                readOnly={!manual}
                 type="number"
                 step="any"
                 value={dExitPx}
@@ -317,6 +327,7 @@ export function JournalEntryDrawer({
             <label className="jrn-field">
               <span>{t("Stop loss")}</span>
               <input
+                readOnly={!manual}
                 type="number"
                 step="any"
                 value={dStopPx}
@@ -326,6 +337,7 @@ export function JournalEntryDrawer({
             <label className="jrn-field">
               <span>{t("Take profit")}</span>
               <input
+                readOnly={!manual}
                 type="number"
                 step="any"
                 value={dTargetPx}
@@ -335,6 +347,7 @@ export function JournalEntryDrawer({
             <label className="jrn-field">
               <span>{t("Net PnL (USD)")}</span>
               <input
+                readOnly={!manual}
                 type="number"
                 step="any"
                 value={dPnlUsd}
@@ -344,6 +357,7 @@ export function JournalEntryDrawer({
             <label className="jrn-field">
               <span>{t("Fee (USD)")}</span>
               <input
+                readOnly={!manual}
                 type="number"
                 step="any"
                 value={dFeeUsd}
@@ -353,6 +367,7 @@ export function JournalEntryDrawer({
             <label className="jrn-field">
               <span>MAE (USD)</span>
               <input
+                readOnly={!manual}
                 type="number"
                 step="any"
                 value={dMaeUsd}
@@ -362,6 +377,7 @@ export function JournalEntryDrawer({
             <label className="jrn-field">
               <span>MFE (USD)</span>
               <input
+                readOnly={!manual}
                 type="number"
                 step="any"
                 value={dMfeUsd}
@@ -467,7 +483,7 @@ export function JournalEntryDrawer({
             >
               {t("Share card")}
             </button>
-            {confirmDelete ? (
+            {!manual ? null : confirmDelete ? (
               <button
                 type="button"
                 className="trade-mini-btn is-danger"

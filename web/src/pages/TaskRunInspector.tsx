@@ -51,6 +51,12 @@ function fmtTime(epochSec?: number): string {
   });
 }
 
+function formatCost(cost?: number) {
+  return cost && Number.isSafeInteger(cost) && cost > 0
+    ? "$" + (cost / 1_000_000).toFixed(cost % 10000 ? 6 : 2)
+    : "";
+}
+
 function fmtUsd(microUsd?: number): string {
   if (!microUsd) return "";
   const usd = microUsd / 1_000_000;
@@ -169,6 +175,21 @@ export function TaskRunInspector({
 
   const busy = busyId === task.id || runningIds.includes(task.id);
   const runs = detail?.runs ?? [];
+  function unconfirmedCost(run: TaskRun) {
+    if (run.status !== "uncertain") return null;
+    const amount = formatCost(run.costMicroUsd);
+    return (
+      <strong className="f-pill is-warn">
+        {t("Cost unconfirmed")}
+        {amount && (
+          <>
+            {" "}
+            · {t("Recorded amount")} {amount}
+          </>
+        )}
+      </strong>
+    );
+  }
   const logs = detail?.logs ?? [];
   const edges = detail?.edges ?? [];
   const revisions = detail?.revisions ?? [];
@@ -607,6 +628,7 @@ export function TaskRunInspector({
                       <span className="f-pill is-warn f-mono">{rej.code}</span>
                     );
                   })()}
+                  {unconfirmedCost(runs[0])}
                   {runs[0].status !== "completed" && (
                     <span className="tsk-run-summary">
                       {runs[0].decisionSummary || runs[0].actionTaken}
@@ -638,7 +660,10 @@ export function TaskRunInspector({
               <div className="f-table">
                 {runs.slice(0, 25).map((run) => {
                   const open = expandedRunId === run.id;
-                  const costLabel = fmtUsd(run.costMicroUsd);
+                  const costLabel =
+                    run.status === "uncertain"
+                      ? ""
+                      : formatCost(run.costMicroUsd);
                   const pnlLabel = fmtUsd(run.pnlMicroUsd);
                   const rejection = parseRunRejection(run.resultJson);
                   return (
@@ -666,6 +691,7 @@ export function TaskRunInspector({
                             </span>
                           )}
                           <span className="tsk-run-summary">
+                            {unconfirmedCost(run)}
                             {run.decisionSummary ||
                               run.actionTaken ||
                               run.triggerSource}

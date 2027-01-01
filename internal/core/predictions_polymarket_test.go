@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -161,6 +163,54 @@ func TestPR6A4WorkflowPolymarketOrderAndSkepticRejection(t *testing.T) {
 	}
 	if outVeto.Status != "skipped" || outVeto.ActionTaken != "rejected_rule_audit" || !strings.HasPrefix(outVeto.DecisionSummary, "Blocked [rule_audit]:") {
 		t.Fatalf("expected skipped/rejected_rule_audit, got status=%s action=%s summary=%s", outVeto.Status, outVeto.ActionTaken, outVeto.DecisionSummary)
+	}
+}
+
+// A browser must use the authenticated in-app reader. Direct navigation
+// from another site must never cause a lazy database open.
+func TestPredictionHistoryBrowserOrigin(t *testing.T) {
+	s := fixtureStore(t)
+	token := claimFixture(t, s)
+	const origin = "http://127.0.0.1:7331"
+	h, err := NewHTTPHandler(s, origin, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(s.dir, "predictions", "polymarket.sqlite")
+	for _, tc := range []struct {
+		site     string
+		signedIn bool
+		want     int
+	}{
+		{"cross-site", true, http.StatusForbidden},
+		{"same-origin", false, http.StatusUnauthorized},
+		{"same-origin", true, http.StatusOK},
+	} {
+		r := httptest.NewRequest(http.MethodGet, origin+"/api/v1/predictions/polymarket/orders?limit=1", nil)
+		r.Header.Set("Sec-Fetch-Site", tc.site)
+		if tc.signedIn {
+			r.Header.Set("Authorization", "Bearer "+token)
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != tc.want {
+			t.Fatalf("%s signed in=%t: got %d want %d", tc.site, tc.signedIn, w.Code, tc.want)
+		}
+		if tc.want != http.StatusOK {
+			if _, err := os.Stat(path); !os.IsNotExist(err) {
+				t.Fatalf("denied request opened store: %v", err)
+			}
+			continue
+		}
+		var result struct {
+			Count *int `json:"count"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil || result.Count == nil || *result.Count != 0 {
+			t.Fatal("expected empty order history")
+		}
+		if _, err := os.Stat(path); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 

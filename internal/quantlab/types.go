@@ -30,6 +30,8 @@ var safeIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
 
 // ScriptRecord stores a validated FasedScript indicator or strategy definition.
 type ScriptRecord struct {
+	Revision     string                  `json:"revision,omitempty"`
+	SourceDigest string                  `json:"sourceDigest,omitempty"`
 	ID           string                  `json:"id"`
 	Name         string                  `json:"name"`
 	Category     string                  `json:"category"`
@@ -44,6 +46,7 @@ type ScriptRecord struct {
 
 // ScriptInput creates or updates a custom FasedScript document cleanly.
 type ScriptInput struct {
+	ExpectedRevision *string `json:"expectedRevision,omitempty"`
 	ExpectedSource   *string `json:"-"`
 	CreateOnly       bool    `json:"-"` // Refuse a concurrent insert at the destination.
 	RequireHubOrigin bool    `json:"-"` // An automatic update must not replace a local edit.
@@ -579,9 +582,10 @@ func NormalizeBacktestConfig(raw BacktestConfig) (BacktestConfig, error) {
 
 	paramsCopy := make(map[string]float64, len(raw.Params))
 	for k, v := range raw.Params {
-		if !math.IsNaN(v) && !math.IsInf(v, 0) {
-			paramsCopy[k] = v
+		if math.IsNaN(v) || math.IsInf(v, 0) {
+			return BacktestConfig{}, errors.New("strategy parameters must be finite")
 		}
+		paramsCopy[k] = v
 	}
 
 	return BacktestConfig{

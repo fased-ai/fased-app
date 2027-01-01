@@ -66,7 +66,7 @@ func TestLegacyRestoreDecisionStore(t *testing.T) {
 		{"partial gzip", "", "corrupt"},
 		{"missing", retired, "checksum mismatch"},
 		{"corrupt digest", retired, "checksum mismatch"},
-		{"invalid SQLite", retired, "failed integrity check"},
+		{"invalid SQLite", retired, "decision.sqlite failed reference check"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			check := checkFor(t)
@@ -243,6 +243,9 @@ func TestDoctorAndBackupRestoreLifecycle(t *testing.T) {
 		}
 	}
 
+	if err := os.WriteFile(filepath.Join(srcDir, serverConfigFile), []byte(`{"signerDataDir":"/source-only"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
 	// 2. Hot backup succeeds while store is open (VACUUM INTO).
 	archivePath := filepath.Join(tmp, "fased-backup.tar.gz")
 	var bkOut bytes.Buffer
@@ -258,6 +261,9 @@ func TestDoctorAndBackupRestoreLifecycle(t *testing.T) {
 	var rsOut bytes.Buffer
 	if err := run([]string{"restore", "--from", archivePath, "--data-dir", dstDir, "--json"}, nil, &rsOut, io.Discard); err != nil {
 		t.Fatalf("restore failed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dstDir, serverConfigFile)); !os.IsNotExist(err) {
+		t.Error("restored host configuration on a fresh destination")
 	}
 	restored, err := core.OpenStore(dstDir)
 	if err != nil {
@@ -475,6 +481,43 @@ func TestD2PublishBackupFailure(t *testing.T) {
 		}
 		if files, err := os.ReadDir(dir); err != nil || len(files) != 1 {
 			t.Fatal("temporary file leaked", err)
+		}
+	}
+}
+
+func TestDoctorInterruptedSigner(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "signer-vault", "custody.sqlite")
+	if err := os.MkdirAll(path+".restoring", 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, present := range []bool{false, true} {
+		if present {
+			if err := os.WriteFile(path, nil, 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		var out bytes.Buffer
+		if err := run([]string{"doctor", "--data-dir", dir, "--json"}, nil, &out, io.Discard); err != nil {
+			t.Fatal(err)
+		}
+		var doc doctorReport
+		if err := json.Unmarshal(out.Bytes(), &doc); err != nil || doc.Healthy || !bytes.Contains(out.Bytes(), []byte("interrupted-restore")) {
+			t.Fatal("missing signer recovery diagnostic", err)
+		}
+		if _, err := locateCustodySQLite(dir, ""); err == nil {
+			t.Fatal("selected interrupted signer")
+		}
+		if present {
+			dst := filepath.Join(t.TempDir(), "copy")
+			if err := core.SnapshotSQLite(t.Context(), path, dst); err == nil || !strings.Contains(err.Error(), "interrupted restore") {
+				t.Fatal("snapshot admitted incomplete signer", err)
+			}
+			if _, err := os.Stat(dst); !os.IsNotExist(err) {
+				t.Fatal("published interrupted signer copy")
+			}
+		} else if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Fatal("doctor created missing signer")
 		}
 	}
 }

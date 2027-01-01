@@ -101,7 +101,7 @@ func TestD8MutationAdmissionAndLimit(t *testing.T) {
 
 func TestD8SweepLifetime(t *testing.T) {
 	var child context.Context
-	evaluateSweep(t.Context(), "fixture", 15*time.Second, func(ctx context.Context) (int, error) {
+	evaluateSweep(&workerHealth{}, t.Context(), "fixture", 15*time.Second, func(ctx context.Context) (int, error) {
 		child = ctx
 		if end, ok := ctx.Deadline(); !ok || time.Until(end) > 15*time.Second || ctx.Err() != nil {
 			t.Error("unbounded or cancelled sweep")

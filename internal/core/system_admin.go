@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/fased-ai/fased-app/internal/backup"
 	"github.com/fased-ai/fased-app/internal/custody"
@@ -38,16 +40,23 @@ type systemRuntime struct {
 	UptimeSec int64  `json:"uptimeSec"`
 }
 
+type TaskWorkerDoctor struct {
+	State  string `json:"state"`
+	Active int    `json:"active"`
+}
+
 // SystemDoctorView is returned by GET /api/v1/system/doctor.
 type SystemDoctorView struct {
 	systemRuntime
-	DataDirPrivate bool                 `json:"dataDirPrivate"`
-	DiskFreeBytes  uint64               `json:"diskFreeBytes,omitempty"`
-	Signer         SystemSignerDoctor   `json:"signer"`
-	Databases      []SQLiteHealthReport `json:"databases"`
-	Healthy        bool                 `json:"healthy"`
-	Warnings       []string             `json:"warnings,omitempty"`
-	CheckedAt      int64                `json:"checkedAt"`
+	TaskWorker     TaskWorkerDoctor       `json:"taskWorker"`
+	Workers        map[string]workerCheck `json:"workers,omitempty"`
+	DataDirPrivate bool                   `json:"dataDirPrivate"`
+	DiskFreeBytes  uint64                 `json:"diskFreeBytes,omitempty"`
+	Signer         SystemSignerDoctor     `json:"signer"`
+	Databases      []SQLiteHealthReport   `json:"databases"`
+	Healthy        bool                   `json:"healthy"`
+	Warnings       []string               `json:"warnings,omitempty"`
+	CheckedAt      int64                  `json:"checkedAt"`
 }
 
 // SystemAuditLogView is returned by GET /api/v1/system/audit-log.
@@ -72,8 +81,9 @@ type SystemSupportBundle struct {
 func (h *HTTPHandler) buildSystemDoctor(ctx context.Context) SystemDoctorView {
 	now := time.Now().UTC()
 	rep := SystemDoctorView{
+		TaskWorker:    TaskWorkerDoctor{State: "unavailable"},
 		systemRuntime: systemRuntime{Version: Version, OS: runtime.GOOS, Arch: runtime.GOARCH},
-		Healthy:       true,
+		Healthy:       false,
 		CheckedAt:     now.UnixMilli(),
 	}
 
@@ -85,21 +95,47 @@ func (h *HTTPHandler) buildSystemDoctor(ctx context.Context) SystemDoctorView {
 	}
 	dataDir := strings.TrimSpace(h.store.dir)
 	if dataDir != "" {
-		rep.Databases = InspectStateSQLiteHealth(ctx, dataDir)
+		rep.Databases = inspectStateSQLiteHealth(ctx, dataDir, h.store)
 		storage := InspectStorage(dataDir, rep.Databases)
 		rep.DataDirPrivate, rep.DiskFreeBytes = storage.Private, storage.FreeBytes
 		rep.Warnings = append(rep.Warnings, storage.Warnings...)
 		rep.Healthy = storage.Exists && len(storage.Warnings) == 0
 	}
 
+	var checksOK bool
+	rep.Workers, checksOK = h.store.workers.snapshot(time.Now())
+	if !checksOK {
+		rep.Healthy = false
+		rep.Warnings = append(rep.Warnings, "Background work needs attention. Check the worker status before restarting.")
+	}
+
+	rep.TaskWorker = h.store.taskWorkerStatus()
+	if rep.TaskWorker.State != "idle" && rep.TaskWorker.State != "running" {
+		rep.Healthy = false
+	}
+
+	// A diagnostic read must never initialize a local signer or create a vault.
+	h.store.custodyMu.Lock()
+	unavailable := h.store.custodyUnavailableReason != ""
+	attached := h.store.custodySocketPath != "" || h.store.custodySvc != nil || h.store.custodyClient != nil
+	h.store.custodyMu.Unlock()
+	if !attached && !unavailable && !h.store.hasCustodyState() {
+		return rep
+	}
+	failed := func() {
+		rep.Healthy = false
+		rep.Signer.Error = "Custody signer status unavailable."
+		rep.Warnings = append(rep.Warnings, rep.Signer.Error)
+	}
+	if !attached || unavailable {
+		failed()
+		return rep
+	}
 	cs, err := h.store.custodyBackend()
 	if err != nil || cs == nil {
-		if err != nil {
-			rep.Signer.Error = providers.SanitizeDiagValue(err.Error(), 160)
-		}
+		failed()
 	} else if st, sErr := cs.SecurityStatus(ctx); sErr != nil {
-		rep.Signer.Error = providers.SanitizeDiagValue(sErr.Error(), 160)
-		rep.Warnings = append(rep.Warnings, "Custody signer daemon did not respond to status check.")
+		failed()
 	} else {
 		rep.Signer = SystemSignerDoctor{
 			Connected:         true,
@@ -249,7 +285,7 @@ func (h *HTTPHandler) handleSystemBackupPost(w http.ResponseWriter, r *http.Requ
 	parent, timeout := r.Context(), 3*time.Minute
 	switch mode {
 	case "full":
-		if len(req.Passphrase) < backup.MinPassphraseLength {
+		if !backup.ValidNewPassphrase(req.Passphrase) {
 			writeAuthCodeError(w, http.StatusBadRequest, fmt.Sprintf("backup passphrase must be at least %d characters", backup.MinPassphraseLength), "passphrase_too_short")
 			return
 		}
@@ -289,6 +325,10 @@ func (h *HTTPHandler) handleSystemBackupPost(w http.ResponseWriter, r *http.Requ
 		switch {
 		case errors.Is(err, backup.ErrWeakPassphrase):
 			writeAuthCodeError(w, http.StatusBadRequest, backup.ErrWeakPassphrase.Error(), "passphrase_too_short")
+		case errors.Is(err, custody.ErrVaultKeysIncomplete):
+			writeAuthCodeError(w, http.StatusConflict, custody.ErrVaultKeysIncomplete.Error(), "vault_keys_incomplete")
+		case errors.Is(err, custody.ErrVaultRootIncluded):
+			writeAuthCodeError(w, http.StatusConflict, custody.ErrVaultRootIncluded.Error(), "vault_root_included")
 		case errors.Is(err, custody.ErrVaultLocked):
 			writeAuthCodeError(w, http.StatusLocked, "custody vault is locked; unlock custody before exporting wallets", "custody_locked")
 		case errors.Is(err, custody.ErrOwnerAuthRequired):
@@ -313,7 +353,20 @@ func (h *HTTPHandler) handleSystemBackupPost(w http.ResponseWriter, r *http.Requ
 	event, detail := "system.backup.downloaded", fmt.Sprintf("mode=zero_secrets bytes=%d", written)
 	var record backup.Delivery
 	if mode == "full" {
+		// Verify the exact encrypted stream before exposing a download or
+		// updating freshness. Rewind the same open file, never a replacement.
+		checked, checkErr := h.store.VerifyEncryptedBackupStream(ctx, f, req.Passphrase)
+		end, posErr := f.Seek(0, io.SeekCurrent)
+		_, rewindErr := f.Seek(0, io.SeekStart)
+		if checkErr != nil || ctx.Err() != nil || posErr != nil || end != written || rewindErr != nil || !checked.Valid || checked.CustodyIncluded != manifest.CustodyVaultIncluded || checked.VaultKeysExcluded != manifest.VaultKeysExcluded || checked.MarketDataIncluded != manifest.MarketDataIncluded {
+			writeError(w, http.StatusInternalServerError, "encrypted backup verification failed")
+			return
+		}
+		w.Header().Set("X-Fased-Archive-SHA256", checked.ArchiveSHA256)
 		record = fullBackupRecord(ctx, h.store, manifest)
+		if checked.CustodyIncluded && !manifest.VaultKeysExcluded && checked.MarketDataIncluded {
+			record.RecoverySHA256 = checked.ArchiveSHA256
+		}
 		filename = "fased-backup-" + ts + ".fasedbackup"
 		contentType, format = "application/octet-stream", backup.FormatV2
 		event = "system.backup.encrypted.downloaded"
@@ -325,27 +378,40 @@ func (h *HTTPHandler) handleSystemBackupPost(w http.ResponseWriter, r *http.Requ
 	} else {
 		w.Header().Set("Content-Type", contentType)
 		w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, filename))
-		w.Header().Set("Content-Length", strconv.FormatInt(written, 10))
+		length := strconv.FormatInt(written, 10)
+		w.Header().Set("Content-Length", length)
+		// Preserve decoded size even if the transport encodes the body.
+		w.Header().Set("X-Fased-Archive-Bytes", length)
 		w.Header().Set("X-Fased-Backup-Format", format)
 		w.Header().Set("X-Fased-Custody-Included", strconv.FormatBool(manifest.CustodyVaultIncluded))
 		w.WriteHeader(http.StatusOK)
 		_, err = io.CopyN(w, f, written)
 	}
-	if err != nil || ctx.Err() != nil {
-		h.store.RecordSecurityAudit(r.Context(), event, h.ratePeerKey(r), r.URL.Path, "failed", "transfer interrupted")
+	// CopyN returns nil only when the writer accepted every archive byte.
+	// A disconnect immediately afterwards cannot revoke that completed transfer.
+	if mode == "full" && err == nil {
+		h.recordEncryptedDelivery(ctx, r, record, event, detail)
 		return
 	}
-	if mode == "full" {
-		// The client can close the request as soon as it receives the final byte.
-		// Only a completed transfer reaches this bounded local commit.
-		commit, done := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+	if err != nil || ctx.Err() != nil {
+		audit, done := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
 		defer done()
-		if record.Save(commit, h.store.db) != nil {
-			h.store.RecordSecurityAudit(commit, event, h.ratePeerKey(r), r.URL.Path, "failed", "backup delivered, status unavailable")
-			return
-		}
+		h.store.RecordSecurityAudit(audit, event, h.ratePeerKey(r), r.URL.Path, "failed", "transfer interrupted")
+		return
 	}
 	h.store.RecordSecurityAudit(ctx, event, h.ratePeerKey(r), r.URL.Path, "ok", detail)
+}
+
+func (h *HTTPHandler) recordEncryptedDelivery(ctx context.Context, r *http.Request, record backup.Delivery, event, detail string) {
+	// The client can close the request as soon as it receives the final byte.
+	// Only a completed transfer reaches this bounded local commit.
+	commit, done := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+	defer done()
+	if record.Save(commit, h.store.db) != nil {
+		h.store.RecordSecurityAudit(commit, event, h.ratePeerKey(r), r.URL.Path, "failed", "backup delivered, status unavailable")
+		return
+	}
+	h.store.RecordSecurityAudit(commit, event, h.ratePeerKey(r), r.URL.Path, "ok", detail)
 }
 
 func writeBackupEnvelope(w http.ResponseWriter, src io.Reader, filename string, size int64) error {
@@ -408,7 +474,16 @@ func (h *HTTPHandler) handleSystemRestore(w http.ResponseWriter, r *http.Request
 	if !ok {
 		return
 	}
-	passphrase := r.Header.Get("X-Fased-Backup-Passphrase")
+	plain, encoded := r.Header.Values("X-Fased-Backup-Passphrase"), r.Header.Values("X-Fased-Backup-Passphrase-B64")
+	var passphrase string
+	// Never choose between conflicting credentials. Legacy clients send plain ASCII.
+	if len(plain)+len(encoded) == 1 {
+		if len(plain) == 1 {
+			passphrase = plain[0]
+		} else if b, err := base64.StdEncoding.Strict().DecodeString(encoded[0]); err == nil && utf8.Valid(b) {
+			passphrase = string(b)
+		}
+	}
 	if passphrase == "" {
 		writeAuthCodeError(w, http.StatusBadRequest, "backup passphrase or 24-word recovery key is required", "missing_passphrase")
 		return
@@ -420,7 +495,7 @@ func (h *HTTPHandler) handleSystemRestore(w http.ResponseWriter, r *http.Request
 	ctx, cancel := context.WithTimeout(authCtx, limit)
 	defer cancel()
 
-	r.Body = http.MaxBytesReader(w, r.Body, backup.MaxSingleFileBytes)
+	r.Body = limitRestoreBody(w, r.Body)
 	if !apply {
 		res, err := h.store.VerifyEncryptedBackupStream(ctx, r.Body, passphrase)
 		if err != nil {
@@ -430,13 +505,22 @@ func (h *HTTPHandler) handleSystemRestore(w http.ResponseWriter, r *http.Request
 		writeJSON(w, http.StatusOK, res)
 		return
 	}
-	release, err := h.store.beginRestore(ctx, h)
+	digests := r.Header.Values("X-Fased-Archive-SHA256")
+	if len(digests) != 1 || len(digests[0]) != 64 {
+		writeAuthCodeError(w, http.StatusBadRequest, "verify the backup before restoring", "archive_mismatch")
+		return
+	}
+	if _, err := hex.DecodeString(digests[0]); err != nil {
+		writeAuthCodeError(w, http.StatusBadRequest, "invalid archive SHA-256", "archive_mismatch")
+		return
+	}
+	release, err := h.store.beginMaintenance(ctx, h)
 	if err != nil {
 		writeError(w, http.StatusConflict, "restore maintenance busy")
 		return
 	}
 	defer release()
-	res, err := h.store.restoreExclusive(ctx, r.Body, passphrase, h.ratePeerKey(r))
+	res, err := h.store.restoreExclusive(ctx, r.Body, passphrase, h.ratePeerKey(r), strings.ToLower(digests[0]))
 	if err != nil {
 		writeRestoreError(w, err)
 		return
@@ -448,6 +532,8 @@ func (h *HTTPHandler) handleSystemRestore(w http.ResponseWriter, r *http.Request
 
 func writeRestoreError(w http.ResponseWriter, err error) {
 	switch {
+	case errors.Is(err, errArchiveMismatch):
+		writeAuthCodeError(w, http.StatusConflict, err.Error(), "archive_mismatch")
 	case errors.Is(err, backup.ErrRestoreConflict):
 		writeAuthCodeError(w, http.StatusConflict, err.Error(), "restore_conflict")
 	case errors.Is(err, backup.ErrInvalidPassphrase):
@@ -459,4 +545,33 @@ func writeRestoreError(w http.ResponseWriter, err error) {
 	default:
 		writeError(w, http.StatusInternalServerError, providers.SanitizeDiagValue(err.Error(), 180))
 	}
+}
+
+func limitRestoreBody(w http.ResponseWriter, body io.ReadCloser) io.ReadCloser {
+	// The HTTP body contains all files. Allow bounded overhead for tar,
+	// incompressible gzip blocks and encrypted frames. Extraction enforces
+	// the stricter per-entry and cumulative plaintext limits independently.
+	return http.MaxBytesReader(w, body, backup.MaxArchiveBytes)
+}
+
+// WorkerProbePath is only honored on the private local IPC transport.
+const WorkerProbePath = "/api/v1/health?workers=check"
+
+func (s *Store) taskWorkerStatus() TaskWorkerDoctor {
+	if engine := s.loadedTasksEngine(); engine != nil {
+		state, active := engine.WorkerStatus()
+		return TaskWorkerDoctor{State: state, Active: active}
+	}
+	if !s.closing.Load() && !s.taskSlot.attaching.Load() && !s.taskWorkerExpected.Load() {
+		return TaskWorkerDoctor{State: "idle"}
+	}
+	return TaskWorkerDoctor{State: "unavailable"}
+}
+
+func (s *Store) workersHealthy() bool {
+	if !s.taskWorkerExpected.Load() || s.closing.Load() || s.restorePending.Load() || s.taskWorkerStatus().State != "running" {
+		return false
+	}
+	_, ok := s.workers.snapshot(time.Now())
+	return ok
 }

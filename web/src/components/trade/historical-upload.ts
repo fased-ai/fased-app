@@ -15,23 +15,50 @@ export interface ParsedHistoricalUpload {
 }
 
 export function parseUploadTimestampSec(raw: unknown): number | null {
-  if (typeof raw === "number") {
-    if (!Number.isFinite(raw) || raw <= 0) return null;
-    if (raw >= 1e15) return Math.floor(raw / 1e6);
-    if (raw >= 1e12) return Math.floor(raw / 1e3);
-    return Math.floor(raw);
-  }
-  if (typeof raw !== "string") return null;
-  const s = raw.trim().replace(/^["']|["']$/g, "");
-  if (!s) return null;
+  if (typeof raw === "number" && (!Number.isFinite(raw) || raw < 1))
+    return null;
+  if (typeof raw !== "string" && typeof raw !== "number") return null;
+  const s = String(raw)
+    .trim()
+    .replace(/^["']|["']$/g, "");
   if (/^\d+(\.\d+)?$/.test(s)) {
-    return parseUploadTimestampSec(Number(s));
+    // Slice integer text before conversion so a nanosecond fraction cannot
+    // round up into the next second.
+    const digits = s.split(".")[0].replace(/^0+/, "");
+    if (!digits || digits.length > 19) return null;
+    const trim =
+      digits.length >= 18
+        ? 9
+        : digits.length >= 15
+          ? 6
+          : digits.length >= 12
+            ? 3
+            : 0;
+    return Number(digits.slice(0, digits.length - trim));
   }
-  const parsed = Date.parse(
-    s.includes(" ") && !s.includes("T") ? s.replace(" ", "T") + "Z" : s,
-  );
-  if (!Number.isFinite(parsed) || parsed <= 0) return null;
-  return Math.floor(parsed / 1000);
+  // Match the backend's UTC date and space-separated legacy formats.
+  // ISO clock times need an offset to distinguish repeated local hours.
+  let iso = s;
+  if (/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}(:\d{2})?$/.test(s))
+    iso = s.replace(" ", "T") + "Z";
+  else if (
+    !/^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2}))?$/.test(
+      s,
+    )
+  )
+    return null;
+  // Date.parse silently carries a nonexistent day into the next month.
+  const date = iso.slice(0, 10);
+  const day = new Date(date);
+  if (
+    !Number.isFinite(day.getTime()) ||
+    day.toISOString().slice(0, 10) !== date
+  )
+    return null;
+  const parsed = Date.parse(iso);
+  return Number.isFinite(parsed) && parsed >= 1000
+    ? Math.floor(parsed / 1000)
+    : null;
 }
 
 function normalizeParsedCandles(raw: Candle[]): Candle[] | null {
@@ -256,6 +283,7 @@ export function parseHistoricalUploadText(
   let sellVolCol = -1;
   let tradesCol = -1;
   let sawData = false;
+  let headerWidth = 0;
   const raw: Candle[] = [];
   let skipped = 0;
 
@@ -264,50 +292,64 @@ export function parseHistoricalUploadText(
     const cols = line
       .split(delim)
       .map((s) => s.trim().replace(/^["']|["']$/g, ""));
-    if (cols.length < 5) {
+    if (cols.length < 5 || (headerWidth && cols.length !== headerWidth)) {
       skipped++;
       continue;
     }
     if (!sawData) {
       const lower = cols.map((c) => c.toLowerCase().replace(/\s+/g, "_"));
-      const tIdx = lower.findIndex((c) =>
-        [
-          "time",
-          "timestamp",
-          "ts",
-          "ts_sec",
-          "date",
-          "datetime",
-          "open_time",
-          "t",
-        ].includes(c),
+      const index = (...names: string[]) => {
+        const first = lower.findIndex((name) => names.includes(name));
+        if (
+          first >= 0 &&
+          lower.slice(first + 1).some((name) => names.includes(name))
+        )
+          return -2;
+        return first;
+      };
+      const tIdx = index(
+        "time",
+        "timestamp",
+        "ts",
+        "ts_sec",
+        "date",
+        "datetime",
+        "open_time",
+        "t",
       );
-      const oIdx = lower.findIndex((c) => c === "open" || c === "o");
-      const hIdx = lower.findIndex((c) => c === "high" || c === "h");
-      const lIdx = lower.findIndex((c) => c === "low" || c === "l");
-      const cIdx = lower.findIndex((c) => c === "close" || c === "c");
-      if (tIdx >= 0 && oIdx >= 0 && hIdx >= 0 && lIdx >= 0 && cIdx >= 0) {
+      const oIdx = index("open", "o"),
+        hIdx = index("high", "h"),
+        lIdx = index("low", "l"),
+        cIdx = index("close", "c");
+      if (tIdx !== -1) {
+        volCol = index("volume", "vol", "v");
+        buyVolCol = index("buy_volume", "buyvolume");
+        sellVolCol = index("sell_volume", "sellvolume");
+        tradesCol = index("trades", "count", "number_of_trades");
+        if (
+          headerWidth ||
+          Math.min(tIdx, oIdx, hIdx, lIdx, cIdx) < 0 ||
+          Math.min(volCol, buyVolCol, sellVolCol, tradesCol) < -1
+        )
+          return {
+            format: "csv",
+            candles: [],
+            skippedRows: skipped,
+            firstTime: null,
+            lastTime: null,
+            error: "Missing or duplicate CSV columns.",
+          };
+        headerWidth = cols.length;
         timeCol = tIdx;
         openCol = oIdx;
         highCol = hIdx;
         lowCol = lIdx;
         closeCol = cIdx;
-        volCol = lower.findIndex((c) => ["volume", "vol", "v"].includes(c));
-        buyVolCol = lower.findIndex((c) =>
-          ["buy_volume", "buyvolume"].includes(c),
-        );
-        sellVolCol = lower.findIndex((c) =>
-          ["sell_volume", "sellvolume"].includes(c),
-        );
-        tradesCol = lower.findIndex((c) =>
-          ["trades", "count", "number_of_trades"].includes(c),
-        );
         continue;
       }
     }
     const t = parseUploadTimestampSec(cols[timeCol]);
     if (t === null) {
-      if (!sawData && /time|date|ts/i.test(cols[timeCol])) continue;
       skipped++;
       continue;
     }
@@ -316,6 +358,19 @@ export function parseHistoricalUploadText(
     const h = Number(cols[highCol]);
     const l = Number(cols[lowCol]);
     const c = Number(cols[closeCol]);
+    if (
+      [volCol, buyVolCol, sellVolCol, tradesCol].some(
+        (i) =>
+          i >= 0 &&
+          cols[i] &&
+          (!Number.isFinite(Number(cols[i])) ||
+            Number(cols[i]) < 0 ||
+            (i === tradesCol && !Number.isSafeInteger(Number(cols[i])))),
+      )
+    ) {
+      skipped++;
+      continue;
+    }
     const v = volCol >= 0 && cols[volCol] !== "" ? Number(cols[volCol]) : 0;
     const bv =
       buyVolCol >= 0 && cols[buyVolCol] !== "" ? Number(cols[buyVolCol]) : NaN;

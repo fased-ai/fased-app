@@ -184,6 +184,55 @@ func (e *Engine) readHistory(ctx context.Context, id string, revisionLimit, refl
 	return &out, nil
 }
 
+// ReflectionSample keeps the task and the evaluator's 30 most recent
+// observations in one snapshot. Result bodies and lesson text stay in SQLite.
+type ReflectionSample struct {
+	Task        Task
+	Runs        []ReflectionRun
+	LessonCount int
+}
+
+type ReflectionRun struct {
+	Status, OutcomeKind         string
+	PnLMicroUSD, SatEarnedAtoms int64
+	SlippageBps                 float64
+	RevisionVersion             int
+}
+
+func (e *Engine) ReadReflectionSample(ctx context.Context, id string) (ReflectionSample, error) {
+	var sample ReflectionSample
+	err := e.readSnapshot(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		task, err := scanTaskRow(tx.QueryRowContext(ctx, taskByID, id))
+		if err != nil {
+			return err
+		}
+		sample.Task = task
+		if task.GoalDomain != GoalTrading && task.GoalDomain != GoalMining {
+			if err = tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM task_lessons WHERE task_id=?", id).Scan(&sample.LessonCount); err != nil {
+				return err
+			}
+		}
+		rows, err := tx.QueryContext(ctx, `SELECT status,outcome_kind,pnl_microusd,sat_earned_atoms,slippage_bps,revision_version
+        FROM task_runs WHERE task_id=? ORDER BY started_at DESC, rowid ASC LIMIT 30`, id)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var r ReflectionRun
+			if err = rows.Scan(&r.Status, &r.OutcomeKind, &r.PnLMicroUSD, &r.SatEarnedAtoms, &r.SlippageBps, &r.RevisionVersion); err != nil {
+				return err
+			}
+			sample.Runs = append(sample.Runs, r)
+		}
+		return rows.Err()
+	})
+	if err != nil {
+		return ReflectionSample{}, err
+	}
+	return sample, nil
+}
+
 type ReflectionsReport struct {
 	ReportMeta
 	TaskID string `json:"taskId"`

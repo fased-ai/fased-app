@@ -1,3 +1,4 @@
+import { buildStrategyTaskDraft } from "../../hub-library";
 import { isActiveTradeVenue } from "../../market-data";
 import {
   researchLabels,
@@ -160,6 +161,28 @@ export function strategyTemplate(id: string) {
   return STRATEGY_WORKFLOW_TEMPLATES.find((t) => t.id === current);
 }
 
+export const studioPageSize = 15;
+
+// Replace the affected workflow from the mutation response. Keep the other
+// goal pages intact and bound each page like the initial list request.
+export function applyStudioTask<
+  T extends { id: string; goalDomain: string; updatedAt: number },
+>(rows: T[], task: T): T[] {
+  const current = rows.find((row) => row.id === task.id);
+  if (current && current.updatedAt > task.updatedAt) return rows;
+  if (current && current.goalDomain === task.goalDomain)
+    return rows.map((row) => (row.id === task.id ? task : row));
+  let count = 1;
+  return [
+    task,
+    ...rows.filter(
+      (row) =>
+        row.id !== task.id &&
+        (row.goalDomain !== task.goalDomain || ++count <= studioPageSize),
+    ),
+  ];
+}
+
 export function workflowSymbol(venue: string, symbol: string) {
   const raw = (symbol || "BTC").trim();
   if (venue.trim().toLowerCase() === "solana") return raw;
@@ -168,14 +191,92 @@ export function workflowSymbol(venue: string, symbol: string) {
   return dex.toLowerCase() + ":" + coin.toUpperCase();
 }
 
+// Only the version opened in the editor authorizes replacing an existing ID.
+// New, imported and renamed scripts must claim an unused destination.
+export function studioSaveRevision(
+  selected: { id: string; revision?: string } | null,
+  id: string,
+) {
+  return selected?.id === id && selected.revision ? selected.revision : "0";
+}
+
+export function buildStudioDraft(
+  saved:
+    | { id: string; name: string; source: string; sourceDigest?: string }
+    | undefined,
+  opts: {
+    scriptId: string;
+    scriptName: string;
+    source: string;
+    venue: string;
+    symbol: string;
+    interval: string;
+    triggerMode: "bar_close" | "webhook";
+    limit: number;
+    params: Record<string, number>;
+    dailyLossCapUsd: number;
+  },
+) {
+  if (
+    !saved ||
+    !saved.id ||
+    !/^[a-f0-9]{64}$/.test(saved.sourceDigest ?? "") ||
+    saved.id !== opts.scriptId ||
+    saved.source !== opts.source ||
+    saved.name !== opts.scriptName
+  )
+    return;
+  const venue = opts.venue.trim().toLowerCase();
+  const symbol = workflowSymbol(venue, opts.symbol);
+  const interval = opts.interval.trim().toLowerCase();
+  if (
+    !venue ||
+    !opts.symbol.trim() ||
+    !/^(1m|5m|15m|30m|1h|4h|1d)$/.test(interval) ||
+    !Number.isFinite(opts.dailyLossCapUsd) ||
+    opts.dailyLossCapUsd < 0 ||
+    Object.values(opts.params).some((value) => !Number.isFinite(value))
+  )
+    throw new Error("Invalid strategy settings");
+  const seed = buildStrategyTaskDraft({
+    scriptId: saved.id,
+    scriptName: saved.name,
+    venue,
+    symbol,
+    interval,
+    description: `Run ${saved.name} (${saved.id}) on ${venue} ${symbol} ${interval} with bounded risk checks.`,
+  });
+  const webhook = opts.triggerMode === "webhook";
+  return {
+    ...seed,
+    name: `${saved.name} · ${symbol}`.slice(0, 64),
+    symbol,
+    scheduleKind: webhook ? ("event" as const) : ("interval" as const),
+    intervalSec: webhook ? undefined : seed.intervalSec,
+    eventFilter: webhook ? "webhook.tradingview" : undefined,
+    dailyLossCapUsd: opts.dailyLossCapUsd || undefined,
+    workflowGraph: buildStrategyWorkflowGraph("wf-fasedscript-live", {
+      ...opts,
+      scriptDigest: saved.sourceDigest,
+      venue,
+      symbol,
+      interval,
+    }),
+  };
+}
+
 export function buildStrategyWorkflowGraph(
   templateId: string,
   opts: {
     venue: string;
     symbol: string;
     interval?: string;
+    triggerMode?: "bar_close" | "webhook";
     scriptId?: string;
+    scriptDigest?: string;
     scriptName?: string;
+    limit?: number;
+    params?: Record<string, number>;
     lowerPrice?: number;
     upperPrice?: number;
     levels?: number;
@@ -206,8 +307,13 @@ export function buildStrategyWorkflowGraph(
           {
             id: "trig",
             kind: "trigger",
-            subtype: "interval",
-            label: "5m Signal Tick",
+            ...(opts.triggerMode === "webhook"
+              ? {
+                  subtype: "webhook",
+                  label: "TradingView Webhook",
+                  config: { eventFilter: "webhook.tradingview" },
+                }
+              : { subtype: "interval", label: `${cleanInterval} Signal Tick` }),
             x: 40,
             y: 80,
           },
@@ -233,6 +339,9 @@ export function buildStrategyWorkflowGraph(
             y: 80,
             config: {
               scriptId: cleanScriptId,
+              ...(opts.scriptDigest ? { scriptDigest: opts.scriptDigest } : {}),
+              ...(opts.limit !== undefined ? { limit: opts.limit } : {}),
+              ...(opts.params ? { params: { ...opts.params } } : {}),
               venue: cleanVenue,
               symbol: cleanSym,
               interval: cleanInterval,
@@ -414,6 +523,8 @@ export function buildStrategyWorkflowGraph(
             label: cleanScriptName,
             config: {
               scriptId: cleanScriptId,
+              ...(opts.limit !== undefined ? { limit: opts.limit } : {}),
+              ...(opts.params ? { params: { ...opts.params } } : {}),
               venue: cleanVenue,
               symbol: workflowSymbol(cleanVenue, opts.symbol),
               interval: opts.interval || "15m",

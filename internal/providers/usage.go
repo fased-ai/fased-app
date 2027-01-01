@@ -11,24 +11,30 @@ import (
 	"github.com/fased-ai/fased-app/internal/agents"
 )
 
-func (s *Connections) EstimateCost(provider, modelID string, input, cached, output int64) (int64, bool) {
-	return agents.EstimateModelCostMicroUSD(provider, modelID, input, cached, output, func(p, id string) (agents.ModelPricing, bool) {
-		var m CurrentModel
-		var ok bool
-		if s.Dir != "" {
-			m, ok = s.ResolveManifestModel(p, id)
-		}
-		if !ok {
-			for _, candidate := range RegistryForProvider(p).Models {
-				if candidate.ID == id {
-					m, ok = candidate, true
-					break
-				}
+func (s *Connections) usageModel(p, id string) (CurrentModel, bool) {
+	var m CurrentModel
+	var ok bool
+	if s.Dir != "" {
+		m, ok = s.ResolveManifestModel(p, id)
+	}
+	if !ok {
+		for _, candidate := range RegistryForProvider(p).Models {
+			if candidate.ID == id {
+				m, ok = candidate, true
+				break
 			}
 		}
-		if !ok {
-			return agents.ModelPricing{}, false
-		}
+	}
+	return m, ok
+}
+
+func (s *Connections) EstimateCost(provider, modelID string, input, cached, output int64) (int64, bool) {
+	m, _ := s.usageModel(provider, modelID)
+	return m.estimate(provider, input, cached, output)
+}
+
+func (m CurrentModel) estimate(provider string, input, cached, output int64) (int64, bool) {
+	return agents.EstimateModelCostMicroUSD(provider, m.ID, input, cached, output, func(string, string) (agents.ModelPricing, bool) {
 		return agents.ModelPricing{Input: m.Input, Cached: m.Cached, Output: m.Output, Currency: m.Currency}, true
 	})
 }

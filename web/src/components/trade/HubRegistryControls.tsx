@@ -14,6 +14,7 @@ import {
   formatSignedHubPackageJson,
   getHubPackageDiff,
   hubTrustTierBadge,
+  hubReplayLabel,
   isLocalCollisionError,
   listHubPackageVersions,
   parseTaskFlowMeta,
@@ -267,7 +268,9 @@ export function HubCapabilityBadges({
 }) {
   const { t } = useUI();
   const meta = parseTaskFlowMeta(pkg);
-  if (!meta) return null;
+  const replay = hubReplayLabel(pkg, t);
+  if (!meta)
+    return replay ? <span className="trade-source-pill">{replay}</span> : null;
   const caps = meta.capabilities;
   const venues = caps?.venues ?? meta.requires?.venues ?? [];
   const paper = meta.proofReceipts?.paperJournal;
@@ -281,8 +284,8 @@ export function HubCapabilityBadges({
       {caps?.requiresRuleAudit && (
         <span className="trade-source-pill">{t("Rule Audit")}</span>
       )}
-      {paper && paper.anonymized && (
-        <span className="trade-source-pill">{t("Paper Proof")}</span>
+      {(replay || paper?.anonymized) && (
+        <span className="trade-source-pill">{replay || t("Paper Proof")}</span>
       )}
       {meta.forkedFrom?.packageId && (
         <span className="trade-source-pill">
@@ -404,6 +407,8 @@ export function HubInspectModal({
     versions.find((v) => v.version === (selectedVer || pkg.version)) ?? null;
   const pinnedVersion = activeVersionRow?.version || selectedVer || pkg.version;
   const pinnedSha256 = activeVersionRow?.payloadSha256 || pkg.payloadSha256;
+  const currentVersion =
+    pinnedVersion === pkg.version && pinnedSha256 === pkg.payloadSha256;
 
   async function runPinnedInstall(extra?: Partial<HubInstallPin>) {
     if (!pkg) return;
@@ -466,7 +471,7 @@ export function HubInspectModal({
             {pkg.verified4Gate && (
               <span className="trade-source-pill">{t("4-Gate Verified")}</span>
             )}
-            <HubCapabilityBadges pkg={pkg} />
+            {currentVersion && <HubCapabilityBadges pkg={pkg} />}
           </div>
           <div className="trd-inline-actions">
             <label className="subtle mono">
@@ -508,7 +513,7 @@ export function HubInspectModal({
           )}
         </div>
 
-        {flowMeta?.proofReceipts?.paperJournal && (
+        {currentVersion && flowMeta?.proofReceipts?.paperJournal && (
           <div
             className="trd-hub-proof-bar mono"
             data-testid="hub-paper-proof-bar"

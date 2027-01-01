@@ -73,6 +73,7 @@ export type PolymarketBookResponse = {
 };
 
 export type PolymarketOrderRequest = {
+  paperIntentId?: string;
   expectedAsset?: string;
   expectedVersion?: string;
   expectedSpend?: string;
@@ -294,6 +295,58 @@ export async function approvePolymarketContracts(
     undefined,
     stepUpToken ? { "X-Fased-Step-Up": stepUpToken } : undefined,
   );
+}
+
+async function paperDigest(value: string) {
+  const bytes = await crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(value),
+  );
+  return Array.from(new Uint8Array(bytes), (b) =>
+    b.toString(16).padStart(2, "0"),
+  ).join("");
+}
+
+// Keep only opaque retry identities in this tab. The Core ledger is authoritative.
+// Never send a new order if we cannot save the identity before dispatch.
+export async function submitPaperOrder(
+  core: AgentV2CoreClient,
+  req: PolymarketOrderRequest,
+) {
+  if (req.executionMode !== "paper" || !core.instanceId)
+    throw new Error("Expected a Paper order");
+  const payload = { ...req, paperIntentId: undefined };
+  const terms = JSON.stringify(payload, Object.keys(payload).sort());
+  const key =
+    "fased.paper.pm.v1." +
+    (await paperDigest(JSON.stringify([core.instanceId, terms])));
+  const saved = sessionStorage.getItem(key);
+  const id = saved ?? crypto.randomUUID();
+  if (
+    !/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(
+      id,
+    )
+  )
+    throw new Error("Invalid Paper retry identity");
+  if (saved === null) sessionStorage.setItem(key, id);
+  const result = await submitPolymarketOrder(core, {
+    ...payload,
+    paperIntentId: id,
+  });
+  const order = result?.order;
+  if (
+    order?.id !== "pm_" + (await paperDigest(id)) ||
+    order.executionMode !== "paper" ||
+    order.status !== "filled_paper" ||
+    order.side !== payload.side ||
+    order.outcome !== payload.outcome ||
+    !Number.isFinite(order.notionalUsd) ||
+    order.notionalUsd <= 0
+  )
+    throw new Error("Missing Paper order receipt");
+  // A delayed response for a previous ID must not retire a newer ticket.
+  if (sessionStorage.getItem(key) === id) sessionStorage.removeItem(key);
+  return result;
 }
 
 export async function submitPolymarketOrder(

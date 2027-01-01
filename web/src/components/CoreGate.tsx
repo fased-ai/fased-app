@@ -14,6 +14,7 @@ import {
   Upload,
 } from "../icons";
 import { useCore } from "../core";
+import { pendingMessage, unconfirmedMessage } from "../session-end";
 import { SystemBackupRestoreModal } from "./SystemBackupRestoreModal";
 import {
   isWebAuthnAvailable,
@@ -535,6 +536,11 @@ export function CoreGate({ children }: { children: ReactNode }) {
           <strong>Fased</strong>
         </div>
         {!minimalLocalGate && <InstanceSummary compact />}
+        {core.error === unconfirmedMessage && (
+          <p className="core-error" role="alert">
+            {uiText(unconfirmedMessage)}
+          </p>
+        )}
         {needsFirstRunPassword ? (
           <form
             data-testid="first-run-password-step"
@@ -768,13 +774,17 @@ export function CoreGate({ children }: { children: ReactNode }) {
         ) : core.mode === "error" ? (
           <div className="settings-body">
             <h1>
-              {native
-                ? uiText("Connect to Fased")
-                : uiText("Connection unavailable")}
+              {core.error === pendingMessage
+                ? uiText("Workspace locked")
+                : native
+                  ? uiText("Connect to Fased")
+                  : uiText("Connection unavailable")}
             </h1>
-            {!native && (
+            {(!native || core.error === pendingMessage) && (
               <p className="core-error" role="alert">
-                {core.error}
+                {core.error === pendingMessage
+                  ? uiText(pendingMessage)
+                  : core.error}
               </p>
             )}
             <button className="primary" onClick={() => void core.retry()}>
@@ -887,7 +897,8 @@ export function CoreGate({ children }: { children: ReactNode }) {
                     />
                   </>
                 )}
-                {(claimError || core.error) && (
+                {(claimError ||
+                  (core.error && core.error !== unconfirmedMessage)) && (
                   <p className="core-error" role="alert">
                     {claimError || core.error}
                   </p>
@@ -1091,7 +1102,7 @@ export function CoreGate({ children }: { children: ReactNode }) {
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
               />
-              {core.error && (
+              {core.error && core.error !== unconfirmedMessage && (
                 <p className="core-error" role="alert">
                   {core.error ||
                     (core.mode === "unclaimed"

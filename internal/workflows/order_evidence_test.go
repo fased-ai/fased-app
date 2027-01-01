@@ -145,3 +145,11 @@ func TestReviewedTestnetEvidence(t *testing.T) {
 		})
 	}
 }
+
+func TestHeadlineCannotAuthorizeOrder(t *testing.T) {
+	q := trade.OrderRequest{Venue: "lighter", Symbol: "BTC", Side: trade.SideBuy}
+	sig := trade.PaperSignal{Venue: "lighter_testnet", Symbol: "BTC", Direction: "positive", Confidence: 1, Citations: []trade.PaperCitation{{ID: "Bitcoin", Source: "wire"}}}
+	if matchEvidence(sig, q) == nil {
+		t.Fatal("a headline authorized an order")
+	}
+}

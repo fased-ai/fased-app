@@ -32,8 +32,8 @@ func mustParseCIDR(raw string) *net.IPNet {
 type RemoteTool struct {
 	Name                string         `json:"name"`
 	Description         string         `json:"description,omitempty"`
-	InputSchema         map[string]any `json:"inputSchema,omitempty"`
-	Annotations         map[string]any `json:"annotations,omitempty"`
+	InputSchema         map[string]any `json:"inputSchema"`
+	Annotations         map[string]any `json:"annotations"`
 	SchemaSHA256        string         `json:"schemaSha256,omitempty"`
 	PendingSchemaSHA256 string         `json:"pendingSchemaSha256,omitempty"`
 	SchemaDrift         bool           `json:"schemaDrift,omitempty"`

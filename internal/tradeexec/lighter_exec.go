@@ -288,9 +288,6 @@ func (s *LighterAdapter) lighterPolicyAndStepUp(ctx context.Context, cs custody.
 			}
 		}
 	}
-	if rec.Policy.ApprovalMode == "manual_review" || rec.Policy.Frozen {
-		return pol, true, nil
-	}
 	return pol, true, nil
 }
 
@@ -427,7 +424,7 @@ func (s *LighterAdapter) PrepareLighterBatchOrderAction(
 	if len(req.Orders) == 0 || len(req.Orders) > 20 {
 		return nil, errors.New("orders must contain 1..20 items")
 	}
-	if len(req.Orders) == 1 && (req.Grouping == "" || req.Grouping == "na") {
+	if req.ScaledQuantity == nil && len(req.Orders) == 1 && (req.Grouping == "" || req.Grouping == "na") {
 		prep, err := s.PrepareLighterOrderAction(ctx, sessionHash, rec.ID, req.Orders[0], LTPrepKindOrder, hasOwnerAuth, 0, nil)
 		if err != nil {
 			return nil, err
@@ -513,44 +510,25 @@ func (s *LighterAdapter) PrepareLighterBatchOrderAction(
 	}
 
 	// Independent multi-order batch (Scale / Grid via SendTxBatch).
-	nonces := make([]int64, 0, len(req.Orders))
-	if isFixture || cli == nil {
-		base := nowMs % 1_000_000
-		for i := range req.Orders {
-			nonces = append(nonces, base+int64(i))
-		}
-	} else {
-		baseNonce, nErr := cli.AllocateNonceRange(ctx, rec.LighterAccountIndex, rec.LighterApiKeyIndex, len(req.Orders))
-		if nErr != nil {
-			return nil, nErr
-		}
-		for i := range req.Orders {
-			nonces = append(nonces, baseNonce+int64(i))
-		}
-	}
-
-	var (
-		intents   = make([]venuecrypto.LighterOrderIntent, 0, len(req.Orders))
-		anyStepUp bool
-	)
-	prepID := PrepareID("ltp_")
-	policy, _, err := s.lighterPolicyAndStepUp(ctx, cs, rec, 1, hasOwnerAuth)
+	policy, needStepUp, err := s.lighterPolicyAndStepUp(ctx, cs, rec, totalNotional, hasOwnerAuth)
 	if err != nil {
 		return nil, err
 	}
+	if needStepUp {
+		return nil, fmt.Errorf("%w: Lighter batch total requires approval; submit individual orders or a supported grouped order", custody.ErrPolicyDenied)
+	}
+	baseNonce := nowMs % 1_000_000
+	if !isFixture && cli != nil {
+		baseNonce, err = cli.AllocateNonceRange(ctx, rec.LighterAccountIndex, rec.LighterApiKeyIndex, len(req.Orders))
+		if err != nil {
+			return nil, err
+		}
+	}
+	intents := make([]venuecrypto.LighterOrderIntent, 0, len(req.Orders))
+	prepID := PrepareID("ltp_")
 	for i, leg := range req.Orders {
 		mkt, params := batch.Markets[i], batch.Params[i]
-		_, legNeedStepUp, sErr := s.lighterPolicyAndStepUp(ctx, cs, rec, params.EstimatedMicroUSD, hasOwnerAuth)
-		if sErr != nil {
-			return nil, sErr
-		}
-		if legNeedStepUp {
-			anyStepUp = true
-		}
-		intents = append(intents, LighterRequest{Account: rec.VenueAccountPublic, Network: policy.Network, Chain: chainID, Attrs: attrs, Now: now}.Order(mkt, params, leg.Leverage, fmt.Sprintf("%s-%d", prepID, i), newLighterClientOrderIndex(), nonces[i]))
-	}
-	if anyStepUp && len(intents) > 1 {
-		return nil, fmt.Errorf("%w: multi-order Lighter batch (%d legs) requires auto-approve threshold on Testnet or grouped OTO/OCO/OTOCO (<= 3 legs); submit individual orders when per-order step-up is required", custody.ErrPolicyDenied, len(intents))
+		intents = append(intents, LighterRequest{Account: rec.VenueAccountPublic, Network: policy.Network, Chain: chainID, Attrs: attrs, Now: now}.Order(mkt, params, leg.Leverage, fmt.Sprintf("%s-%d", prepID, i), newLighterClientOrderIndex(), baseNonce+int64(i)))
 	}
 	digest := custody.LighterOrderProofDigest(rec.ID, intents[0], policy)
 	return &LighterAction{
@@ -561,7 +539,7 @@ func (s *LighterAdapter) PrepareLighterBatchOrderAction(
 		Kind:               LTPrepKindBatchOrder,
 		RequestFingerprint: Fingerprint(rec.ID, req.ReviewKey()),
 		BindingDigest:      digest,
-		RequiresStepUp:     anyStepUp,
+		RequiresStepUp:     needStepUp,
 		ExpiresAt:          now.Add(lighterPreparedExecTTL),
 		IsFixture:          isFixture,
 		Policy:             policy,
@@ -791,6 +769,15 @@ func (s *LighterAdapter) PrepareLighterMarginAction(
 	}, nil
 }
 
+func (s *LighterAdapter) preparedExecution(prep *LighterAction) (custody.Backend, *lighter.Client, error) {
+	cs, err := s.CustodyBackend()
+	if err != nil || cs == nil {
+		return nil, nil, errors.New("custody signer unavailable")
+	}
+	cli, err := s.VenueClients.Lighter(prep.Network)
+	return cs, cli, err
+}
+
 func (s *LighterAdapter) ExecutePreparedLighterOrder(ctx context.Context, prep *LighterAction) (trade.LiveExecReceipt, error) {
 	if prep == nil {
 		return trade.LiveExecReceipt{}, errors.New("prepared Lighter action is nil")
@@ -813,17 +800,13 @@ func (s *LighterAdapter) ExecutePreparedLighterOrder(ctx context.Context, prep *
 		return trade.LiveExecReceipt{}, errors.New("prepared Lighter order intent is missing")
 	}
 	intent := *prep.OrderIntent
-	if err := trade.BindSubmission(ctx, NativeLighter(prep.AccountID, intent)); err != nil {
+	if err := s.bindLighter(ctx, prep, intent, intent.Nonce); err != nil {
 		return trade.LiveExecReceipt{}, err
 	}
 	if prep.IsFixture {
 		return LighterReceipt([]venuecrypto.LighterOrderIntent{intent}, "lighter-fixture-"+prep.ID, true)
 	}
-	cs, cErr := s.CustodyBackend()
-	if cErr != nil || cs == nil {
-		return trade.LiveExecReceipt{}, errors.New("custody signer unavailable")
-	}
-	cli, err := s.VenueClients.Lighter(prep.Network)
+	cs, cli, err := s.preparedExecution(prep)
 	if err != nil {
 		return trade.LiveExecReceipt{}, err
 	}
@@ -843,19 +826,30 @@ func (s *LighterAdapter) ExecutePreparedLighterOrder(ctx context.Context, prep *
 	return receipt, err
 }
 
+func (s *LighterAdapter) bindLighter(ctx context.Context, prep *LighterAction, i venuecrypto.LighterOrderIntent, nonce int64) error {
+	err := trade.BindSubmission(ctx, NativeLighter(prep.AccountID, i))
+	if err != nil && !prep.IsFixture {
+		if cli, e := s.VenueClients.Lighter(prep.Network); e == nil {
+			cli.ReleaseUnsentNonce(i.AccountIndex, i.ApiKeyIndex, nonce)
+		}
+	}
+	return err
+}
+
 func (s *LighterAdapter) executePreparedLighterGrouped(ctx context.Context, prep *LighterAction) (trade.LiveExecReceipt, error) {
 	if prep == nil || prep.GroupedIntent == nil {
 		return trade.LiveExecReceipt{}, errors.New("prepared Lighter grouped intent missing")
 	}
 	intent := *prep.GroupedIntent
+	if legs := NativeGroupedLegs(intent, prep.GroupMarket); len(legs) > 0 {
+		if err := s.bindLighter(ctx, prep, legs[0], intent.Nonce); err != nil {
+			return trade.LiveExecReceipt{}, err
+		}
+	}
 	if prep.IsFixture {
 		return LighterGroupedReceipt(intent, "lighter-grouped-fixture-"+prep.ID, true)
 	}
-	cs, cErr := s.CustodyBackend()
-	if cErr != nil || cs == nil {
-		return trade.LiveExecReceipt{}, errors.New("custody signer unavailable")
-	}
-	cli, err := s.VenueClients.Lighter(prep.Network)
+	cs, cli, err := s.preparedExecution(prep)
 	if err != nil {
 		return trade.LiveExecReceipt{}, err
 	}
@@ -887,6 +881,9 @@ func (s *LighterAdapter) ExecutePreparedLighterBatch(ctx context.Context, prep *
 	if len(prep.BatchIntents) == 0 {
 		return nil, errors.New("empty Lighter batch intents")
 	}
+	if err := trade.BindSubmission(ctx, NativeLighter(prep.AccountID, prep.BatchIntents[0])); err != nil {
+		return nil, err
+	}
 	if prep.IsFixture {
 		hashes := make([]string, 0, len(prep.BatchIntents))
 		for i := range prep.BatchIntents {
@@ -894,11 +891,7 @@ func (s *LighterAdapter) ExecutePreparedLighterBatch(ctx context.Context, prep *
 		}
 		return map[string]any{"state": "ok", "txHashes": hashes, "count": len(hashes)}, nil
 	}
-	cs, cErr := s.CustodyBackend()
-	if cErr != nil || cs == nil {
-		return nil, errors.New("custody signer unavailable")
-	}
-	cli, err := s.VenueClients.Lighter(prep.Network)
+	cs, cli, err := s.preparedExecution(prep)
 	if err != nil {
 		return nil, err
 	}
@@ -917,11 +910,7 @@ func (s *LighterAdapter) DispatchPreparedLighterModify(ctx context.Context, prep
 	if prep.IsFixture {
 		return map[string]any{"state": "ok", "txHash": "lighter-modify-fixture-" + prep.ID, "orderIndex": intent.OrderIndex}, nil
 	}
-	cs, cErr := s.CustodyBackend()
-	if cErr != nil || cs == nil {
-		return nil, errors.New("custody signer unavailable")
-	}
-	cli, err := s.VenueClients.Lighter(prep.Network)
+	cs, cli, err := s.preparedExecution(prep)
 	if err != nil {
 		return nil, err
 	}
@@ -940,11 +929,7 @@ func (s *LighterAdapter) ExecutePreparedLighterLeverage(ctx context.Context, pre
 	if prep.IsFixture {
 		return map[string]any{"state": "ok", "txHash": "lighter-lev-fixture-" + prep.ID, "leverage": intent.Leverage, "marginMode": intent.MarginMode}, nil
 	}
-	cs, cErr := s.CustodyBackend()
-	if cErr != nil || cs == nil {
-		return nil, errors.New("custody signer unavailable")
-	}
-	cli, err := s.VenueClients.Lighter(prep.Network)
+	cs, cli, err := s.preparedExecution(prep)
 	if err != nil {
 		return nil, err
 	}
@@ -963,11 +948,7 @@ func (s *LighterAdapter) ExecutePreparedLighterMargin(ctx context.Context, prep 
 	if prep.IsFixture {
 		return map[string]any{"state": "ok", "txHash": "lighter-margin-fixture-" + prep.ID, "usdcAmount": intent.USDCAmount, "direction": intent.Direction}, nil
 	}
-	cs, cErr := s.CustodyBackend()
-	if cErr != nil || cs == nil {
-		return nil, errors.New("custody signer unavailable")
-	}
-	cli, err := s.VenueClients.Lighter(prep.Network)
+	cs, cli, err := s.preparedExecution(prep)
 	if err != nil {
 		return nil, err
 	}
@@ -1178,14 +1159,10 @@ func (s *LighterAdapter) CancelLighterOrdersBatch(ctx context.Context, accountID
 	if err != nil {
 		return nil, err
 	}
-	nonces := make([]int64, len(req.Cancels))
-	for i := range req.Cancels {
-		nonces[i] = baseNonce + int64(i)
-	}
 	intents := make([]venuecrypto.LighterCancelIntent, len(req.Cancels))
 	for i, c := range req.Cancels {
 		target := Target{Venue: rec.Venue, AccountID: rec.ID, Network: rec.Network, AccountIndex: rec.LighterAccountIndex, Symbol: c.Symbol, OrderID: c.OrderID}
-		intent, err := target.LighterCancel(rec.VenueAccountPublic, markets[i], fmt.Sprintf("%s-%d", PrepareID("ltp_"), i), nonces[i], now)
+		intent, err := target.LighterCancel(rec.VenueAccountPublic, markets[i], fmt.Sprintf("%s-%d", PrepareID("ltp_"), i), baseNonce+int64(i), now)
 		if err != nil {
 			return nil, err
 		}

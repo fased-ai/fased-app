@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -12,7 +13,7 @@ import (
 )
 
 func TestPR5A1LiveLimitNotFilledByCandleOHLC(t *testing.T) {
-	candle := marketdata.Candle{Time: 1000, Open: 100, High: 105, Low: 90, Close: 99, Volume: 10}
+	candle := marketdata.Candle{Time: time.Now().Unix(), Open: 100, High: 105, Low: 90, Close: 99, Volume: 10}
 	svc, err := NewService(Config{
 		DataDir: t.TempDir(),
 		MarketReader: func(_ context.Context, _, _, _ string, _ int) ([]marketdata.Candle, error) {
@@ -120,7 +121,7 @@ func TestPR5A1MidFlightKillAndMultiLegCancel(t *testing.T) {
 		DataDir: t.TempDir(),
 		Now:     func() time.Time { return time.Unix(1796000000, 0) },
 		MarketReader: func(_ context.Context, _, _, _ string, _ int) ([]marketdata.Candle, error) {
-			return makeTestCandles(100, []float64{100, 100}), nil
+			return makeTestCandlesAt(time.Unix(1796000000, 0), 100, []float64{100, 100}), nil
 		},
 		LiveExecutor: func(ctx context.Context, req OrderRequest, _ float64) (LiveExecReceipt, error) {
 			if req.AgentNote == "flip-kill" {
@@ -530,19 +531,19 @@ func TestCompletion2StopPeers(t *testing.T) {
 	var calls string
 	bad := func() error { return fmt.Errorf("unavailable") }
 	peers := []StopControl{
-		{Name: "tasks", Apply: func() error { calls += "T"; return bad() }},
-		{Name: "signer", Apply: func() error { calls += "S"; return nil }},
-		{Name: "automation", CheckResume: bad, Apply: func() error { calls += "A"; return bad() }},
+		{Name: "tasks", Apply: func(context.Context, bool, string) error { calls += "T"; return bad() }},
+		{Name: "signer", Apply: func(context.Context, bool, string) error { calls += "S"; return nil }},
+		{Name: "automation", CheckResume: bad, Apply: func(context.Context, bool, string) error { calls += "A"; return bad() }},
 	}
-	if failed, err := applyStopControls(false, peers); err == nil || calls != "" || fmt.Sprint(failed) != "[automation]" {
+	if _, failed, err := applyStopControls(t.Context(), false, "resume", peers); err == nil || calls != "" || fmt.Sprint(failed) != "[automation]" {
 		t.Fatalf("invalid resume preflight: %s %v %v", calls, failed, err)
 	}
 	peers[2].CheckResume = nil
-	if failed, err := applyStopControls(false, peers); err == nil || calls != "T" || fmt.Sprint(failed) != "[tasks]" {
+	if _, failed, err := applyStopControls(t.Context(), false, "resume", peers); err == nil || calls != "T" || fmt.Sprint(failed) != "[tasks]" {
 		t.Fatalf("resume continued after failed peer: %s %v %v", calls, failed, err)
 	}
 	calls = ""
-	if failed, err := applyStopControls(true, peers); err == nil || calls != "TSA" || fmt.Sprint(failed) != "[tasks automation]" {
+	if _, failed, err := applyStopControls(t.Context(), true, "stop", peers); err == nil || calls != "TSA" || fmt.Sprint(failed) != "[tasks automation]" {
 		t.Fatalf("incomplete stop: %s %v %v", calls, failed, err)
 	}
 }
@@ -671,5 +672,212 @@ func TestTimedLighterClientBinding(t *testing.T) {
 	got, _ = svc.store.getPlan(ctx, p.ID)
 	if got.Status != StatusCancelled {
 		t.Error(got.Status)
+	}
+}
+
+func TestSnapshotObligationsBeyondHistory(t *testing.T) {
+	ctx := t.Context()
+	cfg := Config{DataDir: t.TempDir()}
+	s, err := NewService(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.store.savePlan(ctx, OrderPlan{ID: "0", Status: StatusActive, UpdatedAt: 1, Simulated: true}); err != nil {
+		t.Fatal(err)
+	}
+	// Seed the history in bulk so this regression costs two durable writes.
+	for _, query := range []string{
+		`WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<500)
+		INSERT INTO trade_plans(id, venue, symbol, interval, side, mode, strategy, status, payload_json, created_at, updated_at)
+		SELECT printf('p%d',i),'','','','','','','cancelled',json_object('id',printf('p%d',i),'status','cancelled'),i,i+1 FROM n`,
+		`WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<101)
+		INSERT INTO trade_bots(id, kind, status, payload_json, created_at, updated_at)
+		SELECT printf('b%d',i),'','paused',json_object('id',printf('b%d',i),'status','paused'),i,i+1 FROM n`,
+	} {
+		if _, err := s.store.db.ExecContext(ctx, query); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s.Close()
+	s, err = NewService(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	snap, err := s.GetSnapshot(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snap.ActiveCount != 1 || len(snap.Plans) != 101 {
+		t.Errorf("active=%d visible=%d", snap.ActiveCount, len(snap.Plans))
+	}
+	bots, err := s.ListBots(ctx)
+	if err != nil || len(bots) != 101 {
+		t.Errorf("available strategies=%d err=%v", len(bots), err)
+	}
+	if _, err := s.CancelPlan(ctx, "0"); err != nil {
+		t.Fatal(err)
+	}
+	snap, err = s.GetSnapshot(ctx)
+	if err != nil || snap.ActiveCount != 0 || len(snap.Plans) != 100 {
+		t.Fatalf("after cancel active=%d visible=%d err=%v", snap.ActiveCount, len(snap.Plans), err)
+	}
+}
+
+func TestStopInterruptedDispatchAndResume(t *testing.T) {
+	ctx := t.Context()
+	var calls []string
+	interrupted, disconnect := context.WithCancel(ctx)
+	defer disconnect()
+	cfg := Config{DataDir: t.TempDir(), LiveCanceler: func(_ context.Context, leg OrderPlan) error {
+		calls = append(calls, leg.VenueOrderID)
+		if len(calls) == 1 {
+			disconnect()
+			return context.Canceled
+		}
+		return nil
+	}}
+	open := func() *Service {
+		s, err := NewService(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	s := open()
+	p := stopTestPlan()
+	p.VenueOrderIDs = append(p.VenueOrderIDs, "3", "4")
+	p.StopOrderID = "3"
+	p.TakeProfitLegs = []TakeProfitLeg{{VenueOrderID: "4"}}
+	if err := s.store.savePlan(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	if k, err := s.SetKillSwitch(interrupted, true, "stop", "owner"); err == nil || !k.Active || len(k.Pending) != 2 {
+		t.Fatalf("interruption: %+v %v", k, err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s = open()
+	defer func() { s.Close() }()
+	for range 2 {
+		k, err := s.SetKillSwitch(ctx, true, "recover", "owner")
+		if err == nil || len(k.Pending) != 1 || k.Pending[0].OrderID != "1" || fmt.Sprint(calls) != "[1 2]" {
+			t.Fatalf("unsafe recovery: %+v %v calls %v", k, err, calls)
+		}
+	}
+	if _, err := s.SetKillSwitch(ctx, false, "resume", "owner"); err == nil {
+		t.Fatal("uncertain leg allowed resume")
+	}
+	if s.MarkVenueOrderTerminal(ctx, p.VenueOrderRef("1"), StatusFilled) != 1 {
+		t.Fatal("lost receipt")
+	}
+	if _, err := s.store.db.ExecContext(ctx, "CREATE TRIGGER fail_resume BEFORE UPDATE ON trade_kill WHEN NEW.active=0 BEGIN SELECT RAISE(ABORT, 'resume failed'); END"); err != nil {
+		t.Fatal(err)
+	}
+	if k, err := s.SetKillSwitch(ctx, false, "resume", "owner"); err == nil || !k.Active {
+		t.Fatalf("failed resume: %+v %v", k, err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s = open()
+	got, err := s.store.getPlan(ctx, p.ID)
+	if err != nil || !s.IsKillSwitchActive(ctx) || !got.StopOpen || got.StopLegs["1"] != StatusFilled || got.StopLegs["2"] != StatusCancelled || len(got.StopLegs) != 2 {
+		t.Fatalf("lost latch or receipts: %+v %v", got.StopLegs, err)
+	}
+	if _, err := s.store.db.ExecContext(ctx, "DROP TRIGGER fail_resume"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.store.db.Exec("CREATE TRIGGER skip_stop_clear BEFORE UPDATE ON trade_plans WHEN json_extract(OLD.payload_json,'$.stopOpen')=1 BEGIN SELECT RAISE(IGNORE); END"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.SetKillSwitch(ctx, false, "resume", "owner"); err == nil {
+		t.Fatal("resumed with stale stop evidence")
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s = open()
+	if !s.IsKillSwitchActive(ctx) || fmt.Sprint(calls) != "[1 2]" {
+		t.Fatal("lost stop or repeated cancellation", calls)
+	}
+	if _, err := s.store.db.Exec("DROP TRIGGER skip_stop_clear"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.SetKillSwitch(ctx, false, "resume", "owner"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestStopDisconnectedBeforeLatch(t *testing.T) {
+	s, err := NewService(Config{DataDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if k, err := s.SetKillSwitch(ctx, true, "stop", "owner"); !k.Active || !s.IsKillSwitchActive(t.Context()) {
+		t.Fatalf("lost stop on disconnect: %+v %v", k, err)
+	}
+}
+
+func TestStopRollbackPartialPeerResume(t *testing.T) {
+	for _, fault := range []string{"apply", "cancel", "relatch"} {
+		t.Run(fault, func(t *testing.T) {
+			s, err := NewService(Config{DataDir: t.TempDir()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer s.Close()
+			if _, err = s.SetKillSwitch(t.Context(), true, "retain me", "owner"); err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			calls := ""
+			peer := func(name string) StopControl {
+				return StopControl{Name: name, Apply: func(work context.Context, active bool, reason string) error {
+					if active {
+						calls += "+" + name
+						if work.Err() != nil || reason != "retain me" {
+							t.Error("unsafe rollback context")
+						}
+						if name == "B" && fault == "relatch" {
+							return fmt.Errorf("unreachable")
+						}
+					} else {
+						calls += "-" + name
+						if name == "B" {
+							cancel()
+							if fault != "cancel" {
+								return fmt.Errorf("ambiguous release")
+							}
+						}
+					}
+					return nil
+				}}
+			}
+			k, err := s.ChangeStop(ctx, false, "resume", "owner", peer("A"), peer("B"), peer("C"))
+			if err == nil || !k.Active || !s.IsKillSwitchActive(t.Context()) {
+				t.Fatal("unexpected release", err)
+			}
+			if fault == "cancel" {
+				if calls != "-A-B+B+A" {
+					t.Fatal(calls)
+				}
+			} else if calls != "-A-B+B+A" || fmt.Sprint(k.FailedControls) != "[B]" {
+				t.Fatal(calls, k.FailedControls)
+			}
+			if fault == "relatch" {
+				if _, e := s.SetKillSwitch(t.Context(), false, "local-only retry", "owner"); e == nil {
+					t.Fatal("local resume bypassed unresolved peers")
+				}
+			}
+			if fault == "relatch" && !strings.Contains(err.Error(), "unreachable") {
+				t.Error("hidden recovery failure")
+			}
+		})
 	}
 }

@@ -3,8 +3,8 @@ package marketdata
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"io"
 	"math"
 	"net/http"
 	"net/url"
@@ -370,36 +370,12 @@ func parseF64(raw string) float64 {
 }
 
 func (s *Service) getRawUpstream(ctx context.Context, rawURL string) (int, []byte, error) {
-	u, err := validateUpstreamURL(rawURL)
-	if err != nil {
-		return 0, nil, err
+	raw, code, err := s.client.readResponse(ctx, http.MethodGet, rawURL, nil, "", nil, -1)
+	var rate *RateLimitError
+	if errors.As(err, &rate) {
+		code = http.StatusTooManyRequests
 	}
-	if cdErr := s.client.checkCooldown(u.Hostname()); cdErr != nil {
-		return http.StatusTooManyRequests, nil, cdErr
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
-	if err != nil {
-		return 0, nil, err
-	}
-	req.Header.Set("Accept", "application/json")
-	req.Header.Set("User-Agent", defaultUserAgent)
-	resp, err := s.client.http.Do(req)
-	if err != nil {
-		return 0, nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == 418 {
-		rlErr := s.client.recordRateLimit(u.Hostname(), resp.Header.Get("Retry-After"))
-		return resp.StatusCode, nil, rlErr
-	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxUpstreamBodyBytes+1))
-	if err != nil {
-		return resp.StatusCode, nil, err
-	}
-	if len(body) > maxUpstreamBodyBytes {
-		return resp.StatusCode, nil, fmt.Errorf("upstream response exceeded %d bytes", maxUpstreamBodyBytes)
-	}
-	return resp.StatusCode, body, nil
+	return code, raw, err
 }
 
 func (s *Service) fetchBinanceFuturesLeg(ctx context.Context, base string) VenueCompositeLeg {

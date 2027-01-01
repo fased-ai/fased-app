@@ -1,14 +1,20 @@
 package backup
 
 import (
+	"bufio"
 	"bytes"
 	"context"
+	"database/sql"
 	"errors"
+	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/fased-ai/fased-app/internal/sqliteutil"
 )
 
 func TestRecoveryKey24UniquenessAndEntropy(t *testing.T) {
@@ -152,6 +158,83 @@ func TestStreamingEncryptedArchiveRoundTripAndTamperRejection(t *testing.T) {
 	}
 }
 
+func TestEncryptedExportEntryLimit(t *testing.T) {
+	stage := t.TempDir()
+	files := Inventory{}
+	add := func(name string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(stage, name), nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := files.Record(stage, name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	add("core.sqlite")
+	for len(files) < MaxArchiveEntries-2 {
+		add(fmt.Sprintf("part-%d", len(files)))
+	}
+	const pass = "synthetic archive test passphrase"
+	var buf bytes.Buffer
+	export := func() (int64, error) {
+		buf.Reset()
+		return StreamEncryptedArchive(t.Context(), &buf, stage, files.FullManifest("test", 1, false, false), pass, &PortableKeybag{})
+	}
+	// The manifest and sealed keybag occupy the two remaining slots.
+	if _, err := export(); err != nil {
+		t.Fatal(err)
+	}
+	verified, err := ExtractAndVerifyEncrypted(t.Context(), &buf, t.TempDir(), pass, func(name string) bool {
+		_, ok := files[name]
+		return ok
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	verified.Keybag.Clear()
+	add("one-more")
+	if n, err := export(); err == nil || n != 0 || buf.Len() != 0 || !strings.Contains(err.Error(), "too many entries") {
+		t.Fatalf("over-limit export returned %d bytes, err=%v", n, err)
+	}
+}
+
+func TestBackupSizeLimits(t *testing.T) {
+	if err := checkArchiveLimits(true, MaxArchiveEntries, MaxTotalExtractBytes-MaxSingleFileBytes, MaxSingleFileBytes); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkArchiveLimits(false, MaxArchiveEntries+1, MaxTotalExtractBytes, 1); err != nil {
+		t.Fatalf("legacy limits changed: %v", err)
+	}
+	// Use sparse files so oversized input is rejected without streaming GiBs.
+	stage := t.TempDir()
+	files := Inventory{}
+	add := func(name string, size int64) {
+		t.Helper()
+		file := filepath.Join(stage, name)
+		if err := os.WriteFile(file, nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Truncate(file, size); err != nil {
+			t.Fatal(err)
+		}
+		files[name] = FileRecord{Size: size}
+	}
+	reject := func(reason string) {
+		t.Helper()
+		var dst bytes.Buffer
+		out := bufio.NewWriterSize(&dst, 2*MaxHeaderBytes)
+		n, err := StreamEncryptedArchive(t.Context(), out, stage, files.FullManifest("test", 1, false, false), "synthetic test passphrase", nil)
+		if n != 0 || out.Buffered() != 0 || dst.Len() != 0 || err == nil || !strings.Contains(err.Error(), reason) {
+			t.Fatalf("expected %q before output, wrote %d bytes: %v", reason, dst.Len(), err)
+		}
+	}
+	add("core.sqlite", MaxSingleFileBytes+1)
+	reject("entry size out of bounds")
+	add("core.sqlite", MaxSingleFileBytes)
+	add("trade.sqlite", MaxTotalExtractBytes-MaxSingleFileBytes)
+	reject("total extracted size") // the manifest also counts
+}
+
 func TestHost7RestoreRollback(t *testing.T) {
 	dir := t.TempDir()
 	db := filepath.Join(dir, "core.sqlite")
@@ -253,9 +336,347 @@ func TestCompletion2DeliveryFreshness(t *testing.T) {
 		{Delivery{LastBackupAt: limit - 1, WalletCount: 2}, 0, "older_than_30d"},
 		{Delivery{LastBackupAt: limit, WalletCount: 2}, 0, "custody_not_backed_up"},
 		{Delivery{LastBackupAt: limit, WalletCount: 2, CustodyIncluded: true}, 0, ""},
+		{Delivery{LastBackupAt: limit, WalletCount: 2, CustodyIncluded: true, VaultKeysExcluded: true}, 0, "vault_keys_excluded"},
+		{Delivery{LastBackupAt: now.UnixMilli() + 1, WalletCount: 2, CustodyIncluded: true}, 0, "backup_clock_changed"},
 	} {
 		if added, reason := tc.record.Freshness(2, now); added != tc.added || reason != tc.reason {
 			t.Errorf("expected %d %q, got %d %q", tc.added, tc.reason, added, reason)
 		}
 	}
+}
+
+func TestRestoreIncompleteDestination(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		files   []string
+		omitted bool
+	}{
+		{"wal", []string{"-wal"}, false},
+		{"journal", []string{"-journal"}, false},
+		{"index", []string{"-shm"}, false},
+		{"missing_wal", []string{"", "-shm"}, false},
+		{"omitted", []string{"-wal"}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			db := filepath.Join(dir, "trade.sqlite")
+			stage := filepath.Join(dir, "candidate")
+			write := func(path, s string) {
+				t.Helper()
+				if err := os.WriteFile(path, []byte(s), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			write(stage, "new")
+			var plan Restore
+			plan.Add(stage, filepath.Join(dir, "core.sqlite"), -1, -1, true)
+			if tc.omitted {
+				plan.RequireAbsent(db)
+			} else {
+				plan.Add(stage, db, -1, -1, true)
+			}
+			if err := plan.ValidateTargets(); err != nil {
+				t.Fatal(err)
+			}
+			for _, suffix := range tc.files {
+				write(db+suffix, "original")
+			}
+			called := false
+			plan.BeforeReplace(func(context.Context) error { called = true; return nil })
+			err := plan.Apply(t.Context(), nil)
+			if !errors.Is(err, ErrRestoreConflict) || called {
+				t.Fatalf("pre-replacement check ran=%v, error=%v", called, err)
+			}
+			if _, err := os.Stat(filepath.Join(dir, "core.sqlite")); !errors.Is(err, os.ErrNotExist) {
+				t.Fatal("installed core")
+			}
+			for _, suffix := range tc.files {
+				if b, err := os.ReadFile(db + suffix); err != nil || string(b) != "original" {
+					t.Fatal("changed prior evidence")
+				}
+			}
+		})
+	}
+}
+
+func TestRestoreTruncatedFinancialWAL(t *testing.T) {
+	src := filepath.Join(t.TempDir(), "source.sqlite")
+	db, err := sql.Open("sqlite", src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	if _, err = db.Exec("PRAGMA journal_mode=WAL; CREATE TABLE receipts(id INTEGER PRIMARY KEY); PRAGMA wal_checkpoint(TRUNCATE); INSERT INTO receipts VALUES (1)"); err != nil {
+		t.Fatal(err)
+	}
+	dst := filepath.Join(t.TempDir(), "trade.sqlite")
+	var wal []byte
+	for _, suffix := range []string{"", "-shm", "-wal"} {
+		b, err := os.ReadFile(src + suffix)
+		if err != nil || len(b) == 0 {
+			t.Fatal("missing SQLite fixture", err)
+		}
+		if suffix == "-wal" {
+			wal = b
+			b = b[:len(b)-1]
+		}
+		if err = os.WriteFile(dst+suffix, b, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := sqliteutil.Checkpoint(t.Context(), nil, dst, false); err != nil {
+		t.Fatal("periodic checkpoint", err)
+	}
+	if b, err := os.ReadFile(dst + "-wal"); err != nil || !bytes.Equal(b, wal[:len(wal)-1]) {
+		t.Fatal("periodic checkpoint changed cold evidence", err)
+	}
+	var plan Restore
+	plan.Add(src, dst, -1, -1, true)
+	sentinel := errors.New("reached comparison")
+	plan.BeforeReplace(func(context.Context) error { return sentinel })
+	if err = plan.Apply(t.Context(), nil); !errors.Is(err, ErrRestoreConflict) {
+		t.Fatalf("truncated destination reached comparison: %v", err)
+	}
+	if err := sqliteutil.Checkpoint(t.Context(), nil, dst, true); err == nil {
+		t.Error("offline checkpoint opened a truncated WAL")
+	}
+	if b, err := os.ReadFile(dst + "-wal"); err != nil || !bytes.Equal(b, wal[:len(wal)-1]) {
+		t.Fatal("modified evidence")
+	}
+	if err = os.WriteFile(dst+"-wal", wal, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err = plan.Apply(t.Context(), nil); !errors.Is(err, sentinel) {
+		t.Fatalf("intact destination refused: %v", err)
+	}
+}
+
+func TestRestoreReusedFinancialWAL(t *testing.T) {
+	src := filepath.Join(t.TempDir(), "source.sqlite")
+	db, err := sql.Open("sqlite", src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	exec := func(q string) {
+		t.Helper()
+		if _, err := db.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read := func(path string) []byte {
+		t.Helper()
+		b, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	exec("PRAGMA page_size=4096; PRAGMA journal_mode=WAL; CREATE TABLE receipts(id INTEGER PRIMARY KEY); INSERT INTO receipts VALUES (1); PRAGMA wal_checkpoint(RESTART); INSERT INTO receipts VALUES(2)")
+	before := read(src + "-wal")
+	exec("INSERT INTO receipts VALUES(3)")
+	after := read(src + "-wal")
+	if len(before) != len(after) || !bytes.Equal(before[:32], after[:32]) || bytes.Equal(before, after) {
+		t.Fatal("expected reused WAL tail with unchanged header")
+	}
+	dst := filepath.Join(t.TempDir(), "trade.sqlite")
+	write := func(path string, b []byte) {
+		t.Helper()
+		if err := os.WriteFile(path, b, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(dst, read(src))
+	shm := read(src + "-shm")
+	write(dst+"-shm", shm)
+	write(dst+"-wal", before)
+	var plan Restore
+	plan.Add(src, dst, -1, -1, true)
+	sentinel := errors.New("reached comparison")
+	plan.BeforeReplace(func(context.Context) error { return sentinel })
+	if err := plan.Apply(t.Context(), nil); !errors.Is(err, ErrRestoreConflict) {
+		t.Fatalf("stale tail reached comparison: %v", err)
+	}
+	if err := sqliteutil.Checkpoint(t.Context(), nil, dst, true); err == nil {
+		t.Fatal("checkpoint accepted stale tail")
+	}
+	if !bytes.Equal(read(dst+"-wal"), before) || !bytes.Equal(read(dst+"-shm"), shm) {
+		t.Fatal("changed prior evidence")
+	}
+	for _, offset := range []int{0, 24, 32 + 24 + 100, 32 + 24 + 4096 + 24 + 100} {
+		damaged := bytes.Clone(after)
+		damaged[offset] ^= 1
+		write(dst+"-wal", damaged)
+		if err := plan.Apply(t.Context(), nil); !errors.Is(err, ErrRestoreConflict) {
+			t.Fatalf("corrupt WAL byte %d reached comparison: %v", offset, err)
+		}
+		if !bytes.Equal(read(dst+"-wal"), damaged) || !bytes.Equal(read(dst+"-shm"), shm) {
+			t.Fatal("changed damaged evidence")
+		}
+	}
+	write(dst+"-wal", after)
+	if err := plan.Apply(t.Context(), nil); !errors.Is(err, sentinel) {
+		t.Fatalf("intact retry: %v", err)
+	}
+	if err := sqliteutil.Checkpoint(t.Context(), nil, dst, true); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := sql.Open("sqlite", dst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	var n int
+	if err := reopened.QueryRow("SELECT count(*) FROM receipts").Scan(&n); err != nil || n != 3 {
+		t.Fatal(n, err)
+	}
+}
+
+func TestBackupUnicodeBoundary(t *testing.T) {
+	for _, pass := range []string{"密钥密钥", strings.Repeat("🔑", 11), strings.Repeat(" ", 12), strings.Repeat("a", 11) + "\xff"} {
+		var b bytes.Buffer
+		_, key, err := NewEncryptWriter(&b, pass, ArchiveHeader{})
+		clear(key)
+		if !errors.Is(err, ErrWeakPassphrase) || b.Len() != 0 {
+			t.Errorf("weak factor accepted, header bytes=%d", b.Len())
+		}
+	}
+}
+
+func TestBackupUnicodeRoundTrip(t *testing.T) {
+	const pass = " 密钥abcdefghi"
+	var b bytes.Buffer
+	writer, key, err := NewEncryptWriter(&b, pass, ArchiveHeader{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer clear(key)
+	if _, err = writer.Write([]byte("fixture")); err != nil {
+		t.Fatal(err)
+	}
+	if err = writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reader, _, key2, err := NewDecryptReader(&b, pass)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer clear(key2)
+	if got, err := io.ReadAll(reader); err != nil || string(got) != "fixture" {
+		t.Fatalf("round trip: %q %v", got, err)
+	}
+}
+
+func TestRestoreAccountFence(t *testing.T) {
+	dir := t.TempDir()
+	var plan Restore
+	plan.ProtectProfile(dir, []string{"core.sqlite", "venue-accounts.json"})
+	if err := os.WriteFile(filepath.Join(dir, "venue-accounts.json"), []byte("{}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := plan.ValidateTargets(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, pendingCluster), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := plan.Apply(t.Context(), func() error { t.Fatal("accepted late pending wallet"); return nil }); !errors.Is(err, ErrRestoreConflict) {
+		t.Fatal(err)
+	}
+}
+func TestBackupClusterChangeDuringSnapshot(t *testing.T) {
+	dir := t.TempDir()
+	files := Inventory{}
+	path := filepath.Join(dir, "wallet-clusters.json")
+	if err := files.CheckClusterGeneration(dir); err != nil {
+		t.Fatal(err)
+	}
+	for _, v := range []string{"[]", "[1]", "[2]"} {
+		if err := os.WriteFile(path, []byte(v), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if !errors.Is(files.CheckClusterGeneration(dir), ErrRestoreConflict) {
+			t.Fatal("stale wallet inventory accepted")
+		}
+		if err := files.Record(dir, "wallet-clusters.json"); err != nil {
+			t.Fatal(err)
+		}
+		if err := files.CheckClusterGeneration(dir); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestBackupDeliveryWrite(t *testing.T) {
+	ctx := t.Context()
+	db, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	if _, err = db.Exec("CREATE TABLE instance_security_meta(k TEXT PRIMARY KEY,v BLOB)"); err != nil {
+		t.Fatal(err)
+	}
+	first := Delivery{LastBackupAt: 1, Mode: "full", WalletCount: 2, CustodyIncluded: true, Version: "0.7.6"}
+	if err = first.Save(ctx, db); err != nil {
+		t.Fatal(err)
+	}
+	next := first
+	next.LastBackupAt = 2
+	for _, fault := range []string{"BEFORE INSERT ON instance_security_meta BEGIN SELECT RAISE(IGNORE); END", "AFTER INSERT ON instance_security_meta BEGIN UPDATE instance_security_meta SET v='{}'; END"} {
+		if _, err = db.Exec("CREATE TRIGGER fault " + fault); err != nil {
+			t.Fatal(err)
+		}
+		if err = next.Save(ctx, db); err == nil {
+			t.Error("reported successful delivery write", fault)
+		}
+		if got := LastDelivery(ctx, db); got != first {
+			t.Error("lost original delivery record", got)
+		}
+		if _, err = db.Exec("DROP TRIGGER fault"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err = next.Save(ctx, db); err != nil || LastDelivery(ctx, db) != next {
+		t.Fatal("repair retry", err)
+	}
+}
+
+func TestDeliveryEvidence(t *testing.T) {
+	ctx := t.Context()
+	db, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	if _, err = db.Exec("CREATE TABLE instance_security_meta(k TEXT PRIMARY KEY,v BLOB)"); err != nil {
+		t.Fatal(err)
+	}
+	check := func(want string) {
+		t.Helper()
+		rec := LastDelivery(ctx, db)
+		if _, reason := rec.Freshness(0, time.UnixMilli(100)); reason != want || want == "delivery_unavailable" && rec.LastBackupAt != 0 {
+			t.Errorf("got %+v %q, want %q", rec, reason, want)
+		}
+	}
+	check("never_backed_up")
+	const valid = `{"lastBackupAt":99,"mode":"full","custodyIncluded":false,"walletCount":0,"version":"0.7.6"}`
+	for _, raw := range []string{`{"lastBackupAt":99}`, strings.Replace(valid, "full", "zero_secrets", 1), strings.Replace(valid, `"version":"0.7.6"`, `"version":""`, 1), strings.Replace(valid, `"walletCount":0,`, "", 1), strings.Replace(valid, "false", "null", 1), strings.Replace(valid, ":0,", ":-1,", 1), strings.Replace(valid, ":0,", ":null,", 1), strings.Replace(valid, "false", "false,\"CustodyIncluded\":true", 1), strings.Replace(valid, "false", "false,\"custodyIncluded\":true", 1), valid + "{}", valid} {
+		if _, err = db.Exec("INSERT OR REPLACE INTO instance_security_meta VALUES(?,?)", deliveryKey, raw); err != nil {
+			t.Fatal(err)
+		}
+		if raw == valid {
+			check("")
+		} else {
+			check("delivery_unavailable")
+		}
+	}
+	if _, err = db.Exec("DROP TABLE instance_security_meta"); err != nil {
+		t.Fatal(err)
+	}
+	check("delivery_unavailable")
 }

@@ -6,31 +6,88 @@ import (
 	"time"
 )
 
+// StreamHealth separates transport, event time and missing closed candles.
+// Keys include the actual network even when two networks share one plugin.
+type StreamHealth struct {
+	State               string `json:"state"`
+	LastMessageMs       int64  `json:"lastMessageMs,omitempty"`
+	LastEventMs         int64  `json:"lastEventMs,omitempty"`
+	LastSnapshotMs      int64  `json:"lastSnapshotMs,omitempty"`
+	DriftMs             int64  `json:"driftMs,omitempty"`
+	Reconnects          int    `json:"reconnects,omitempty"`
+	SequenceGaps        int    `json:"sequenceGaps,omitempty"`
+	MissingFrom         int64  `json:"missingFrom,omitempty"`
+	MissingUntil        int64  `json:"missingUntil,omitempty"`
+	RecoveredMs         int64  `json:"recoveredMs,omitempty"`
+	fresh, gap, healing bool
+	bookFloorMs         int64 // Survives cache eviction for the lifetime of the subscription.
+}
+
+// Report the least healthy requested stream, independent of map iteration order.
+var severity = map[string]int{"live": 1, "subscribed": 2, "connecting": 3, "synchronizing": 4, "stale": 5, "reconnecting": 6, "disconnected": 7, "gap": 8}
+
+func (vr *venueRunner) status(s StreamHealth, now int64) string {
+	switch {
+	case vr.venue == VenueSolana:
+		return "idle"
+	case !vr.running:
+		return "disconnected"
+	case !vr.socket && vr.retries > 0:
+		return "reconnecting"
+	case !vr.socket || !vr.ready:
+		return "connecting"
+	case s.healing:
+		return "synchronizing"
+	case s.gap || s.MissingFrom != 0:
+		return "gap"
+	case !s.fresh:
+		return "subscribed"
+	case now < s.LastEventMs || now-s.LastEventMs > defaultWSFreshnessWindow.Milliseconds():
+		return "stale"
+	default:
+		return "live"
+	}
+}
+
 // VenueWSState captures the live WebSocket runner status for a single venue.
 type VenueWSState struct {
-	State       string `json:"state"` // connected | idle | disconnected
-	SymbolCount int    `json:"symbolCount"`
-	AllMids     bool   `json:"allMids,omitempty"`
+	Consumers   int
+	Reconnects  int                     `json:"reconnects"`
+	State       string                  `json:"state"`
+	SymbolCount int                     `json:"symbolCount"`
+	AllMids     bool                    `json:"allMids,omitempty"`
+	Sockets     int                     `json:"sockets"`
+	Streams     map[string]StreamHealth `json:"streams,omitempty"`
 }
 
 // VenueTelemetry exposes live runtime HTTP fetch and WebSocket health metrics
 // for an exchange, DEX, or institutional data plugin.
 type VenueTelemetry struct {
-	Venue           string `json:"venue"`
-	RequestsToday   int64  `json:"requestsToday"`
-	ErrorsToday     int64  `json:"errorsToday"`
-	RateLimitsToday int64  `json:"rateLimitsToday"`
-	GeoBlocked      bool   `json:"geoBlocked,omitempty"`
-	LastHTTPStatus  int    `json:"lastHttpStatus,omitempty"`
-	AvgLatencyMs    int64  `json:"avgLatencyMs,omitempty"`
-	LastLatencyMs   int64  `json:"lastLatencyMs,omitempty"`
-	LastSuccessAt   int64  `json:"lastSuccessAt,omitempty"`
-	LastErrorAt     int64  `json:"lastErrorAt,omitempty"`
-	LastError       string `json:"lastError,omitempty"`
-	WSState         string `json:"wsState,omitempty"`
-	WSSymbols       int    `json:"wsSymbols,omitempty"`
-	CooldownSec     int    `json:"cooldownSec,omitempty"`
-	DayUTC          string `json:"dayUtc,omitempty"`
+	WSConsumers     int                     `json:"wsConsumers"`
+	ChartReads      int64                   `json:"chartReads"`
+	ChartHits       int64                   `json:"chartHits"`
+	MinuteUsed      int                     `json:"minuteUsed"`
+	MinuteLimit     int                     `json:"minuteLimit"`
+	WSReconnects    int                     `json:"wsReconnects"`
+	ObservedAtMs    int64                   `json:"observedAtMs"`
+	WeightToday     int64                   `json:"weightToday"`
+	Venue           string                  `json:"venue"`
+	RequestsToday   int64                   `json:"requestsToday"`
+	ErrorsToday     int64                   `json:"errorsToday"`
+	RateLimitsToday int64                   `json:"rateLimitsToday"`
+	GeoBlocked      bool                    `json:"geoBlocked,omitempty"`
+	LastHTTPStatus  int                     `json:"lastHttpStatus,omitempty"`
+	AvgLatencyMs    int64                   `json:"avgLatencyMs,omitempty"`
+	LastLatencyMs   int64                   `json:"lastLatencyMs,omitempty"`
+	LastSuccessAt   int64                   `json:"lastSuccessAt,omitempty"`
+	LastErrorAt     int64                   `json:"lastErrorAt,omitempty"`
+	LastError       string                  `json:"lastError,omitempty"`
+	WSState         string                  `json:"wsState,omitempty"`
+	WSSymbols       int                     `json:"wsSymbols,omitempty"`
+	WSSockets       int                     `json:"wsSockets"`
+	WSStreams       map[string]StreamHealth `json:"wsStreams,omitempty"`
+	CooldownSec     int                     `json:"cooldownSec,omitempty"`
+	DayUTC          string                  `json:"dayUtc,omitempty"`
 }
 
 // hostToPluginID maps an allowlisted upstream hostname to its canonical Data Plugin ID.
@@ -101,18 +158,8 @@ func hostToPluginID(rawHost string) string {
 }
 
 type venueTelemetryEntry struct {
-	dayUTC          string
-	requestsToday   int64
-	errorsToday     int64
-	rateLimitsToday int64
-	geoBlocked      bool
-	lastHTTPStatus  int
-	latencySamples  int64
-	latencySumMs    int64
-	lastLatencyMs   int64
-	lastSuccessAt   int64
-	lastErrorAt     int64
-	lastError       string
+	VenueTelemetry
+	latencySamples, latencySumMs int64
 }
 
 type venueTelemetryStore struct {
@@ -138,7 +185,26 @@ func (ts *venueTelemetryStore) nowTime() time.Time {
 	return time.Now().UTC()
 }
 
-func (ts *venueTelemetryStore) record(host string, statusCode int, latency time.Duration, reqErr error, rateLimited bool) {
+func (ts *venueTelemetryStore) entry(id string) *venueTelemetryEntry {
+	if ts.entries[id] == nil {
+		ts.entries[id] = &venueTelemetryEntry{}
+	}
+	return ts.entries[id]
+}
+
+// Count callers once before singleflight. Joined misses are not cache hits.
+func (ts *venueTelemetryStore) chart(v string, hit bool) {
+	id, _ := RecorderVenue(v, "")
+	ts.mu.Lock()
+	defer ts.mu.Unlock()
+	entry := ts.entry(id)
+	entry.ChartReads++
+	if hit {
+		entry.ChartHits++
+	}
+}
+
+func (ts *venueTelemetryStore) record(host string, weight, statusCode int, latency time.Duration, reqErr error, rateLimited bool) {
 	if ts == nil {
 		return
 	}
@@ -148,32 +214,18 @@ func (ts *venueTelemetryStore) record(host string, statusCode int, latency time.
 	}
 	now := ts.nowTime()
 	day := now.Format("2006-01-02")
-	latMs := latency.Milliseconds()
-	if latMs < 0 {
-		latMs = 0
-	}
-
+	latMs := max(0, latency.Milliseconds())
 	ts.mu.Lock()
 	defer ts.mu.Unlock()
-	ent, ok := ts.entries[id]
-	if !ok {
-		ent = &venueTelemetryEntry{dayUTC: day}
-		ts.entries[id] = ent
-	} else if ent.dayUTC != day {
-		ent.dayUTC = day
-		ent.requestsToday = 0
-		ent.errorsToday = 0
-		ent.rateLimitsToday = 0
-		ent.latencySamples = 0
-		ent.latencySumMs = 0
-		ent.geoBlocked = false
+	ent := ts.entry(id)
+	if ent.DayUTC != day {
+		ent.DayUTC = day
+		ent.RequestsToday, ent.WeightToday, ent.ErrorsToday, ent.RateLimitsToday = 0, 0, 0, 0
+		ent.latencySamples, ent.latencySumMs = 0, 0
 	}
-
-	ent.requestsToday++
-	ent.lastLatencyMs = latMs
-	if statusCode > 0 {
-		ent.lastHTTPStatus = statusCode
-	}
+	ent.RequestsToday++
+	ent.WeightToday += int64(weight)
+	ent.LastLatencyMs, ent.LastHTTPStatus = latMs, statusCode
 	if latMs > 0 {
 		ent.latencySamples++
 		ent.latencySumMs += latMs
@@ -184,42 +236,26 @@ func (ts *venueTelemetryStore) record(host string, statusCode int, latency time.
 	}
 
 	if rateLimited || statusCode == 429 {
-		ent.rateLimitsToday++
-		ent.errorsToday++
-		ent.lastErrorAt = now.Unix()
-		if reqErr != nil {
-			ent.lastError = trimTelemetryError(reqErr.Error())
-		} else {
-			ent.lastError = "HTTP 429 rate limited"
-		}
+		ent.RateLimitsToday++
+	}
+	if reqErr == nil && statusCode >= 200 && statusCode < 300 {
+		ent.LastSuccessAt, ent.GeoBlocked, ent.LastError = now.Unix(), false, ""
 		return
 	}
-	if statusCode == 451 {
-		ent.geoBlocked = true
-		ent.errorsToday++
-		ent.lastErrorAt = now.Unix()
-		ent.lastError = "Region restricted (HTTP 451)"
-		return
+	ent.ErrorsToday++
+	ent.LastErrorAt = now.Unix()
+	switch {
+	case statusCode == 451:
+		ent.LastError = "Region restricted (HTTP 451)"
+	case statusCode == 0:
+		// Transport errors may include the request URL and provider credentials.
+		ent.LastError = "Connection failed"
+	case reqErr != nil:
+		ent.LastError = trimTelemetryError(reqErr.Error())
+	default:
+		ent.LastError = "HTTP error"
 	}
-	if reqErr != nil || (statusCode >= 400 && statusCode != 0) {
-		ent.errorsToday++
-		ent.lastErrorAt = now.Unix()
-		if reqErr != nil {
-			errMsg := trimTelemetryError(reqErr.Error())
-			ent.lastError = errMsg
-			if strings.Contains(errMsg, "HTTP 451") || strings.Contains(strings.ToLower(errMsg), "restricted location") {
-				ent.geoBlocked = true
-			}
-		} else {
-			ent.lastError = "HTTP error"
-		}
-		return
-	}
-	ent.lastSuccessAt = now.Unix()
-	if statusCode >= 200 && statusCode < 300 {
-		ent.geoBlocked = false
-		ent.lastError = ""
-	}
+	ent.GeoBlocked = statusCode == 451 || strings.Contains(ent.LastError, "HTTP 451") || strings.Contains(strings.ToLower(ent.LastError), "restricted location")
 }
 
 func trimTelemetryError(msg string) string {
@@ -240,23 +276,11 @@ func (ts *venueTelemetryStore) snapshot(cooldowns map[string]int, wsStates map[s
 
 	ts.mu.RLock()
 	for id, ent := range ts.entries {
-		item := VenueTelemetry{
-			Venue:          id,
-			DayUTC:         day,
-			LastHTTPStatus: ent.lastHTTPStatus,
-			LastLatencyMs:  ent.lastLatencyMs,
-			LastSuccessAt:  ent.lastSuccessAt,
-			LastErrorAt:    ent.lastErrorAt,
-			LastError:      ent.lastError,
-			GeoBlocked:     ent.geoBlocked,
-		}
-		if ent.dayUTC == day {
-			item.RequestsToday = ent.requestsToday
-			item.ErrorsToday = ent.errorsToday
-			item.RateLimitsToday = ent.rateLimitsToday
-			if ent.latencySamples > 0 {
-				item.AvgLatencyMs = ent.latencySumMs / ent.latencySamples
-			}
+		item := ent.VenueTelemetry
+		if item.DayUTC != day {
+			item.RequestsToday, item.WeightToday, item.ErrorsToday, item.RateLimitsToday = 0, 0, 0, 0
+		} else if ent.latencySamples > 0 {
+			item.AvgLatencyMs = ent.latencySumMs / ent.latencySamples
 		}
 		out[id] = item
 	}
@@ -267,8 +291,6 @@ func (ts *venueTelemetryStore) snapshot(cooldowns map[string]int, wsStates map[s
 			continue
 		}
 		item := out[id]
-		item.Venue = id
-		item.DayUTC = day
 		if cd > item.CooldownSec {
 			item.CooldownSec = cd
 		}
@@ -276,10 +298,13 @@ func (ts *venueTelemetryStore) snapshot(cooldowns map[string]int, wsStates map[s
 	}
 	for id, ws := range wsStates {
 		item := out[id]
-		item.Venue = id
-		item.DayUTC = day
-		item.WSState = ws.State
-		item.WSSymbols = ws.SymbolCount
+		item.WSState, item.WSConsumers = ws.State, ws.Consumers
+		item.WSSymbols, item.WSReconnects = ws.SymbolCount, ws.Reconnects
+		item.WSSockets, item.WSStreams = ws.Sockets, ws.Streams
+		out[id] = item
+	}
+	for id, item := range out {
+		item.Venue, item.DayUTC, item.ObservedAtMs = id, day, now.UnixMilli()
 		out[id] = item
 	}
 	return out
@@ -300,17 +325,9 @@ func (s *Service) GetVenueTelemetry() map[string]VenueTelemetry {
 		wsStates = s.hub.VenueWSStates()
 	}
 	if s.client == nil || s.client.telemetry == nil {
-		out := make(map[string]VenueTelemetry, len(wsStates))
-		day := s.now().UTC().Format("2006-01-02")
-		for id, ws := range wsStates {
-			out[id] = VenueTelemetry{
-				Venue:     id,
-				DayUTC:    day,
-				WSState:   ws.State,
-				WSSymbols: ws.SymbolCount,
-			}
-		}
-		return out
+		return newVenueTelemetryStore(s.now).snapshot(cooldowns, wsStates)
 	}
-	return s.client.telemetry.snapshot(cooldowns, wsStates)
+	out := s.client.telemetry.snapshot(cooldowns, wsStates)
+	s.client.minuteUsage(out)
+	return out
 }

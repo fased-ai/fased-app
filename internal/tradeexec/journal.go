@@ -14,6 +14,7 @@ import (
 // JournalFill is a display and lot-matching projection. Ledger effects continue
 // to use the original venue decimals and independently validated account scope.
 type JournalFill struct {
+	VerifiedPerp                     bool `json:"-"`
 	Instrument, Symbol, Side, Reason string
 	MarketID, TradeID, AtMS          int64
 	OrderID                          uint64
@@ -29,12 +30,18 @@ func journalRows[T any, K comparable](batch []T, less func(a, b T) bool, key fun
 		order[i] = i
 	}
 	sort.SliceStable(order, func(i, j int) bool { return less(batch[order[i]], batch[order[j]]) })
-	seen := make(map[K]bool)
+	seen := make(map[K]int)
 	rows := make([]JournalFill, 0, len(batch))
 	for _, i := range order {
 		raw := batch[i]
 		id, identified := key(raw)
-		if identified && seen[id] {
+		if pos, duplicate := seen[id]; identified && duplicate {
+			// A conflicting duplicate cannot certify the fee of the first observation.
+			if prior := &rows[pos]; prior.VerifiedPerp {
+				if next, ok := project(raw); !ok || next != *prior {
+					prior.VerifiedPerp = false
+				}
+			}
 			continue
 		}
 		f, ok := project(raw)
@@ -44,7 +51,7 @@ func journalRows[T any, K comparable](batch []T, less func(a, b T) bool, key fun
 		total := f.Price + f.Size + f.FeeUSD + f.ClosedPnL
 		if !math.IsInf(total, 0) && !math.IsNaN(total) {
 			if identified {
-				seen[id] = true
+				seen[id] = len(rows)
 			}
 			rows = append(rows, f)
 		}
@@ -145,7 +152,7 @@ func HyperliquidJournal(batch []hyperliquid.UserFill, names map[string]string, n
 			}
 			px, _ := strconv.ParseFloat(strings.TrimSpace(f.Px), 64)
 			sz, _ := strconv.ParseFloat(strings.TrimSpace(f.Sz), 64)
-			pnl, _ := strconv.ParseFloat(strings.TrimSpace(f.ClosedPnl), 64)
+			pnl, pnlErr := strconv.ParseFloat(strings.TrimSpace(f.ClosedPnl), 64)
 			row := JournalFill{Instrument: code, Symbol: symbol, Price: px, Size: math.Abs(sz), ClosedPnL: pnl, FeeUSD: resolveHyperliquidFillFeeUSD(f, px), AtMS: f.Time, OrderID: f.Oid, TradeID: f.Tid, Reason: strings.TrimSpace(f.Dir)}
 			if row.AtMS <= 0 {
 				row.AtMS = nowMs
@@ -159,6 +166,15 @@ func HyperliquidJournal(batch []hyperliquid.UserFill, names map[string]string, n
 				}
 			} else {
 				row.Side, row.Open, row.Close, row.Flip = resolveHyperliquidFillAction(f)
+				fee, feeErr := strconv.ParseFloat(strings.TrimSpace(f.Fee), 64)
+				row.VerifiedPerp = f.Time > 0 && f.Tid > 0 && f.Oid != 0 && feeErr == nil &&
+					!math.IsNaN(fee) && !math.IsInf(fee, 0) && strings.TrimSpace(f.FeeToken) != "" && isUSDQuoteToken(f.FeeToken)
+				if math.IsNaN(pnl) || math.IsInf(pnl, 0) || pnlErr != nil {
+					if row.Close {
+						return JournalFill{}, false
+					}
+					row.ClosedPnL = 0
+				}
 				if !row.Close && math.Abs(pnl) > 1e-6 {
 					row.Close = true
 					row.Side = "BUY"

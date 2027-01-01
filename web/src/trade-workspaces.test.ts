@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+  stopNotice,
   createTradeBot,
   getTradeAccounts,
   selectedTradeAccount,
@@ -479,6 +480,13 @@ describe("execution account selection after refresh", () => {
     await expect(submitTradeOrder({ request }, req)).resolves.toEqual({
       id: "accepted",
     });
+    const first = request.mock.calls.at(-1)?.[2].intentId;
+    expect(first).toBeTruthy();
+    request
+      .mockResolvedValueOnce({ accounts: [live] })
+      .mockResolvedValueOnce({ id: "accepted" });
+    await submitTradeOrder({ request }, req);
+    expect(request.mock.calls.at(-1)?.[2].intentId).toBe(first);
   });
 });
 
@@ -576,7 +584,9 @@ it("selects only the bound daily loss counter", async () => {
     expect(
       dailyRiskUsage(p, "live", "hyperliquid", "testnet", state),
     ).toBeUndefined();
-    expect(dailyRiskUsage(p, "live", "lighter", "testnet", state)).toBe(0.0087);
+    expect(
+      dailyRiskUsage(p, "live", "lighter", "testnet", state),
+    ).toBeUndefined();
     expect(dailyRiskUsage(p, "paper", "hyperliquid", "testnet", state)).toBe(1);
   }
   expect(dailyRiskUsage(p, "live", "solana", "devnet")).toBe(4);
@@ -891,4 +901,371 @@ it("separates venue charges from spending approvals and Testnet", async () => {
     0,
   );
   expect(venueFeeBps({ ...lighter, network: "testnet" }, false)).toBe(0);
+});
+
+it("distinguishes an independent freeze from a completed cancellation", () => {
+  const plan = {
+    status: "cancelled",
+    symbol: "BTC",
+    stopOrderId: "22",
+    simulated: false,
+    filledQty: 0.5,
+  } as import("./trade-engine").TradeOrderPlan;
+  expect(stopNotice({ plans: [plan] })).toEqual([
+    "BTC · 0.5 filled · Check protection at venue",
+  ]);
+  expect(stopNotice({ plans: [{ ...plan, simulated: true }] })).toEqual([]);
+  const partial = { ...plan, childFills: { "7": 0.1 } };
+  expect(stopNotice({ plans: [partial] })).toEqual([
+    "BTC · 0.4 remaining · Check protection at venue",
+  ]);
+  expect(stopNotice(undefined)).toEqual([]);
+  expect(stopNotice({ killSwitchActive: false })).toEqual([]);
+  expect(
+    stopNotice({
+      killSwitchActive: true,
+      signerFreeze: "independent",
+      stop: { pending: [{ orderId: "private" }], inFlight: 2 },
+    }),
+  ).toEqual([
+    "Trading stopped",
+    "Signer frozen independently",
+    "Pending cancellations: 1",
+    "In flight: 2",
+  ]);
+  expect(
+    stopNotice({ killSwitchActive: true, signerFreeze: "unavailable" }),
+  ).toContain("Signer unavailable");
+});
+
+it("holds entry on either private venue until risk is reconciled", async () => {
+  const { createElement } = await import("react");
+  const { renderToStaticMarkup } = await import("react-dom/server");
+  const { OrderExecutionWidget } =
+    await import("./components/trade/OrderExecutionWidget");
+  for (const venue of ["hyperliquid", "lighter"])
+    for (const hlRiskSync of ["pending", "failed", "ready"] as const) {
+      const html = renderToStaticMarkup(
+        createElement(OrderExecutionWidget, {
+          venue,
+          symbol: "BTC",
+          interval: "1h",
+          selectedAccountId: "venue:one",
+          accounts: [
+            {
+              id: "venue:one",
+              venue,
+              label: "One",
+              kind: "exchange",
+              executionMode: "live",
+            },
+          ],
+          trade: {
+            hlRiskSync,
+            policy: { dailyLossUsd: 0 },
+          } as import("./trade-engine").TradeSnapshot,
+          onSubmitTrade: vi.fn(),
+        }),
+      );
+      for (const side of ["buy", "sell"]) {
+        const button = html.match(
+          new RegExp('data-testid="trade-submit-' + side + '-btn"[^>]*'),
+        )?.[0];
+        expect(button).toBeDefined();
+        expect(button?.includes("disabled")).toBe(hlRiskSync !== "ready");
+      }
+    }
+});
+
+it("sizes chart drafts only from current selected equity", async () => {
+  const { createElement } = await import("react");
+  const { renderToStaticMarkup } = await import("react-dom/server");
+  const { useTradeSummary } = await import("./pages/trade/useTradeSummary");
+  const { accountPaneProps } = await import("./pages/trade/TradePanes");
+  const { computeRiskRewardPlan } =
+    await import("./components/trade/drawing-tools");
+  const live = {
+    id: "test",
+    venue: "lighter",
+    balanceFetchedAt: Date.now(),
+    accountValueUsd: 500,
+  };
+  function size(
+    selectedAccountId: string,
+    selectedVenueAccount?: typeof live,
+    paper = 10000,
+  ) {
+    const session = {
+      selectedAccountId,
+      selectedVenueAccount,
+      core: {},
+      bots: [],
+      venuePositions: [],
+      venueOrders: [],
+      trade: { plans: [], paperAccount: { equityUsd: paper } },
+    } as unknown as Parameters<typeof useTradeSummary>[0];
+    let quantity: number | undefined;
+    function Read() {
+      const tradeSummary = useTradeSummary(session, {} as never, {} as never);
+      const pane = accountPaneProps({ session, tradeSummary } as Parameters<
+        typeof accountPaneProps
+      >[0]);
+      quantity = computeRiskRewardPlan({
+        side: "buy",
+        entry: 100,
+        stop: 95,
+        target: 110,
+        riskPct: 1,
+        equityUsd: pane.accountEquityUsd,
+      }).quantity;
+      return null;
+    }
+    renderToStaticMarkup(createElement(Read));
+    return quantity;
+  }
+  expect(size("venue:test", live)).toBe(1);
+  expect(size("paper")).toBe(20);
+  expect(size("venue:test", { ...live, accountValueUsd: 0 })).toBe(0);
+  expect(
+    size("venue:test", { ...live, balanceFetchedAt: Date.now() - 120001 }),
+  ).toBe(0);
+  expect(size("venue:test")).toBe(0);
+  expect(size("venue:other", live)).toBe(0);
+  expect(size("paper", undefined, 0)).toBe(0);
+});
+
+it("applies Lighter zero balances independently without refreshing or clearing positions", async () => {
+  const React = (await import("react")).default;
+  const { renderToStaticMarkup } = await import("react-dom/server");
+  const effects: Array<() => unknown> = [];
+  vi.doMock("react", () => ({
+    ...React,
+    default: React,
+    useEffect: (fn: () => unknown) => effects.push(fn),
+  }));
+  const { usePrivateStreams } = await import("./pages/trade/usePrivateStreams");
+  let emit!: (frame: unknown) => void;
+  const a = {
+    id: "test",
+    accountType: "lighter_api",
+    accountValueUsd: 75,
+    withdrawableUsd: 30,
+    balanceFetchedAt: 1798500551,
+    openPositions: 1,
+  };
+  let accounts = [a, { ...a, id: "other" }];
+  const setVenuePositions = vi.fn();
+  function Read() {
+    usePrivateStreams(
+      {
+        core: { mode: "ready" },
+        selectedVenueAccount: a,
+        hlDmsExpiresAtMs: 0,
+        setHlDmsExpiresAtMs: vi.fn(),
+        setVenueTwapStates: vi.fn(),
+        setVenuePositions,
+        streamClient: {
+          subscribe: (_: string, fn: typeof emit) => {
+            emit = fn;
+            return () => {};
+          },
+        },
+        setVenueAccounts: (
+          update: (prev: typeof accounts) => typeof accounts,
+        ) => {
+          accounts = update(accounts);
+        },
+      } as never,
+      {} as never,
+      async () => {},
+    );
+    return null;
+  }
+  try {
+    renderToStaticMarkup(React.createElement(Read));
+  } finally {
+    vi.doUnmock("react");
+  }
+  effects.forEach((fn) => fn());
+  emit({ ts: 1798500550999, payload: { kind: "account", collateral: 500 } });
+  expect(accounts[0]).toEqual(a);
+  emit({ ts: 1798500551001, payload: { kind: "account", collateral: 0 } });
+  expect(accounts[0]).toEqual({ ...a, accountValueUsd: 0 });
+  emit({
+    ts: 1798500551001,
+    payload: { kind: "positions", available: 0, collateral: null },
+  });
+  expect(accounts[0]).toEqual({ ...a, accountValueUsd: 0, withdrawableUsd: 0 });
+  emit({
+    ts: 1798500550999,
+    payload: { kind: "account", collateral: 75, available: 30 },
+  });
+  expect(accounts[0]).toEqual({ ...a, accountValueUsd: 0, withdrawableUsd: 0 });
+  emit({ ts: 1798500551000, payload: { kind: "account", collateral: 75 } });
+  expect(accounts[0].accountValueUsd).toBe(0);
+  expect(setVenuePositions).not.toHaveBeenCalled();
+  emit({
+    ts: 1798500551002,
+    payload: {
+      kind: "account",
+      collateral: 5,
+      available: Number.NaN,
+      positions: [],
+    },
+  });
+  expect(accounts[0]).toEqual({
+    ...a,
+    accountValueUsd: 5,
+    withdrawableUsd: 0,
+    openPositions: 0,
+  });
+  expect(accounts[1]).toEqual({ ...a, id: "other" });
+});
+
+it("distinguishes unavailable venue funds from a verified zero on the ticket", async () => {
+  const { createElement } = await import("react");
+  const { renderToStaticMarkup } = await import("react-dom/server");
+  const { OrderExecutionWidget } =
+    await import("./components/trade/OrderExecutionWidget");
+  for (const venue of ["hyperliquid", "lighter"]) {
+    for (const state of ["missing", "stale", "failed", "zero"]) {
+      const now = Date.now();
+      const html = renderToStaticMarkup(
+        createElement(OrderExecutionWidget, {
+          venue,
+          symbol: "BTC",
+          interval: "1h",
+          selectedAccountId: "venue:one",
+          accounts: [
+            {
+              id: "venue:one",
+              venue,
+              label: "One",
+              kind: "exchange",
+              executionMode: "live",
+            },
+          ],
+          selectedVenueAccount: {
+            id: "one",
+            venue,
+            policy: {},
+            accountValueUsd: 500,
+            withdrawableUsd:
+              state === "missing" ? undefined : state === "zero" ? 0 : 75,
+            balanceFetchedAt: state === "stale" ? now - 200000 : now,
+            lastTestedAt: now,
+            lastConnectionOk: state !== "failed",
+          } as import("./wallets").VenueAccountPublic,
+          trade: {
+            hlRiskSync: "ready",
+            policy: { dailyLossUsd: 0 },
+          } as import("./trade-engine").TradeSnapshot,
+          onSubmitTrade: vi.fn(),
+        }),
+      );
+      const available = html.match(
+        /<span>(?:Perps available|Available)<\/span><strong class="mono">([^<]+)/,
+      )?.[1];
+      expect(available, venue + " " + state).toMatch(
+        state === "zero" ? /^(?:0 USDC|\$0\.00)$/ : /^Unavailable$/,
+      );
+    }
+  }
+});
+
+it("keeps a lost live submission pending across reload until a unique matching receipt", async () => {
+  const data = new Map<string, string>();
+  vi.stubGlobal("sessionStorage", {
+    getItem: (k: string) => data.get(k) ?? null,
+    setItem: (k: string, v: string) => data.set(k, v),
+    removeItem: (k: string) => data.delete(k),
+  });
+  try {
+    const account = {
+      id: "venue:private",
+      venue: "lighter",
+      executionMode: "live",
+    };
+    const ticket = {
+      accountId: account.id,
+      venue: "lighter",
+      symbol: "BTC",
+      executionMode: "live",
+      side: "buy",
+      quantity: 1,
+      strategy: "limit",
+      entryPrice: 100,
+      stopPrice: 95,
+      timeInForce: "Gtc",
+    } as const;
+    const request = vi
+      .fn()
+      .mockResolvedValueOnce({ accounts: [account] })
+      .mockRejectedValueOnce(new TypeError("Failed to fetch"));
+    const core = { request, instanceId: "original" };
+    const engine = await import("./trade-engine");
+    await expect(engine.submitTradeOrder(core, ticket)).rejects.toThrow(
+      "Pending verification",
+    );
+    const intentId = request.mock.calls[1][2].intentId;
+    expect(JSON.stringify([...data])).not.toMatch(/venue:private|BTC/);
+    vi.resetModules();
+    const reload = await import("./trade-engine");
+    request.mockResolvedValueOnce({ accounts: [account] });
+    await expect(
+      reload.submitTradeOrder(core, { ...ticket, intentId }),
+    ).rejects.toThrow("Pending verification");
+    const receipt = {
+      ...ticket,
+      intentId,
+      id: "p1",
+      simulated: false,
+      status: "filled",
+      venueOrderId: "123",
+    };
+    async function pending(...plans: unknown[]) {
+      request.mockResolvedValueOnce({ plans });
+      return reload
+        .stopNotice(await reload.getTradeState(core))
+        .includes("Pending verification");
+    }
+    expect(await pending()).toBe(true);
+    request.mockResolvedValueOnce({ plans: [receipt] });
+    expect(
+      reload.stopNotice(
+        await reload.getTradeState({ ...core, instanceId: "another" }),
+      ),
+    ).not.toContain("Pending verification");
+    expect(await pending()).toBe(true);
+    const switching = { ...core, instanceId: "another" };
+    request.mockResolvedValueOnce({ plans: [receipt] });
+    const refresh = reload.getTradeState(switching);
+    switching.instanceId = core.instanceId;
+    await refresh;
+    expect(data.size).toBe(1);
+    expect(await pending()).toBe(true);
+    for (const change of [
+      { intentId: "different" },
+      { simulated: true },
+      { accountId: "venue:other" },
+      { side: "sell" },
+      { venueOrderId: "" },
+      { vaultAddress: "other" },
+      { status: "unknown" },
+      { entryPrice: 101 },
+      { stopPrice: 96 },
+      { strategy: "market" },
+      { timeInForce: "Ioc" },
+      { takeProfitLegs: [{ price: 110, sizePct: 100 }] },
+    ])
+      expect(await pending({ ...receipt, ...change })).toBe(true);
+    expect(await pending(receipt, receipt)).toBe(true);
+    expect(await pending(receipt)).toBe(false);
+    expect(await pending()).toBe(false);
+    expect(
+      request.mock.calls.filter(([path]) => path === "trade/orders"),
+    ).toHaveLength(1);
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });

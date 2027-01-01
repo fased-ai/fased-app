@@ -1407,6 +1407,10 @@ export interface ServiceQuotaRule {
   engineLimits?: Record<string, number>;
   pausedEngines?: string[];
   allowedTasks?: string[];
+  heldRequestsMonth?: number;
+  pricedHoldsMonth?: number;
+  heldMonthMicroUsd?: number;
+  heldTodayMicroUsd?: number;
   spentTodayUsd: number;
   spentMonthUsd: number;
   requestsToday: number;
@@ -2466,6 +2470,26 @@ export async function exportClusterRecovery(
     `wallets/clusters/${encodeURIComponent(clusterId)}/export-recovery`,
     "POST",
     { passphrase },
+    undefined,
+    stepUpHeaders(stepUpToken),
+  );
+}
+
+export type ClusterRecoveryPreview = { address: string; role: WalletRole }[];
+export type PreviewClusterRecovery = (
+  req: { archive: unknown; passphrase: string },
+  show: (rows: ClusterRecoveryPreview) => void,
+) => Promise<void>;
+
+export function previewClusterRecovery(
+  core: CoreRequestOnly,
+  req: { archive: unknown; passphrase: string },
+  stepUpToken?: string,
+): Promise<ClusterRecoveryPreview> {
+  return core.request(
+    "wallets/clusters/preview-recovery",
+    "POST",
+    req,
     undefined,
     stepUpHeaders(stepUpToken),
   );

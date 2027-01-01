@@ -107,6 +107,7 @@ type RuleAuditResult struct {
 
 // OrderRequest describes a Paper or Custody V2 Live Polymarket CLOB V2 order.
 type OrderRequest struct {
+	PaperIntentID   string `json:"paperIntentId,omitempty"`
 	ExpectedAsset   string `json:"expectedAsset,omitempty"`
 	ExpectedVersion string `json:"expectedVersion,omitempty"`
 	ExpectedSpend   string `json:"expectedSpend,omitempty"`
@@ -134,6 +135,7 @@ type OrderRequest struct {
 
 // OrderRecord persists an executed Paper or Custody V2 Live Polymarket order.
 type OrderRecord struct {
+	ConditionID       string          `json:"conditionId,omitempty"`
 	ID                string          `json:"id"`
 	MarketID          string          `json:"marketId"`
 	Slug              string          `json:"slug,omitempty"`

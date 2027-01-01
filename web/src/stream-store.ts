@@ -74,6 +74,7 @@ export type StreamStatus =
 export type StreamEnvelope<T = unknown> = {
   type: string;
   topic?: string;
+  topics?: string[];
   event?: string;
   ts?: number;
   gap?: boolean;
@@ -117,6 +118,15 @@ type StreamClientOptions = {
 };
 
 const WS_OPEN = 1;
+const TOPIC_LIMIT = 64;
+const isPrivate = (topic: string) =>
+  topic.startsWith("hl_user:") || topic.startsWith("lighter_user:");
+function priority(topic: string) {
+  if (isPrivate(topic)) return 0;
+  if (topic === "automation" || topic === "tasks" || topic.startsWith("task:"))
+    return 1;
+  return 2;
+}
 const RETRY_DELAYS_MS = [500, 1000, 2000, 4000, 8000, 15000];
 const MAX_TRADE_BATCH_PER_FRAME = 100;
 
@@ -174,17 +184,23 @@ export class FasedStreamClient {
   private status: StreamStatus = "idle";
 
   private ws: WebSocketLike | null = null;
-  private sseStreams = new Map<
-    string,
-    { route: string; controller: AbortController }
-  >();
+  private sse?: AbortController;
+  private selected = new Set<string>();
+  private acknowledged = new Set<string>();
+  private rejected = new Map<string, string>();
+  private earlyReady = new Map<string, StreamEnvelope>();
+  private pendingAcks = new Map<string, ReturnType<typeof setTimeout>>();
+  private removing = new Set<string>();
   private sseDebounceTimer: ReturnType<typeof setTimeout> | null = null;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private runGeneration = 0;
   private wsFailCount = 0;
   private retryAttempt = 0;
+  private retryAt = 0;
+  private readySince?: number;
   private refreshOnConnect = false;
   private disposed = false;
+  private taskLookupGap?: "withheld" | "limited";
   private gapRefreshTimer: ReturnType<typeof setTimeout> | null = null;
 
   private pendingLatest = new Map<string, StreamEnvelope>();
@@ -220,6 +236,76 @@ export class FasedStreamClient {
 
   getStatus = (): StreamStatus => this.status;
 
+  getCoverage() {
+    const desired = [...this.topics.keys()];
+    return {
+      desired,
+      acknowledged: [...this.acknowledged],
+      rejected: new Map(this.rejected),
+      pending: desired.filter(
+        (t) => !this.acknowledged.has(t) && !this.rejected.has(t),
+      ),
+    };
+  }
+
+  private clearAck(topic: string) {
+    clearTimeout(this.pendingAcks.get(topic));
+    this.pendingAcks.delete(topic);
+  }
+
+  private reject(topic: string, error: string) {
+    if (this.rejected.get(topic) === error) return;
+    this.clearAck(topic);
+    this.acknowledged.delete(topic);
+    this.earlyReady.delete(topic);
+    this.pendingLatest.delete(topic);
+    this.pendingTrades.delete(topic);
+    this.rejected.set(topic, error);
+    if (isPrivate(topic)) this.invalidateRisk(topic);
+    for (const listener of [...(this.topics.get(topic) ?? [])])
+      listener({ type: "error", topic, error, gap: true });
+  }
+
+  private selection() {
+    const wanted = [...this.topics.keys()];
+    if (wanted.length > TOPIC_LIMIT)
+      wanted.sort((a, b) => priority(a) - priority(b));
+    return new Set(wanted.slice(0, TOPIC_LIMIT));
+  }
+
+  private select(next: Set<string>) {
+    const added = [...next].filter((t) => !this.selected.has(t));
+    for (const t of added) this.rejected.delete(t);
+    this.selected = next;
+    for (const t of this.topics.keys())
+      if (!next.has(t))
+        this.reject(t, "stream topic subscription limit exceeded");
+    for (const t of added)
+      this.pendingAcks.set(
+        t,
+        setTimeout(() => {
+          this.reject(t, "stream acknowledgement timed out");
+        }, 10000),
+      );
+    return added;
+  }
+
+  private syncWS() {
+    const next = this.selection();
+    const removed = [...this.selected].filter((t) => !next.has(t));
+    // A lost unsubscribe acknowledgement cannot be distinguished from an
+    // old subscription on this wire. Bound the tombstones by replacing it.
+    if (this.removing.size + removed.length > TOPIC_LIMIT) {
+      this.scheduleReconnect();
+      return;
+    }
+    for (const t of removed) this.removing.add(t);
+    if (removed.length) this.safeSend({ op: "unsub", topics: removed });
+    if (!this.ws) return;
+    const added = this.select(next);
+    if (added.length) this.safeSend({ op: "sub", topics: added });
+  }
+
   setCore(next: StreamCoreBinding): void {
     if (this.disposed) return;
     if (
@@ -236,11 +322,14 @@ export class FasedStreamClient {
       this.binding.streamGet !== next.streamGet;
     this.binding = next;
 
+    if (handlesChanged || next.mode !== "ready") {
+      this.retryAt = 0;
+      this.retryAttempt = 0;
+      this.wsFailCount = 0;
+    }
     if (next.mode !== "ready") {
-      if (prevMode === "ready" || this.ws || this.sseStreams.size > 0) {
+      if (prevMode === "ready" || this.ws || this.sse) {
         this.teardownTransport();
-        this.wsFailCount = 0;
-        this.retryAttempt = 0;
       }
       return;
     }
@@ -248,7 +337,7 @@ export class FasedStreamClient {
     if (handlesChanged && prevMode === "ready") {
       this.teardownTransport();
     }
-    if (this.topics.size > 0 && !this.ws && this.sseStreams.size === 0) {
+    if (this.topics.size > 0 && !this.ws && !this.sse) {
       this.ensureConnected();
     }
   }
@@ -264,11 +353,13 @@ export class FasedStreamClient {
       this.topics.set(cleanTopic, set);
     }
     set.add(listener);
+    const error = this.rejected.get(cleanTopic);
+    if (error) listener({ type: "error", topic: cleanTopic, error, gap: true });
 
     if (isNewTopic && this.binding.mode === "ready" && !this.disposed) {
       if (this.ws && this.ws.readyState === WS_OPEN) {
-        this.safeSend({ op: "sub", topics: [cleanTopic] });
-      } else if (this.sseStreams.size > 0) {
+        this.syncWS();
+      } else if (this.sse) {
         this.scheduleSSERestart();
       } else {
         this.ensureConnected();
@@ -285,6 +376,10 @@ export class FasedStreamClient {
       if (cur.size > 0) return;
 
       this.topics.delete(cleanTopic);
+      this.clearAck(cleanTopic);
+      this.acknowledged.delete(cleanTopic);
+      this.earlyReady.delete(cleanTopic);
+      this.rejected.delete(cleanTopic);
       this.pendingLatest.delete(cleanTopic);
       this.pendingTrades.delete(cleanTopic);
 
@@ -293,8 +388,9 @@ export class FasedStreamClient {
         return;
       }
       if (this.ws && this.ws.readyState === WS_OPEN) {
-        this.safeSend({ op: "unsub", topics: [cleanTopic] });
-      } else if (this.sseStreams.size > 0) {
+        this.syncWS();
+      } else if (this.sse) {
+        if (this.selected.has(cleanTopic)) this.removing.add(cleanTopic);
         this.scheduleSSERestart();
       }
     };
@@ -312,9 +408,6 @@ export class FasedStreamClient {
     }
     this.topics.clear();
     this.teardownTransport();
-    this.clearFlush();
-    this.pendingLatest.clear();
-    this.pendingTrades.clear();
   }
 
   private safeSend(frame: unknown): void {
@@ -322,13 +415,17 @@ export class FasedStreamClient {
     try {
       this.ws.send(JSON.stringify(frame));
     } catch {
-      /* close handler will transition reconnect */
+      this.scheduleReconnect();
     }
   }
 
-  private invalidateRisk(): void {
+  private invalidateRisk(only?: string): void {
     for (const [topic, listeners] of this.topics) {
-      if (!topic.startsWith("hl_user:")) continue;
+      if (
+        !isPrivate(topic) ||
+        (only ? topic !== only : !this.selected.has(topic))
+      )
+        continue;
       for (const listener of [...listeners]) {
         listener({
           type: "event",
@@ -340,10 +437,25 @@ export class FasedStreamClient {
     }
   }
 
-  private teardownTransport(): void {
+  private resetCoverage(): void {
+    this.readySince = undefined;
+    this.clearFlush();
+    this.pendingLatest.clear();
+    this.pendingTrades.clear();
     this.invalidateRisk();
+    this.selected.clear();
+    this.removing.clear();
+    this.acknowledged.clear();
+    this.rejected.clear();
+    this.earlyReady.clear();
+    for (const t of this.pendingAcks.keys()) this.clearAck(t);
+  }
+
+  private teardownTransport(): void {
+    this.resetCoverage();
     this.refreshOnConnect = false;
     this.runGeneration++;
+    this.taskLookupGap = undefined;
     if (this.gapRefreshTimer !== null) {
       clearTimeout(this.gapRefreshTimer);
       this.gapRefreshTimer = null;
@@ -356,12 +468,8 @@ export class FasedStreamClient {
       clearTimeout(this.sseDebounceTimer);
       this.sseDebounceTimer = null;
     }
-    if (this.sseStreams.size > 0) {
-      for (const entry of this.sseStreams.values()) {
-        entry.controller.abort();
-      }
-      this.sseStreams.clear();
-    }
+    this.sse?.abort();
+    this.sse = undefined;
     if (this.ws) {
       const sock = this.ws;
       this.ws = null;
@@ -397,22 +505,32 @@ export class FasedStreamClient {
     ) {
       return;
     }
-    if (this.ws) return;
-    if (this.reconnectTimer !== null) {
-      clearTimeout(this.reconnectTimer);
-      this.reconnectTimer = null;
+    if (this.ws || this.status === "connecting" || this.reconnectTimer !== null)
+      return;
+
+    const wait = this.retryAt - Date.now();
+    if (wait > 0) {
+      this.status = "reconnecting";
+      const gen = this.runGeneration;
+      this.reconnectTimer = setTimeout(() => {
+        this.reconnectTimer = null;
+        if (gen === this.runGeneration) this.ensureConnected();
+      }, wait);
+      return;
     }
 
     if (this.shouldUseSSE()) {
       this.syncSSEStreams();
       return;
     }
-    if (this.sseStreams.size > 0) return;
+    if (this.sse) return;
     void this.startWebSocket();
   }
 
   private transportReady(): void {
-    this.retryAttempt = 0;
+    const now = Date.now();
+    this.readySince ??= now;
+    if (now - this.readySince >= 10000) this.retryAttempt = 0;
     // A restart can pause a Task while the client is offline, with no replay.
     if (this.refreshOnConnect) {
       this.refreshOnConnect = false;
@@ -420,7 +538,7 @@ export class FasedStreamClient {
     }
   }
 
-  private scheduleReconnect(): void {
+  private scheduleReconnect(error?: unknown): void {
     if (
       this.disposed ||
       this.binding.mode !== "ready" ||
@@ -429,18 +547,31 @@ export class FasedStreamClient {
     ) {
       return;
     }
+    // Unsupported sockets may switch transport immediately. An overload
+    // response applies to both transports, including the fallback attempt.
+    const status = (error as { status?: number } | undefined)?.status;
+    const fallback =
+      !this.sse && this.shouldUseSSE() && status !== 429 && status !== 503;
+    this.teardownTransport();
     this.refreshOnConnect = true;
-    this.invalidateRisk();
+    if (fallback) {
+      this.ensureConnected();
+      return;
+    }
     this.status = "reconnecting";
-    const delay =
+    const hint = (error as { retryAfterMs?: number } | undefined)?.retryAfterMs;
+    const base =
       RETRY_DELAYS_MS[Math.min(this.retryAttempt, RETRY_DELAYS_MS.length - 1)];
     this.retryAttempt++;
-    const gen = this.runGeneration;
-    this.reconnectTimer = setTimeout(() => {
-      this.reconnectTimer = null;
-      if (gen !== this.runGeneration) return;
-      this.ensureConnected();
-    }, delay);
+    const delay =
+      typeof hint === "number" && Number.isFinite(hint)
+        ? Math.max(base, hint)
+        : base;
+    this.retryAt =
+      Date.now() +
+      delay +
+      Math.floor(Math.random() * Math.min(1000, delay / 5));
+    this.ensureConnected();
   }
 
   private async startWebSocket(): Promise<void> {
@@ -477,17 +608,17 @@ export class FasedStreamClient {
         this.wsFailCount = 0;
         this.transportReady();
         this.status = "ws";
-        const active = [...this.topics.keys()];
-        if (active.length > 0) {
-          this.safeSend({ op: "sub", topics: active });
-        }
+        this.syncWS();
       };
 
       sock.onmessage = (ev) => {
         if (gen !== this.runGeneration || this.ws !== sock) return;
         try {
           const parsed = JSON.parse(ev.data) as StreamEnvelope;
-          if (parsed) this.receiveFrame(parsed);
+          if (parsed) {
+            this.transportReady();
+            this.receiveFrame(parsed);
+          }
         } catch {
           /* ignore malformed frames */
         }
@@ -509,27 +640,13 @@ export class FasedStreamClient {
           this.status = "idle";
           return;
         }
-        if (this.shouldUseSSE()) {
-          this.retryAttempt = 0;
-          this.ensureConnected();
-        } else {
-          this.scheduleReconnect();
-        }
+        this.scheduleReconnect();
       };
-    } catch {
+    } catch (error) {
       if (gen !== this.runGeneration || this.disposed) return;
       this.ws = null;
       this.wsFailCount++;
-      if (this.topics.size === 0 || this.binding.mode !== "ready") {
-        this.status = "idle";
-        return;
-      }
-      if (this.shouldUseSSE()) {
-        this.retryAttempt = 0;
-        this.ensureConnected();
-      } else {
-        this.scheduleReconnect();
-      }
+      this.scheduleReconnect(error);
     }
   }
 
@@ -550,42 +667,30 @@ export class FasedStreamClient {
     }, 40);
   }
 
-  private buildDesiredSSEStreams(): Map<string, string> {
-    const desired = new Map<string, string>();
-    const topics = [...this.topics.keys()].sort();
-    if (topics.length === 0) {
-      return desired;
-    }
-    const qs = new URLSearchParams({ topics: topics.slice(0, 64).join(",") });
-    desired.set("unified", `stream/sse?${qs.toString()}`);
-    return desired;
-  }
-
   private syncSSEStreams(): void {
-    const desired = this.buildDesiredSSEStreams();
-    for (const [key, existing] of this.sseStreams.entries()) {
-      const nextRoute = desired.get(key);
-      if (nextRoute !== existing.route) {
-        existing.controller.abort();
-        this.sseStreams.delete(key);
-      }
-    }
-    if (desired.size === 0) {
-      this.status = "idle";
+    const next = this.selection();
+    if (
+      this.sse &&
+      !this.removing.size &&
+      next.size === this.selected.size &&
+      [...next].every((t) => this.selected.has(t))
+    ) {
+      this.select(next);
       return;
     }
-    const gen = this.runGeneration;
-    this.status = "sse";
-    for (const [key, route] of desired.entries()) {
-      if (this.sseStreams.has(key)) continue;
-      this.startSingleSSEStream(gen, key, route);
+    if (this.sse) {
+      this.sse.abort();
+      this.runGeneration++;
+      this.resetCoverage();
     }
-  }
-
-  private startSingleSSEStream(gen: number, key: string, route: string): void {
     const controller = new AbortController();
-    this.sseStreams.set(key, { route, controller });
-
+    this.sse = controller;
+    this.status = "sse";
+    const gen = this.runGeneration;
+    this.select(next);
+    const route =
+      "stream/sse?" +
+      new URLSearchParams({ topics: [...next].sort().join(",") });
     const onEvent = (frame: SSEFrame) => {
       if (gen !== this.runGeneration || controller.signal.aborted) return;
       this.transportReady();
@@ -604,53 +709,118 @@ export class FasedStreamClient {
       }
     };
 
+    const end = (error?: unknown) => {
+      if (
+        gen !== this.runGeneration ||
+        controller.signal.aborted ||
+        this.disposed ||
+        this.topics.size === 0 ||
+        this.binding.mode !== "ready"
+      ) {
+        return;
+      }
+      this.scheduleReconnect(error);
+    };
     void this.binding
       .streamGet(route, { signal: controller.signal, onEvent })
-      .catch(() => {})
-      .finally(() => {
-        const cur = this.sseStreams.get(key);
-        if (cur && cur.controller === controller) {
-          this.sseStreams.delete(key);
-        }
-        if (
-          gen !== this.runGeneration ||
-          controller.signal.aborted ||
-          this.disposed ||
-          this.topics.size === 0 ||
-          this.binding.mode !== "ready"
-        ) {
-          return;
-        }
-        this.scheduleReconnect();
-      });
+      .then(() => end(), end);
   }
 
-  private isOrderedTopic(topic: string): boolean {
-    return (
-      topic.startsWith("trade:") ||
-      topic === "automation" ||
-      topic.startsWith("hl_user:") ||
-      topic.startsWith("lighter_user:")
-    );
+  private isOrderedTopic(topic: string) {
+    return topic.startsWith("trade:") || this.isBackgroundImmediateTopic(topic);
   }
 
-  private isBackgroundImmediateTopic(topic: string): boolean {
-    return (
-      topic === "automation" ||
-      topic.startsWith("hl_user:") ||
-      topic.startsWith("lighter_user:")
-    );
+  private isBackgroundImmediateTopic(topic: string) {
+    return topic === "automation" || isPrivate(topic);
   }
 
   private receiveFrame(msg: StreamEnvelope): void {
     const topic = msg.topic;
-    const isEvent = msg.type === "event" && topic && this.topics.has(topic);
+    if (
+      msg.type === "ack" &&
+      msg.event === "unsub" &&
+      Array.isArray(msg.topics)
+    ) {
+      for (const t of msg.topics) this.removing.delete(t);
+      return;
+    }
+    if (topic && this.removing.has(topic)) return;
+    if (
+      msg.type === "ack" &&
+      msg.event === "sub" &&
+      Array.isArray(msg.topics)
+    ) {
+      for (const t of msg.topics) {
+        if (
+          this.removing.has(t) ||
+          !this.selected.has(t) ||
+          !this.topics.has(t) ||
+          this.rejected.has(t)
+        )
+          continue;
+        this.clearAck(t);
+        this.acknowledged.add(t);
+        const ready = this.earlyReady.get(t);
+        if (ready) this.receiveFrame(ready);
+      }
+      return;
+    }
+    if (
+      msg.type === "error" &&
+      topic &&
+      this.selected.has(topic) &&
+      this.topics.has(topic)
+    ) {
+      this.reject(topic, msg.error || "subscription rejected");
+      return;
+    }
+    const isEvent =
+      msg.type === "event" &&
+      topic &&
+      this.topics.has(topic) &&
+      this.selected.has(topic) &&
+      !this.rejected.has(topic);
     if (!isEvent && msg.type !== "gap") return;
 
-    if (msg.gap === true || msg.type === "gap") this.refreshAfterGap();
+    if (msg.gap === true || msg.type === "gap") {
+      if (
+        msg.type === "gap"
+          ? [...this.selected].some(isPrivate)
+          : topic && isPrivate(topic)
+      ) {
+        this.scheduleReconnect();
+        return;
+      }
+      // A later task.log can replace this frame before the next paint.
+      // Preserve only the known warning level for the pending refresh.
+      if (isEvent && topic === "tasks" && msg.event === "tasks.resync") {
+        const reason = (msg.payload as { reason?: unknown } | null)?.reason;
+        if (
+          reason ===
+          "Task subscription lookup failed. Replay protection is limited. Refresh the source before acting."
+        ) {
+          this.taskLookupGap = "limited";
+        } else if (
+          reason ===
+          "Task subscription lookup failed. Refresh the source before acting."
+        ) {
+          this.taskLookupGap ??= "withheld";
+        }
+      }
+      this.refreshAfterGap();
+    }
     // Deliver lifecycle changes synchronously so a queued ready signal
     // cannot cross a socket close or a hidden tab's animation-frame delay.
-    if (isEvent && topic?.startsWith("hl_user:") && msg.event === "riskSync") {
+    if (isEvent && topic && isPrivate(topic) && msg.event === "riskSync") {
+      // Core may send a snapshot before the batch acknowledgement.
+      if (
+        !this.acknowledged.has(topic) &&
+        (msg.payload as { data?: unknown })?.data === "ready"
+      ) {
+        this.earlyReady.set(topic, msg);
+        return;
+      }
+      this.earlyReady.delete(topic);
       for (const listener of [...(this.topics.get(topic) ?? [])]) listener(msg);
       return;
     }
@@ -663,12 +833,19 @@ export class FasedStreamClient {
     if (this.gapRefreshTimer === null && typeof window !== "undefined") {
       this.gapRefreshTimer = setTimeout(() => {
         this.gapRefreshTimer = null;
+        const taskLookupGap = this.taskLookupGap;
+        this.taskLookupGap = undefined;
         if (
           !this.disposed &&
           this.binding.mode === "ready" &&
           this.topics.size > 0
         ) {
-          window.dispatchEvent(new Event("fased:workspace-refresh"));
+          const name = "fased:workspace-refresh";
+          window.dispatchEvent(
+            taskLookupGap
+              ? new CustomEvent(name, { detail: { taskLookupGap } })
+              : new Event(name),
+          );
         }
       }, 200);
     }
@@ -685,6 +862,10 @@ export class FasedStreamClient {
       list.push(msg);
       const cap = topic.startsWith("trade:") ? MAX_TRADE_BATCH_PER_FRAME : 256;
       if (list.length > cap) {
+        if (isPrivate(topic)) {
+          this.scheduleReconnect();
+          return;
+        }
         list.splice(0, list.length - cap);
         list[0] = { ...list[0], gap: true };
         this.refreshAfterGap();
@@ -741,6 +922,7 @@ export class FasedStreamClient {
 
   private flushBackgroundImmediate(): void {
     if (this.disposed) return;
+    const gen = this.runGeneration;
     const immediateEntries: [string, StreamEnvelope[]][] = [];
     for (const [topic, list] of this.pendingTrades.entries()) {
       if (this.isBackgroundImmediateTopic(topic)) {
@@ -753,6 +935,7 @@ export class FasedStreamClient {
       if (!listeners) continue;
       for (const msg of list) {
         for (const fn of [...listeners]) {
+          if (gen !== this.runGeneration) return;
           fn(msg);
         }
       }
@@ -804,6 +987,7 @@ export class FasedStreamClient {
       return;
     }
 
+    const gen = this.runGeneration;
     const latestEntries = [...this.pendingLatest.entries()];
     this.pendingLatest.clear();
     const tradeEntries = [...this.pendingTrades.entries()];
@@ -813,6 +997,7 @@ export class FasedStreamClient {
       const listeners = this.topics.get(topic);
       if (!listeners) continue;
       for (const fn of [...listeners]) {
+        if (gen !== this.runGeneration) return;
         fn(msg);
       }
     }
@@ -822,6 +1007,7 @@ export class FasedStreamClient {
       if (!listeners) continue;
       for (const msg of list) {
         for (const fn of [...listeners]) {
+          if (gen !== this.runGeneration) return;
           fn(msg);
         }
       }

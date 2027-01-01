@@ -15,7 +15,7 @@ import (
 func newStoryRiskTestService(t *testing.T, price float64) *Service {
 	t.Helper()
 	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
-	candles := makeTestCandles(price, []float64{price, price, price, price, price})
+	candles := makeTestCandlesAt(now, price, []float64{price, price, price, price, price})
 	svc, err := NewService(Config{
 		DataDir: t.TempDir(),
 		Now:     func() time.Time { return now },

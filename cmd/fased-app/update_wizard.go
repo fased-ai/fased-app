@@ -119,7 +119,7 @@ func loadUpdateSession(ctx context.Context, c *core.Client, dir string) error {
 
 var errLocalSignerOffline = errors.New("protected Local signer offline: unlock the original login keyring and restart Local")
 
-func waitForHealthyCore(ctx context.Context, dataDir string, timeout time.Duration, version string, protected bool) error {
+func waitForHealthyCore(ctx context.Context, dataDir string, timeout time.Duration, version string, protected bool, expected string) error {
 	deadline, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	ticker := time.NewTicker(100 * time.Millisecond)
@@ -128,11 +128,11 @@ func waitForHealthyCore(ctx context.Context, dataDir string, timeout time.Durati
 		c, err := core.NewClient(deadline, dataDir)
 		if err == nil {
 			var health core.Health
-			hErr := c.Do(deadline, http.MethodGet, "/api/v1/health", nil, &health)
+			hErr := c.Do(deadline, http.MethodGet, core.RestartProbePath, nil, &health)
 			c.Close()
 			if hErr == nil && health.Status == "ok" && health.MiningStartupIssue == "" {
-				if version != "" && version != "offline-archive" && strings.TrimPrefix(health.Version, "v") != strings.TrimPrefix(version, "v") {
-					return fmt.Errorf("running Core version %q does not match restored version %q", health.Version, version)
+				if expected != "" && health.InstanceID != expected {
+					return errors.New("unexpected Core instance after restart")
 				}
 				if protected {
 					if err := custody.VerifyLocalSignerProcess(deadline, dataDir); err != nil {
@@ -147,11 +147,11 @@ func waitForHealthyCore(ctx context.Context, dataDir string, timeout time.Durati
 					if err != nil {
 						return fmt.Errorf("%w: %w", errLocalSignerOffline, err)
 					}
-					if status.KEKProtection != custody.KEKOSKeychain && status.KEKProtection != custody.KEKSystemdCreds || !status.AuditAnchorValid {
+					if !status.ProtectedProcess() || status.PendingTransactions {
 						return errors.New("protected Local signer failed key protection or audit verification")
 					}
 				}
-				return nil
+				return matchRestart(health, c.Endpoint.InstanceID, version, protected)
 			}
 		}
 		select {
@@ -162,16 +162,65 @@ func waitForHealthyCore(ctx context.Context, dataDir string, timeout time.Durati
 	}
 }
 
-func probeCoreHealthy(ctx context.Context, dataDir string) bool {
-	pctx, cancel := context.WithTimeout(ctx, 2*time.Second)
-	defer cancel()
-	c, err := core.NewClient(pctx, dataDir)
-	if err != nil {
-		return false
+func matchRestart(h core.Health, instance, version string, protected bool) error {
+	if h.Status != "ok" || h.InstanceID == "" || h.Version == "" || h.MiningStartupIssue != "" || h.InFlightMining || !h.Capabilities["restartReady"] {
+		return errors.New("restart deferred: active or unverified work, signer or recovery state")
 	}
-	defer c.Close()
-	var health core.Health
-	return c.Do(pctx, http.MethodGet, "/api/v1/health", nil, &health) == nil
+	if instance != "" && instance != h.InstanceID {
+		return errors.New("unexpected Core instance after update")
+	}
+	if version != "" && version != "offline-archive" && strings.TrimPrefix(h.Version, "v") != strings.TrimPrefix(version, "v") {
+		return errors.New("unexpected Core version after update")
+	}
+	if protected && !h.Capabilities["protectedSigner"] {
+		return errors.New("protected signer readiness not verified")
+	}
+	return nil
+}
+
+// Keep the maintenance request open until the service stops. Aborting it
+// releases admission even if the updater dies before it can stop the service.
+func stopReadyCore(ctx context.Context, dir, listen string, protected bool, stop func() error) (core.Health, bool, error) {
+	var h core.Health
+	var base, instance string
+	var client http.Client
+	if listen == "" {
+		c, err := core.NewClient(ctx, dir)
+		if err != nil {
+			return h, false, err
+		}
+		defer c.Close()
+		base, instance = c.Endpoint.URL, c.Endpoint.InstanceID
+		client.Transport = c.HTTP.Transport
+	} else {
+		prior, err := waitForServerRestartReady(ctx, listen, 30*time.Second)
+		if err != nil {
+			return h, false, err
+		}
+		base, instance = "http://"+listen, prior.InstanceID
+		client.Transport = &http.Transport{ResponseHeaderTimeout: 6 * time.Second}
+	}
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/api/v1/health?restart=hold", nil)
+	if err != nil {
+		return h, false, err
+	}
+	req.Header.Set("X-Fased-Instance", instance)
+	resp, err := client.Do(req)
+	if err != nil {
+		return h, false, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 || resp.Header.Get("X-Fased-Drain") != "held" || json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&h) != nil {
+		return h, false, errors.New("restart deferred: Core did not hold admission")
+	}
+	if err = matchRestart(h, instance, "", protected); err != nil {
+		return h, false, err
+	}
+	if err = ctx.Err(); err != nil {
+		return h, false, err
+	}
+	return h, true, stop()
 }
 
 var hardenedServerFallbackDir = hardenedDefaultAppDataDir
@@ -375,6 +424,7 @@ func buildSelfUpdateLifecycleHooks(dataDir, targetDir string, noRestart bool) (
 		absTarget = filepath.Clean(targetDir)
 	}
 
+	var prior core.Health
 	paths := localinstall.Paths{Root: absTarget, Data: resolvedData}
 	if _, receiptErr := os.Lstat(filepath.Join(absTarget, "install.json")); !errors.Is(receiptErr, os.ErrNotExist) {
 		m, loadErr := localinstall.Load(paths)
@@ -405,10 +455,10 @@ func buildSelfUpdateLifecycleHooks(dataDir, targetDir string, noRestart bool) (
 			if noRestart {
 				return false, errors.New("stop the managed service before updating with --no-restart")
 			}
-			if stopErr := localinstall.Stop(ctx, paths); stopErr != nil {
-				return true, stopErr
-			}
-			return true, nil
+			var running bool
+			var err error
+			prior, running, err = stopReadyCore(ctx, resolvedData, "", protected, func() error { return localinstall.Stop(ctx, paths) })
+			return running, err
 		}
 		after = func(ctx context.Context, wasRunning bool, newVer string, digests map[string]string) error {
 			newDigest := digests[engineKey]
@@ -424,7 +474,7 @@ func buildSelfUpdateLifecycleHooks(dataDir, targetDir string, noRestart bool) (
 			if startErr := localinstall.Start(ctx, paths); startErr != nil {
 				return startErr
 			}
-			return waitForHealthyCore(ctx, resolvedData, 15*time.Second, newVer, protected)
+			return waitForHealthyCore(ctx, resolvedData, 15*time.Second, newVer, protected || prior.Capabilities["protectedSigner"], prior.InstanceID)
 		}
 		rollback = func(ctx context.Context, wasRunning bool) error {
 			// Activation may have exhausted its context or left the rejected
@@ -441,37 +491,40 @@ func buildSelfUpdateLifecycleHooks(dataDir, targetDir string, noRestart bool) (
 				if err := localinstall.Start(ctx, paths); err != nil {
 					return err
 				}
-				return waitForHealthyCore(ctx, resolvedData, 15*time.Second, priorVersion, protected)
+				return waitForHealthyCore(ctx, resolvedData, 15*time.Second, priorVersion, protected || prior.Capabilities["protectedSigner"], prior.InstanceID)
 			})
 		}
 		return before, after, rollback
 	}
 
-	if noRestart {
-		return nil, nil, nil
-	}
 	if cfg, ok := findHardenedServerConfig(resolvedData, absTarget); ok {
+		if noRestart {
+			return func(context.Context) (bool, error) {
+				return false, errors.New("managed server updates require verified restart")
+			}, nil, nil
+		}
 		if cfg.Hardened {
 			listen := cfg.Listen
-			if normListen, _, lErr := validateLoopbackListen(listen); lErr != nil {
-				listen = "127.0.0.1:7331"
-			} else {
-				listen = normListen
+			verify := func(ctx context.Context, version string) error {
+				if err := serverHardenedHealthProbe(ctx, listen, serverHardenedHealthTimeout); err != nil {
+					return err
+				}
+				if prior.InstanceID == "" {
+					return errors.New("previous server identity unavailable")
+				}
+				h, err := readServerHealth(ctx, listen, core.RestartProbePath)
+				if err != nil {
+					return err
+				}
+				return matchRestart(h, prior.InstanceID, version, true)
 			}
 			before = func(ctx context.Context) (bool, error) {
-				wasRunning := probeHardenedHealth(ctx, listen) || probeCoreHealthy(ctx, resolvedData)
-				if !wasRunning {
-					return false, nil
-				}
-				if err := waitUntilHardenedMiningIdle(ctx, listen, 30*time.Second); err != nil {
-					return false, err
-				}
-				if stopErr := controlHardenedServerService(ctx, "stop"); stopErr != nil {
-					return true, stopErr
-				}
-				return true, nil
+				var running bool
+				var err error
+				prior, running, err = stopReadyCore(ctx, resolvedData, listen, true, func() error { return controlHardenedServerService(ctx, "stop") })
+				return running, err
 			}
-			after = func(ctx context.Context, wasRunning bool, _ string, _ map[string]string) error {
+			after = func(ctx context.Context, wasRunning bool, version string, _ map[string]string) error {
 				ensureHardenedUpdaterUnits(ctx, cfg)
 				if !wasRunning {
 					return nil
@@ -479,9 +532,11 @@ func buildSelfUpdateLifecycleHooks(dataDir, targetDir string, noRestart bool) (
 				if startErr := controlHardenedServerService(ctx, "start"); startErr != nil {
 					return startErr
 				}
-				return serverHardenedHealthProbe(ctx, listen, serverHardenedHealthTimeout)
+				return verify(ctx, version)
 			}
 			rollback = func(ctx context.Context, wasRunning bool) error {
+				ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 90*time.Second)
+				defer cancel()
 				if !wasRunning {
 					return nil
 				}
@@ -493,7 +548,7 @@ func buildSelfUpdateLifecycleHooks(dataDir, targetDir string, noRestart bool) (
 				if startErr := controlHardenedServerService(ctx, "start"); startErr != nil {
 					return startErr
 				}
-				return serverHardenedHealthProbe(ctx, listen, serverHardenedHealthTimeout)
+				return verify(ctx, prior.Version)
 			}
 			return before, after, rollback
 		}
@@ -503,23 +558,19 @@ func buildSelfUpdateLifecycleHooks(dataDir, targetDir string, noRestart bool) (
 		}
 		unitPath := cfg.UnitPath
 		before = func(ctx context.Context) (bool, error) {
-			wasRunning := probeCoreHealthy(ctx, resolvedData)
-			if !wasRunning {
-				return false, nil
-			}
-			if stopErr := controlServerService(ctx, manager, unitPath, "stop"); stopErr != nil {
-				return true, stopErr
-			}
-			return true, nil
+			var running bool
+			var err error
+			prior, running, err = stopReadyCore(ctx, resolvedData, "", false, func() error { return controlServerService(ctx, manager, unitPath, "stop") })
+			return running, err
 		}
-		after = func(ctx context.Context, wasRunning bool, _ string, _ map[string]string) error {
+		after = func(ctx context.Context, wasRunning bool, version string, _ map[string]string) error {
 			if !wasRunning {
 				return nil
 			}
 			if startErr := controlServerService(ctx, manager, unitPath, "start"); startErr != nil {
 				return startErr
 			}
-			return waitForHealthyCore(ctx, resolvedData, 15*time.Second, "", false)
+			return waitForHealthyCore(ctx, resolvedData, 15*time.Second, version, prior.Capabilities["protectedSigner"], prior.InstanceID)
 		}
 		rollback = func(ctx context.Context, wasRunning bool) error {
 			if !wasRunning {
@@ -528,7 +579,7 @@ func buildSelfUpdateLifecycleHooks(dataDir, targetDir string, noRestart bool) (
 			if startErr := controlServerService(ctx, manager, unitPath, "start"); startErr != nil {
 				return startErr
 			}
-			return waitForHealthyCore(ctx, resolvedData, 15*time.Second, "", false)
+			return waitForHealthyCore(ctx, resolvedData, 15*time.Second, prior.Version, prior.Capabilities["protectedSigner"], prior.InstanceID)
 		}
 		return before, after, rollback
 	}
@@ -752,11 +803,11 @@ func rollbackCLICommand(args []string, out, errOut io.Writer) error {
 		return err
 	}
 	record := filepath.Join(strings.TrimSpace(*dataDir), "update-pending.json")
-	previous, pair, err := core.VerifiedPendingUpdate(record, dir, core.Version)
+	pending, err := core.VerifiedPendingUpdate(record, dir, core.Version)
 	if err != nil {
 		return err
 	}
-	if err := localinstall.CheckRollbackState(*dataDir, previous); err != nil {
+	if err := localinstall.CheckRollbackState(*dataDir, pending.Previous); err != nil {
 		return err
 	}
 	if err := update.CheckMiningRollback(*dataDir, dir, runtime.GOOS); err != nil {
@@ -771,8 +822,11 @@ func rollbackCLICommand(args []string, out, errOut io.Writer) error {
 			return bErr
 		}
 	}
-	restored, err := update.RollbackCLIBinaries(dir, runtime.GOOS)
+	restored, err := update.RollbackCLIBinaries(dir, runtime.GOOS, pending.Pair)
 	if err != nil {
+		if len(restored) > 0 {
+			return fmt.Errorf("rollback incomplete after binary replacement, keep services stopped: %w", err)
+		}
 		if recoverCurrent != nil && wasRunning {
 			return errors.Join(err, recoverCurrent(ctx, true))
 		}
@@ -781,7 +835,7 @@ func rollbackCLICommand(args []string, out, errOut io.Writer) error {
 	// Explicit rollback activates the verified previous generation. The failure
 	// hook instead restores the generation present before a failed swap.
 	if activate != nil {
-		if err := activate(ctx, wasRunning, previous, pair); err != nil {
+		if err := activate(ctx, wasRunning, pending.Previous, pending.Pair); err != nil {
 			return err
 		}
 	}
@@ -849,46 +903,21 @@ func externalUpdatePolicyAllows(dataDir string, now time.Time) bool {
 	return true
 }
 
-func waitUntilHardenedMiningIdle(ctx context.Context, listen string, maxWait time.Duration) error {
-	normListen, _, lErr := validateLoopbackListen(listen)
-	if lErr != nil {
-		return lErr
-	}
-	checkInFlight := func() bool {
-		pctx, cancel := context.WithTimeout(ctx, 2*time.Second)
-		defer cancel()
-		req, err := http.NewRequestWithContext(pctx, http.MethodGet, "http://"+normListen+"/api/v1/health", nil)
-		if err != nil {
-			return true
-		}
-		resp, err := (&http.Client{Timeout: 2 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}).Do(req)
-		if err != nil {
-			return true
-		}
-		defer resp.Body.Close()
-		var health core.Health
-		if resp.StatusCode != http.StatusOK || json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&health) != nil {
-			return true
-		}
-		return health.Status != "ok" || health.InFlightMining
-	}
-	if !checkInFlight() {
-		return nil
-	}
-	deadline := time.NewTimer(maxWait)
-	defer deadline.Stop()
-	ticker := time.NewTicker(2 * time.Second)
-	defer ticker.Stop()
+func waitForServerRestartReady(ctx context.Context, listen string, maxWait time.Duration) (core.Health, error) {
+	deadline, cancel := context.WithTimeout(ctx, maxWait)
+	defer cancel()
 	for {
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-deadline.C:
-			return errors.New("mining transaction in flight; deferring update restart")
-		case <-ticker.C:
-			if !checkInFlight() {
-				return nil
+		h, err := readServerHealth(deadline, listen, core.RestartProbePath)
+		if !h.InFlightMining {
+			if err != nil {
+				return h, err
 			}
+			return h, matchRestart(h, "", "", true)
+		}
+		select {
+		case <-deadline.Done():
+			return h, errors.New("mining transaction in flight; deferring update restart")
+		case <-time.After(2 * time.Second):
 		}
 	}
 }

@@ -324,9 +324,9 @@ func TestPR5D2WorkflowPendingApprovalPulsesAndTelegramApprove(t *testing.T) {
 	if _, err := tgSvc.SaveConfig(ctx, telegram.ConfigInput{Enabled: true, AllowedChatIDs: []int64{88001}}); err != nil {
 		t.Fatal(err)
 	}
-	tgAp, err := tgSvc.SimulateCommand(ctx, 88001, "/approvals")
-	if err != nil || len(tgAp.Buttons) != 0 || !strings.Contains(tgAp.Text, wfAp.ID) {
-		t.Fatalf("expected no telegram inline buttons for workflow_trade_order, got %+v err=%v", tgAp, err)
+	tgAp := fixtureTelegramCommand(t, s, 88001, "/approvals")
+	if len(tgAp.Buttons) != 0 || !strings.Contains(tgAp.Text, wfAp.ID) {
+		t.Fatalf("expected no telegram inline buttons for workflow_trade_order, got %+v", tgAp)
 	}
 
 	// 4. Reject via UI approval endpoint cleanly resolves run to skipped/rejected.
@@ -579,28 +579,31 @@ func TestPR5D2TelegramPnLCloseAndPositions(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	helpReply, err := tgSvc.SimulateCommand(ctx, 99001, "/help")
-	if err != nil || strings.Contains(helpReply.Text, "read-only / paper mode") || !strings.Contains(helpReply.Text, "/pnl") || !strings.Contains(helpReply.Text, "/close") {
-		t.Fatalf("unexpected /help reply: %+v err=%v", helpReply, err)
+	if preview, err := tgSvc.SimulateCommand(ctx, 99001, "/close SOL paper"); err != nil || !strings.Contains(preview.Text, "Preview") {
+		t.Fatal(preview, err)
+	}
+	helpReply := fixtureTelegramCommand(t, s, 99001, "/help")
+	if strings.Contains(helpReply.Text, "read-only / paper mode") || !strings.Contains(helpReply.Text, "/pnl") || !strings.Contains(helpReply.Text, "/close") {
+		t.Fatalf("unexpected /help reply: %+v", helpReply)
 	}
 
-	pnlReply, err := tgSvc.SimulateCommand(ctx, 99001, "/pnl")
-	if err != nil || !strings.Contains(pnlReply.Text, "Paper Account:") {
-		t.Fatalf("unexpected /pnl reply: %+v err=%v", pnlReply, err)
+	pnlReply := fixtureTelegramCommand(t, s, 99001, "/pnl")
+	if !strings.Contains(pnlReply.Text, "Paper Account:") {
+		t.Fatalf("unexpected /pnl reply: %+v", pnlReply)
 	}
 
-	posReply, err := tgSvc.SimulateCommand(ctx, 99001, "/positions")
-	if err != nil || !strings.Contains(posReply.Text, "[PAPER]") || !strings.Contains(posReply.Text, "SOL") {
-		t.Fatalf("unexpected /positions reply: %+v err=%v", posReply, err)
+	posReply := fixtureTelegramCommand(t, s, 99001, "/positions")
+	if !strings.Contains(posReply.Text, "[PAPER]") || !strings.Contains(posReply.Text, "SOL") {
+		t.Fatalf("unexpected /positions reply: %+v", posReply)
 	}
 
-	liveGuardReply, err := tgSvc.SimulateCommand(ctx, 99001, "/close all live")
-	if err != nil || !strings.Contains(liveGuardReply.Text, "CONFIRM") {
-		t.Fatalf("expected /close all live CONFIRM guardrail, got %+v err=%v", liveGuardReply, err)
+	liveGuardReply := fixtureTelegramCommand(t, s, 99001, "/close all live")
+	if !strings.Contains(liveGuardReply.Text, "CONFIRM") {
+		t.Fatalf("expected /close all live CONFIRM guardrail, got %+v", liveGuardReply)
 	}
 
-	closeReply, err := tgSvc.SimulateCommand(ctx, 99001, "/close SOL paper")
-	if err != nil || !strings.Contains(closeReply.Text, "Closed paper position(s)") || !strings.Contains(closeReply.Text, "SOL") {
-		t.Fatalf("unexpected /close SOL paper reply: %+v err=%v", closeReply, err)
+	closeReply := fixtureTelegramCommand(t, s, 99001, "/close SOL paper")
+	if !strings.Contains(closeReply.Text, "Closed paper position(s)") || !strings.Contains(closeReply.Text, "SOL") {
+		t.Fatalf("unexpected /close SOL paper reply: %+v", closeReply)
 	}
 }

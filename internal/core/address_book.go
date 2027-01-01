@@ -25,11 +25,7 @@ func (h *HTTPHandler) handleAddressBookAPI(w http.ResponseWriter, r *http.Reques
 				return
 			}
 			saved, err := h.store.funds.UpsertAddressBookEntry(ctx, in)
-			if err != nil {
-				writeError(w, 400, err.Error())
-				return
-			}
-			writeJSON(w, 201, map[string]any{"entry": saved})
+			writeInputResult(w, 201, map[string]any{"entry": saved}, err)
 		default:
 			writeError(w, 405, "method not allowed")
 		}
@@ -45,11 +41,7 @@ func (h *HTTPHandler) handleAddressBookAPI(w http.ResponseWriter, r *http.Reques
 			return
 		}
 		chk, err := h.store.funds.CheckAddressPoisoning(ctx, in.Address)
-		if err != nil {
-			writeError(w, 400, err.Error())
-			return
-		}
-		writeJSON(w, 200, chk)
+		writeInputResult(w, 200, chk, err)
 	case strings.HasPrefix(rel, "address-book/"):
 		if r.Method != http.MethodDelete {
 			writeError(w, 405, "method not allowed")

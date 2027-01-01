@@ -155,3 +155,51 @@ func TestSprint4AWebSocketProxyAndNonHijacker501(t *testing.T) {
 		t.Fatalf("unexpected ws reply: %q", string(reply))
 	}
 }
+
+// A suspended window can wake with a dead pooled connection. A lost reply
+// to a lock action cannot justify a second write or a change of instance.
+func TestDesktopWakeLockRecovery(t *testing.T) {
+	var writes, reads atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && r.URL.Path == "/api/v1/auth/lock" {
+			writes.Add(1)
+			panic(http.ErrAbortHandler) // accepted, reply lost
+		}
+		reads.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"status":"ok","instanceId":"paper"}`))
+	}))
+	defer srv.Close()
+	h := NewHandler(t.TempDir(), nil)
+	defer h.Close()
+	id, dials := "paper", 0
+	h.newClient = func(context.Context, string) (*core.Client, bool, json.RawMessage, error) {
+		dials++
+		return &core.Client{Endpoint: core.Endpoint{URL: srv.URL, InstanceID: id}, HTTP: srv.Client()}, false, nil, nil
+	}
+	check := func(method, route string, want int) {
+		t.Helper()
+		req := httptest.NewRequest(method, "http://wails.localhost/api/v1/"+route, nil)
+		req.Header.Set("Origin", "http://wails.localhost")
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req)
+		if w.Code != want {
+			t.Fatalf("%s: status %d, want %d", route, w.Code, want)
+		}
+	}
+	check("GET", "health", 200)
+	check("POST", "auth/lock", 503)
+	if dials != 1 || writes.Load() != 1 {
+		t.Fatal("lost lock reply caused a retry")
+	}
+	id = "other"
+	check("GET", "health", 409)
+	if reads.Load() != 1 {
+		t.Fatal("forwarded to a different instance")
+	}
+	id = "paper"
+	check("GET", "health", 200)
+	if dials != 3 || reads.Load() != 2 || writes.Load() != 1 {
+		t.Fatalf("dials=%d reads=%d writes=%d", dials, reads.Load(), writes.Load())
+	}
+}

@@ -785,6 +785,17 @@ func TestD5PairedDeviceRemovalRetry(t *testing.T) {
 	if _, err = s.db.Exec("DROP TRIGGER hold_revoke"); err != nil {
 		t.Fatal(err)
 	}
+	for _, table := range []string{"sessions", "session_activity"} {
+		if _, err = s.db.Exec("CREATE TRIGGER hold_revoke BEFORE DELETE ON " + table + " BEGIN SELECT RAISE(IGNORE); END"); err != nil {
+			t.Fatal(err)
+		}
+		if err = s.RevokePairedDevice(ctx, device.ID); err == nil || !s.Session(ctx, tok) {
+			t.Fatalf("reported or committed partial revocation on %s: %v", table, err)
+		}
+		if _, err = s.db.Exec("DROP TRIGGER hold_revoke"); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if err = s.RevokePairedDevice(ctx, device.ID); err != nil || s.Session(ctx, tok) {
 		t.Fatal("device removal retry", err)
 	}

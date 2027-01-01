@@ -60,6 +60,7 @@ func (s *Service) PaperStatement(ctx context.Context) (PaperStatement, error) {
 	// Source insertion order breaks same-second ties. Random fill IDs cannot.
 	rows, err := tx.QueryContext(ctx, `SELECT * FROM (
  SELECT created_at,rowid AS seq,id,position_id,venue,symbol,side,quantity,price,realized_pnl_usd,fee_usd,0 AS movement,'fill' AS kind,liquidity,reduce_only FROM paper_fills
+ UNION ALL SELECT created_at,rowid,id,token,'polymarket',market,side,shares/1e6,1.0*cost/shares,gross/1e6,fee/1e6,-basis_delta/1e6,'prediction','',0 FROM paper_predictions WHERE retired=0
  UNION ALL SELECT created_at,rowid,id,position_id,venue,symbol,side,0,0,0,0,payment_usd,'funding','',0 FROM paper_funding
  UNION ALL SELECT created_at,id,'capital-'||id,'','','','',0,0,0,0,capital-previous,'capital','',0 FROM paper_capital_changes
  ) ORDER BY created_at,kind,seq LIMIT 10001`)
@@ -87,6 +88,11 @@ func (s *Service) PaperStatement(ctx context.Context) (PaperStatement, error) {
 		}
 		l := lots[r.Position]
 		switch r.Kind {
+		case "prediction":
+			flows += micros(r.Cash)
+			g += micros(r.Gross)
+			f += micros(r.Fee)
+			r.Cash = roundUSD6(r.Cash + r.Gross - r.Fee)
 		case "capital":
 			r.Cash = roundUSD6(r.Cash)
 			flows += micros(r.Cash)

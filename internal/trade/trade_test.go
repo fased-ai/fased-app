@@ -12,8 +12,12 @@ import (
 )
 
 func makeTestCandles(base float64, closes []float64) []marketdata.Candle {
+	return makeTestCandlesAt(time.Now(), base, closes)
+}
+
+func makeTestCandlesAt(now time.Time, base float64, closes []float64) []marketdata.Candle {
 	out := make([]marketdata.Candle, 0, len(closes))
-	start := int64(1764000000)
+	start := now.Unix() - int64(len(closes)-1)*3600
 	prev := base
 	for i, c := range closes {
 		hi := maxFloat(prev, c) + 2
@@ -49,7 +53,7 @@ func TestUnifiedTradeEngineStrategiesAndRisk(t *testing.T) {
 	candles := makeTestCandles(100, []float64{
 		100, 101, 102, 101, 103, 104, 102, 105, 106, 107, 106, 108, 109, 110, 112,
 	})
-	now := time.Unix(candles[len(candles)-1].Time+3600, 0).UTC()
+	now := time.Unix(candles[len(candles)-1].Time, 0).UTC()
 	svc, err := NewService(Config{
 		DataDir: t.TempDir(),
 		Now:     func() time.Time { return now },
@@ -110,7 +114,7 @@ func TestUnifiedTradeEngineStrategiesAndRisk(t *testing.T) {
 	}
 
 	// 3. Trailing ATR ratchet upward then breach.
-	candles = makeTestCandles(200, []float64{
+	candles = makeTestCandlesAt(now, 200, []float64{
 		200, 201, 202, 201, 202, 203, 202, 204, 203, 205, 204, 206, 205, 207, 210,
 	})
 	tr, err := svc.SubmitOrder(t.Context(), OrderRequest{
@@ -508,12 +512,13 @@ func TestNormalizeOrderRequestPreservesAndValidatesExecutionFields(t *testing.T)
 
 func TestUpdatePlanPricesAllStrategies(t *testing.T) {
 	now := time.Date(2026, 12, 13, 22, 0, 0, 0, time.UTC)
-	candles := makeTestCandles(100, []float64{
+	candles := makeTestCandlesAt(now, 100, []float64{
 		100, 100.5, 101, 100.2, 100.8, 101.2, 100.5, 100.0,
 	})
 	svc, err := NewService(Config{
-		DataDir: t.TempDir(),
-		Now:     func() time.Time { return now },
+		DataDir:    t.TempDir(),
+		BookReader: func(context.Context, string, string) (float64, float64, bool) { return 100, 101, true },
+		Now:        func() time.Time { return now },
 		MarketReader: func(_ context.Context, _, _, _ string, _ int) ([]marketdata.Candle, error) {
 			return candles, nil
 		},

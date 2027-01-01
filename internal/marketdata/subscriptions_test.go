@@ -4,10 +4,15 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
 	"net/url"
+	"runtime"
+	"strconv"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -537,15 +542,17 @@ func TestMarketTradeReaderScopes(t *testing.T) {
 	if _, err = open.Standard(ctx, VenueLighter, "BTC", "1m", 4); !errors.Is(err, ErrDisabled) {
 		t.Errorf("disabled history: %v", err)
 	}
-	if rate, ok := loaded.FundingBPS(ctx, VenueHyperliquid, "BTC-PERP"); !ok || rate != 1 {
-		t.Errorf("funding %v %v", rate, ok)
+	if rate := loaded.PaperInstrument(ctx, VenueHyperliquid, "BTC-PERP").Funding8hRate * 10000; rate != 1 {
+		t.Errorf("funding %v", rate)
 	}
 	if _, _, ok := loaded.Top(ctx, VenueHyperliquid, "BTC"); !ok {
 		t.Error("missing top")
 	}
-	unloaded := LoadedFeed(func() *Service { return nil })
-	if _, _, mark := unloaded.ReviewQuote(ctx, open, VenueHyperliquid, "BTC", "1m", 0); mark <= 0 {
-		t.Error("missing history fallback")
+	if _, _, ok := open.Top(ctx, VenueHyperliquid, "BTC"); !ok {
+		t.Error("review did not load top")
+	}
+	if _, _, ok := LoadedFeed(func() *Service { return nil }).Top(ctx, VenueHyperliquid, "BTC"); ok {
+		t.Error("missing book accepted")
 	}
 }
 
@@ -936,5 +943,995 @@ func BenchmarkChartSubscriptions(b *testing.B) {
 			b.Fatal(err)
 		}
 		view.Close()
+	}
+}
+
+func TestBlock3VenueTerms(t *testing.T) {
+	hl, e := parseHyperliquidMetaAndAssetCtxsForVenue(VenueHyperliquidTestnet, []byte(`[{"universe":[{"name":"BTC","maxLeverage":20,"marginTableId":56}],"marginTables":[[56,{"marginTiers":[{"lowerBound":"0","maxLeverage":20},{"lowerBound":"500","maxLeverage":10}]}]]},[{"oraclePx":"95","markPx":"100","funding":"0"}]]`), 1800000000)
+	if e != nil || len(hl) != 1 {
+		t.Fatal(e)
+	}
+	lt, _, e := ParseLighterOrderBookDetailsForVenue([]byte(`{"order_book_details":[{"symbol":"BTC","status":"active","market_id":1,"mark_price":"101","last_trade_price":"90","maintenance_margin_fraction":120,"funding_rate":"-0.0002"}]}`), VenueLighterTestnet, 1800000000)
+	if e != nil || len(lt) != 1 {
+		t.Fatal(e)
+	}
+	if lt[0].MarkPrice != 101 || lt[0].FundingRate != -.0002 {
+		t.Errorf("Lighter mark=%v rate=%v", lt[0].MarkPrice, lt[0].FundingRate)
+	}
+	for i, m := range []Instrument{hl[0], lt[0]} {
+		b, _ := json.Marshal(m)
+		var v struct {
+			Maintenance  []struct{ From, Rate float64 }
+			FundingKnown bool
+		}
+		if e := json.Unmarshal(b, &v); e != nil || !v.FundingKnown || len(v.Maintenance) != 2-i || v.Maintenance[0].Rate != []float64{.025, .012}[i] {
+			t.Errorf("venue %v incomplete %v", i, v)
+		}
+	}
+}
+
+func TestBlock3LiveFunding(t *testing.T) {
+	s := &Service{lighterLiveStats: map[string]map[string]LighterMarketStats{VenueLighter: {"BTC": {MarkPrice: 101, FundingKnown: true, FundingRate: 0, UpdatedAtSec: 20}}}}
+	inst := Instrument{Symbol: "BTC", MarkPrice: 100, FundingRate: .1, FundingKnown: true, Funding8hRate: .8, UpdatedAt: 10}
+	get := func() Instrument { return s.applyLighterLiveStatsOverlay(VenueLighter, []Instrument{inst})[0] }
+	if p := get(); !p.FundingKnown || p.FundingRate != 0 || p.Funding8hRate != 0 {
+		t.Fatal("old rate persisted")
+	}
+}
+
+// Hold the shared encoder while the bus overflows. The first surviving
+// frame must warn the reader, even before the tail's overflow marker.
+func TestMarketTopicBackpressure(t *testing.T) {
+	s, err := NewService(Config{DataDir: t.TempDir(), FixtureMode: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	f := Filter{Type: "trade", Venue: VenueHyperliquid, Symbol: "BTC"}
+	entered, release := make(chan struct{}), make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(release) })
+	frames := make(chan Event, 80)
+	encode := func(_ string, e Event) ([]byte, error) {
+		if e.Timestamp == 1 {
+			close(entered)
+			<-release
+		}
+		if e.Timestamp == 72 {
+			return nil, errors.New("encoding failed")
+		}
+		return json.Marshal(e)
+	}
+	stop, err := s.SubscribeTopic(t.Context(), "trade:hyperliquid:BTC", f, encode, func(b []byte) {
+		var e Event
+		if err := json.Unmarshal(b, &e); err != nil {
+			t.Error(err)
+		}
+		frames <- e
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stop()
+	defer unblock()
+	publish := func(i int64) { s.Publish(Event{Type: f.Type, Venue: f.Venue, Symbol: f.Symbol, Timestamp: i}) }
+	publish(1)
+	select {
+	case <-entered:
+	case <-time.After(time.Second):
+		t.Fatal("missing first event")
+	}
+	for i := int64(2); i <= 71; i++ {
+		publish(i)
+	}
+	unblock()
+	check := func(ts int64, gap bool) {
+		t.Helper()
+		select {
+		case e := <-frames:
+			if e.Timestamp != ts || e.Gap != gap {
+				t.Errorf("want timestamp %d gap %v, got %d gap %v", ts, gap, e.Timestamp, e.Gap)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("missing event", ts)
+		}
+	}
+	check(1, false)
+	for i := int64(8); i <= 71; i++ {
+		check(i, i == 8 || i >= 66)
+	}
+	publish(72)
+	publish(73)
+	publish(74)
+	check(73, true)
+	check(74, false)
+}
+
+// A replacement tab must not receive buffered data from before it joined.
+// Keep the original listener in one case to verify that it still drains.
+func TestMarketTopicLateJoin(t *testing.T) {
+	for _, keep := range []bool{false, true} {
+		name := "replace"
+		if keep {
+			name = "overlap"
+		}
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				s, err := NewService(Config{DataDir: t.TempDir(), FixtureMode: true})
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer s.Close()
+				f := Filter{Type: "trade", Venue: VenueHyperliquid, Symbol: "BTC"}
+				gate := make(chan struct{})
+				unblock := sync.OnceFunc(func() { close(gate) })
+				var encoded int
+				encode := func(_ string, e Event) ([]byte, error) {
+					encoded++
+					if e.Timestamp == 1 {
+						<-gate
+					}
+					return []byte{byte(e.Timestamp)}, nil
+				}
+				join := func(dst *[]byte) func() {
+					stop, err := s.SubscribeTopic(t.Context(), "trade:hyperliquid:BTC", f, encode, func(data []byte) { *dst = append(*dst, data...) })
+					if err != nil {
+						t.Fatal(err)
+					}
+					return stop
+				}
+				var old, fresh []byte
+				first := join(&old)
+				defer first()
+				defer unblock()
+				publish := func(n int64) { s.Publish(Event{Type: f.Type, Venue: f.Venue, Symbol: f.Symbol, Timestamp: n}) }
+				publish(1)
+				synctest.Wait()
+				for i := int64(2); i <= 65; i++ {
+					publish(i)
+				}
+				next := join(&fresh)
+				defer next()
+				if !keep {
+					first()
+				}
+				unblock()
+				synctest.Wait()
+				publish(66)
+				synctest.Wait()
+				t.Logf("encoded=%d original=%d new=%d", encoded, len(old), len(fresh))
+				if len(fresh) != 1 || fresh[0] != 66 {
+					t.Error("pre-join frames reached new tab")
+				}
+				if keep {
+					if len(old) != 66 || encoded != 66 {
+						t.Fatal("lost delivery or duplicate encode")
+					}
+					for i, v := range old {
+						if int(v) != i+1 {
+							t.Fatal("out of order")
+						}
+					}
+				} else if len(old) != 0 || encoded != 2 {
+					t.Error("retired listener delivered or backlog encoded")
+				}
+			})
+		})
+	}
+}
+
+func TestMarketMidsLifecycle(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const v = VenueHyperliquidTestnet
+		s, err := NewService(Config{DataDir: t.TempDir(), FixtureMode: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer s.Close()
+		h := s.hub
+		h.midsFlushWindow = time.Second
+		vr := &venueRunner{venue: v, running: true, socket: true, streams: map[string]*StreamHealth{"BTC": {}}}
+		h.venues[v] = vr
+		var f EvaluatorFeeds
+		f.Attach(s)
+		defer f.Close()
+		update := func(px float64) { h.ingestAllMids(v, map[string]float64{"BTC": px}) }
+		read := func(want float64, gap bool) {
+			t.Helper()
+			if len(f.Events) != 1 {
+				t.Errorf("expected one frame for %g gap=%v, got %d", want, gap, len(f.Events))
+				return
+			}
+			ev := <-f.Events
+			u := f.Observe(t.Context(), s, ev, true)
+			if u.Refresh != gap || u.Price != 0 || u.Mids["BTC"] != want || gap && (u.Mids != nil || ev.Payload != nil) {
+				t.Errorf("unexpected update %+v", u)
+			}
+		}
+		first, second := h.retain(v, "", ""), h.retain(v, "", "")
+		update(100)
+		first()
+		time.Sleep(time.Second)
+		synctest.Wait()
+		read(100, false)
+		update(101)
+		second()
+		update(102)
+		if _, _, ok := s.cache.GetAllMids(v); ok || vr.mids != nil {
+			t.Error("unleased feed retained mids")
+		}
+		again := h.retain(v, "", "")
+		defer again()
+		time.Sleep(500 * time.Millisecond)
+		update(103)
+		time.Sleep(500 * time.Millisecond)
+		synctest.Wait()
+		if len(f.Events) != 0 {
+			t.Error("retired timer crossed rejoin")
+			<-f.Events
+		}
+		time.Sleep(500 * time.Millisecond)
+		synctest.Wait()
+		read(103, false)
+		update(104)
+		h.dropped(vr, 0)
+		h.dropped(vr, 0)
+		if _, _, ok := s.cache.GetAllMids(v); ok {
+			t.Error("pre-drop cache survived")
+		}
+		read(0, true)
+		time.Sleep(time.Second)
+		synctest.Wait()
+		if len(f.Events) != 0 {
+			t.Error("old diff published after drop")
+			<-f.Events
+		}
+		vr.socket = true
+		h.subscribed(t.Context(), vr, 0)
+		// A display seed is not an evaluator observation.
+		_, revision := s.cache.midsSnapshot(v, 0)
+		if _, ok := s.cache.mergeMids(v, map[string]float64{"BTC": 104}, time.Now().UnixMilli(), &revision, true); !ok {
+			t.Fatal("seed rejected")
+		}
+		update(104)
+		time.Sleep(time.Second)
+		synctest.Wait()
+		read(104, false)
+		_, prior := s.cache.midsSnapshot(v, 0)
+		update(104)
+		if _, ok := s.cache.mergeMids(v, map[string]float64{"BTC": 99}, time.Now().UnixMilli(), &prior, true); ok {
+			t.Error("duplicate live observation lost to older HTTP response")
+		}
+		time.Sleep(time.Second)
+		synctest.Wait()
+		if len(f.Events) != 0 {
+			t.Error("unchanged live price emitted twice")
+		}
+	})
+}
+
+func TestMarketMidsLateRead(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const v = VenueHyperliquidTestnet
+		gate := make(chan struct{})
+		s, err := NewService(Config{DataDir: t.TempDir(), HTTPTransport: stubRoundTripper(func(*http.Request) (*http.Response, error) {
+			<-gate
+			return jsonResponse(200, `{"BTC":"99"}`), nil
+		})})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer s.Close()
+		h := s.hub
+		vr := &venueRunner{venue: v, running: true, socket: true, streams: map[string]*StreamHealth{"": {}}, allMidsRefs: 1}
+		h.venues[v] = vr
+		result := make(chan AllMidsPayload, 1)
+		go func() { m, _ := s.GetAllMids(t.Context(), v); result <- m }()
+		synctest.Wait()
+		h.dropped(vr, 0)
+		vr.socket = true
+		h.ingestAllMids(v, map[string]float64{"BTC": 101})
+		close(gate)
+		if p := <-result; p.Mids["BTC"] != 101 || p.Full {
+			t.Errorf("expected only the fresh partial update: %+v", p)
+		}
+		if m, _, ok := s.cache.GetAllMids(v); !ok || m["BTC"] != 101 {
+			t.Errorf("late response replaced live mid: %v", m)
+		}
+	})
+}
+
+func TestMarketMidsConcurrentSeed(t *testing.T) {
+	for _, mode := range []string{"live", "shared", "partial", "drop"} {
+		t.Run(mode, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				const v = VenueHyperliquidTestnet
+				gate := make(chan struct{})
+				var calls atomic.Int32
+				s, err := NewService(Config{DataDir: t.TempDir(), HTTPTransport: stubRoundTripper(func(r *http.Request) (*http.Response, error) {
+					var req struct{ Dex string }
+					if e := json.NewDecoder(r.Body).Decode(&req); e != nil {
+						return nil, e
+					}
+					calls.Add(1)
+					<-gate
+					if req.Dex != "" {
+						if mode == "partial" {
+							return jsonResponse(200, `{}`), nil
+						}
+						return jsonResponse(200, `{"xyz:GOLD":"42"}`), nil
+					}
+					return jsonResponse(200, `{"BTC":"99","ETH":"55"}`), nil
+				})})
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer s.Close()
+				s.hlCatalogCache.set(hlCatalogCacheKey(v), hlCatalog{dexNames: []string{"xyz"}}, time.Minute)
+				h := s.hub
+				vr := &venueRunner{venue: v, running: true, socket: true, streams: map[string]*StreamHealth{"": {}}, allMidsRefs: 1}
+				h.venues[v] = vr
+				// An expired ETH price must be refreshed even if BTC moves.
+				if mode == "live" {
+					s.cache.UpdateAllMids(v, map[string]float64{"ETH": 12, "BTC": 101}, time.Now().Add(-time.Minute).UnixMilli())
+				}
+				results := make(chan AllMidsPayload, 4)
+				read := func() {
+					m, e := s.GetAllMids(t.Context(), v)
+					if e != nil {
+						t.Error(e)
+					}
+					results <- m
+				}
+				for range 3 {
+					go read()
+				}
+				synctest.Wait()
+				if mode == "drop" {
+					h.dropped(vr, 0)
+					vr.socket = true
+				}
+				if mode == "live" || mode == "drop" {
+					h.ingestAllMids(v, map[string]float64{"BTC": 101})
+				}
+				// The fourth reader can join after an unchanged live tick.
+				// Across a disconnect it must see only the new generation.
+				go read()
+				synctest.Wait()
+				close(gate)
+				synctest.Wait()
+				if calls.Load() != 2 {
+					t.Fatalf("provider calls=%d", calls.Load())
+				}
+				for i := range 4 {
+					m := <-results
+					if i == 0 {
+						t.Logf("calls=%d full=%t prices=%v", calls.Load(), m.Full, m.Mids)
+					}
+					want := 99.0
+					if mode == "live" || mode == "drop" {
+						want = 101
+					}
+					if m.Full != (mode == "live" || mode == "shared") || m.Mids["BTC"] != want || (mode != "drop" && m.Mids["ETH"] != 55) || (mode == "drop" && len(m.Mids) != 1) || (m.Full && m.Mids["xyz:GOLD"] != 42) {
+						t.Errorf("reader %d: %+v", i, m)
+					}
+					if i == 0 && m.Mids != nil {
+						m.Mids["BTC"] = 1
+					}
+				}
+				hit, e := s.GetAllMids(t.Context(), v)
+				if e != nil || hit.Mids["BTC"] == 1 || hit.Full != (mode == "live" || mode == "shared") || calls.Load() != 2 {
+					t.Errorf("cache=%+v err=%v calls=%d", hit, e, calls.Load())
+				}
+			})
+		})
+	}
+}
+
+func TestMarketMidsProviderRecovery(t *testing.T) {
+	for _, failure := range []string{"primary", "secondary", "offline"} {
+		t.Run(failure, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				const v = VenueHyperliquidTestnet
+				var calls, weight atomic.Int64
+				var gate, secondary chan struct{}
+				var stage int
+				s, err := NewService(Config{DataDir: t.TempDir(), AdmitAttempt: func(_, _, _ string, w int64) error { weight.Add(w); return nil }, HTTPTransport: stubRoundTripper(func(req *http.Request) (*http.Response, error) {
+					var q struct{ Dex string }
+					if e := json.NewDecoder(req.Body).Decode(&q); e != nil {
+						return nil, e
+					}
+					calls.Add(1)
+					<-gate
+					if stage == 1 {
+						if failure == "offline" {
+							return nil, errors.New("offline")
+						}
+						if (failure == "primary") == (q.Dex == "") {
+							r := jsonResponse(429, "")
+							r.Header.Set("Retry-After", "30")
+							return r, nil
+						}
+						if q.Dex != "" {
+							<-secondary
+							return jsonResponse(200, `{"xyz:GOLD":"43"}`), nil
+						}
+						return jsonResponse(200, `{"BTC":"101"}`), nil
+					}
+					if q.Dex != "" {
+						return jsonResponse(200, `{"xyz:GOLD":"42"}`), nil
+					}
+					return jsonResponse(200, `{"BTC":"100","ETH":"55"}`), nil
+				})})
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer s.Close()
+				s.hlCatalogCache.set(hlCatalogCacheKey(v), hlCatalog{dexNames: []string{"xyz"}}, time.Minute)
+				read := func(phase int) AllMidsPayload {
+					t.Helper()
+					stage = phase
+					gate = make(chan struct{})
+					result := make(chan AllMidsPayload, 4)
+					secondary = make(chan struct{})
+					reader := func() {
+						p, e := s.GetAllMids(t.Context(), v)
+						if e != nil {
+							t.Error(e)
+						}
+						result <- p
+					}
+					for range 3 {
+						go reader()
+					}
+					synctest.Wait()
+					if phase == 2 {
+						s.cache.UpdateAllMids(v, map[string]float64{"BTC": 110}, time.Now().UnixMilli())
+					}
+					// Join after the primary 429 while its sibling is still pending.
+					late := phase == 1 && failure == "primary"
+					if !late {
+						go reader()
+						synctest.Wait()
+					}
+					close(gate)
+					synctest.Wait()
+					if late {
+						go reader()
+						synctest.Wait()
+					}
+					close(secondary)
+					synctest.Wait()
+					p := <-result
+					for range 3 {
+						other := <-result
+						if p.Full != other.Full || !maps.Equal(p.Mids, other.Mids) {
+							t.Fatal("inconsistent readers")
+						}
+					}
+					t.Logf("phase=%d full=%t mids=%v calls=%d weight=%d", phase, p.Full, p.Mids, calls.Load(), weight.Load())
+					return p
+				}
+				seed := read(0)
+				if !seed.Full || len(seed.Mids) != 3 {
+					t.Fatal(seed)
+				}
+				time.Sleep(5 * time.Second)
+				if failure == "offline" {
+					s.cache.UpdateAllMids(v, map[string]float64{"BTC": 106}, time.Now().UnixMilli())
+				}
+				degraded := read(1)
+				if degraded.Full {
+					t.Error("outage appeared complete")
+				}
+				switch failure {
+				case "offline":
+					if degraded.Timestamp != seed.Timestamp || degraded.Mids["BTC"] != 106 {
+						t.Errorf("mixed-age fallback lost live BTC or refreshed untouched prices: %+v", degraded)
+					}
+				case "primary", "secondary":
+					want := map[string]float64{"BTC": 101}
+					if failure == "primary" {
+						want = map[string]float64{"xyz:GOLD": 43}
+					}
+					if !maps.Equal(degraded.Mids, want) {
+						t.Error("failed source presented as fresh or valid sibling lost")
+					}
+					time.Sleep(29 * time.Second)
+					read(1)
+					if calls.Load() != 4 || weight.Load() != 8 {
+						t.Fatal("cooldown dispatched or billed work")
+					}
+					s.cache.UpdateAllMids(v, map[string]float64{"BTC": 109}, time.Now().UnixMilli())
+					time.Sleep(time.Second)
+				}
+				recovered := read(2)
+				if !recovered.Full || recovered.Mids["BTC"] != 110 || recovered.Mids["ETH"] != 55 || recovered.Mids["xyz:GOLD"] != 42 || calls.Load() != 6 || weight.Load() != 12 {
+					t.Error("incomplete recovery or duplicate attempts")
+				}
+				time.Sleep(4 * time.Second)
+				s.cache.UpdateAllMids(v, map[string]float64{"BTC": 111, "ETH": 55, "xyz:GOLD": 42}, time.Now().UnixMilli())
+				time.Sleep(time.Second)
+				hit, err := s.GetAllMids(t.Context(), v)
+				if err != nil || !hit.Full || hit.Mids["BTC"] != 111 || calls.Load() != 6 {
+					t.Errorf("redundant refresh after complete live update: %+v err=%v calls=%d", hit, err, calls.Load())
+				}
+			})
+		})
+	}
+}
+
+func TestMarketMidsColdCooldown(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var calls atomic.Int64
+		s, err := NewService(Config{DataDir: t.TempDir(), HTTPTransport: stubRoundTripper(func(*http.Request) (*http.Response, error) {
+			calls.Add(1)
+			r := jsonResponse(429, "")
+			r.Header.Set("Retry-After", time.Now().UTC().Add(30*time.Second).Format(http.TimeFormat))
+			return r, nil
+		})})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer s.Close()
+		for _, seconds := range []int{30, 1} {
+			_, err = s.GetAllMids(t.Context(), VenueHyperliquidTestnet)
+			var limited *RateLimitError
+			if !errors.As(err, &limited) || limited.RetryAfter != time.Duration(seconds)*time.Second || calls.Load() != 1 {
+				t.Fatalf("hint=%v attempts=%d", err, calls.Load())
+			}
+			time.Sleep(29 * time.Second)
+		}
+	})
+}
+
+func TestMarketMidsSubscriptionCooldownCycles(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const v = VenueHyperliquidTestnet
+		const tabs = 8
+		var calls, weight atomic.Int64
+		var cycle int
+		var outage bool
+		var gate chan struct{}
+		s, err := NewService(Config{
+			DataDir:      t.TempDir(),
+			AdmitAttempt: func(_, _, _ string, w int64) error { weight.Add(w); return nil },
+			HTTPTransport: stubRoundTripper(func(req *http.Request) (*http.Response, error) {
+				var q struct{ Dex string }
+				if err := json.NewDecoder(req.Body).Decode(&q); err != nil {
+					return nil, err
+				}
+				calls.Add(1)
+				<-gate
+				if outage {
+					if (q.Dex == "") == (cycle%2 == 0) {
+						r := jsonResponse(429, "")
+						r.Header.Set("Retry-After", "5")
+						return r, nil
+					}
+					time.Sleep(4 * time.Second)
+				}
+				if q.Dex != "" {
+					return jsonResponse(200, `{"xyz:GOLD":"42"}`), nil
+				}
+				return jsonResponse(200, `{"BTC":"100","ETH":"55"}`), nil
+			}),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer s.Close()
+		s.hlCatalogCache.set(hlCatalogCacheKey(v), hlCatalog{dexNames: []string{"xyz"}}, time.Minute)
+		// Keep a synthetic socket leased across tab churn without dialing.
+		vr := &venueRunner{venue: v, running: true, socket: true, streams: map[string]*StreamHealth{}}
+		s.hub.venues[v] = vr
+		release := s.AcquireAllMids(v)
+		defer release()
+		encode := func(_ string, e Event) ([]byte, error) { return json.Marshal(e.Payload) }
+		wave := func(wantCalls, stamp int64, wait time.Duration, want map[string]float64) {
+			t.Helper()
+			gate = make(chan struct{})
+			frames := make(chan []byte, tabs)
+			for range tabs {
+				stop, err := s.SubscribeTopic(t.Context(), "allmids:"+v, Filter{Type: "allmids", Venue: v}, encode, func(b []byte) { frames <- b })
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer stop()
+			}
+			synctest.Wait()
+			if !outage {
+				s.cache.UpdateAllMids(v, map[string]float64{"BTC": want["BTC"]}, time.Now().UnixMilli())
+			}
+			close(gate)
+			synctest.Wait()
+			if wait > 0 {
+				time.Sleep(wait)
+				synctest.Wait()
+			}
+			if len(frames) != tabs || calls.Load() != wantCalls || weight.Load() != wantCalls*2 {
+				t.Fatalf("cycle=%d outage=%t frames=%d attempts=%d want=%d weight=%d", cycle, outage, len(frames), calls.Load(), wantCalls, weight.Load())
+			}
+			for range tabs {
+				var got AllMidsPayload
+				if err := json.Unmarshal(<-frames, &got); err != nil || got.Timestamp != stamp || got.Full == outage || !maps.Equal(got.Mids, want) {
+					t.Fatalf("cycle=%d snapshot=%+v err=%v", cycle, got, err)
+				}
+			}
+		}
+		for cycle = 0; cycle < 4; cycle++ {
+			outage = true
+			partial := map[string]float64{"xyz:GOLD": 42}
+			if cycle%2 != 0 {
+				partial = map[string]float64{"BTC": 100, "ETH": 55}
+			}
+			n := int64(4*cycle + 2)
+			start := time.Now().UnixMilli()
+			wave(n, start, 4*time.Second, partial)
+			time.Sleep(time.Second - time.Millisecond)
+			wave(n, start, 0, partial)
+			time.Sleep(time.Millisecond)
+			outage = false
+			wave(n+2, start+5000, 0, map[string]float64{"BTC": float64(110 + cycle), "ETH": 55, "xyz:GOLD": 42})
+			time.Sleep(5 * time.Second)
+		}
+		release()
+		synctest.Wait()
+		if vr.allMidsRefs != 0 || len(s.topics.active) != 0 {
+			t.Fatal("retained subscription")
+		}
+		t.Logf("cycles=%d snapshots=%d attempts=%d weight=%d refs=%d", cycle, cycle*3*tabs, calls.Load(), weight.Load(), vr.allMidsRefs)
+	})
+}
+
+func TestMarketMidsOutageReconnectChurn(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const v = VenueHyperliquidTestnet
+		var calls, encodes atomic.Int32
+		// The delayed HTTP response from the retired feed contains a full market list.
+		prices := map[string]string{"xyz:GOLD": "1"}
+		for i := range 255 {
+			prices["xyz:TEST"+strconv.Itoa(i)] = "12.5"
+		}
+		stale, err := json.Marshal(prices)
+		if err != nil {
+			t.Fatal(err)
+		}
+		delayed := string(stale)
+		var gate chan struct{}
+		s, err := NewService(Config{DataDir: t.TempDir(), HTTPTransport: stubRoundTripper(func(req *http.Request) (*http.Response, error) {
+			var q struct{ Dex string }
+			if err := json.NewDecoder(req.Body).Decode(&q); err != nil {
+				return nil, err
+			}
+			n := calls.Add(1)
+			<-gate
+			if (n-1)%4 < 2 {
+				if q.Dex == "" {
+					r := jsonResponse(429, "")
+					r.Header.Set("Retry-After", "5")
+					return r, nil
+				}
+				time.Sleep(4 * time.Second)
+				return jsonResponse(200, delayed), nil
+			}
+			if q.Dex != "" {
+				return jsonResponse(200, `{"xyz:GOLD":"42"}`), nil
+			}
+			return jsonResponse(200, `{"BTC":"111","ETH":"56"}`), nil
+		})})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer s.Close()
+		s.hlCatalogCache.set(hlCatalogCacheKey(v), hlCatalog{dexNames: []string{"xyz"}}, time.Hour)
+		h := s.hub
+		h.midsFlushWindow = 0
+		vr := &venueRunner{venue: v, running: true, socket: true, streams: map[string]*StreamHealth{}}
+		h.venues[v] = vr
+		encode := func(_ string, e Event) ([]byte, error) {
+			encodes.Add(1)
+			if e.Gap {
+				return []byte("gap"), nil
+			}
+			return json.Marshal(e.Payload)
+		}
+		join := func(frames chan []byte) func() {
+			t.Helper()
+			stop, err := s.SubscribeTopic(t.Context(), "allmids:"+v, Filter{Type: "allmids", Venue: v}, encode, func(b []byte) { frames <- b })
+			if err != nil {
+				t.Fatal(err)
+			}
+			return stop
+		}
+		info, err := validateUpstreamURL(hlInfoURLForVenue(v))
+		if err != nil {
+			t.Fatal(err)
+		}
+		cycle := func(base int32) {
+			t.Helper()
+			gate = make(chan struct{})
+			start := time.Now().UnixMilli()
+			kept, abandoned := make(chan []byte, 8), make(chan []byte, 8)
+			leave := join(kept)
+			defer func() {
+				leave()
+				synctest.Wait()
+				if _, _, ok := s.cache.GetAllMids(v); ok || vr.allMidsRefs != 0 || len(s.topics.active) != 0 {
+					t.Error("retained mid prices or listeners after churn")
+				}
+			}()
+			cancel := join(abandoned)
+			synctest.Wait()
+			close(gate)
+			synctest.Wait()
+			cancel()
+			h.dropped(vr, 0)
+			h.dropped(vr, 0)
+			synctest.Wait()
+			if len(kept) != 1 || string(<-kept) != "gap" {
+				t.Fatal("expected one reconnect gap")
+			}
+			vr.socket = true
+			h.subscribed(t.Context(), vr, 0)
+			h.ingestAllMids(v, map[string]float64{"BTC": 109, "ETH": 55})
+			time.Sleep(4 * time.Second)
+			synctest.Wait()
+			h.ingestAllMids(v, map[string]float64{"BTC": 110})
+			synctest.Wait()
+			if len(kept) != 2 || calls.Load() != base+2 {
+				t.Fatal("old snapshot crossed reconnect or extra attempt")
+			}
+			var limited *RateLimitError
+			if !errors.As(s.client.checkCooldown(info.Hostname()), &limited) || limited.RetryAfter != time.Second {
+				t.Fatal("discarding retired data lost the provider cooldown")
+			}
+			frames := make(chan []byte, 8)
+			stop := join(frames)
+			synctest.Wait()
+			stop()
+			var p AllMidsPayload
+			if len(frames) != 1 || json.Unmarshal(<-frames, &p) != nil || p.Full || p.Timestamp != start || !maps.Equal(p.Mids, map[string]float64{"BTC": 110, "ETH": 55}) {
+				t.Errorf("partial live tick refreshed untouched prices: %+v", p)
+			}
+			time.Sleep(time.Second)
+			// The remaining tabs share one recovery while a fifth leaves.
+			gate = make(chan struct{})
+			for range 4 {
+				release := join(frames)
+				defer release()
+			}
+			cancel = join(abandoned)
+			synctest.Wait()
+			cancel()
+			close(gate)
+			synctest.Wait()
+			if calls.Load() != base+4 || len(frames) != 4 || len(abandoned) != 0 {
+				t.Fatalf("expiry calls=%d frames=%d canceled=%d", calls.Load(), len(frames), len(abandoned))
+			}
+			for range 4 {
+				var got AllMidsPayload
+				if json.Unmarshal(<-frames, &got) != nil || !got.Full || !maps.Equal(got.Mids, map[string]float64{"BTC": 111, "ETH": 56, "xyz:GOLD": 42}) {
+					t.Fatalf("recovery: %+v", got)
+				}
+			}
+		}
+		measure := func() runtime.MemStats {
+			runtime.GC()
+			var m runtime.MemStats
+			runtime.ReadMemStats(&m)
+			return m
+		}
+		// Allow the rolling minute quota and service caches to warm up.
+		var warm runtime.MemStats
+		var workers int
+		started := time.Now()
+		const cycles = 128
+		for i := 1; i <= cycles; i++ {
+			cycle(int32(4 * (i - 1)))
+			if pending := len(s.flight.calls) + len(vr.streams) + s.bus.SubscriberCount() + s.cache.ShardCount(); pending != 0 || vr.mids != nil {
+				t.Fatalf("cycle %d retained %d workers or feeds", i, pending)
+			}
+			// At most twelve five-second cycles of four two-unit attempts.
+			if used := len(s.client.charges[marketBucket(info.Hostname())]); used > 96 {
+				t.Fatalf("cycle %d retained %d quota units", i, used)
+			}
+			if i != 16 && i%32 != 0 {
+				continue
+			}
+			m := measure()
+			if i == 16 {
+				warm = m
+				workers = runtime.NumGoroutine()
+			}
+			t.Logf("cycles=%d simulated=%s attempts=%d heapDelta=%d objectsDelta=%d allocations=%d allocatedBytes=%d goroutines=%d->%d",
+				i, time.Since(started), calls.Load(), int64(m.HeapAlloc)-int64(warm.HeapAlloc), int64(m.HeapObjects)-int64(warm.HeapObjects),
+				m.Mallocs-warm.Mallocs, m.TotalAlloc-warm.TotalAlloc, workers, runtime.NumGoroutine())
+		}
+		// Each cycle delivers one gap, two live frames, one partial snapshot
+		// and four recovered snapshots. No other snapshot needs encoding.
+		if got := encodes.Load(); got != 8*cycles {
+			t.Errorf("encoded %d frames for %d deliveries", got, 8*cycles)
+		}
+		time.Sleep(h.idleGrace)
+		synctest.Wait()
+		if vr.running || vr.idleTimer != nil || h.ActiveConnections() != 0 {
+			t.Fatal("idle venue failed to drain")
+		}
+	})
+}
+
+func TestMarketMidsSharedDiscovery(t *testing.T) {
+	for _, mode := range []string{"healthy", "offline", "limited", "metadata"} {
+		t.Run(mode, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				const v = VenueHyperliquidTestnet
+				var discovery, mids atomic.Int32
+				gate := make(chan struct{})
+				s, err := NewService(Config{DataDir: t.TempDir(), HTTPTransport: stubRoundTripper(func(r *http.Request) (*http.Response, error) {
+					var q struct{ Type, Dex string }
+					if err := json.NewDecoder(r.Body).Decode(&q); err != nil {
+						return nil, err
+					}
+					switch q.Type {
+					case "perpDexs":
+						discovery.Add(1)
+						<-gate
+						switch mode {
+						case "metadata":
+							return jsonResponse(200, `[null,{"name":"xyz"},{"name":"flx"}]`), nil
+						case "offline":
+							return nil, errors.New("offline")
+						case "limited":
+							resp := jsonResponse(429, "")
+							resp.Header.Set("Retry-After", "30")
+							return resp, nil
+						}
+						return jsonResponse(200, `[null,null,{"name":"flx"}]`), nil
+					case "metaAndAssetCtxs":
+						if q.Dex == "xyz" {
+							return nil, errors.New("metadata unavailable")
+						}
+						if q.Dex == "" {
+							return jsonResponse(200, `[{"universe":[{"name":"BTC","szDecimals":5,"maxLeverage":40}]},[{"markPx":"100"}]]`), nil
+						}
+						return jsonResponse(200, `[{"universe":[{"name":"flx:ABC","szDecimals":4,"maxLeverage":10}]},[{"markPx":"42"}]]`), nil
+					case "allMids":
+						mids.Add(1)
+						if q.Dex == "" {
+							return jsonResponse(200, `{"BTC":"100"}`), nil
+						}
+						return jsonResponse(200, `{"`+q.Dex+`:ABC":"42"}`), nil
+					}
+					return jsonResponse(200, "[]"), nil
+				})})
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer s.Close()
+				if mode == "metadata" {
+					close(gate)
+					items, err := s.listHyperliquidInstrumentsForVenue(t.Context(), v)
+					if err != nil || len(items) != 2 || items[1].AssetIndex != 120000 {
+						t.Fatalf("partial catalog: %v %v", items, err)
+					}
+					names := s.hub.hlDexNamesFn(t.Context(), v)
+					if len(names) != 2 || names[0] != "flx" || names[1] != "xyz" {
+						t.Errorf("lost subscription: %v", names)
+					}
+					names[0] = "changed"
+					snap, err := s.GetAllMids(t.Context(), v)
+					if err != nil || !snap.Full || snap.Mids["xyz:ABC"] != 42 || snap.Mids["flx:ABC"] != 42 || mids.Load() != 3 || discovery.Load() != 1 {
+						t.Errorf("discovery=%d priceReads=%d snapshot=%+v err=%v", discovery.Load(), mids.Load(), snap, err)
+					}
+					time.Sleep(hlCatalogTTL)
+					s.hub.hlDexNamesFn(t.Context(), v)
+					if discovery.Load() != 2 {
+						t.Error("expired discovery reused")
+					}
+					return
+				}
+				var names []string
+				var instruments []Instrument
+				var snapshot AllMidsPayload
+				var readErr error
+				go func() { names = s.hub.hlDexNamesFn(t.Context(), v) }()
+				go func() { instruments, _ = s.listHyperliquidInstrumentsForVenue(t.Context(), v) }()
+				go func() { snapshot, readErr = s.GetAllMids(t.Context(), v) }()
+				synctest.Wait()
+				close(gate)
+				synctest.Wait()
+				t.Logf("discovery=%d priceReads=%d full=%t", discovery.Load(), mids.Load(), snapshot.Full)
+				if discovery.Load() != 1 || len(instruments) == 0 {
+					t.Error("duplicate discovery or missing catalog")
+				}
+				if mode == "limited" {
+					var limited *RateLimitError
+					if !errors.As(readErr, &limited) || limited.RetryAfter != 30*time.Second || mids.Load() != 0 {
+						t.Errorf("cooldown lost: %v", readErr)
+					}
+					return
+				}
+				dex := "xyz"
+				if mode == "healthy" {
+					dex = "flx"
+					if len(instruments) != 2 || instruments[1].AssetIndex != 120000 {
+						t.Errorf("lost provider index: %+v", instruments)
+					}
+				}
+				if readErr != nil || len(names) != 1 || names[0] != dex || mids.Load() != 2 || snapshot.Full != (mode == "healthy") || snapshot.Mids[dex+":ABC"] != 42 || snapshot.Mids["BTC"] != 100 {
+					t.Errorf("unexpected discovery result: %v %+v %v", names, snapshot, readErr)
+				}
+			})
+		})
+	}
+}
+
+func TestMarketMidsDiscoveryIsolation(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		gate := make(chan struct{})
+		var attempts atomic.Int32
+		s, err := NewService(Config{DataDir: t.TempDir(), HTTPTransport: stubRoundTripper(func(req *http.Request) (*http.Response, error) {
+			attempts.Add(1)
+			select {
+			case <-req.Context().Done():
+				return nil, req.Context().Err()
+			case <-gate:
+			}
+			if req.URL.String() == hlInfoURLForVenue(VenueHyperliquidTestnet) {
+				return jsonResponse(200, `[null,{"name":"test"}]`), nil
+			}
+			return jsonResponse(200, `[null,{"name":"main"}]`), nil
+		})})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer s.Close()
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		var results [4][]hlPerpDexEntry
+		go func() { results[0] = s.trackedHyperliquidDexs(ctx, VenueHyperliquid) }()
+		synctest.Wait()
+		go func() { results[1] = s.trackedHyperliquidDexs(t.Context(), VenueHyperliquid) }()
+		go func() { results[2] = s.trackedHyperliquidDexs(t.Context(), VenueHyperliquidTestnet) }()
+		go func() {
+			results[3] = s.trackedHyperliquidDexs(context.WithValue(t.Context(), displayRead{}, true), VenueHyperliquid)
+		}()
+		synctest.Wait()
+		cancel()
+		synctest.Wait()
+		close(gate)
+		synctest.Wait()
+		if attempts.Load() != 3 || len(results[0]) != 0 || len(s.flight.calls) != 0 {
+			t.Fatalf("attempts=%d results=%v", attempts.Load(), results)
+		}
+		for i, want := range []string{"main", "test", "main"} {
+			if got := results[i+1]; len(got) != 1 || got[0].Name != want {
+				t.Fatalf("reader %d: %v", i+1, got)
+			}
+		}
+	})
+}
+
+func BenchmarkMarketCachedDexNames(b *testing.B) {
+	const v = VenueHyperliquidTestnet
+	s, err := NewService(Config{DataDir: b.TempDir(), FixtureMode: true})
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer s.Close()
+	items := make([]Instrument, 2048)
+	names := make([]string, maxTrackedHyperliquidPerpDexs)
+	for i := range names {
+		names[i] = "dex" + strconv.Itoa(i)
+	}
+	for i := range items {
+		items[i] = Instrument{IsHip3: true, Dex: names[i%len(names)]}
+	}
+	s.hlCatalogCache.set(hlCatalogCacheKey(v), hlCatalog{items: items, dexNames: names}, time.Hour)
+	b.ReportAllocs()
+	for b.Loop() {
+		if got := s.hub.hlDexNamesFn(b.Context(), v); len(got) != len(names) {
+			b.Fatal(got)
+		}
 	}
 }

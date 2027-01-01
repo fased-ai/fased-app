@@ -139,7 +139,7 @@ func TestResearchInterruptedClaim(t *testing.T) {
 		t.Fatal(err)
 	}
 	j := grantReview(t, e, grantDraft(t, e))
-	id, err := e.store.admitTrigger(ctx, j, "schedule:"+j.PolicyHash, j.NextRunAt, "", true)
+	id, err := e.store.admitTrigger(ctx, j, "schedule:"+j.PolicyHash, j.NextRunAt, "", "scheduler")
 	if err != nil || id == "" {
 		t.Fatal(err)
 	}
@@ -241,7 +241,7 @@ func TestResearchCommitRevocation(t *testing.T) {
 	defer e.Close()
 	ctx := t.Context()
 	j := grantReview(t, e, grantDraft(t, e))
-	id, err := e.store.admitTrigger(ctx, j, "schedule:"+j.PolicyHash, j.NextRunAt, "", true)
+	id, err := e.store.admitTrigger(ctx, j, "schedule:"+j.PolicyHash, j.NextRunAt, "", "scheduler")
 	if err != nil || id == "" {
 		t.Fatal(err)
 	}
@@ -583,7 +583,7 @@ func TestResearchWaitFirstInterval(t *testing.T) {
 		t.Fatal("early scheduler admission")
 	}
 	now = now.Add(300 * time.Second)
-	if _, err = e.store.admitTrigger(t.Context(), j, "schedule:"+j.PolicyHash, j.NextRunAt, "", true); err != nil {
+	if _, err = e.store.admitTrigger(t.Context(), j, "schedule:"+j.PolicyHash, j.NextRunAt, "", "scheduler"); err != nil {
 		t.Fatal(err)
 	}
 }

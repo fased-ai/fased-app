@@ -14,6 +14,7 @@ import (
 
 	"github.com/fased-ai/fased-app/internal/custody"
 	"github.com/fased-ai/fased-app/internal/hyperliquid"
+	"github.com/fased-ai/fased-app/internal/marketdata"
 	"github.com/fased-ai/fased-app/internal/tradeexec"
 	"github.com/fased-ai/fased-app/internal/venuecrypto"
 )
@@ -90,7 +91,13 @@ func (rt *soakHLTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 			case "XYZ:XYZ100":
 				px = "26659"
 			}
-			respBody = `[{"t":1770000000000,"T":1770003599999,"o":"` + px + `","h":"` + px + `","l":"` + px + `","c":"` + px + `","v":"1000","n":10}]`
+			end, _ := reqObj["endTime"].(float64)
+			iv, _ := reqObj["interval"].(string)
+			step, err := marketdata.IntervalSeconds(iv)
+			if err != nil {
+				return nil, err
+			}
+			respBody = `[{"t":` + strconv.FormatInt(int64(end)-step*1000, 10) + `,"T":` + strconv.FormatInt(int64(end)-1, 10) + `,"o":"` + px + `","h":"` + px + `","l":"` + px + `","c":"` + px + `","v":"1000","n":10}]`
 		default:
 			respBody = `{}`
 		}

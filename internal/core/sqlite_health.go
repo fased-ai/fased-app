@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/fased-ai/fased-app/internal/backup"
 	"github.com/fased-ai/fased-app/internal/sqliteutil"
 )
 
@@ -27,7 +28,31 @@ type SQLiteHealthReport struct {
 
 // InspectSQLiteHealth inspects a SQLite database file and runs PRAGMA quick_check(1).
 func InspectSQLiteHealth(ctx context.Context, dbPath string) SQLiteHealthReport {
+	var lockPath string
+	if filepath.Base(dbPath) == "custody.sqlite" {
+		lockPath = filepath.Join(filepath.Dir(dbPath), "signer.lock")
+	}
+	return inspectSQLiteHealth(ctx, dbPath, lockPath)
+}
+
+func inspectSQLiteHealth(ctx context.Context, dbPath, lockPath string) SQLiteHealthReport {
 	report := SQLiteHealthReport{Name: filepath.Base(dbPath)}
+	if (report.Name == "core.sqlite" || report.Name == "custody.sqlite") && backup.CheckRestoreComplete(dbPath) != nil {
+		report.Exists = true
+		report.QuickCheck = "interrupted-restore"
+		return report
+	}
+	if lockPath != "" {
+		lock, err := lockIndexedWAL(ctx, dbPath, lockPath)
+		if err != nil {
+			report.Exists = true
+			report.QuickCheck = "unverified-wal"
+			return report
+		}
+		if lock != nil {
+			defer lock.Close()
+		}
+	}
 	info, err := os.Lstat(dbPath)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -68,16 +93,115 @@ func InspectSQLiteHealth(ctx context.Context, dbPath string) SQLiteHealthReport 
 // InspectStateSQLiteHealth keeps both doctors on the same inventory. Only
 // absent optional stores are omitted. Custody remains a separate CLI check.
 func InspectStateSQLiteHealth(ctx context.Context, dir string) []SQLiteHealthReport {
+	return inspectStateSQLiteHealth(ctx, dir, nil)
+}
+
+// withMarketInspection holds the service slot through the synchronous read,
+// excluding construction and detach. A CLI cannot borrow another process's
+// handles or distinguish a warm partition from an unopened crash copy.
+func (s *Store) withMarketInspection(ctx context.Context, path string, inspect func() error) error {
+	if s != nil {
+		s.marketData.mu.Lock()
+		defer s.marketData.mu.Unlock()
+		if s.closing.Load() {
+			return errors.New("market inspection unavailable")
+		}
+		if svc := s.marketData.current.Load(); svc != nil {
+			return svc.WithPartitionInspection(ctx, path, inspect)
+		}
+	}
+	if _, err := os.Lstat(path + "-shm"); !errors.Is(err, os.ErrNotExist) {
+		return errors.New("unverified SQLite WAL, inspect with the owning market service or stop Core first")
+	}
+	return inspect()
+}
+
+func (owner *Store) inspectMarketPartition(ctx context.Context, path string) (report SQLiteHealthReport) {
+	err := owner.withMarketInspection(ctx, path, func() error {
+		report = InspectSQLiteHealth(ctx, path)
+		return nil
+	})
+	if err != nil {
+		report = SQLiteHealthReport{Exists: true, QuickCheck: "unverified-wal"}
+	}
+	return report
+}
+
+// The separate CLI cannot borrow a live partition. Only Core discovers paths
+// and holds the inspection lease. Never accept a filename from the caller.
+func (s *Store) inspectMarketPartitions(ctx context.Context) []SQLiteHealthReport {
 	var reports []SQLiteHealthReport
+	for _, rel := range DiscoverOptionalStateSQLitePaths(s.dir) {
+		if ctx.Err() != nil {
+			break
+		}
+		if !isMarketDataPartitionRelPath(rel) {
+			continue
+		}
+		path := filepath.Join(s.dir, filepath.FromSlash(rel))
+		if _, err := os.Lstat(path + "-shm"); err != nil {
+			continue
+		}
+		report := s.inspectMarketPartition(ctx, path)
+		report.Name = rel
+		reports = append(reports, report)
+	}
+	return reports
+}
+
+func inspectStateSQLiteHealth(ctx context.Context, dir string, owner *Store) []SQLiteHealthReport {
+	var reports []SQLiteHealthReport
+	offline := sqliteutil.LookupRegisteredDB(filepath.Join(dir, "core.sqlite")) == nil && owner == nil
 	for _, rel := range append([]string{"core.sqlite", "agents.sqlite"}, DiscoverOptionalStateSQLitePaths(dir)...) {
-		report := InspectSQLiteHealth(ctx, filepath.Join(dir, filepath.FromSlash(rel)))
+		path := filepath.Join(dir, filepath.FromSlash(rel))
+		var report SQLiteHealthReport
+		if isMarketDataPartitionRelPath(rel) && !offline {
+			report = owner.inspectMarketPartition(ctx, path)
+		} else {
+			var lockPath string
+			if offline && (slices.Contains(financialSQLitePaths, rel) || isMarketDataPartitionRelPath(rel)) && sqliteutil.LookupRegisteredDB(path) == nil {
+				lockPath = filepath.Join(dir, "instance.lock")
+			}
+			report = inspectSQLiteHealth(ctx, path, lockPath)
+		}
 		if report.QuickCheck == "missing" && rel != "core.sqlite" && rel != "agents.sqlite" {
 			continue
+		}
+		if rel == "core.sqlite" && report.QuickCheck == "interrupted-restore" {
+			return []SQLiteHealthReport{report}
 		}
 		report.Name = rel
 		reports = append(reports, report)
 	}
 	return reports
+}
+
+// A read-only SQLite connection can rebuild a damaged index. Only inspect
+// raw sidecars under the corresponding offline owner's lock. A running
+// owner continues to use SQLite's normal online read and snapshot paths.
+func lockIndexedWAL(ctx context.Context, path, lockPath string) (*InstanceLock, error) {
+	if _, err := os.Lstat(path + "-shm"); errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	unverified := errors.New("unverified SQLite WAL, preserve the database and sidecars for recovery")
+	if info, err := os.Lstat(lockPath); err != nil || !info.Mode().IsRegular() {
+		return nil, unverified
+	}
+	lock, err := LockInstance(lockPath)
+	if errors.Is(err, errInstanceOwned) {
+		if isMarketDataPartitionRelPath("marketdata/" + filepath.Base(path)) {
+			return nil, unverified
+		}
+		return nil, nil
+	}
+	if err != nil {
+		return nil, unverified
+	}
+	if info, e := os.Lstat(path); e != nil || !info.Mode().IsRegular() || ctx.Err() != nil || sqliteutil.CheckWALCoverageContext(ctx, path) != nil {
+		lock.Close()
+		return nil, unverified
+	}
+	return lock, nil
 }
 
 // SnapshotSQLite rejects aliases before staging a private standalone copy.
@@ -92,6 +216,20 @@ func SnapshotSQLite(ctx context.Context, srcPath, dstPath string) error {
 	}
 	if !src.Mode().IsRegular() {
 		return errors.New("sqlite source must be a regular file")
+	}
+	if filepath.Base(srcPath) == "custody.sqlite" {
+		lock, err := lockIndexedWAL(ctx, srcPath, filepath.Join(filepath.Dir(srcPath), "signer.lock"))
+		if err != nil {
+			return err
+		}
+		if lock != nil {
+			defer lock.Close()
+		}
+	}
+	if name := filepath.Base(srcPath); name == "core.sqlite" || name == "custody.sqlite" {
+		if err := backup.CheckRestoreComplete(srcPath); err != nil {
+			return err
+		}
 	}
 	if err = sqliteutil.Snapshot(ctx, srcPath, dstPath); err != nil {
 		return fmt.Errorf("snapshot %s failed: %w", filepath.Base(srcPath), err)
@@ -177,6 +315,46 @@ func DiscoverOptionalStateSQLitePaths(dataDir string) []string {
 		}
 	}
 	return out
+}
+
+var financialSQLitePaths = []string{"agents.sqlite", "tasks/tasks.sqlite", "automation/automation.sqlite", "trade/trade.sqlite", "desk/desk.sqlite", "predictions/polymarket.sqlite", "hyperliquid/orders.sqlite"}
+
+// Only call after taking the instance lock, before opening any services.
+// Even a read-only first SQLite connection can rebuild a damaged index.
+// Core owner setup and the signer use their own independent locks.
+func checkColdFinancialWAL(ctx context.Context, dir string) error {
+	for _, name := range financialSQLitePaths {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		path := filepath.Join(dir, filepath.FromSlash(name))
+		if parent := filepath.Dir(path); parent != filepath.Clean(dir) {
+			info, err := os.Lstat(parent)
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			if err != nil || !info.IsDir() {
+				return fmt.Errorf("invalid financial database directory for %s", filepath.Base(path))
+			}
+		}
+		if sqliteutil.LookupRegisteredDB(path) != nil {
+			return errors.New("financial database already open")
+		}
+		if info, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
+			for _, suffix := range []string{"-wal", "-shm", "-journal"} {
+				if _, err := os.Lstat(path + suffix); !errors.Is(err, os.ErrNotExist) {
+					return fmt.Errorf("incomplete financial database %s", filepath.Base(path))
+				}
+			}
+			continue
+		} else if err != nil || !info.Mode().IsRegular() {
+			return fmt.Errorf("invalid financial database %s", filepath.Base(path))
+		}
+		if err := sqliteutil.CheckWALCoverageContext(ctx, path); err != nil {
+			return fmt.Errorf("unverified SQLite WAL for %s, preserve the database and sidecars for recovery", filepath.Base(path))
+		}
+	}
+	return nil
 }
 
 // CheckpointWAL performs periodic WAL checkpointing + bounded incremental_vacuum + PRAGMA optimize

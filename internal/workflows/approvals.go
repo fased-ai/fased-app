@@ -362,29 +362,6 @@ func (s Runtime) RouteOrder(ctx context.Context, task tasks.Task, runID, nodeID 
 		req.AgentNote = "Workflow task " + task.Name
 	}
 
-	if req.Strategy == trade.StrategyGrid || req.Strategy == trade.StrategyDCA || req.Strategy == trade.StrategyTWAP {
-		if snap, sErr := ts.GetSnapshot(ctx); sErr == nil {
-			for i := range snap.Plans {
-				p := snap.Plans[i]
-				if p.BotID == task.ID && p.Strategy == req.Strategy && p.Status == trade.StatusActive && strings.EqualFold(p.Symbol, req.Symbol) {
-					if p.AccountID != req.AccountID || p.ExecutionMode != req.ExecutionMode || !strings.EqualFold(p.Venue, req.Venue) {
-						return nil, "", false, errors.New("active plan has a different account or venue; reconcile before continuing")
-					}
-					_, _ = ts.EvaluateActive(ctx)
-					if fresh, fErr := ts.GetSnapshot(ctx); fErr == nil {
-						for j := range fresh.Plans {
-							if fresh.Plans[j].ID == p.ID {
-								copyPlan := fresh.Plans[j]
-								return &copyPlan, "", true, nil
-							}
-						}
-					}
-					return &p, "", true, nil
-				}
-			}
-		}
-	}
-
 	if task.Imported() {
 		eng, err := s.Tasks()
 		if err != nil {
@@ -403,7 +380,7 @@ func (s Runtime) RouteOrder(ctx context.Context, task tasks.Task, runID, nodeID 
 	if err != nil {
 		return nil, "", false, err
 	}
-	return &plan, "", false, nil
+	return &plan, "", plan.Reused, nil
 }
 
 func (s Runtime) requireGrant(ctx context.Context, task tasks.Task) error {

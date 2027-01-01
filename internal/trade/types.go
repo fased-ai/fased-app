@@ -118,7 +118,10 @@ type AccountScope struct {
 
 // OrderRequest defines a unified multi-strategy order request across paper and gated live accounts.
 type OrderRequest struct {
-	PaperModel string `json:"paperModel,omitempty"`
+	IntentID      string  `json:"intentId,omitempty"`
+	PaperModel    string  `json:"paperModel,omitempty"`
+	PaperDelayMS  int     `json:"paperDelayMs,omitempty"`
+	PaperAheadQty float64 `json:"paperAheadQty,omitempty"`
 	// Server-side evidence only. Never accept scope or limits from HTTP.
 	CancelAfterMinute bool            `json:"-"`
 	TaskMaxUSD        float64         `json:"-"`
@@ -171,9 +174,16 @@ type OrderRequest struct {
 
 // OrderPlan persists a unified trade plan managed deterministically in SQLite.
 type OrderPlan struct {
-	Swap       *SwapBounds        `json:"swap,omitempty"`
-	PaperModel string             `json:"paperModel,omitempty"`
-	Depth      *PaperDepthReceipt `json:"depth,omitempty"`
+	// Result of this submission only, never a property of the stored order.
+	Reused         bool                    `json:"-"`
+	CancelRevision string                  `json:"cancelRevision,omitempty"`
+	StrategyTerms  string                  `json:"strategyTerms,omitempty"`
+	Maintenance    []marketdata.MarginBand `json:"maintenance,omitempty"`
+	ChildFills     map[string]float64      `json:"childFills,omitempty"`
+	IntentID       string                  `json:"intentId,omitempty"`
+	Swap           *SwapBounds             `json:"swap,omitempty"`
+	PaperModel     string                  `json:"paperModel,omitempty"`
+	Depth          *PaperDepthReceipt      `json:"depth,omitempty"`
 	// StopOpen identifies this halt's plans until authorized resume. Keep leg
 	// outcomes after resume for audit. Never treat a transport ACK as terminal.
 	StopOpen bool              `json:"stopOpen,omitempty"`
@@ -342,6 +352,8 @@ func (p *RiskPolicy) usage(venue, network string, paper bool) DailyUsage {
 
 // RiskPolicy enforces hard Go pre-trade bounds, daily loss/notional ceilings, and Portfolio Drawdown Circuit Breaker.
 type RiskPolicy struct {
+	CapitalCheckpoint CapitalCheckpoint `json:"capitalCheckpoint"`
+
 	DrawdownMembership              string          `json:"drawdownMembership,omitempty"`
 	Simulation                      SimulationUsage `json:"simulation"`
 	MaxOrderNotionalUSD             float64         `json:"maxOrderNotionalUsd"`
@@ -367,6 +379,8 @@ type RiskPolicy struct {
 
 // DrawdownVenueBreakdown reports per-venue equity & unrealized PnL contributing to the portfolio breaker.
 type DrawdownVenueBreakdown struct {
+	Capital *CapitalLedger `json:"-"`
+
 	Identity      string  `json:"-"`
 	AsOfMS        int64   `json:"asOfMs,omitempty"`
 	Venue         string  `json:"venue"`
@@ -378,6 +392,8 @@ type DrawdownVenueBreakdown struct {
 
 // PortfolioDrawdownStatus summarizes real-time cross-wallet equity, daily peak, drawdown, and circuit-breaker state.
 type PortfolioDrawdownStatus struct {
+	FlowAdjusted        bool                     `json:"flowAdjusted,omitempty"`
+	NetCapitalUSD       float64                  `json:"netCapitalUsd,omitempty"`
 	Enabled             bool                     `json:"enabled"`
 	Tripped             bool                     `json:"tripped"`
 	TrippedAt           int64                    `json:"trippedAt,omitempty"`
@@ -418,6 +434,7 @@ type KillState struct {
 
 // PaperAccount stores unified multi-venue paper trading balances, margin metrics, and execution assumptions.
 type PaperAccount struct {
+	DeficitUSD         float64 `json:"deficitUsd,omitempty"`
 	InitialCapitalUSD  float64 `json:"initialCapitalUsd"`
 	CashUSD            float64 `json:"cashUsd"`
 	EquityUSD          float64 `json:"equityUsd"`
@@ -453,6 +470,7 @@ type PaperAccountUpdate struct {
 
 // PaperPosition tracks a single netted open/closed/liquidated paper position in trade.sqlite.
 type PaperPosition struct {
+	Maintenance []marketdata.MarginBand `json:"maintenance,omitempty"`
 	// Portions already delivered to Journal. Position totals remain cumulative.
 	postedGross, postedFees float64
 	ID                      string          `json:"id"`
@@ -780,6 +798,9 @@ func NormalizeOrderRequest(req OrderRequest) (OrderRequest, error) {
 	if model != "" && (execMode != ExecutionModePaper || model != "standard" && model != "depth") {
 		return OrderRequest{}, errors.New("invalid Paper simulation model")
 	}
+	if req.PaperDelayMS < 0 || req.PaperDelayMS > 3000 || !isFiniteNonNeg(req.PaperAheadQty) || model != "depth" && (req.PaperDelayMS != 0 || req.PaperAheadQty != 0) {
+		return OrderRequest{}, errors.New("invalid Paper depth assumptions")
+	}
 	if model == "depth" {
 		switch venue {
 		case marketdata.VenueHyperliquid, marketdata.VenueHyperliquidTestnet, marketdata.VenueLighter, marketdata.VenueLighterTestnet:
@@ -842,7 +863,7 @@ func NormalizeOrderRequest(req OrderRequest) (OrderRequest, error) {
 		Side:              side,
 		Quantity:          req.Quantity,
 		AccountID:         accountID,
-		ExecutionMode:     execMode, PaperModel: model,
+		ExecutionMode:     execMode, PaperModel: model, PaperDelayMS: req.PaperDelayMS, PaperAheadQty: req.PaperAheadQty, IntentID: req.IntentID,
 		Source:          source,
 		BotID:           strings.TrimSpace(req.BotID),
 		AgentID:         strings.TrimSpace(req.AgentID),

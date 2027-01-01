@@ -2633,7 +2633,9 @@ func parseBatchExchangeStatuses(raw []byte) (BatchOrderSubmissionResult, error) 
 		var strStatus string
 		if json.Unmarshal(rawStatus, &strStatus) == nil {
 			trimmed := strings.TrimSpace(strStatus)
-			if strings.EqualFold(trimmed, "success") {
+			if trimmed == "waitingForFill" || trimmed == "waitingForTrigger" {
+				out.Statuses = append(out.Statuses, ExchangeSubmissionResult{State: "pending", Message: trimmed})
+			} else if strings.EqualFold(trimmed, "success") {
 				out.Statuses = append(out.Statuses, ExchangeSubmissionResult{State: "cancelled", Message: "success"})
 			} else {
 				out.Statuses = append(out.Statuses, ExchangeSubmissionResult{State: "rejected", Message: trimmed})

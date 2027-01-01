@@ -478,3 +478,57 @@ func TestStageEAuditPartitionLeaseShutdown(t *testing.T) {
 		}
 	}
 }
+
+func TestImportTimestampAndShape(t *testing.T) {
+	for _, stamp := range []string{"946684800", "946684800000", "946684800000000", "946684800000000000"} {
+		if got, err := parseCSVTimestamp(stamp); err != nil || got != 946684800 {
+			t.Errorf("%s became %d (%v)", stamp, got, err)
+		}
+	}
+	rows, err := ParseCSVOHLCV("2026-11-01T01:30:00-04:00,1,1,1,1\n2026-11-01T01:30:00-05:00,2,2,2,2")
+	if err != nil || len(rows) != 2 || rows[1].Time-rows[0].Time != 3600 {
+		t.Fatalf("repeated DST hour: %v, %v", rows, err)
+	}
+	for _, raw := range []string{
+		"2026-11-01T01:30:00,1,1,1,1",
+		"time,open,high,low,close,trades\n1795262400,1,1,1,1,oops",
+		"time,open,high,low,close,close\n1795262400,1,2,1,1,2",
+		"open,high,low,close,volume,time\n1,1,1,1,1",
+	} {
+		if got, e := ParseCSVOHLCV(raw); e == nil || len(got) > 0 {
+			t.Errorf("accepted malformed row %q", raw)
+		}
+	}
+}
+
+func TestWeeklyMarketBoundaries(t *testing.T) {
+	monday := time.Date(2026, 10, 26, 0, 0, 0, 0, time.UTC)
+	now := monday.AddDate(0, 0, 7)
+	const week = 7 * 86400
+	var bars []Candle
+	fc := newFeedCache(func() time.Time { return now })
+	defer fc.acquireInterval(VenueHyperliquid, "BTC", "1w")()
+	for i := 0; i < 7; i++ {
+		stamp := monday.AddDate(0, 0, i).Unix()
+		px := float64(i + 1)
+		bars = append(bars, Candle{Time: stamp, Open: px, Low: px, High: px, Close: px, Volume: 1})
+		fc.AppendTrade(VenueHyperliquid, "BTC", TradeTick{Time: stamp * 1000, Price: px, Size: 1})
+	}
+	active, _, _ := fc.GetCandles(VenueHyperliquid, "BTC", "1w", 10)
+	fc.UpsertCandles(VenueHyperliquid, "ETH", "1m", bars)
+	lazy, _, _ := fc.GetCandles(VenueHyperliquid, "ETH", "1w", 10)
+	for label, rows := range map[string][]Candle{"history": resampleCandles(bars, week), "active": active, "lazy": lazy, "index": rollupBars(bars, week)} {
+		if len(rows) != 1 || rows[0].Time != monday.Unix() || rows[0].Volume != 7 || rows[0].Open != 1 || rows[0].Close != 7 {
+			t.Errorf("%s split a UTC week into %d buckets", label, len(rows))
+		}
+	}
+	s, err := NewService(Config{FixtureMode: true, DataDir: t.TempDir(), Now: func() time.Time { return now }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	series, err := s.GetCandles(t.Context(), VenueHyperliquid, "BTC", "1w", TransformOptions{}, 2)
+	if err != nil || len(series.Candles) != 2 || series.Candles[1].Time != monday.Unix() {
+		t.Errorf("weekly fixture did not close at UTC Monday: %+v %v", series.Candles, err)
+	}
+}

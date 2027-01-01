@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -12,6 +13,13 @@ import (
 )
 
 const hlCatalogTTL = 15 * time.Second
+
+// Keep discovered subscriptions and instrument metadata on the same TTL.
+// A failed metadata request must not silently remove a market from price reads.
+type hlCatalog struct {
+	items    []Instrument
+	dexNames []string
+}
 
 type hlPerpDexEntry struct {
 	Name     string `json:"name"`
@@ -95,18 +103,48 @@ func parseHyperliquidHip3MetaAndAssetCtxsForVenue(venue, dex string, dexIndex in
 	return parseHyperliquidPerpUniverseAndCtxsForVenue(venue, raw, nowSec, strings.TrimSpace(dex), dexIndex)
 }
 
+// A table ID is local to the returned universe, including Testnet and HIP-3.
+func marginTables(rows [][2]json.RawMessage) map[int][]MarginBand {
+	out := map[int][]MarginBand{}
+	for _, row := range rows {
+		var id int
+		var table struct {
+			MarginTiers []struct {
+				LowerBound  string
+				MaxLeverage int
+			}
+		}
+		if json.Unmarshal(row[0], &id) != nil || json.Unmarshal(row[1], &table) != nil {
+			continue
+		}
+		var bands []MarginBand
+		for i, t := range table.MarginTiers {
+			from, ok := parseSignedFloatStrict(t.LowerBound)
+			if !ok || t.MaxLeverage < 1 || i == 0 && from != 0 || i > 0 && (from <= bands[i-1].From || t.MaxLeverage > table.MarginTiers[i-1].MaxLeverage) {
+				bands = nil
+				break
+			}
+			bands = append(bands, MarginBand{from, .5 / float64(t.MaxLeverage)})
+		}
+		out[id] = bands
+	}
+	return out
+}
+
 func parseHyperliquidPerpUniverseAndCtxsForVenue(venue string, raw []byte, nowSec int64, dex string, dexIndex int) ([]Instrument, error) {
 	var tuple [2]json.RawMessage
 	if err := json.Unmarshal(raw, &tuple); err != nil {
 		return nil, err
 	}
 	var meta struct {
-		Universe []struct {
-			Name         string `json:"name"`
-			SzDecimals   int    `json:"szDecimals"`
-			MaxLeverage  int    `json:"maxLeverage"`
-			OnlyIsolated bool   `json:"onlyIsolated"`
-			IsDelisted   bool   `json:"isDelisted"`
+		MarginTables [][2]json.RawMessage
+		Universe     []struct {
+			MarginTableID int
+			Name          string `json:"name"`
+			SzDecimals    int    `json:"szDecimals"`
+			MaxLeverage   int    `json:"maxLeverage"`
+			OnlyIsolated  bool   `json:"onlyIsolated"`
+			IsDelisted    bool   `json:"isDelisted"`
 		} `json:"universe"`
 	}
 	if err := json.Unmarshal(tuple[0], &meta); err != nil {
@@ -124,6 +162,7 @@ func parseHyperliquidPerpUniverseAndCtxsForVenue(venue string, raw []byte, nowSe
 	if len(tuple[1]) > 0 {
 		_ = json.Unmarshal(tuple[1], &ctxs)
 	}
+	tables := marginTables(meta.MarginTables)
 	isHip3 := dex != "" && dexIndex > 0
 	out := make([]Instrument, 0, len(meta.Universe))
 	for i, u := range meta.Universe {
@@ -143,6 +182,11 @@ func parseHyperliquidPerpUniverseAndCtxsForVenue(venue string, raw []byte, nowSe
 				base = rawName
 			}
 		}
+		bands, listed := tables[u.MarginTableID]
+		if !listed && u.MaxLeverage > 0 {
+			bands = []MarginBand{{Rate: .5 / float64(u.MaxLeverage)}}
+		}
+		var known bool
 		var markPx, oraclePx, prevPx, dayVol, funding, oiBase, chgPct float64
 		if i < len(ctxs) {
 			c := ctxs[i]
@@ -153,7 +197,7 @@ func parseHyperliquidPerpUniverseAndCtxsForVenue(venue string, raw []byte, nowSe
 			oraclePx, _ = parseFloatStrict(c.OraclePx)
 			prevPx, _ = parseFloatStrict(c.PrevDayPx)
 			dayVol, _ = parseFloatStrict(c.DayNtlVlm)
-			funding, _ = parseSignedFloatStrict(c.Funding)
+			funding, known = parseSignedFloatStrict(c.Funding)
 			oiBase, _ = parseFloatStrict(c.OpenInterest)
 			if prevPx > 0 && markPx > 0 {
 				chgPct = ((markPx - prevPx) / prevPx) * 100.0
@@ -174,20 +218,20 @@ func parseHyperliquidPerpUniverseAndCtxsForVenue(venue string, raw []byte, nowSe
 		}
 		strict := !isHip3 || strings.EqualFold(dex, "xyz")
 		out = append(out, Instrument{
-			Venue:           venue,
-			Symbol:          coinID,
-			CoinID:          coinID,
-			Base:            base,
-			Quote:           "USDC",
-			AssetClass:      assetClass,
-			LotSize:         lotSize,
-			MaxLeverage:     float64(u.MaxLeverage),
-			MarkPrice:       markPx,
-			OraclePrice:     oraclePx,
-			PrevDayPrice:    prevPx,
-			Change24hPct:    chgPct,
-			Volume24hUSD:    dayVol,
-			FundingRate:     funding,
+			Venue:        venue,
+			Symbol:       coinID,
+			CoinID:       coinID,
+			Base:         base,
+			Quote:        "USDC",
+			AssetClass:   assetClass,
+			LotSize:      lotSize,
+			MaxLeverage:  float64(u.MaxLeverage),
+			MarkPrice:    markPx,
+			OraclePrice:  oraclePx,
+			PrevDayPrice: prevPx,
+			Change24hPct: chgPct,
+			Volume24hUSD: dayVol,
+			Maintenance:  bands, FundingKnown: known, FundingRate: funding,
 			Funding8hRate:   funding * 8,
 			OpenInterestUSD: oiBase * markPx,
 			SzDecimals:      u.SzDecimals,
@@ -347,33 +391,24 @@ func (s *Service) listHyperliquidInstrumentsForVenue(ctx context.Context, venue 
 	}
 	cacheKey := hlCatalogCacheKey(venue)
 	infoURL := hlInfoURLForVenue(venue)
-	if s.hlCatalogCache != nil {
-		if hit, ok := s.hlCatalogCache.get(cacheKey); ok && len(hit) > 0 {
-			return hit, nil
-		}
-	}
-	res, err := s.flight.Do(ctx, cacheKey, func(ctx context.Context) (any, error) {
-		if s.hlCatalogCache != nil {
-			if hit, ok := s.hlCatalogCache.get(cacheKey); ok && len(hit) > 0 {
-				return hit, nil
-			}
-		}
+	catalog, err := s.hlCatalogCache.load(ctx, s.flight, cacheKey, func(ctx context.Context) (hlCatalog, error) {
 		fCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
 		rawPerp, pErr := s.client.postJSON(fCtx, infoURL, []byte(`{"type":"metaAndAssetCtxs"}`))
 		if pErr != nil {
-			return nil, pErr
+			return hlCatalog{}, pErr
 		}
 		perps, pErr := parseHyperliquidMetaAndAssetCtxsForVenue(venue, rawPerp, nowSec)
 		if pErr != nil || len(perps) == 0 {
 			if pErr == nil {
 				pErr = errors.New("empty Hyperliquid perp catalog")
 			}
-			return nil, pErr
+			return hlCatalog{}, pErr
 		}
 		combined := make([]Instrument, 0, len(perps)+160)
 		combined = append(combined, perps...)
 
+		var names []string
 		var mu sync.Mutex
 		var wg sync.WaitGroup
 
@@ -392,15 +427,8 @@ func (s *Service) listHyperliquidInstrumentsForVenue(ctx context.Context, venue 
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			rawDexs, dErr := s.client.postJSON(fCtx, infoURL, []byte(`{"type":"perpDexs"}`))
-			if dErr != nil {
-				return
-			}
-			dexs, pdErr := parseHyperliquidPerpDexs(rawDexs)
-			if pdErr != nil || len(dexs) == 0 {
-				return
-			}
-			dexs = selectTrackedHyperliquidPerpDexs(dexs, venue == VenueHyperliquidTestnet)
+			dexs := s.trackedHyperliquidDexs(fCtx, venue)
+			names = hlDexNames(dexs)
 			sem := make(chan struct{}, 4)
 			var dexWg sync.WaitGroup
 			for _, dex := range dexs {
@@ -431,16 +459,11 @@ func (s *Service) listHyperliquidInstrumentsForVenue(ctx context.Context, venue 
 		sort.SliceStable(combined, func(i, j int) bool {
 			return combined[i].Volume24hUSD > combined[j].Volume24hUSD
 		})
-		if s.hlCatalogCache != nil {
-			s.hlCatalogCache.set(cacheKey, combined, hlCatalogTTL)
-		}
-		return combined, nil
+		catalog := hlCatalog{items: combined, dexNames: names}
+		s.hlCatalogCache.set(cacheKey, catalog, hlCatalogTTL)
+		return catalog, nil
 	})
-	if err != nil {
-		return nil, err
-	}
-	items, _ := res.([]Instrument)
-	return items, nil
+	return catalog.items, err
 }
 
 func matchHyperliquidInstrumentCoin(items []Instrument, clean string) (string, bool) {
@@ -471,8 +494,8 @@ func (s *Service) resolveHyperliquidCoinForVenue(ctx context.Context, venue, sym
 	}
 	cacheKey := hlCatalogCacheKey(venue)
 	if s.hlCatalogCache != nil {
-		if hit, ok := s.hlCatalogCache.get(cacheKey); ok && len(hit) > 0 {
-			if coin, found := matchHyperliquidInstrumentCoin(hit, clean); found {
+		if hit, ok := s.hlCatalogCache.get(cacheKey); ok && len(hit.items) > 0 {
+			if coin, found := matchHyperliquidInstrumentCoin(hit.items, clean); found {
 				return coin
 			}
 		}
@@ -487,55 +510,60 @@ func (s *Service) resolveHyperliquidCoinForVenue(ctx context.Context, venue, sym
 	return venueQuerySymbol(venue, clean)
 }
 
-// listHyperliquidPerpDexNames returns all active HIP-3 perpDex names for Mainnet or Testnet,
-// reading from the cached catalog first or querying POST /info {"type":"perpDexs"}.
-func (s *Service) listHyperliquidPerpDexNames(ctx context.Context, venue string) []string {
+// Share only overlapping discovery reads for the same network and quota class.
+// The catalog needs original provider indexes, so consumers treat entries as read-only.
+func (s *Service) trackedHyperliquidDexs(ctx context.Context, venue string) []hlPerpDexEntry {
+	key := "perpDexs:" + venue
+	if ctx.Value(displayRead{}) == true {
+		key += ":display"
+	}
+	result, _ := s.flight.Do(ctx, key, func(shared context.Context) (any, error) {
+		raw, err := s.client.postJSON(shared, hlInfoURLForVenue(venue), []byte(`{"type":"perpDexs"}`))
+		if err != nil {
+			return nil, err
+		}
+		entries, err := parseHyperliquidPerpDexs(raw)
+		if err != nil {
+			return nil, err
+		}
+		return selectTrackedHyperliquidPerpDexs(entries, venue == VenueHyperliquidTestnet), nil
+	})
+	entries, _ := result.([]hlPerpDexEntry)
+	return entries
+}
+
+// A fallback subscription is useful but cannot establish snapshot coverage.
+func (s *Service) listHyperliquidPerpDexNames(ctx context.Context, venue string) ([]string, bool) {
 	if s == nil {
-		return nil
+		return nil, false
 	}
 	if venue != VenueHyperliquidTestnet {
 		venue = VenueHyperliquid
 	}
-	seen := make(map[string]struct{})
-	var out []string
-	add := func(raw string) {
-		name := strings.TrimSpace(raw)
-		if name == "" {
-			return
-		}
-		key := strings.ToLower(name)
-		if _, ok := seen[key]; ok {
-			return
-		}
-		seen[key] = struct{}{}
-		out = append(out, name)
-	}
-	if s.hlCatalogCache != nil {
-		if hit, ok := s.hlCatalogCache.get(hlCatalogCacheKey(venue)); ok && len(hit) > 0 {
-			for _, it := range hit {
-				if it.IsHip3 && strings.TrimSpace(it.Dex) != "" {
-					add(it.Dex)
-				}
-			}
-			if len(out) > 0 {
-				sort.Strings(out)
-				return out
-			}
-		}
+	if hit, ok := s.hlCatalogCache.get(hlCatalogCacheKey(venue)); ok && len(hit.dexNames) > 0 {
+		return slices.Clone(hit.dexNames), true
 	}
 	if !s.fixtureMode && s.client != nil {
 		qCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
 		defer cancel()
-		if raw, err := s.client.postJSON(qCtx, hlInfoURLForVenue(venue), []byte(`{"type":"perpDexs"}`)); err == nil {
-			if entries, pErr := parseHyperliquidPerpDexs(raw); pErr == nil {
-				for _, e := range selectTrackedHyperliquidPerpDexs(entries, venue == VenueHyperliquidTestnet) {
-					add(e.Name)
-				}
-			}
+		if names := hlDexNames(s.trackedHyperliquidDexs(qCtx, venue)); len(names) > 0 {
+			return names, true
 		}
 	}
-	if len(out) == 0 && (venue == VenueHyperliquid || venue == VenueHyperliquidTestnet) {
-		out = []string{"xyz"}
+	return []string{"xyz"}, false
+}
+
+func hlDexNames(entries []hlPerpDexEntry) []string {
+	seen := make(map[string]struct{}, len(entries))
+	out := make([]string, 0, len(entries))
+	for _, e := range entries {
+		name := strings.TrimSpace(e.Name)
+		key := strings.ToLower(name)
+		if _, ok := seen[key]; ok || name == "" {
+			continue
+		}
+		seen[key] = struct{}{}
+		out = append(out, name)
 	}
 	sort.Strings(out)
 	return out
@@ -612,11 +640,11 @@ func (s *Service) ResolveSymbolAliases(venue, symbol string) []string {
 	}
 	var items []Instrument
 	if s.hlCatalogCache != nil {
-		if hit, ok := s.hlCatalogCache.get(hlCatalogCacheKey(normVenue)); ok && len(hit) > 0 {
-			items = hit
+		if hit, ok := s.hlCatalogCache.get(hlCatalogCacheKey(normVenue)); ok && len(hit.items) > 0 {
+			items = hit.items
 		} else if normVenue == VenueHyperliquidTestnet {
-			if hitMain, ok := s.hlCatalogCache.get(hlCatalogCacheKey(VenueHyperliquid)); ok && len(hitMain) > 0 {
-				items = hitMain
+			if hitMain, ok := s.hlCatalogCache.get(hlCatalogCacheKey(VenueHyperliquid)); ok && len(hitMain.items) > 0 {
+				items = hitMain.items
 			}
 		}
 	}

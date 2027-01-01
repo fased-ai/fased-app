@@ -726,6 +726,7 @@ func ParseRSSOrAtom(raw []byte, src SourceConfig, now int64) ([]IntelEvent, erro
 		return nil, err
 	}
 
+	var canonical []IntelEvent
 	if len(raw) <= 65536 {
 		fetchSeed := news.Fetch{
 			SourceID:      src.ID,
@@ -760,7 +761,13 @@ func ParseRSSOrAtom(raw []byte, src SourceConfig, now int64) ([]IntelEvent, erro
 					Untrusted:    true,
 				})
 			}
-			return events, nil
+			// The small-feed parser omits summaries. Recover explicit
+			// editorial notices without broadening the set of admitted items.
+			lower := bytes.ToLower(raw)
+			if !bytes.Contains(lower, []byte("retract")) && !bytes.Contains(lower, []byte("withdraw")) && !bytes.Contains(lower, []byte("correction")) {
+				return events, nil
+			}
+			canonical = events
 		}
 	}
 
@@ -848,6 +855,20 @@ func ParseRSSOrAtom(raw []byte, src SourceConfig, now int64) ([]IntelEvent, erro
 				items = append(items, rawFeedItem{title: it.Title, link: link, pub: pub, desc: it.Description})
 			}
 		}
+	}
+
+	if canonical != nil {
+		notices := make(map[string]string)
+		for _, item := range items {
+			text := StripUntrustedMarkup(item.desc, 280)
+			if isWithdrawal(text) || strings.HasPrefix(strings.ToLower(text), "correction:") {
+				notices[makeEventID(src.ID, strings.TrimSpace(item.link), StripUntrustedMarkup(item.title, 280))] = text
+			}
+		}
+		for i := range canonical {
+			canonical[i].Summary = notices[canonical[i].ID]
+		}
+		return canonical, nil
 	}
 
 	events := make([]IntelEvent, 0, len(items))

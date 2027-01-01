@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"maps"
 	"math"
 	"sort"
 	"strings"
@@ -50,6 +51,7 @@ CREATE TABLE IF NOT EXISTS news_raw_items (
 	summary TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_news_raw_received ON news_raw_items(received_at_ms DESC);
+CREATE INDEX IF NOT EXISTS idx_news_raw_source_url ON news_raw_items(source_id,url);
 CREATE INDEX IF NOT EXISTS idx_news_raw_source_sha ON news_raw_items(source_id, body_sha256);
 
 CREATE TABLE IF NOT EXISTS news_stories (
@@ -84,6 +86,16 @@ CREATE TABLE IF NOT EXISTS news_stories (
 );
 CREATE INDEX IF NOT EXISTS idx_news_stories_recent ON news_stories(last_seen_ms DESC, importance DESC);
 CREATE INDEX IF NOT EXISTS idx_news_stories_cat ON news_stories(category, last_seen_ms DESC);
+
+CREATE TABLE IF NOT EXISTS news_revisions (
+    event_id TEXT PRIMARY KEY,
+    story_id TEXT NOT NULL UNIQUE,
+    root_event_id TEXT NOT NULL,
+    root_story_id TEXT NOT NULL,
+    revision INTEGER NOT NULL,
+    UNIQUE(root_event_id,revision)
+);
+CREATE INDEX IF NOT EXISTS idx_intel_event_story ON intel_events(story_id);
 
 CREATE TABLE IF NOT EXISTS news_analyses (
 	story_id TEXT PRIMARY KEY,
@@ -164,11 +176,27 @@ ON CONFLICT(id) DO NOTHING
 		if lane == "" {
 			lane = LaneBroad
 		}
-		if _, err := stmt.ExecContext(ctx,
+		result, err := stmt.ExecContext(ctx,
 			it.ID, it.SourceID, it.BodySHA256, it.PublishedAt, it.ReceivedAtMs,
 			it.URL, boolToInt(it.LinkVerified), lane, it.Title, it.Summary,
-		); err != nil {
+		)
+		if err != nil {
 			return err
+		}
+		n, err := result.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			// ON CONFLICT DO NOTHING is safe only for the same source receipt.
+			var present bool
+			if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM news_raw_items
+				WHERE id=? AND source_id=? AND body_sha256=?)`, it.ID, it.SourceID, it.BodySHA256).Scan(&present); err != nil {
+				return err
+			}
+			if !present {
+				return errors.New("news raw item missing or conflicting")
+			}
 		}
 	}
 	return nil
@@ -194,71 +222,65 @@ func (s *store) upsertRawItems(ctx context.Context, items []RawNewsItem, nowMs i
 	return tx.Commit()
 }
 
-// existingRawKeys checks whether candidate event IDs or (source_id, body_sha256) hashes
-// already exist in SQLite so duplicate feed items are suppressed before scoring or publishing.
-func (s *store) existingRawKeys(ctx context.Context, ids []string, sourceID string, shas []string) (map[string]bool, map[string]bool) {
-	seenIDs := make(map[string]bool)
-	seenSHAs := make(map[string]bool)
-	if s == nil || (len(ids) == 0 && len(shas) == 0) {
-		return seenIDs, seenSHAs
-	}
+type rawKey struct {
+	published int64
+	id        string
+}
+
+// Check a batch using the primary key and source indexes. Never treat a
+// failed read as proof that a conflicting article can be overwritten.
+func (s *store) existingRawKeys(ctx context.Context, source string, ids, shas, links []string) (map[string]rawKey, map[string]bool, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	if s.closed || s.db == nil {
-		return seenIDs, seenSHAs
+	if s.closed {
+		return nil, nil, errors.New("worldintel store closed")
 	}
-	db := s.reader()
-	const chunkSize = 200
-	for start := 0; start < len(ids); start += chunkSize {
-		end := minInt(start+chunkSize, len(ids))
-		batch := ids[start:end]
-		args := make([]any, len(batch))
-		placeholders := make([]string, len(batch))
-		for i, id := range batch {
-			args[i] = id
-			placeholders[i] = "?"
-		}
-		rows, err := db.QueryContext(ctx,
-			`SELECT id FROM news_raw_items WHERE id IN (`+strings.Join(placeholders, ",")+`)`,
-			args...,
-		)
-		if err == nil {
-			for rows.Next() {
-				var id string
-				if rows.Scan(&id) == nil && id != "" {
-					seenIDs[id] = true
-				}
-			}
-			rows.Close()
-		}
+	array := func(v []string) string { b, _ := json.Marshal(v); return string(b) }
+	rows, err := s.reader().QueryContext(ctx, `
+ SELECT 'id',id,CASE WHEN source_id=? THEN published_at ELSE 0 END,id FROM news_raw_items WHERE id IN (SELECT value FROM json_each(?))
+ UNION ALL SELECT 'sha',body_sha256,0,'' FROM news_raw_items WHERE source_id=? AND body_sha256 IN (SELECT value FROM json_each(?))
+ UNION ALL SELECT 'url',url,published_at,id FROM news_raw_items WHERE source_id=? AND url IN (SELECT value FROM json_each(?)) ORDER BY 3,4`,
+		source, array(ids), source, array(shas), source, array(links))
+	if err != nil {
+		return nil, nil, err
 	}
-	if sourceID != "" && len(shas) > 0 {
-		for start := 0; start < len(shas); start += chunkSize {
-			end := minInt(start+chunkSize, len(shas))
-			batch := shas[start:end]
-			args := make([]any, 0, len(batch)+1)
-			args = append(args, sourceID)
-			placeholders := make([]string, len(batch))
-			for i, sha := range batch {
-				args = append(args, sha)
-				placeholders[i] = "?"
-			}
-			rows, err := db.QueryContext(ctx,
-				`SELECT body_sha256 FROM news_raw_items WHERE source_id = ? AND body_sha256 IN (`+strings.Join(placeholders, ",")+`)`,
-				args...,
-			)
-			if err == nil {
-				for rows.Next() {
-					var sha string
-					if rows.Scan(&sha) == nil && sha != "" {
-						seenSHAs[sha] = true
-					}
-				}
-				rows.Close()
-			}
+	defer rows.Close()
+	published := map[string]rawKey{}
+	seen := map[string]bool{}
+	for rows.Next() {
+		var kind, key, id string
+		var ts int64
+		if err = rows.Scan(&kind, &key, &ts, &id); err != nil {
+			return nil, nil, err
+		}
+		if kind == "sha" {
+			seen[key] = true
+		} else if _, have := published[kind+key]; !have {
+			published[kind+key] = rawKey{ts, id}
 		}
 	}
-	return seenIDs, seenSHAs
+	return published, seen, rows.Err()
+}
+
+// Cold start needs the secondary wire copies too, not just the selected lead.
+func (s *store) restoreOrigins(r *storyRing) error {
+	rows, err := s.reader().Query(`SELECT st.story_id,raw.title,raw.summary,raw.url FROM
+ (SELECT story_id,event_ids_json,mention_count FROM news_stories ORDER BY last_seen_ms DESC LIMIT ?) st
+ JOIN json_each(CASE WHEN json_valid(st.event_ids_json) THEN st.event_ids_json ELSE '[]' END) ids JOIN news_raw_items raw ON raw.id=ids.value WHERE st.mention_count>1`, maxStoriesRetained)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, title, summary, link string
+		if err = rows.Scan(&id, &title, &summary, &link); err != nil {
+			return err
+		}
+		if e := r.entries[id]; e != nil {
+			e.newOrigin(title, summary, link)
+		}
+	}
+	return rows.Err()
 }
 
 func upsertStoriesTx(ctx context.Context, tx *sql.Tx, stories []CanonicalStory) error {
@@ -303,14 +325,14 @@ ON CONFLICT(story_id) DO UPDATE SET
 		tickBytes, _ := json.Marshal(st.Tickers)
 		pubBytes, _ := json.Marshal(st.Publishers)
 		evBytes, _ := json.Marshal(st.EventIDs)
-		if _, err := stmt.ExecContext(ctx,
+		if err := requireNewsWrite(stmt.ExecContext(ctx,
 			st.StoryID, st.Title, st.Summary, st.PrimaryURL, st.Category, st.Catalyst,
 			st.Region, st.CountryCode, st.Lat, st.Lon, string(tickBytes),
 			st.Importance, st.Credibility, st.Phase, st.Velocity, st.VelocityTrend,
 			st.UniquePublishers, st.MentionCount, string(pubBytes), string(evBytes),
 			st.FirstSeenMs, st.LastSeenMs, st.PublishedAt, st.ReceivedAtMs, st.Lane,
 			st.Sentiment, boolToInt(st.IsOpinion), boolToInt(st.IsHistorical),
-		); err != nil {
+		)); err != nil {
 			return err
 		}
 	}
@@ -341,11 +363,12 @@ func (s *store) upsertStories(ctx context.Context, stories []CanonicalStory, now
 // source statistics atomically in a single SQLite transaction.
 func (s *store) persistIngestBatchTx(
 	ctx context.Context,
+	src SourceConfig,
 	rawItems []RawNewsItem,
 	stories []CanonicalStory,
 	events []IntelEvent,
 	statDeltas []sourceStatDelta,
-	nowSec int64,
+	nowSec int64, retired map[string]bool,
 ) error {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -366,8 +389,16 @@ func (s *store) persistIngestBatchTx(
 	if err := upsertEventsTx(ctx, tx, events); err != nil {
 		return err
 	}
+	if err := recordRevisions(ctx, tx, events, stories, retired); err != nil {
+		return err
+	}
 	if err := recordSourceStatsTx(ctx, tx, statDeltas, nowSec); err != nil {
 		return err
+	}
+	if src.ETag != "" || src.LastModified != "" {
+		if err := writeSourceValidators(ctx, tx, src.ID, src.ETag, src.LastModified); err != nil {
+			return err
+		}
 	}
 	return tx.Commit()
 }
@@ -385,7 +416,8 @@ func (s *store) loadRecentStories(ctx context.Context, sinceMs int64, limit int)
 SELECT story_id, title, summary, primary_url, category, catalyst, region, country_code, lat, lon,
        tickers_json, importance, credibility, phase, velocity, velocity_trend, unique_publishers,
        mention_count, publishers_json, event_ids_json, first_seen_ms, last_seen_ms, published_at,
-       received_at_ms, lane, sentiment, is_opinion, is_historical
+       received_at_ms, lane, sentiment, is_opinion, is_historical,
+       coalesce((SELECT root_story_id FROM news_revisions r WHERE r.story_id=news_stories.story_id),'')
 FROM news_stories
 WHERE last_seen_ms >= ?
 ORDER BY last_seen_ms DESC, importance DESC
@@ -407,7 +439,7 @@ LIMIT ?
 			&st.Importance, &st.Credibility, &st.Phase, &st.Velocity, &st.VelocityTrend,
 			&st.UniquePublishers, &st.MentionCount, &pubJSON, &evJSON,
 			&st.FirstSeenMs, &st.LastSeenMs, &st.PublishedAt, &st.ReceivedAtMs, &st.Lane,
-			&st.Sentiment, &opInt, &histInt,
+			&st.Sentiment, &opInt, &histInt, &st.RevisionOf,
 		); err != nil {
 			return nil, err
 		}
@@ -429,11 +461,12 @@ func (s *store) upsertAnalysis(ctx context.Context, a NewsAnalysis, nowMs int64)
 		return errors.New("worldintel store closed")
 	}
 	impBytes, _ := json.Marshal(a.AssetImpacts)
-	if _, err := s.db.ExecContext(ctx, `
+	res, err := s.db.ExecContext(ctx, `
 INSERT INTO news_analyses
 	(story_id, materiality, surprise, horizon, thesis, invalidation, action, asset_impacts_json,
 	 provider, model, tokens_in, tokens_out, cost_micro_usd, analyzed_at_ms)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+WHERE NOT EXISTS (SELECT 1 FROM news_stories WHERE story_id=?1 AND phase IN ('superseded','retracted'))
 ON CONFLICT(story_id) DO UPDATE SET
 	materiality = excluded.materiality,
 	surprise = excluded.surprise,
@@ -449,8 +482,14 @@ ON CONFLICT(story_id) DO UPDATE SET
 	cost_micro_usd = excluded.cost_micro_usd,
 	analyzed_at_ms = excluded.analyzed_at_ms
 `, a.StoryID, a.Materiality, a.Surprise, a.Horizon, a.Thesis, a.Invalidation, a.Action,
-		string(impBytes), a.Provider, a.Model, a.TokensIn, a.TokensOut, a.CostMicroUSD, a.AnalyzedAtMs); err != nil {
+		string(impBytes), a.Provider, a.Model, a.TokensIn, a.TokensOut, a.CostMicroUSD, a.AnalyzedAtMs)
+	if err != nil {
 		return err
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return err
+	} else if n == 0 {
+		return errors.New("analysis superseded during triage")
 	}
 	if nowMs > analysisRetentionMs {
 		_, _ = s.db.ExecContext(ctx, `DELETE FROM news_analyses WHERE analyzed_at_ms < ?`, nowMs-analysisRetentionMs)
@@ -469,7 +508,7 @@ func (s *store) getAnalysis(ctx context.Context, storyID string) (NewsAnalysis, 
 	err := s.reader().QueryRowContext(ctx, `
 SELECT story_id, materiality, surprise, horizon, thesis, invalidation, action, asset_impacts_json,
        provider, model, tokens_in, tokens_out, cost_micro_usd, analyzed_at_ms
-FROM news_analyses WHERE story_id = ?
+FROM news_analyses WHERE story_id = ? AND NOT EXISTS (SELECT 1 FROM news_stories s WHERE s.story_id=news_analyses.story_id AND s.phase IN ('superseded','retracted'))
 `, storyID).Scan(
 		&a.StoryID, &a.Materiality, &a.Surprise, &a.Horizon, &a.Thesis, &a.Invalidation, &a.Action,
 		&impJSON, &a.Provider, &a.Model, &a.TokensIn, &a.TokensOut, &a.CostMicroUSD, &a.AnalyzedAtMs,
@@ -507,7 +546,7 @@ func (s *store) listAnalysesForStories(ctx context.Context, storyIDs []string) (
 	rows, err := s.reader().QueryContext(ctx, `
 SELECT story_id, materiality, surprise, horizon, thesis, invalidation, action, asset_impacts_json,
        provider, model, tokens_in, tokens_out, cost_micro_usd, analyzed_at_ms
-FROM news_analyses WHERE story_id IN (`+strings.Join(placeholders, ",")+`)
+FROM news_analyses WHERE NOT EXISTS (SELECT 1 FROM news_stories s WHERE s.story_id=news_analyses.story_id AND s.phase IN ('superseded','retracted')) AND story_id IN (`+strings.Join(placeholders, ",")+`)
 `, args...)
 	if err != nil {
 		return nil, err
@@ -668,7 +707,7 @@ FROM news_source_stats WHERE source_id = ?
 		if tier == 0 {
 			tier = TierEstablished
 		}
-		if _, err := tx.ExecContext(ctx, `
+		if err := requireNewsWrite(tx.ExecContext(ctx, `
 INSERT INTO news_source_stats
 	(source_id, source_name, lane, tier, items_ingested, first_to_break_count, lag_samples_json,
 	 median_lag_sec, corroborated_count, false_alarm_count, avg_post_15m_move_bps, updated_at)
@@ -684,7 +723,7 @@ ON CONFLICT(source_id) DO UPDATE SET
 	corroborated_count = excluded.corroborated_count,
 	false_alarm_count = excluded.false_alarm_count,
 	updated_at = excluded.updated_at
-`, agg.sourceID, agg.sourceName, lane, tier, items, ftb, string(newLagsBytes), medianLag, corr, fa, avgBps, nowSec); err != nil {
+`, agg.sourceID, agg.sourceName, lane, tier, items, ftb, string(newLagsBytes), medianLag, corr, fa, avgBps, nowSec)); err != nil {
 			return err
 		}
 	}
@@ -854,6 +893,7 @@ type storyRingEntry struct {
 	vec           [lexicalVectorDims]float32
 	tokens        []string
 	pubSet        map[string]bool
+	origins       map[string]bool
 	eventIDSet    map[string]bool
 	bestTier      int
 	bestRisk      string
@@ -935,6 +975,10 @@ func (r *storyRing) markSeenEvent(eventID, sourceID, bodySHA string, nowMs int64
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.markSeenLocked(eventID, sourceID, bodySHA, nowMs)
+}
+
+func (r *storyRing) markSeenLocked(eventID, sourceID, bodySHA string, nowMs int64) {
 	if r.seenEventIDs == nil {
 		r.seenEventIDs = make(map[string]int64, 1024)
 	}
@@ -947,6 +991,24 @@ func (r *storyRing) markSeenEvent(eventID, sourceID, bodySHA string, nowMs int64
 	if sourceID != "" && bodySHA != "" {
 		r.seenSourceSHA[sourceID+"|"+bodySHA] = nowMs
 	}
+}
+
+// Track copies separately from publisher families. A shared article URL
+// or the same wire text under a different masthead adds only a mention.
+func (e *storyRingEntry) newOrigin(title, summary, link string) bool {
+	if e.origins == nil {
+		e.origins = make(map[string]bool)
+	}
+	normalize := func(v string) string { return strings.ToLower(strings.Join(strings.Fields(v), " ")) }
+	text := makeEventID("copy", normalize(StripTrailingPublisher(title)), normalize(summary))
+	link, _, _ = strings.Cut(link, "#")
+	link, _, _ = strings.Cut(link, "?")
+	fresh := !e.origins[text] && !e.origins[link]
+	e.origins[text] = true
+	if link != "" {
+		e.origins[link] = true
+	}
+	return fresh
 }
 
 func (r *storyRing) seed(stories []CanonicalStory) {
@@ -977,6 +1039,7 @@ func (r *storyRing) seed(stories []CanonicalStory) {
 			bestTier:   TierEstablished,
 			bestRisk:   RiskUnknown,
 		}
+		r.entries[st.StoryID].newOrigin(st.Title, st.Summary, st.PrimaryURL)
 		r.indexEntryLocked(st.StoryID, toks)
 	}
 }
@@ -985,6 +1048,16 @@ func (r *storyRing) seed(stories []CanonicalStory) {
 // reworded-report match) or creates a new canonical story. Returns the updated story,
 // whether this source was first-to-break, and lag in seconds vs the story's firstSeenMs.
 func (r *storyRing) clusterEvent(ev IntelEvent, src SourceConfig, flags NoiseFlags, nowMs int64) (CanonicalStory, bool, float64) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	st, first, lag := r.clusterLocked(ev, src, flags, nowMs, nil)
+	r.markSeenLocked(ev.ID, firstNonEmpty(ev.SourceID, src.ID), ev.BodySHA256, nowMs)
+	return st, first, lag
+}
+
+// Only the stories changed by this batch need an undo copy. Never expose
+// tentative revisions or mark them seen until the SQLite transaction commits.
+func (r *storyRing) clusterLocked(ev IntelEvent, src SourceConfig, flags NoiseFlags, nowMs int64, before map[string]*storyRingEntry) (CanonicalStory, bool, float64) {
 	vec := BuildLexicalVector(ev.Title)
 	incomingTokens := extractStoryIndexTokens(ev.Title)
 	pubFamily := CanonicalPublisherFamily(ev.SourceName, src.Endpoint)
@@ -1003,9 +1076,6 @@ func (r *storyRing) clusterEvent(ev IntelEvent, src SourceConfig, flags NoiseFla
 	if lane == "" {
 		lane = LaneBroad
 	}
-
-	r.mu.Lock()
-	defer r.mu.Unlock()
 
 	// Evict stories & dedupe keys older than 96h at most once per 60 seconds (or when ring is large).
 	cutoffMs := nowMs - hotRingWindowMs
@@ -1051,6 +1121,13 @@ func (r *storyRing) clusterEvent(ev IntelEvent, src SourceConfig, flags NoiseFla
 				if ent == nil || ent.story.LastSeenMs < cutoffMs {
 					continue
 				}
+				if ent.story.retired() || ent.story.Phase == PhaseCorrected {
+					// A late copy of a retired headline is evidence only.
+					if ev.Phase == "" && ent.story.retired() && strings.EqualFold(StripTrailingPublisher(ent.story.Title), StripTrailingPublisher(ev.Title)) {
+						return cloneCanonicalStory(ent.story), false, 0
+					}
+					continue
+				}
 				sim := CosineSim512(vec, ent.vec)
 				matched := sim >= StorySimilarityThreshold
 				if !matched && !ent.pubSet[pubFamily] && RewordedReportMatch(ev.Title, ent.story.Title) {
@@ -1067,8 +1144,12 @@ func (r *storyRing) clusterEvent(ev IntelEvent, src SourceConfig, flags NoiseFla
 		}
 	}
 
-	if bestEntry == nil {
+	revision := strings.HasPrefix(ev.ID, "rev_")
+	if bestEntry == nil || revision || ev.Phase == PhaseRetracted {
 		storyID := MakeStoryID(ev.Title, nowMs)
+		if revision || ev.Phase == PhaseRetracted {
+			storyID = "st_" + ev.ID
+		}
 		ageHours := math.Max(0, float64(nowMs/1000-ev.PublishedAt)/3600.0)
 		imp := ComputeImportanceScore(ev.Urgency, tier, 1, ageHours, ev.Title, flags)
 		cred := ComputeCredibilityScore(tier, risk, 1)
@@ -1103,6 +1184,18 @@ func (r *storyRing) clusterEvent(ev IntelEvent, src SourceConfig, flags NoiseFla
 			IsHistorical:     flags.IsHistorical,
 			Untrusted:        true,
 		}
+		if ev.Phase == PhaseRetracted || ev.Phase == PhaseCorrected {
+			st.Phase = ev.Phase
+		}
+		if ev.Phase == PhaseRetracted {
+			st.IsHistorical = true
+			st.Importance = 0
+			st.Credibility = 0
+			st.Sentiment = "neutral"
+		}
+		if _, ok := before[storyID]; before != nil && !ok {
+			before[storyID] = r.entries[storyID]
+		}
 		if prev := r.entries[storyID]; prev != nil {
 			r.unindexEntryLocked(storyID, prev.tokens)
 		}
@@ -1116,20 +1209,26 @@ func (r *storyRing) clusterEvent(ev IntelEvent, src SourceConfig, flags NoiseFla
 			bestRisk:      risk,
 			bestClickbait: flags.IsClickbait,
 		}
+		r.entries[storyID].newOrigin(st.Title, st.Summary, st.PrimaryURL)
 		r.indexEntryLocked(storyID, incomingTokens)
-		if ev.ID != "" {
-			r.seenEventIDs[ev.ID] = nowMs
-		}
-		if srcID := firstNonEmpty(ev.SourceID, src.ID); srcID != "" && ev.BodySHA256 != "" {
-			r.seenSourceSHA[srcID+"|"+ev.BodySHA256] = nowMs
-		}
-		if len(r.entries) > maxStoriesRetained {
+		if before == nil && len(r.entries) > maxStoriesRetained {
 			r.evictOldestLocked()
 		}
 		return cloneCanonicalStory(st), true, 0
 	}
 
 	// Merge into existing canonical story.
+	id := bestEntry.story.StoryID
+	if _, ok := before[id]; before != nil && !ok {
+		before[id] = bestEntry
+		next := *bestEntry
+		next.story = cloneCanonicalStory(bestEntry.story)
+		next.pubSet = maps.Clone(bestEntry.pubSet)
+		next.eventIDSet = maps.Clone(bestEntry.eventIDSet)
+		next.origins = maps.Clone(bestEntry.origins)
+		bestEntry = &next
+		r.entries[id] = bestEntry
+	}
 	st := &bestEntry.story
 	isNewEvent := !bestEntry.eventIDSet[ev.ID]
 	if isNewEvent {
@@ -1137,13 +1236,9 @@ func (r *storyRing) clusterEvent(ev IntelEvent, src SourceConfig, flags NoiseFla
 		st.EventIDs = append(st.EventIDs, ev.ID)
 		st.MentionCount++
 	}
-	if ev.ID != "" {
-		r.seenEventIDs[ev.ID] = nowMs
-	}
-	if srcID := firstNonEmpty(ev.SourceID, src.ID); srcID != "" && ev.BodySHA256 != "" {
-		r.seenSourceSHA[srcID+"|"+ev.BodySHA256] = nowMs
-	}
-	if !bestEntry.pubSet[pubFamily] {
+	freshOrigin := bestEntry.newOrigin(ev.Title, ev.Summary, ev.URL)
+	independent := freshOrigin && !bestEntry.pubSet[pubFamily]
+	if independent {
 		bestEntry.pubSet[pubFamily] = true
 		st.Publishers = uniqueSortedStrings(append(st.Publishers, pubFamily))
 		st.UniquePublishers = len(st.Publishers)
@@ -1195,7 +1290,10 @@ func (r *storyRing) clusterEvent(ev IntelEvent, src SourceConfig, flags NoiseFla
 	st.Credibility = ComputeCredibilityScore(bestEntry.bestTier, bestEntry.bestRisk, st.UniquePublishers)
 
 	lagSec := math.Max(0, float64(nowMs-st.FirstSeenMs)/1000.0)
-	return cloneCanonicalStory(*st), false, lagSec
+	out := cloneCanonicalStory(*st)
+	out.corroborated = independent
+	out.syndicated = !freshOrigin
+	return out, false, lagSec
 }
 
 func cloneCanonicalStory(st CanonicalStory) CanonicalStory {
@@ -1221,7 +1319,9 @@ func (r *storyRing) get(storyID string, nowMs int64) (CanonicalStory, bool) {
 	st := cloneCanonicalStory(ent.story)
 	sinceLastHours := math.Max(0, float64(nowMs-st.LastSeenMs)/3_600_000.0)
 	ageHours := math.Max(0, float64(nowMs-st.FirstSeenMs)/3_600_000.0)
-	st.Phase = ComputeStoryPhase(st.MentionCount, ageHours, sinceLastHours)
+	if !st.retired() && st.Phase != PhaseCorrected {
+		st.Phase = ComputeStoryPhase(st.MentionCount, ageHours, sinceLastHours)
+	}
 	return st, true
 }
 
@@ -1258,6 +1358,9 @@ func (r *storyRing) query(filter StoryFilter, nowMs int64) []CanonicalStory {
 	out := make([]CanonicalStory, 0, minInt(len(r.entries), limit))
 	for _, ent := range r.entries {
 		st := ent.story
+		if st.Phase == PhaseSuperseded {
+			continue
+		}
 		if filter.SinceMs > 0 && st.LastSeenMs < filter.SinceMs {
 			continue
 		}
@@ -1297,7 +1400,9 @@ func (r *storyRing) query(filter StoryFilter, nowMs int64) []CanonicalStory {
 		sinceLastHours := math.Max(0, float64(nowMs-st.LastSeenMs)/3_600_000.0)
 		ageHours := math.Max(0, float64(nowMs-st.FirstSeenMs)/3_600_000.0)
 		st = cloneCanonicalStory(st)
-		st.Phase = ComputeStoryPhase(st.MentionCount, ageHours, sinceLastHours)
+		if !st.retired() && st.Phase != PhaseCorrected {
+			st.Phase = ComputeStoryPhase(st.MentionCount, ageHours, sinceLastHours)
+		}
 		out = append(out, st)
 	}
 
@@ -1314,4 +1419,95 @@ func (r *storyRing) query(filter StoryFilter, nowMs int64) []CanonicalStory {
 		out = out[:limit]
 	}
 	return out
+}
+
+// The single SQLite writer assigns the next receipt revision. Neither the
+// reported publication time nor the order of delivery is a version clock.
+func recordRevisions(ctx context.Context, tx *sql.Tx, events []IntelEvent, stories []CanonicalStory, retired map[string]bool) error {
+	for i := range events {
+		ev := &events[i]
+		if ev.RevisionOf == "" {
+			continue
+		}
+		var root, story, lead string
+		err := tx.QueryRowContext(ctx, `
+SELECT coalesce(r.root_event_id,e.id),coalesce(r.root_story_id,e.story_id),coalesce(json_extract(s.event_ids_json,'$[0]'),'')
+FROM intel_events e LEFT JOIN news_revisions r ON r.event_id=e.id
+JOIN news_stories s ON s.story_id=e.story_id
+WHERE e.id=? AND e.source_id=?`, ev.RevisionOf, ev.SourceID).Scan(&root, &story, &lead)
+		if errors.Is(err, sql.ErrNoRows) {
+			return errors.New("news revision has no attributable original")
+		}
+		if err != nil {
+			return err
+		}
+		// A syndicated copy cannot withdraw another publisher's lead.
+		ownsLead := lead == root
+		if root != ev.RevisionOf {
+			if err = tx.QueryRowContext(ctx, "SELECT coalesce(json_extract(event_ids_json,'$[0]'),'') FROM news_stories WHERE story_id=?", story).Scan(&lead); err != nil {
+				return err
+			}
+			ownsLead = lead == root
+		}
+		ev.RevisionOf = root
+		if err = tx.QueryRowContext(ctx, `INSERT INTO news_revisions(event_id,story_id,root_event_id,root_story_id,revision)
+SELECT ?,?,?,?,coalesce(max(revision),0)+1 FROM news_revisions WHERE root_event_id=? RETURNING revision`,
+			ev.ID, ev.StoryID, root, story, root).Scan(&ev.Revision); err != nil {
+			return err
+		}
+		for j := range stories {
+			if stories[j].StoryID == ev.StoryID {
+				stories[j].RevisionOf = story
+				break
+			}
+		}
+		// An unseen older edition must not reverse a publisher withdrawal.
+		if ev.Phase != PhaseRetracted {
+			var withdrawn bool
+			err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM news_revisions r JOIN news_stories s ON s.story_id=r.story_id WHERE r.root_event_id=? AND s.phase='retracted')`, root).Scan(&withdrawn)
+			if err != nil {
+				return err
+			}
+			if withdrawn {
+				if _, err = tx.ExecContext(ctx, "UPDATE news_stories SET phase='superseded',is_historical=1,importance=0 WHERE story_id=?", ev.StoryID); err != nil {
+					return err
+				}
+				retired[ev.StoryID] = true
+				continue
+			}
+		}
+		if !ownsLead {
+			if _, err = tx.ExecContext(ctx, "UPDATE intel_events SET phase='superseded',is_historical=1,urgency=0 WHERE id=?", root); err != nil {
+				return err
+			}
+		}
+		rows, err := tx.QueryContext(ctx, `UPDATE news_stories SET phase='superseded',is_historical=1,importance=0
+WHERE phase!='superseded' AND ((story_id=? AND ?) OR story_id IN
+(SELECT story_id FROM news_revisions WHERE root_event_id=? AND revision<?)) RETURNING story_id`, story, ownsLead, root, ev.Revision)
+		if err != nil {
+			return err
+		}
+		for rows.Next() {
+			var id string
+			if err = rows.Scan(&id); err != nil {
+				rows.Close()
+				return err
+			}
+			retired[id] = true
+		}
+		if err = errors.Join(rows.Err(), rows.Close()); err != nil {
+			return err
+		}
+	}
+	for id := range retired {
+		for _, q := range []string{
+			"UPDATE intel_events SET phase='superseded',is_historical=1,importance=0,urgency=0 WHERE story_id=?",
+			"DELETE FROM news_outcome_checkpoints WHERE story_id=? AND eval_24h_done=0",
+		} {
+			if _, err := tx.ExecContext(ctx, q, id); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }

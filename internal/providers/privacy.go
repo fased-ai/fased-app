@@ -222,27 +222,35 @@ func Stream(ctx context.Context, s *Connections, t Route, p agents.Prompt, cb ag
 	cb.OnTextDelta = func(x string) { parts = append(parts, x) }
 	cb.OnThinkingDelta = nil
 	res, err := streamAdmitted(ctx, s, t, p, cb)
+	// Cancellation, revocation and validation can reject the answer after
+	// the provider has charged. Expose only confirmed cost to the workflow.
+	withhold := func(cause error) (Result, error) {
+		if p.Purpose == string(aiTaskGovernor) && res.CostMicroUSD > 0 {
+			return Result{CostMicroUSD: res.CostMicroUSD}, permissions.ErrPaidAttemptUnresolved
+		}
+		return Result{}, cause
+	}
 	if err != nil {
 		if agents.UnsafeAIText(err.Error()) {
-			return Result{}, errors.New("sensitive provider error withheld")
+			return withhold(errors.New("sensitive provider error withheld"))
 		}
-		return Result{}, err
+		return withhold(err)
 	}
 	if err := ctx.Err(); err != nil {
-		return Result{}, err
+		return withhold(err)
 	}
 	if check && p.Purpose == string(aiTaskGovernor) {
 		current, err := s.sharingFor(t, p.Purpose)
 		if err != nil || !prior.sameApproval(current) {
-			return Result{}, errors.New("Task sharing changed during inference")
+			return withhold(errors.New("Task sharing changed during inference"))
 		}
 	}
 	if !tools && (len(res.ToolCalls) > 0 || len(res.CLIToolCalls) > 0) {
-		return Result{}, errors.New("tool context was not approved")
+		return withhold(errors.New("tool context was not approved"))
 	}
 	for _, call := range res.ToolCalls {
 		if !agents.SafeArguments(call.ArgsJSON) {
-			return Result{}, errors.New("unsafe tool arguments withheld")
+			return withhold(errors.New("unsafe tool arguments withheld"))
 		}
 	}
 	res.Text = f.Display(res.Text)

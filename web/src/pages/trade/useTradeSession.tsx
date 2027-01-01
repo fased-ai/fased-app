@@ -400,6 +400,7 @@ export function useTradeSession(tradeLayout: TradeLayout) {
     setTradeBusy,
     setTradeError,
     setTradeNotice,
+    pushNotification,
     resolveBrowserProvider,
     walletPickerModal,
     passkeyEnabled,

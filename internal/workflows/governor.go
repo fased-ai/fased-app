@@ -5,9 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math"
 	"strings"
 
+	"github.com/fased-ai/fased-app/internal/permissions"
 	"github.com/fased-ai/fased-app/internal/tasks"
 )
 
@@ -71,13 +71,35 @@ func (s Runtime) govern(ctx context.Context, task tasks.Task, personas []tasks.T
 	if strings.TrimSpace(task.Attachments.PromptTemplate) != "" {
 		rawUserData += "\nCustom Instructions: " + strings.TrimSpace(task.Attachments.PromptTemplate)
 	}
+	if err := ctx.Err(); err != nil {
+		return tasks.RunOutput{Status: "failed", RecommendPause: true}, err
+	}
 	turnRes, rErr := s.Ask(ctx, task, sysB.String(), rawUserData, nil)
+	// Only the provider knows the route price, including zero for local or
+	// included models. A veto or empty answer can still have consumed usage.
+	var usage tasks.RunOutput
+	usageErr := usage.AddUsage(turnRes.InputTokens, turnRes.OutputTokens, turnRes.CostMicroUSD)
+	if errors.Is(rErr, permissions.ErrPaidAttemptUnresolved) {
+		// Keep verified charges, but never expose provider details or allow
+		// a fail-open verdict while any paid attempt remains unresolved.
+		usage.Status, usage.RecommendPause, usage.PauseReason = "uncertain", true, permissions.ErrPaidAttemptUnresolved.Error()
+		return usage, permissions.ErrPaidAttemptUnresolved
+	}
+	if usageErr != nil {
+		return usage, usageErr
+	}
+	// An interrupted provider call is not a deterministic fallback verdict.
+	// Preserve any reported usage without publishing partial response text.
+	if ctx.Err() != nil || (!failClosed && (errors.Is(rErr, context.Canceled) || errors.Is(rErr, context.DeadlineExceeded))) {
+		usage.Status, usage.RecommendPause, usage.PauseReason = "uncertain", true, "AI governor interrupted, reconcile before retry"
+		return usage, errors.New(usage.PauseReason)
+	}
 	if rErr == nil && strings.TrimSpace(turnRes.Text) != "" {
 		cleanText := strings.TrimSpace(turnRes.Text)
+		approved, explicitDecision := parseAIGovernorVerdict(cleanText)
 		if len(cleanText) > 360 {
 			cleanText = cleanText[:360]
 		}
-		approved, explicitDecision := parseAIGovernorVerdict(cleanText)
 		recommendPause := !approved
 		if !explicitDecision && failClosed {
 			recommendPause = true
@@ -92,7 +114,6 @@ func (s Runtime) govern(ctx context.Context, task tasks.Task, personas []tasks.T
 				pauseReason = "AI governor returned unparseable verdict (fail-closed)"
 			}
 		}
-		costMicro := int64(math.Round(float64(turnRes.InputTokens)*3.0 + float64(turnRes.OutputTokens)*15.0))
 		b, _ := json.Marshal(map[string]any{
 			"persona":    personaName,
 			"provider":   turnRes.Provider,
@@ -113,7 +134,7 @@ func (s Runtime) govern(ctx context.Context, task tasks.Task, personas []tasks.T
 			ThresholdHit:    domainOut.ThresholdHit || recommendPause,
 			TokensIn:        turnRes.InputTokens,
 			TokensOut:       turnRes.OutputTokens,
-			CostMicroUSD:    costMicro,
+			CostMicroUSD:    turnRes.CostMicroUSD,
 			RecommendPause:  recommendPause,
 			PauseReason:     pauseReason,
 			ResultJSON:      string(b),
@@ -141,6 +162,9 @@ func (s Runtime) govern(ctx context.Context, task tasks.Task, personas []tasks.T
 		})
 		return tasks.RunOutput{
 			Status:          "failed",
+			TokensIn:        turnRes.InputTokens,
+			TokensOut:       turnRes.OutputTokens,
+			CostMicroUSD:    turnRes.CostMicroUSD,
 			ActionTaken:     "ai_governor_blocked",
 			DecisionSummary: fmt.Sprintf("[%s] %s", personaName, errMsg),
 			ThresholdHit:    true,
@@ -167,6 +191,9 @@ func (s Runtime) govern(ctx context.Context, task tasks.Task, personas []tasks.T
 	return tasks.RunOutput{
 		Status:          "completed",
 		ActionTaken:     "ai_governor_eval",
+		TokensIn:        turnRes.InputTokens,
+		TokensOut:       turnRes.OutputTokens,
+		CostMicroUSD:    turnRes.CostMicroUSD,
 		DecisionSummary: summary,
 		SignalEmitted:   domainOut.SignalEmitted,
 		ThresholdHit:    domainOut.ThresholdHit,
@@ -175,33 +202,63 @@ func (s Runtime) govern(ctx context.Context, task tasks.Task, personas []tasks.T
 }
 
 func parseAIGovernorVerdict(text string) (approved bool, explicit bool) {
-	trimmed := strings.TrimSpace(text)
-	upper := strings.ToUpper(trimmed)
-	for _, p := range []string{"PAUSE:", "VETO:", "REJECT:", "BLOCK:"} {
-		if strings.HasPrefix(upper, p) {
-			return false, true
-		}
+	text = strings.TrimSpace(text)
+	if len(text) > 4096 {
+		return false, false
 	}
-	for _, p := range []string{"APPROVE:", "PROCEED:", "ALLOW:"} {
-		if strings.HasPrefix(upper, p) {
-			return true, true
+	var decision string
+	if strings.HasPrefix(text, "{") {
+		// One exact key and one scalar. Decoding into a struct silently accepts
+		// duplicate keys and case variants, and can hide a conflicting veto.
+		if !json.Valid([]byte(text)) {
+			return false, false
 		}
+		dec := json.NewDecoder(strings.NewReader(text))
+		_, _ = dec.Token()
+		key, _ := dec.Token()
+		value, err := dec.Token()
+		if err != nil || dec.More() {
+			return false, false
+		}
+		switch key {
+		case "approved":
+			v, ok := value.(bool)
+			return v, ok
+		case "decision":
+			decision, _ = value.(string)
+		default:
+			return false, false
+		}
+	} else {
+		prefix, reason, ok := strings.Cut(text, ":")
+		if !ok || strings.TrimSpace(reason) == "" {
+			return false, false
+		}
+		// A text rationale cannot also carry a JSON verdict. Match the
+		// same whitespace around each colon as the leading decision.
+		if strings.ContainsAny(reason, "{}") {
+			return false, false
+		}
+		for {
+			before, after, found := strings.Cut(reason, ":")
+			if !found {
+				break
+			}
+			upper := strings.ToUpper(strings.TrimSpace(before))
+			for _, marker := range []string{"APPROVE", "PROCEED", "ALLOW", "PAUSE", "VETO", "REJECT", "BLOCK"} {
+				if strings.HasSuffix(upper, marker) {
+					return false, false
+				}
+			}
+			reason = after
+		}
+		decision = prefix
 	}
-	var js struct {
-		Decision string `json:"decision"`
-		Approved *bool  `json:"approved"`
-	}
-	if strings.HasPrefix(trimmed, "{") && json.Unmarshal([]byte(trimmed), &js) == nil {
-		if js.Approved != nil {
-			return *js.Approved, true
-		}
-		d := strings.ToLower(strings.TrimSpace(js.Decision))
-		if d == "approve" || d == "proceed" || d == "allow" {
-			return true, true
-		}
-		if d == "pause" || d == "veto" || d == "reject" || d == "block" {
-			return false, true
-		}
+	switch strings.ToUpper(strings.TrimSpace(decision)) {
+	case "APPROVE", "PROCEED", "ALLOW":
+		return true, true
+	case "PAUSE", "VETO", "REJECT", "BLOCK":
+		return false, true
 	}
 	return false, false
 }

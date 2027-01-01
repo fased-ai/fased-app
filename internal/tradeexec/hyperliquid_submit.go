@@ -109,6 +109,42 @@ func HyperliquidReceipt(res hyperliquid.ExchangeSubmissionResult, size string, p
 	return r, nil
 }
 
+// A pending trigger has no numeric ID. Accept only a unique open order
+// matching the signed client ID and protection terms. Never replay a batch.
+func resolveHLTriggers(intent venuecrypto.HyperliquidBatchOrderIntent, res hyperliquid.BatchOrderSubmissionResult, rows []hyperliquid.OpenOrder) {
+	decimal := func(s string) string {
+		if strings.Contains(s, ".") {
+			return strings.TrimSuffix(strings.TrimRight(s, "0"), ".")
+		}
+		return s
+	}
+	for i, leg := range intent.Orders {
+		st := &res.Statuses[i]
+		if i == 0 || st.OrderID != 0 || (st.State != "pending" && st.State != "ok") || leg.Trigger == nil || !leg.Trigger.IsMarket || !leg.ReduceOnly || leg.ClientOrderID == "" {
+			continue
+		}
+		side := "A"
+		if leg.IsBuy {
+			side = "B"
+		}
+		kind := map[string]string{"tp": "Take Profit Market", "sl": "Stop Market"}[leg.Trigger.TPSL]
+		var match *hyperliquid.OpenOrder
+		for j, o := range rows {
+			if !strings.EqualFold(o.ClientOrderID, leg.ClientOrderID) {
+				continue
+			}
+			if match != nil {
+				match = nil
+				break
+			}
+			match = &rows[j]
+		}
+		if o := match; o != nil && o.OrderID != 0 && o.Symbol == leg.Asset && o.Side == side && o.ReduceOnly && o.IsTrigger && kind != "" && o.OrderType == kind && decimal(o.Size) == decimal(leg.Size) && decimal(o.TriggerPrice) == decimal(leg.Trigger.TriggerPrice) {
+			st.OrderID, st.State = o.OrderID, "resting"
+		}
+	}
+}
+
 func HyperliquidBatchReceipt(intent venuecrypto.HyperliquidBatchOrderIntent, res hyperliquid.BatchOrderSubmissionResult, fallbackPx float64, client *hyperliquid.Client) (trade.LiveExecReceipt, error) {
 
 	if len(intent.Orders) == 0 || len(res.Statuses) != len(intent.Orders) {

@@ -87,6 +87,7 @@ export function WalletModals({
   onExportBackup,
   onCreateCluster,
   onExportClusterRecovery,
+  onPreviewClusterRecovery,
   onImportClusterRecovery,
   onRunBatchDisperse,
   onRunBatchConsolidate,
@@ -222,13 +223,17 @@ export function WalletModals({
     cluster: WalletCluster,
     passphrase: string,
   ) => Promise<{ archive: unknown; fingerprint: string } | null>;
-  onImportClusterRecovery: (req: {
-    archive: unknown;
-    passphrase: string;
-    name?: string;
-    count?: number;
-    role?: WalletRole;
-  }) => Promise<boolean>;
+  onPreviewClusterRecovery: import("../../wallets").PreviewClusterRecovery;
+  onImportClusterRecovery: (
+    req: {
+      archive: unknown;
+      passphrase: string;
+      name?: string;
+      count?: number;
+      role?: WalletRole;
+    },
+    resetReview: () => void,
+  ) => Promise<boolean>;
   onRunBatchDisperse: (req: {
     sourceWalletId: string;
     clusterId?: string;
@@ -418,6 +423,7 @@ export function WalletModals({
           busy={busy}
           t={t}
           onExportRecovery={onExportClusterRecovery}
+          onPreviewRecovery={onPreviewClusterRecovery}
           onImportRecovery={onImportClusterRecovery}
           onClose={() =>
             setClusterRecoveryModal({

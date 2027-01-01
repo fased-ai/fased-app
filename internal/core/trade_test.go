@@ -12,8 +12,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/fased-ai/fased-app/internal/desk"
 	"github.com/fased-ai/fased-app/internal/hyperliquid"
 	"github.com/fased-ai/fased-app/internal/lighter"
+	"github.com/fased-ai/fased-app/internal/marketdata"
 	"github.com/fased-ai/fased-app/internal/trade"
 	"github.com/fased-ai/fased-app/internal/tradeexec"
 )
@@ -199,11 +201,11 @@ func TestUnifiedTradeEngineHTTPKillPropagationAndMCP(t *testing.T) {
 		t.Errorf("paper price edit did not preserve order and fills (HTTP %d)", patch.Code)
 	}
 	for _, path := range []string{"orders/missing", "orders/missing/cancel"} {
-		method := http.MethodPatch
+		method, body := http.MethodPatch, `{"entryPrice":2}`
 		if strings.HasSuffix(path, "/cancel") {
-			method = http.MethodPost
+			method, body = http.MethodPost, "{}"
 		}
-		if got := stage4Req(ts.Config.Handler, method, ts.URL, "/api/v1/trade/"+path, `{"entryPrice":2}`, token, ts.URL, csrf); got.Code != 404 {
+		if got := stage4Req(ts.Config.Handler, method, ts.URL, "/api/v1/trade/"+path, body, token, ts.URL, csrf); got.Code != 404 {
 			t.Errorf("%s: %d", path, got.Code)
 		}
 	}
@@ -834,4 +836,256 @@ func TestTradeSnapshotPollingLeavesControlsAvailable(t *testing.T) {
 	get("bots", http.StatusOK)
 	// A malformed stop must reach method validation without changing trade state.
 	get("kill", http.StatusMethodNotAllowed)
+}
+
+func TestBlock3GapJournalRestart(t *testing.T) {
+	ctx := t.Context()
+	dir := fixtureDir(t)
+	now := time.Unix(1800000000, 0).UTC()
+	for pass := range 2 {
+		s, err := openStoreWithTaskSecrets(dir, fixtureTaskSecrets{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.providerFixture = true
+		svc, err := trade.NewService(trade.Config{
+			DataDir: dir, Now: func() time.Time { return now },
+			MarketReader: func(context.Context, string, string, string, int) ([]marketdata.Candle, error) {
+				return []marketdata.Candle{{Time: now.Unix(), Open: 100, High: 100, Low: 100, Close: 100}}, nil
+			},
+			OnPaperPositionClosed: func(ctx context.Context, pos trade.PaperPosition, price float64, why string) error {
+				return s.journalSources().RecordPaperClose(ctx, pos, price, why, nil)
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if pass == 0 {
+			start, zero := 1000., 0.
+			if _, err = svc.UpdatePaperAccount(ctx, trade.PaperAccountUpdate{InitialCapitalUSD: &start, TakerFeeBps: &zero, MakerFeeBps: &zero, SlippageBps: &zero}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err = svc.SubmitOrder(ctx, trade.OrderRequest{ExecutionMode: trade.ExecutionModePaper, AccountID: "paper", Venue: "hyperliquid", Symbol: "ETH", Strategy: trade.StrategyMarket, Side: trade.SideBuy, Quantity: 50, Leverage: 10, MarginMode: "isolated", StopPrice: 97}); err != nil {
+				t.Fatal(err)
+			}
+			now = now.Add(time.Second)
+			if _, err = svc.ProcessTick(ctx, "hyperliquid", "ETH", 70, now.Unix()); err != nil {
+				t.Fatal(err)
+			}
+		}
+		snap, err := svc.GetSnapshot(ctx)
+		if err != nil || snap.PaperAccount == nil || snap.PaperAccount.CashUSD != 500 || snap.PaperAccount.OpenPositionsCount != 0 || len(snap.PaperFills) != 2 || snap.Policy.Simulation.Paper.DailyLossUSD != 500 {
+			t.Fatalf("pass=%d account=%+v fills=%d loss=%v err=%v", pass, snap.PaperAccount, len(snap.PaperFills), snap.Policy.Simulation.Paper.DailyLossUSD, err)
+		}
+		d, err := s.deskService()
+		if err != nil {
+			t.Fatal(err)
+		}
+		entries, err := d.ListJournalFiltered(ctx, desk.JournalFilter{Source: "paper", Limit: 10})
+		if err != nil || len(entries) != 1 || entries[0].PnLUSD != -500 || entries[0].ExitPrice != 70 {
+			t.Fatalf("pass=%d journal=%+v err=%v", pass, entries, err)
+		}
+		if err = svc.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if err = s.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestTradeEmergencyCapacity(t *testing.T) {
+	s := fixtureStore(t)
+	s.providerFixture = true
+	now := time.Now().UTC().Truncate(time.Hour)
+	s.now = func() time.Time { return now }
+	ts, token, csrf := startV2HTTPTestServer(t, s)
+	post := func(path, body string, want int) []byte {
+		t.Helper()
+		r := stage4Req(ts.Config.Handler, http.MethodPost, ts.URL, "/api/v1/trade/"+path, body, token, ts.URL, csrf)
+		if r.Code != want {
+			t.Fatalf("%s: got %d, want %d", path, r.Code, want)
+		}
+		return r.Body.Bytes()
+	}
+	var plan trade.OrderPlan
+	if err := json.Unmarshal(post("orders", `{"venue":"binance","symbol":"BTCUSDT","mode":"bot","strategy":"dca","side":"buy","quantity":0.02,"slices":4,"intervalSeconds":60}`, 200), &plan); err != nil || plan.ID == "" {
+		t.Fatal("missing fixture plan", err)
+	}
+	for range 179 {
+		post("state", "{}", 405)
+	}
+	post("orders", "{}", 429)
+	post("orders/"+plan.ID+"/cancel", "{}", 200)
+	for range 179 {
+		post("orders/missing/cancel", "{}", 404)
+	}
+	post("orders/missing/cancel", "{}", 429)
+	post("kill", `{"active":true,"reason":"test stop"}`, 200)
+}
+
+func TestTradeCancelRevision(t *testing.T) {
+	s := fixtureStore(t)
+	s.providerFixture = true
+	ts, token, csrf := startV2HTTPTestServer(t, s)
+	call := func(method, path, body string) (int, []byte) {
+		rec := stage4Req(ts.Config.Handler, method, ts.URL, "/api/v1/trade/"+path, body, token, ts.URL, csrf)
+		return rec.Code, rec.Body.Bytes()
+	}
+	status, data := call("POST", "orders", `{"venue":"hyperliquid","symbol":"ETH","interval":"1h","mode":"manual","strategy":"limit","side":"buy","quantity":1,"entryPrice":1}`)
+	var p trade.OrderPlan
+	if status != 200 || json.Unmarshal(data, &p) != nil || p.Status != trade.StatusActive {
+		t.Fatalf("fixture %d %s", status, data)
+	}
+	path := "orders/" + p.ID + "/cancel"
+	for _, body := range []string{`null`, `{"cancelRevision":null}`, `{"cancelRevision":""}`, `{"cancelRevision":" "}`, `{"cancelRevision":3}`, `{"cancelRevision":"stale"}`, `{"cancelRevision":`, `{"wrong":true}`} {
+		if code, _ := call("POST", path, body); code != 400 {
+			t.Fatalf("unsafe cancel %s returned %d", body, code)
+		}
+	}
+	revision := func() string {
+		status, data := call("GET", "state", "")
+		var state struct {
+			Plans []struct{ ID, CancelRevision string }
+		}
+		if status != 200 || json.Unmarshal(data, &state) != nil {
+			t.Fatalf("snapshot %d", status)
+		}
+		for _, plan := range state.Plans {
+			if plan.ID == p.ID && plan.CancelRevision != "" {
+				return `{"cancelRevision":"` + plan.CancelRevision + `"}`
+			}
+		}
+		t.Fatal("missing active revision")
+		return ""
+	}
+	old := revision()
+	if status, _ = call("PATCH", "orders/"+p.ID, `{"entryPrice":2}`); status != 200 {
+		t.Fatalf("edit %d", status)
+	}
+	if status, _ = call("POST", path, old); status != 400 {
+		t.Fatalf("stale cancellation %d", status)
+	}
+	if status, _ = call("POST", path, revision()); status != 200 {
+		t.Fatalf("current cancellation %d", status)
+	}
+}
+
+func TestStopFailedResumeKeepsPeers(t *testing.T) {
+	ctx := t.Context()
+	s := fixtureStore(t)
+	if _, err := s.custodyBackend(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.tasksEngine(); err != nil {
+		t.Fatal(err)
+	}
+	if k, err := s.syncGlobalKill(ctx, true, "fixture stop", "owner"); err != nil || !k.Active {
+		t.Fatal("fixture stop", err)
+	}
+	db, err := sql.Open("sqlite", filepath.Join(s.dir, "trade", "trade.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err = db.Exec("CREATE TRIGGER reject_resume BEFORE UPDATE ON trade_kill WHEN NEW.active=0 BEGIN SELECT RAISE(ABORT,'test resume failure'); END"); err != nil {
+		t.Fatal(err)
+	}
+	if k, err := s.syncGlobalKill(ctx, false, "fixture resume", "owner"); err == nil || !k.Active {
+		t.Fatal("failed resume lost local latch", err)
+	}
+	check := func(s *Store) {
+		t.Helper()
+		cs, st, err := s.stopSigner(ctx)
+		if err != nil || cs == nil || !st.Active || st.UpdatedBy != "trade-stop" {
+			t.Error("signer was released", err)
+		}
+		auto, err := s.automationService()
+		if err != nil || !auto.IsKillSwitchActive(ctx) {
+			t.Error("automation was released", err)
+		}
+		if ts, err := s.tradeService(); err != nil || !ts.IsKillSwitchActive(ctx) {
+			t.Error("local stop lost", err)
+		}
+	}
+	check(s)
+	if _, err = db.Exec("DROP TRIGGER reject_resume"); err != nil {
+		t.Fatal(err)
+	}
+	if err = db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s = reopenFixtureStore(t, s.dir)
+	s.providerFixture = true
+	check(s)
+	if k, err := s.syncGlobalKill(ctx, false, "explicit retry", "owner"); err != nil || k.Active || s.isGlobalKillActive(ctx) {
+		t.Fatal("explicit resume failed", err)
+	}
+}
+
+func TestStopInterruptedResumeColdRecovery(t *testing.T) {
+	ctx := t.Context()
+	s := fixtureStore(t)
+	if err := s.recoverInterruptedResume(ctx); err != nil || s.tradeSlot.published() != nil {
+		t.Fatal("empty startup opened Trade", err)
+	}
+	cs, err := s.custodyBackend()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.syncGlobalKill(ctx, true, "original stop", "owner"); err != nil {
+		t.Fatal(err)
+	}
+	ts, err := s.tradeService()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Exit the resume path after a peer has released but before local commit.
+	func() {
+		defer func() {
+			if p := recover(); p != "interrupt" {
+				t.Fatalf("expected fixture interruption, got %v", p)
+			}
+		}()
+		_, _ = ts.ChangeStop(ctx, false, "resume", "owner", trade.StopControl{Name: "peer", Apply: func(c context.Context, active bool, reason string) error {
+			if _, err := cs.SetGlobalFreeze(c, false, "resume", "trade-stop"); err != nil {
+				t.Fatal(err)
+			}
+			panic("interrupt")
+		}})
+	}()
+	if st, err := cs.GetGlobalFreeze(ctx); err != nil || st.Active {
+		t.Fatal("interruption missed release", err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s = reopenFixtureStore(t, s.dir)
+	s.providerFixture = true
+	if err := s.recoverInterruptedResume(ctx); err != nil {
+		t.Fatal(err)
+	}
+	_, st, err := s.stopSigner(ctx)
+	if err != nil || !st.Active || st.Reason != "original stop" || !s.isGlobalKillActive(ctx) {
+		t.Fatal("cold recovery failed", st, err)
+	}
+	// Once acknowledged, another startup check must not repeat the recovery.
+	db, err := sql.Open("sqlite", filepath.Join(s.dir, "trade", "trade.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var pending bool
+	if err = db.QueryRow("SELECT resume_pending FROM trade_kill WHERE id=1").Scan(&pending); err != nil || pending {
+		t.Fatal("recovery not acknowledged", err)
+	}
+	if err := s.recoverInterruptedResume(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.syncGlobalKill(ctx, false, "explicit retry", "owner"); err != nil || s.isGlobalKillActive(ctx) {
+		t.Fatal("retry failed", err)
+	}
 }

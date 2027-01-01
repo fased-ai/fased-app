@@ -131,7 +131,7 @@ func (s *Service) ReconcileCustody(ctx context.Context, c CustodyReceipt) error 
 			if err != nil {
 				return err
 			}
-			_, err = tx.ExecContext(ctx, savePlanSQL, plan.ID, plan.Venue, plan.Symbol, plan.Interval, plan.Side, plan.Mode, plan.Strategy, plan.Status, string(raw), plan.CreatedAt, plan.UpdatedAt)
+			err = writeEncodedPlan(ctx, tx, plan, raw)
 			changed = true
 			return err
 		}

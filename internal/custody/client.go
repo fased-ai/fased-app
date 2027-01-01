@@ -135,6 +135,10 @@ func mapSentinelCode(code, msg string) error {
 		base = ErrTxTampered
 	case "ambiguous_state":
 		base = ErrAmbiguousState
+	case "vault_keys_incomplete":
+		base = ErrVaultKeysIncomplete
+	case "vault_root_included":
+		base = ErrVaultRootIncluded
 	case "vault_locked":
 		base = ErrVaultLocked
 	case "protected_kek_unavailable":
@@ -269,6 +273,12 @@ func (c *SocketClient) do(ctx context.Context, method, path string, reqBody, out
 	return nil
 }
 
+func signerCall[T any](ctx context.Context, c *SocketClient, method, path string, request any) (T, error) {
+	var out T
+	err := c.do(ctx, method, path, request, &out)
+	return out, err
+}
+
 func (c *SocketClient) SecurityStatus(ctx context.Context) (SecurityStatus, error) {
 	var resp struct {
 		Security SecurityStatus `json:"security"`
@@ -361,6 +371,14 @@ func (c *SocketClient) RegisterBatchManifest(ctx context.Context, actor string, 
 	return resp.BindingDigest, nil
 }
 
+// Preserve [] rather than null on successful empty socket list reads.
+func signerRows[T any](rows []T) []T {
+	if rows == nil {
+		return []T{}
+	}
+	return rows
+}
+
 func (c *SocketClient) ListOwnerPasskeys(ctx context.Context) ([]OwnerPasskey, error) {
 	var resp struct {
 		Passkeys []OwnerPasskey `json:"passkeys"`
@@ -368,10 +386,15 @@ func (c *SocketClient) ListOwnerPasskeys(ctx context.Context) ([]OwnerPasskey, e
 	if err := c.do(ctx, http.MethodGet, "/v1/owner/passkeys", nil, &resp); err != nil {
 		return nil, err
 	}
-	if resp.Passkeys == nil {
-		return []OwnerPasskey{}, nil
+	return signerRows(resp.Passkeys), nil
+}
+
+func (c *SocketClient) deleteResource(ctx context.Context, path string) (bool, error) {
+	var resp struct {
+		Deleted bool `json:"deleted"`
 	}
-	return resp.Passkeys, nil
+	err := c.do(ctx, http.MethodDelete, path, nil, &resp)
+	return resp.Deleted, err
 }
 
 func (c *SocketClient) DeleteOwnerPasskey(ctx context.Context, credentialID string) (bool, error) {
@@ -385,25 +408,19 @@ func (c *SocketClient) DeleteOwnerPasskey(ctx context.Context, credentialID stri
 }
 
 func (c *SocketClient) BeginPasskeyRegistration(ctx context.Context, rpID, origin, label string) (PasskeyRegisterOptions, error) {
-	var out PasskeyRegisterOptions
-	err := c.do(ctx, http.MethodPost, "/v1/owner/passkeys/register/begin", map[string]string{
+	return signerCall[PasskeyRegisterOptions](ctx, c, http.MethodPost, "/v1/owner/passkeys/register/begin", map[string]string{
 		"rpId": rpID, "origin": origin, "label": label,
-	}, &out)
-	return out, err
+	})
 }
 
 func (c *SocketClient) FinishPasskeyRegistration(ctx context.Context, req PasskeyRegisterFinishRequest) (OwnerPasskey, error) {
-	var out OwnerPasskey
-	err := c.do(ctx, http.MethodPost, "/v1/owner/passkeys/register/finish", req, &out)
-	return out, err
+	return signerCall[OwnerPasskey](ctx, c, http.MethodPost, "/v1/owner/passkeys/register/finish", req)
 }
 
 func (c *SocketClient) BeginPasskeyAssertion(ctx context.Context, rpID, origin, action, walletID, bindingDigest string) (PasskeyAssertOptions, error) {
-	var out PasskeyAssertOptions
-	err := c.do(ctx, http.MethodPost, "/v1/owner/passkeys/assert/begin", map[string]string{
+	return signerCall[PasskeyAssertOptions](ctx, c, http.MethodPost, "/v1/owner/passkeys/assert/begin", map[string]string{
 		"rpId": rpID, "origin": origin, "action": action, "walletId": walletID, "bindingDigest": bindingDigest,
-	}, &out)
-	return out, err
+	})
 }
 
 func (c *SocketClient) FinishPasskeyAssertion(ctx context.Context, req PasskeyAssertFinishRequest) (string, time.Time, string, string, string, error) {
@@ -421,29 +438,21 @@ func (c *SocketClient) FinishPasskeyAssertion(ctx context.Context, req PasskeyAs
 }
 
 func (c *SocketClient) ImportSolanaKeypairFile(ctx context.Context, absPath, name, role, primaryRPCURL string) (WalletPublic, error) {
-	var out WalletPublic
-	err := c.do(ctx, http.MethodPost, "/v1/owner/import-raw", map[string]string{
+	return signerCall[WalletPublic](ctx, c, http.MethodPost, "/v1/owner/import-raw", map[string]string{
 		"filePath": absPath, "name": name, "role": role, "primaryRpcUrl": primaryRPCURL,
-	}, &out)
-	return out, err
+	})
 }
 
 func (c *SocketClient) ListWallets(ctx context.Context) ([]WalletPublic, error) {
-	var out []WalletPublic
-	err := c.do(ctx, http.MethodGet, "/v1/wallets", nil, &out)
-	return out, err
+	return c.readWalletPages(ctx, "", nil)
 }
 
 func (c *SocketClient) GetWallet(ctx context.Context, idOrHandle string) (WalletPublic, error) {
-	var out WalletPublic
-	err := c.do(ctx, http.MethodGet, "/v1/wallets/"+url.PathEscape(idOrHandle), nil, &out)
-	return out, err
+	return signerCall[WalletPublic](ctx, c, http.MethodGet, "/v1/wallets/"+url.PathEscape(idOrHandle), nil)
 }
 
 func (c *SocketClient) ResolveWallet(ctx context.Context, sel WalletSelector) (WalletPublic, error) {
-	var out WalletPublic
-	err := c.do(ctx, http.MethodPost, "/v1/wallets/resolve", sel, &out)
-	return out, err
+	return signerCall[WalletPublic](ctx, c, http.MethodPost, "/v1/wallets/resolve", sel)
 }
 
 func (c *SocketClient) CreateNativeWallet(ctx context.Context, name, role, primaryRPCURL string) (WalletPublic, error) {
@@ -478,93 +487,71 @@ func (c *SocketClient) CreateNativeWalletCluster(ctx context.Context, namePrefix
 }
 
 func (c *SocketClient) AttachExternalWallet(ctx context.Context, custodyMode, name, role, publicKeyB58, primaryRPCURL string) (WalletPublic, error) {
-	var out WalletPublic
-	err := c.do(ctx, http.MethodPost, "/v1/wallets/attach", map[string]string{
+	return signerCall[WalletPublic](ctx, c, http.MethodPost, "/v1/wallets/attach", map[string]string{
 		"custody": custodyMode, "name": name, "role": role, "publicKey": publicKeyB58, "primaryRpcUrl": primaryRPCURL,
-	}, &out)
-	return out, err
+	})
 }
 
 func (c *SocketClient) UpdatePolicy(ctx context.Context, walletID string, next WalletPolicy, confirmLoosen bool, expectedPolicyHash, actor string) (WalletPublic, error) {
 	if _, err := policyMicros(next); err != nil {
 		return WalletPublic{}, err
 	}
-	var out WalletPublic
-	err := c.do(ctx, http.MethodPut, "/v1/wallets/"+url.PathEscape(walletID)+"/policy", map[string]any{
+	return signerCall[WalletPublic](ctx, c, http.MethodPut, "/v1/wallets/"+url.PathEscape(walletID)+"/policy", map[string]any{
 		"policy": next, "confirmLoosen": confirmLoosen, "expectedPolicyHash": expectedPolicyHash, "actor": actor,
-	}, &out)
-	return out, err
+	})
 }
 
 func (c *SocketClient) UpdatePolicyAndConnections(ctx context.Context, walletID string, next WalletPolicy, nextConn WalletConnections, confirmLoosen bool, expectedPolicyHash, actor string) (WalletPublic, error) {
 	if _, err := policyMicros(next); err != nil {
 		return WalletPublic{}, err
 	}
-	var out WalletPublic
-	err := c.do(ctx, http.MethodPut, "/v1/wallets/"+url.PathEscape(walletID)+"/policy", map[string]any{
+	return signerCall[WalletPublic](ctx, c, http.MethodPut, "/v1/wallets/"+url.PathEscape(walletID)+"/policy", map[string]any{
 		"policy": next, "connections": nextConn, "confirmLoosen": confirmLoosen, "expectedPolicyHash": expectedPolicyHash, "actor": actor,
-	}, &out)
-	return out, err
+	})
 }
 
 func (c *SocketClient) SetFreeze(ctx context.Context, walletID string, frozen bool, reason, actor string) (WalletPublic, error) {
-	var out WalletPublic
-	err := c.do(ctx, http.MethodPost, "/v1/wallets/"+url.PathEscape(walletID)+"/freeze", map[string]any{
+	return signerCall[WalletPublic](ctx, c, http.MethodPost, "/v1/wallets/"+url.PathEscape(walletID)+"/freeze", map[string]any{
 		"frozen": frozen, "reason": reason, "actor": actor,
-	}, &out)
-	return out, err
+	})
 }
 
 func (c *SocketClient) RenameWallet(ctx context.Context, walletID, name, actor string) (WalletPublic, error) {
-	var out WalletPublic
-	err := c.do(ctx, http.MethodPatch, "/v1/wallets/"+url.PathEscape(walletID), map[string]any{
+	return signerCall[WalletPublic](ctx, c, http.MethodPatch, "/v1/wallets/"+url.PathEscape(walletID), map[string]any{
 		"name": name, "actor": actor,
-	}, &out)
-	return out, err
+	})
 }
 
 func (c *SocketClient) GetGlobalFreeze(ctx context.Context) (GlobalFreezeState, error) {
-	var out GlobalFreezeState
-	err := c.do(ctx, http.MethodGet, "/v1/global-freeze", nil, &out)
-	return out, err
+	return signerCall[GlobalFreezeState](ctx, c, http.MethodGet, "/v1/global-freeze", nil)
 }
 
 func (c *SocketClient) SetGlobalFreeze(ctx context.Context, active bool, reason, actor string) (GlobalFreezeState, error) {
-	var out GlobalFreezeState
-	err := c.do(ctx, http.MethodPost, "/v1/global-freeze", map[string]any{
+	return signerCall[GlobalFreezeState](ctx, c, http.MethodPost, "/v1/global-freeze", map[string]any{
 		"active": active, "reason": reason, "actor": actor,
-	}, &out)
-	return out, err
+	})
 }
 
 func (c *SocketClient) UpdateConnections(ctx context.Context, walletID string, next WalletConnections, actor string) (WalletPublic, error) {
-	var out WalletPublic
-	err := c.do(ctx, http.MethodPut, "/v1/wallets/"+url.PathEscape(walletID)+"/connections", map[string]any{
+	return signerCall[WalletPublic](ctx, c, http.MethodPut, "/v1/wallets/"+url.PathEscape(walletID)+"/connections", map[string]any{
 		"connections": next, "actor": actor,
-	}, &out)
-	return out, err
+	})
 }
 
 func (c *SocketClient) GetDefaultRPC(ctx context.Context) (WalletRPCStatus, error) {
-	var out WalletRPCStatus
-	err := c.do(ctx, http.MethodGet, "/v1/rpc/default", nil, &out)
-	return out, err
+	return signerCall[WalletRPCStatus](ctx, c, http.MethodGet, "/v1/rpc/default", nil)
 }
 
 func (c *SocketClient) SetDefaultRPC(ctx context.Context, primaryURL, fallbackURL, actor string) (WalletRPCStatus, error) {
-	var out WalletRPCStatus
-	err := c.do(ctx, http.MethodPut, "/v1/rpc/default", map[string]string{
+	return signerCall[WalletRPCStatus](ctx, c, http.MethodPut, "/v1/rpc/default", map[string]string{
 		"primaryUrl": primaryURL, "fallbackUrl": fallbackURL, "actor": actor,
-	}, &out)
-	return out, err
+	})
 }
 
 func (c *SocketClient) SetWalletRPC(ctx context.Context, walletID, primaryURL, fallbackURL, actor string) (WalletPublic, error) {
-	var out WalletPublic
-	err := c.do(ctx, http.MethodPut, "/v1/wallets/"+url.PathEscape(walletID)+"/rpc", map[string]string{
+	return signerCall[WalletPublic](ctx, c, http.MethodPut, "/v1/wallets/"+url.PathEscape(walletID)+"/rpc", map[string]string{
 		"primaryUrl": primaryURL, "fallbackUrl": fallbackURL, "actor": actor,
-	}, &out)
-	return out, err
+	})
 }
 
 func (c *SocketClient) DeleteWallet(ctx context.Context, walletID string) (bool, error) {
@@ -597,10 +584,7 @@ func (c *SocketClient) FetchClosableTokenAccounts(ctx context.Context, walletID 
 	if err != nil {
 		return nil, err
 	}
-	if resp.Tokens == nil {
-		return []TokenBalance{}, nil
-	}
-	return resp.Tokens, nil
+	return signerRows(resp.Tokens), nil
 }
 
 func (c *SocketClient) FetchWalletHistory(ctx context.Context, walletID string, limit int) ([]OnchainTxRecord, error) {
@@ -614,10 +598,7 @@ func (c *SocketClient) FetchWalletHistory(ctx context.Context, walletID string, 
 	if err != nil {
 		return nil, err
 	}
-	if resp.Transactions == nil {
-		return []OnchainTxRecord{}, nil
-	}
-	return resp.Transactions, nil
+	return signerRows(resp.Transactions), nil
 }
 
 func (c *SocketClient) FetchWalletHistoryPage(ctx context.Context, walletID string, limit int, beforeSig string) ([]OnchainTxRecord, error) {
@@ -656,10 +637,7 @@ func (c *SocketClient) FetchWalletHistoryPageFiltered(ctx context.Context, walle
 	if err != nil {
 		return nil, err
 	}
-	if resp.Transactions == nil {
-		return []OnchainTxRecord{}, nil
-	}
-	return resp.Transactions, nil
+	return signerRows(resp.Transactions), nil
 }
 
 func (c *SocketClient) ListCachedWalletHistory(ctx context.Context, walletID string, limit int) ([]OnchainTxRecord, error) {
@@ -673,10 +651,7 @@ func (c *SocketClient) ListCachedWalletHistory(ctx context.Context, walletID str
 	if err != nil {
 		return nil, err
 	}
-	if resp.Transactions == nil {
-		return []OnchainTxRecord{}, nil
-	}
-	return resp.Transactions, nil
+	return signerRows(resp.Transactions), nil
 }
 
 func (c *SocketClient) ListLedgerEntries(ctx context.Context, walletID string, limit int, beforeCreatedAt int64, beforeID string) ([]LedgerEntry, error) {
@@ -701,24 +676,17 @@ func (c *SocketClient) ListLedgerEntries(ctx context.Context, walletID string, l
 	if err != nil {
 		return nil, err
 	}
-	if resp.Entries == nil {
-		return []LedgerEntry{}, nil
-	}
-	return resp.Entries, nil
+	return signerRows(resp.Entries), nil
 }
 
 func (c *SocketClient) PlanWalletSweep(ctx context.Context, walletID string) (SweepPlan, error) {
-	var out SweepPlan
-	err := c.do(ctx, http.MethodPost, "/v1/wallets/"+url.PathEscape(walletID)+"/sweep/plan", map[string]any{}, &out)
-	return out, err
+	return signerCall[SweepPlan](ctx, c, http.MethodPost, "/v1/wallets/"+url.PathEscape(walletID)+"/sweep/plan", map[string]any{})
 }
 
 func (c *SocketClient) ReadWalletAccountsRPC(ctx context.Context, walletID string, addrs []string) (WalletAccountsRPCResult, error) {
-	var out WalletAccountsRPCResult
-	err := c.do(ctx, http.MethodPost, "/v1/wallets/"+url.PathEscape(walletID)+"/rpc-accounts", map[string]any{
+	return signerCall[WalletAccountsRPCResult](ctx, c, http.MethodPost, "/v1/wallets/"+url.PathEscape(walletID)+"/rpc-accounts", map[string]any{
 		"addrs": addrs,
-	}, &out)
-	return out, err
+	})
 }
 
 func (c *SocketClient) ReadWalletAccountsSlicedRPC(ctx context.Context, walletID string, addrs []string, offset, length int) (WalletAccountsRPCResult, error) {
@@ -772,14 +740,12 @@ func (c *SocketClient) ReadWalletAddressSignaturesRPC(ctx context.Context, walle
 }
 
 func (c *SocketClient) ReadWalletTxBalanceDeltasRPC(ctx context.Context, walletID, cluster, txSig, ownerPubkey string) (TxBalanceDeltas, error) {
-	var out TxBalanceDeltas
-	err := c.do(ctx, http.MethodPost, "/v1/rpc/tx-deltas", map[string]any{
+	return signerCall[TxBalanceDeltas](ctx, c, http.MethodPost, "/v1/rpc/tx-deltas", map[string]any{
 		"walletId":    walletID,
 		"cluster":     cluster,
 		"txSignature": txSig,
 		"ownerPubkey": ownerPubkey,
-	}, &out)
-	return out, err
+	})
 }
 
 func (c *SocketClient) SetVerifiedMiningManifest(ctx context.Context, rawEnvelope []byte) (onchain.WENMiningVerifiedManifest, error) {
@@ -807,37 +773,27 @@ func (c *SocketClient) GetVerifiedMiningManifest(ctx context.Context) (*onchain.
 }
 
 func (c *SocketClient) PrepareReview(ctx context.Context, req PrepareReviewRequest) (WalletReview, error) {
-	var out WalletReview
-	err := c.do(ctx, http.MethodPost, "/v1/wallets/"+url.PathEscape(req.WalletID)+"/reviews/prepare", req, &out)
-	return out, err
+	return signerCall[WalletReview](ctx, c, http.MethodPost, "/v1/wallets/"+url.PathEscape(req.WalletID)+"/reviews/prepare", req)
 }
 
 func (c *SocketClient) GetReview(ctx context.Context, walletID, reviewID string) (WalletReview, error) {
-	var out WalletReview
-	err := c.do(ctx, http.MethodGet, "/v1/wallets/"+url.PathEscape(walletID)+"/reviews/"+url.PathEscape(reviewID), nil, &out)
-	return out, err
+	return signerCall[WalletReview](ctx, c, http.MethodGet, "/v1/wallets/"+url.PathEscape(walletID)+"/reviews/"+url.PathEscape(reviewID), nil)
 }
 
 func (c *SocketClient) ExecuteNativeReview(ctx context.Context, walletID, reviewID, actor string) (LedgerEntry, error) {
-	var out LedgerEntry
-	err := c.do(ctx, http.MethodPost, "/v1/wallets/"+url.PathEscape(walletID)+"/reviews/"+url.PathEscape(reviewID)+"/execute", map[string]string{
+	return signerCall[LedgerEntry](ctx, c, http.MethodPost, "/v1/wallets/"+url.PathEscape(walletID)+"/reviews/"+url.PathEscape(reviewID)+"/execute", map[string]string{
 		"actor": actor,
-	}, &out)
-	return out, err
+	})
 }
 
 func (c *SocketClient) SubmitHardwareSignedReview(ctx context.Context, walletID, reviewID, signedTxB64, actor string) (LedgerEntry, error) {
-	var out LedgerEntry
-	err := c.do(ctx, http.MethodPost, "/v1/wallets/"+url.PathEscape(walletID)+"/reviews/"+url.PathEscape(reviewID)+"/submit-signed", map[string]string{
+	return signerCall[LedgerEntry](ctx, c, http.MethodPost, "/v1/wallets/"+url.PathEscape(walletID)+"/reviews/"+url.PathEscape(reviewID)+"/submit-signed", map[string]string{
 		"signedTxBase64": signedTxB64, "actor": actor,
-	}, &out)
-	return out, err
+	})
 }
 
 func (c *SocketClient) ReconcileLedgerEntry(ctx context.Context, walletID, entryID string) (LedgerEntry, error) {
-	var out LedgerEntry
-	err := c.do(ctx, http.MethodPost, "/v1/wallets/"+url.PathEscape(walletID)+"/ledger/"+url.PathEscape(entryID)+"/reconcile", nil, &out)
-	return out, err
+	return signerCall[LedgerEntry](ctx, c, http.MethodPost, "/v1/wallets/"+url.PathEscape(walletID)+"/ledger/"+url.PathEscape(entryID)+"/reconcile", nil)
 }
 
 func (c *SocketClient) ReconcileWalletPending(ctx context.Context, walletID string) ([]LedgerEntry, error) {
@@ -870,11 +826,9 @@ func (c *SocketClient) ExportEncryptedRecovery(ctx context.Context, walletID, pa
 }
 
 func (c *SocketClient) ImportEncryptedRecovery(ctx context.Context, archiveRaw []byte, passphrase, name, role, primaryRPCURL string) (WalletPublic, error) {
-	var out WalletPublic
-	err := c.do(ctx, http.MethodPost, "/v1/wallets/restore", map[string]any{
+	return signerCall[WalletPublic](ctx, c, http.MethodPost, "/v1/wallets/restore", map[string]any{
 		"archive": json.RawMessage(archiveRaw), "passphrase": passphrase, "name": name, "role": role, "primaryRpcUrl": primaryRPCURL,
-	}, &out)
-	return out, err
+	})
 }
 
 func (c *SocketClient) DeriveNextClusterWallet(ctx context.Context, hdRootID, name, role, primaryRPCURL string, policyTmpl ...ClusterPolicyTemplate) (WalletPublic, error) {
@@ -900,39 +854,55 @@ func (c *SocketClient) ExportEncryptedHDRootRecovery(ctx context.Context, hdRoot
 	return resp.Archive, resp.Fingerprint, err
 }
 
-func (c *SocketClient) ImportEncryptedHDRootRecovery(ctx context.Context, archiveRaw []byte, passphrase, namePrefix string, count int, role, primaryRPCURL string) (string, []WalletPublic, error) {
-	var resp struct {
-		RootID  string         `json:"rootId"`
-		Wallets []WalletPublic `json:"wallets"`
-	}
-	err := c.do(ctx, http.MethodPost, "/v1/wallets/clusters/import-recovery", map[string]any{
+func (c *SocketClient) PreviewEncryptedHDRootRecovery(ctx context.Context, raw []byte, passphrase string) ([]HDRecoveryAddress, error) {
+	return signerCall[[]HDRecoveryAddress](ctx, c, http.MethodPost, "/v1/wallets/clusters/preview-recovery", map[string]any{"archive": json.RawMessage(raw), "passphrase": passphrase})
+}
+
+func (c *SocketClient) ImportEncryptedHDRootRecovery(ctx context.Context, archiveRaw []byte, passphrase, namePrefix string, _ int, _, primaryRPCURL string) (string, []WalletPublic, error) {
+	var resp recoveryReceipt
+	err := c.do(ctx, http.MethodPost, "/v1/wallets/clusters/import-recovery?pages=1", map[string]any{
+		"operation":     hdOperation(ctx),
 		"archive":       json.RawMessage(archiveRaw),
 		"passphrase":    passphrase,
 		"namePrefix":    namePrefix,
-		"count":         count,
-		"role":          role,
+		"count":         0,
+		"role":          RoleVault,
 		"primaryRpcUrl": primaryRPCURL,
 	}, &resp)
-	return resp.RootID, resp.Wallets, err
+	if err != nil {
+		var transport net.Error
+		if errors.As(err, &transport) {
+			err = errors.Join(ErrAmbiguousState, err)
+		}
+		return "", nil, err
+	}
+	if resp.RootID == "" {
+		return "", nil, ErrAmbiguousState
+	}
+	if resp.Total == 0 && len(resp.Wallets) > 0 { // Older signer, single reply.
+		return resp.RootID, resp.Wallets, nil
+	}
+	if err := resp.record(ctx); err != nil {
+		return resp.RootID, nil, err
+	}
+	rows, err := c.readWalletPages(ctx, resp.RootID, resp.IDs)
+	if err != nil {
+		return resp.RootID, nil, fmt.Errorf("%w: cluster committed, read inventory before retry: %w", ErrAmbiguousState, err)
+	}
+	return resp.RootID, rows, nil
 }
 
 func (c *SocketClient) RegisterHyperliquidAgentKey(ctx context.Context, req HyperliquidKeyRegisterRequest) (HyperliquidKeyPublic, error) {
-	var out HyperliquidKeyPublic
-	err := c.do(ctx, http.MethodPost, "/v1/hyperliquid/keys", req, &out)
-	return out, err
+	return signerCall[HyperliquidKeyPublic](ctx, c, http.MethodPost, "/v1/hyperliquid/keys", req)
 }
 
 func (c *SocketClient) GenerateHyperliquidAgentKey(ctx context.Context, req HyperliquidKeyRegisterRequest) (HyperliquidKeyPublic, error) {
 	req.AgentPrivateKey = ""
-	var out HyperliquidKeyPublic
-	err := c.do(ctx, http.MethodPost, "/v1/hyperliquid/keys/generate", req, &out)
-	return out, err
+	return signerCall[HyperliquidKeyPublic](ctx, c, http.MethodPost, "/v1/hyperliquid/keys/generate", req)
 }
 
 func (c *SocketClient) UpdateHyperliquidAgentKeyPolicy(ctx context.Context, accountID string, req HyperliquidKeyPolicyUpdateRequest) (HyperliquidKeyPublic, error) {
-	var out HyperliquidKeyPublic
-	err := c.do(ctx, http.MethodPatch, "/v1/hyperliquid/keys/"+url.PathEscape(accountID)+"/policy", req, &out)
-	return out, err
+	return signerCall[HyperliquidKeyPublic](ctx, c, http.MethodPatch, "/v1/hyperliquid/keys/"+url.PathEscape(accountID)+"/policy", req)
 }
 
 func (c *SocketClient) ListHyperliquidAgentKeys(ctx context.Context) ([]HyperliquidKeyPublic, error) {
@@ -942,18 +912,11 @@ func (c *SocketClient) ListHyperliquidAgentKeys(ctx context.Context) ([]Hyperliq
 	if err := c.do(ctx, http.MethodGet, "/v1/hyperliquid/keys", nil, &resp); err != nil {
 		return nil, err
 	}
-	if resp.Keys == nil {
-		return []HyperliquidKeyPublic{}, nil
-	}
-	return resp.Keys, nil
+	return signerRows(resp.Keys), nil
 }
 
 func (c *SocketClient) DeleteHyperliquidAgentKey(ctx context.Context, accountID string) (bool, error) {
-	var resp struct {
-		Deleted bool `json:"deleted"`
-	}
-	err := c.do(ctx, http.MethodDelete, "/v1/hyperliquid/keys/"+url.PathEscape(accountID), nil, &resp)
-	return resp.Deleted, err
+	return c.deleteResource(ctx, "/v1/hyperliquid/keys/"+url.PathEscape(accountID))
 }
 
 type hlSignedWithLeverageResp struct {
@@ -968,131 +931,91 @@ func hlSignedLeverageOrNil(sync *HyperliquidLeverageSync) *venuecrypto.Hyperliqu
 	return sync.Signed
 }
 
-func (c *SocketClient) SignHyperliquidOrder(ctx context.Context, accountID string, intent venuecrypto.HyperliquidOrderIntent, policy venuecrypto.HyperliquidPolicy) (venuecrypto.HyperliquidSignedAction, error) {
+func (c *SocketClient) signHLOrder(ctx context.Context, accountID, operation string, intent any, policy venuecrypto.HyperliquidPolicy) (venuecrypto.HyperliquidSignedAction, error) {
 	body := map[string]any{"intent": intent, "policy": policy}
 	levSync := HyperliquidLeverageSyncFromCtx(ctx)
 	if levSync != nil {
 		body["syncLeverage"] = levSync.Intent
 	}
 	var out hlSignedWithLeverageResp
-	err := c.do(ctx, http.MethodPost, "/v1/hyperliquid/keys/"+url.PathEscape(accountID)+"/sign-order", body, &out)
+	err := c.do(ctx, http.MethodPost, "/v1/hyperliquid/keys/"+url.PathEscape(accountID)+"/"+operation, body, &out)
 	if err == nil && levSync != nil && out.SignedLeverage != nil {
 		levSync.Signed = out.SignedLeverage
 		levSync.Intent.Nonce = out.SignedLeverage.Nonce
 	}
 	return out.HyperliquidSignedAction, err
+}
+
+func (c *SocketClient) SignHyperliquidOrder(ctx context.Context, accountID string, intent venuecrypto.HyperliquidOrderIntent, policy venuecrypto.HyperliquidPolicy) (venuecrypto.HyperliquidSignedAction, error) {
+	return c.signHLOrder(ctx, accountID, "sign-order", intent, policy)
 }
 
 func (c *SocketClient) SignHyperliquidModify(ctx context.Context, accountID string, intent venuecrypto.HyperliquidModifyIntent, policy venuecrypto.HyperliquidPolicy) (venuecrypto.HyperliquidSignedAction, error) {
-	var out venuecrypto.HyperliquidSignedAction
-	err := c.do(ctx, http.MethodPost, "/v1/hyperliquid/keys/"+url.PathEscape(accountID)+"/sign-modify", map[string]any{
+	return signerCall[venuecrypto.HyperliquidSignedAction](ctx, c, http.MethodPost, "/v1/hyperliquid/keys/"+url.PathEscape(accountID)+"/sign-modify", map[string]any{
 		"intent": intent, "policy": policy,
-	}, &out)
-	return out, err
+	})
 }
 
 func (c *SocketClient) SignHyperliquidCancel(ctx context.Context, accountID string, intent venuecrypto.HyperliquidCancelIntent, policy venuecrypto.HyperliquidPolicy) (venuecrypto.HyperliquidSignedAction, error) {
-	var out venuecrypto.HyperliquidSignedAction
-	err := c.do(ctx, http.MethodPost, "/v1/hyperliquid/keys/"+url.PathEscape(accountID)+"/sign-cancel", map[string]any{
+	return signerCall[venuecrypto.HyperliquidSignedAction](ctx, c, http.MethodPost, "/v1/hyperliquid/keys/"+url.PathEscape(accountID)+"/sign-cancel", map[string]any{
 		"intent": intent, "policy": policy,
-	}, &out)
-	return out, err
+	})
 }
 
 func (c *SocketClient) SignHyperliquidUpdateLeverage(ctx context.Context, accountID string, intent venuecrypto.HyperliquidUpdateLeverageIntent, policy venuecrypto.HyperliquidPolicy) (venuecrypto.HyperliquidSignedAction, error) {
-	var out venuecrypto.HyperliquidSignedAction
-	err := c.do(ctx, http.MethodPost, "/v1/hyperliquid/keys/"+url.PathEscape(accountID)+"/sign-leverage", map[string]any{
+	return signerCall[venuecrypto.HyperliquidSignedAction](ctx, c, http.MethodPost, "/v1/hyperliquid/keys/"+url.PathEscape(accountID)+"/sign-leverage", map[string]any{
 		"intent": intent, "policy": policy,
-	}, &out)
-	return out, err
+	})
 }
 
 func (c *SocketClient) SignHyperliquidBatchOrder(ctx context.Context, accountID string, intent venuecrypto.HyperliquidBatchOrderIntent, policy venuecrypto.HyperliquidPolicy) (venuecrypto.HyperliquidSignedAction, error) {
-	body := map[string]any{"intent": intent, "policy": policy}
-	levSync := HyperliquidLeverageSyncFromCtx(ctx)
-	if levSync != nil {
-		body["syncLeverage"] = levSync.Intent
-	}
-	var out hlSignedWithLeverageResp
-	err := c.do(ctx, http.MethodPost, "/v1/hyperliquid/keys/"+url.PathEscape(accountID)+"/sign-batch-order", body, &out)
-	if err == nil && levSync != nil && out.SignedLeverage != nil {
-		levSync.Signed = out.SignedLeverage
-		levSync.Intent.Nonce = out.SignedLeverage.Nonce
-	}
-	return out.HyperliquidSignedAction, err
+	return c.signHLOrder(ctx, accountID, "sign-batch-order", intent, policy)
 }
 
 func (c *SocketClient) SignHyperliquidBatchModify(ctx context.Context, accountID string, intent venuecrypto.HyperliquidBatchModifyIntent, policy venuecrypto.HyperliquidPolicy) (venuecrypto.HyperliquidSignedAction, error) {
-	var out venuecrypto.HyperliquidSignedAction
-	err := c.do(ctx, http.MethodPost, "/v1/hyperliquid/keys/"+url.PathEscape(accountID)+"/sign-batch-modify", map[string]any{
+	return signerCall[venuecrypto.HyperliquidSignedAction](ctx, c, http.MethodPost, "/v1/hyperliquid/keys/"+url.PathEscape(accountID)+"/sign-batch-modify", map[string]any{
 		"intent": intent, "policy": policy,
-	}, &out)
-	return out, err
+	})
 }
 
 func (c *SocketClient) SignHyperliquidBatchCancel(ctx context.Context, accountID string, intent venuecrypto.HyperliquidBatchCancelIntent, policy venuecrypto.HyperliquidPolicy) (venuecrypto.HyperliquidSignedAction, error) {
-	var out venuecrypto.HyperliquidSignedAction
-	err := c.do(ctx, http.MethodPost, "/v1/hyperliquid/keys/"+url.PathEscape(accountID)+"/sign-batch-cancel", map[string]any{
+	return signerCall[venuecrypto.HyperliquidSignedAction](ctx, c, http.MethodPost, "/v1/hyperliquid/keys/"+url.PathEscape(accountID)+"/sign-batch-cancel", map[string]any{
 		"intent": intent, "policy": policy,
-	}, &out)
-	return out, err
+	})
 }
 
 func (c *SocketClient) SignHyperliquidUpdateIsolatedMargin(ctx context.Context, accountID string, intent venuecrypto.HyperliquidUpdateIsolatedMarginIntent, policy venuecrypto.HyperliquidPolicy) (venuecrypto.HyperliquidSignedAction, error) {
-	var out venuecrypto.HyperliquidSignedAction
-	err := c.do(ctx, http.MethodPost, "/v1/hyperliquid/keys/"+url.PathEscape(accountID)+"/sign-isolated-margin", map[string]any{
+	return signerCall[venuecrypto.HyperliquidSignedAction](ctx, c, http.MethodPost, "/v1/hyperliquid/keys/"+url.PathEscape(accountID)+"/sign-isolated-margin", map[string]any{
 		"intent": intent, "policy": policy,
-	}, &out)
-	return out, err
+	})
 }
 
 func (c *SocketClient) SignHyperliquidTwapOrder(ctx context.Context, accountID string, intent venuecrypto.HyperliquidTwapOrderIntent, policy venuecrypto.HyperliquidPolicy) (venuecrypto.HyperliquidSignedAction, error) {
-	body := map[string]any{"intent": intent, "policy": policy}
-	levSync := HyperliquidLeverageSyncFromCtx(ctx)
-	if levSync != nil {
-		body["syncLeverage"] = levSync.Intent
-	}
-	var out hlSignedWithLeverageResp
-	err := c.do(ctx, http.MethodPost, "/v1/hyperliquid/keys/"+url.PathEscape(accountID)+"/sign-twap-order", body, &out)
-	if err == nil && levSync != nil && out.SignedLeverage != nil {
-		levSync.Signed = out.SignedLeverage
-		levSync.Intent.Nonce = out.SignedLeverage.Nonce
-	}
-	return out.HyperliquidSignedAction, err
+	return c.signHLOrder(ctx, accountID, "sign-twap-order", intent, policy)
 }
 
 func (c *SocketClient) SignHyperliquidTwapCancel(ctx context.Context, accountID string, intent venuecrypto.HyperliquidTwapCancelIntent, policy venuecrypto.HyperliquidPolicy) (venuecrypto.HyperliquidSignedAction, error) {
-	var out venuecrypto.HyperliquidSignedAction
-	err := c.do(ctx, http.MethodPost, "/v1/hyperliquid/keys/"+url.PathEscape(accountID)+"/sign-twap-cancel", map[string]any{
+	return signerCall[venuecrypto.HyperliquidSignedAction](ctx, c, http.MethodPost, "/v1/hyperliquid/keys/"+url.PathEscape(accountID)+"/sign-twap-cancel", map[string]any{
 		"intent": intent, "policy": policy,
-	}, &out)
-	return out, err
+	})
 }
 
 func (c *SocketClient) SignHyperliquidScheduleCancel(ctx context.Context, accountID string, intent venuecrypto.HyperliquidScheduleCancelIntent, policy venuecrypto.HyperliquidPolicy) (venuecrypto.HyperliquidSignedAction, error) {
-	var out venuecrypto.HyperliquidSignedAction
-	err := c.do(ctx, http.MethodPost, "/v1/hyperliquid/keys/"+url.PathEscape(accountID)+"/sign-schedule-cancel", map[string]any{
+	return signerCall[venuecrypto.HyperliquidSignedAction](ctx, c, http.MethodPost, "/v1/hyperliquid/keys/"+url.PathEscape(accountID)+"/sign-schedule-cancel", map[string]any{
 		"intent": intent, "policy": policy,
-	}, &out)
-	return out, err
+	})
 }
 
 func (c *SocketClient) RegisterLighterAPIKey(ctx context.Context, req LighterKeyRegisterRequest) (LighterKeyPublic, error) {
-	var out LighterKeyPublic
-	err := c.do(ctx, http.MethodPost, "/v1/lighter/keys", req, &out)
-	return out, err
+	return signerCall[LighterKeyPublic](ctx, c, http.MethodPost, "/v1/lighter/keys", req)
 }
 
 func (c *SocketClient) GenerateLighterAPIKey(ctx context.Context, req LighterKeyRegisterRequest) (LighterKeyPublic, error) {
-	var out LighterKeyPublic
-	err := c.do(ctx, http.MethodPost, "/v1/lighter/keys/generate", req, &out)
-	return out, err
+	return signerCall[LighterKeyPublic](ctx, c, http.MethodPost, "/v1/lighter/keys/generate", req)
 }
 
 func (c *SocketClient) UpdateLighterAPIKeyPolicy(ctx context.Context, accountID string, req LighterKeyPolicyUpdateRequest) (LighterKeyPublic, error) {
-	var out LighterKeyPublic
-	err := c.do(ctx, http.MethodPatch, "/v1/lighter/keys/"+url.PathEscape(accountID)+"/policy", req, &out)
-	return out, err
+	return signerCall[LighterKeyPublic](ctx, c, http.MethodPatch, "/v1/lighter/keys/"+url.PathEscape(accountID)+"/policy", req)
 }
 
 func (c *SocketClient) ListLighterAPIKeys(ctx context.Context) ([]LighterKeyPublic, error) {
@@ -1104,121 +1027,87 @@ func (c *SocketClient) ListLighterAPIKeys(ctx context.Context) ([]LighterKeyPubl
 }
 
 func (c *SocketClient) DeleteLighterAPIKey(ctx context.Context, accountID string) (bool, error) {
-	var resp struct {
-		Deleted bool `json:"deleted"`
-	}
-	err := c.do(ctx, http.MethodDelete, "/v1/lighter/keys/"+url.PathEscape(accountID), nil, &resp)
-	return resp.Deleted, err
+	return c.deleteResource(ctx, "/v1/lighter/keys/"+url.PathEscape(accountID))
 }
 
 func (c *SocketClient) SignLighterOrder(ctx context.Context, accountID string, intent venuecrypto.LighterOrderIntent, policy venuecrypto.LighterPolicy) (venuecrypto.LighterSignedTx, error) {
-	var out venuecrypto.LighterSignedTx
-	err := c.do(ctx, http.MethodPost, "/v1/lighter/keys/"+url.PathEscape(accountID)+"/sign-order", map[string]any{
+	return signerCall[venuecrypto.LighterSignedTx](ctx, c, http.MethodPost, "/v1/lighter/keys/"+url.PathEscape(accountID)+"/sign-order", map[string]any{
 		"intent": intent, "policy": policy,
-	}, &out)
-	return out, err
+	})
 }
 
 func (c *SocketClient) SignLighterModify(ctx context.Context, accountID string, intent venuecrypto.LighterModifyIntent, policy venuecrypto.LighterPolicy) (venuecrypto.LighterSignedTx, error) {
-	var out venuecrypto.LighterSignedTx
-	err := c.do(ctx, http.MethodPost, "/v1/lighter/keys/"+url.PathEscape(accountID)+"/sign-modify", map[string]any{
+	return signerCall[venuecrypto.LighterSignedTx](ctx, c, http.MethodPost, "/v1/lighter/keys/"+url.PathEscape(accountID)+"/sign-modify", map[string]any{
 		"intent": intent, "policy": policy,
-	}, &out)
-	return out, err
+	})
 }
 
 func (c *SocketClient) SignLighterCancel(ctx context.Context, accountID string, intent venuecrypto.LighterCancelIntent) (venuecrypto.LighterSignedTx, error) {
-	var out venuecrypto.LighterSignedTx
-	err := c.do(ctx, http.MethodPost, "/v1/lighter/keys/"+url.PathEscape(accountID)+"/sign-cancel", map[string]any{
+	return signerCall[venuecrypto.LighterSignedTx](ctx, c, http.MethodPost, "/v1/lighter/keys/"+url.PathEscape(accountID)+"/sign-cancel", map[string]any{
 		"intent": intent,
-	}, &out)
-	return out, err
+	})
 }
 
 func (c *SocketClient) SignLighterCancelAll(ctx context.Context, accountID string, intent venuecrypto.LighterCancelAllIntent) (venuecrypto.LighterSignedTx, error) {
-	var out venuecrypto.LighterSignedTx
-	err := c.do(ctx, http.MethodPost, "/v1/lighter/keys/"+url.PathEscape(accountID)+"/sign-cancel-all", map[string]any{
+	return signerCall[venuecrypto.LighterSignedTx](ctx, c, http.MethodPost, "/v1/lighter/keys/"+url.PathEscape(accountID)+"/sign-cancel-all", map[string]any{
 		"intent": intent,
-	}, &out)
-	return out, err
+	})
 }
 
 func (c *SocketClient) SignLighterUpdateLeverage(ctx context.Context, accountID string, intent venuecrypto.LighterUpdateLeverageIntent) (venuecrypto.LighterSignedTx, error) {
-	var out venuecrypto.LighterSignedTx
-	err := c.do(ctx, http.MethodPost, "/v1/lighter/keys/"+url.PathEscape(accountID)+"/sign-leverage", map[string]any{
+	return signerCall[venuecrypto.LighterSignedTx](ctx, c, http.MethodPost, "/v1/lighter/keys/"+url.PathEscape(accountID)+"/sign-leverage", map[string]any{
 		"intent": intent,
-	}, &out)
-	return out, err
+	})
 }
 
 func (c *SocketClient) SignLighterUpdateMargin(ctx context.Context, accountID string, intent venuecrypto.LighterUpdateMarginIntent) (venuecrypto.LighterSignedTx, error) {
-	var out venuecrypto.LighterSignedTx
-	err := c.do(ctx, http.MethodPost, "/v1/lighter/keys/"+url.PathEscape(accountID)+"/sign-margin", map[string]any{
+	return signerCall[venuecrypto.LighterSignedTx](ctx, c, http.MethodPost, "/v1/lighter/keys/"+url.PathEscape(accountID)+"/sign-margin", map[string]any{
 		"intent": intent,
-	}, &out)
-	return out, err
+	})
 }
 
 func (c *SocketClient) SignLighterGroupedOrders(ctx context.Context, accountID string, intent venuecrypto.LighterGroupedOrdersIntent, policy venuecrypto.LighterPolicy) (venuecrypto.LighterSignedTx, error) {
-	var out venuecrypto.LighterSignedTx
-	err := c.do(ctx, http.MethodPost, "/v1/lighter/keys/"+url.PathEscape(accountID)+"/sign-grouped", map[string]any{
+	return signerCall[venuecrypto.LighterSignedTx](ctx, c, http.MethodPost, "/v1/lighter/keys/"+url.PathEscape(accountID)+"/sign-grouped", map[string]any{
 		"intent": intent, "policy": policy,
-	}, &out)
-	return out, err
+	})
 }
 
 func (c *SocketClient) SignLighterChangePubKey(ctx context.Context, accountID string, intent venuecrypto.LighterChangePubKeyIntent, localEVMWalletID string) (venuecrypto.LighterSignedTx, error) {
-	var out venuecrypto.LighterSignedTx
-	err := c.do(ctx, http.MethodPost, "/v1/lighter/keys/"+url.PathEscape(accountID)+"/sign-change-pubkey", map[string]any{
+	return signerCall[venuecrypto.LighterSignedTx](ctx, c, http.MethodPost, "/v1/lighter/keys/"+url.PathEscape(accountID)+"/sign-change-pubkey", map[string]any{
 		"intent": intent, "localEvmWalletId": localEVMWalletID,
-	}, &out)
-	return out, err
+	})
 }
 
 func (c *SocketClient) SignLighterApproveIntegrator(ctx context.Context, accountID string, intent venuecrypto.LighterApproveIntegratorIntent, localEVMWalletID string) (venuecrypto.LighterSignedTx, error) {
-	var out venuecrypto.LighterSignedTx
-	err := c.do(ctx, http.MethodPost, "/v1/lighter/keys/"+url.PathEscape(accountID)+"/sign-approve-integrator", map[string]any{
+	return signerCall[venuecrypto.LighterSignedTx](ctx, c, http.MethodPost, "/v1/lighter/keys/"+url.PathEscape(accountID)+"/sign-approve-integrator", map[string]any{
 		"intent": intent, "localEvmWalletId": localEVMWalletID,
-	}, &out)
-	return out, err
+	})
 }
 
 func (c *SocketClient) SignLighterAuthToken(ctx context.Context, accountID string, deadlineUnixSec int64) (LighterAuthTokenResult, error) {
-	var out LighterAuthTokenResult
-	err := c.do(ctx, http.MethodPost, "/v1/lighter/keys/"+url.PathEscape(accountID)+"/sign-auth-token", map[string]any{
+	return signerCall[LighterAuthTokenResult](ctx, c, http.MethodPost, "/v1/lighter/keys/"+url.PathEscape(accountID)+"/sign-auth-token", map[string]any{
 		"deadlineUnixSec": deadlineUnixSec,
-	}, &out)
-	return out, err
+	})
 }
 
 func (c *SocketClient) GetVaultLockStatus(ctx context.Context) (VaultLockStatus, error) {
-	var out VaultLockStatus
-	err := c.do(ctx, http.MethodGet, "/v1/vault/lock", nil, &out)
-	return out, err
+	return signerCall[VaultLockStatus](ctx, c, http.MethodGet, "/v1/vault/lock", nil)
 }
 
 func (c *SocketClient) LockVault(ctx context.Context, reason, actor string) (VaultLockStatus, error) {
-	var out VaultLockStatus
-	err := c.do(ctx, http.MethodPost, "/v1/vault/lock", map[string]string{"reason": reason, "actor": actor}, &out)
-	return out, err
+	return signerCall[VaultLockStatus](ctx, c, http.MethodPost, "/v1/vault/lock", map[string]string{"reason": reason, "actor": actor})
 }
 
 func (c *SocketClient) UnlockVault(ctx context.Context, password string) (VaultLockStatus, error) {
-	var out VaultLockStatus
-	err := c.do(ctx, http.MethodPost, "/v1/vault/unlock", map[string]string{"password": password}, &out)
-	return out, err
+	return signerCall[VaultLockStatus](ctx, c, http.MethodPost, "/v1/vault/unlock", map[string]string{"password": password})
 }
 
 func (c *SocketClient) SetIdleLockMinutes(ctx context.Context, minutes int, actor string) (VaultLockStatus, error) {
-	var out VaultLockStatus
-	err := c.do(ctx, http.MethodPut, "/v1/vault/idle-lock", map[string]any{"idleLockMinutes": minutes, "actor": actor}, &out)
-	return out, err
+	return signerCall[VaultLockStatus](ctx, c, http.MethodPut, "/v1/vault/idle-lock", map[string]any{"idleLockMinutes": minutes, "actor": actor})
 }
 
 func (c *SocketClient) SetMainnetLiveEnabled(ctx context.Context, enabled bool, actor string) (SecurityStatus, error) {
-	var out SecurityStatus
-	err := c.do(ctx, http.MethodPut, "/v1/vault/mainnet-live", map[string]any{"enabled": enabled, "actor": actor}, &out)
-	return out, err
+	return signerCall[SecurityStatus](ctx, c, http.MethodPut, "/v1/vault/mainnet-live", map[string]any{"enabled": enabled, "actor": actor})
 }
 
 func (c *SocketClient) ListEVMWallets(ctx context.Context) ([]EVMWalletPublic, error) {
@@ -1228,82 +1117,57 @@ func (c *SocketClient) ListEVMWallets(ctx context.Context) ([]EVMWalletPublic, e
 	if err := c.do(ctx, http.MethodGet, "/v1/evm/wallets", nil, &resp); err != nil {
 		return nil, err
 	}
-	if resp.Wallets == nil {
-		return []EVMWalletPublic{}, nil
-	}
-	return resp.Wallets, nil
+	return signerRows(resp.Wallets), nil
 }
 
 func (c *SocketClient) GetEVMWallet(ctx context.Context, idOrHandle string) (EVMWalletPublic, error) {
-	var out EVMWalletPublic
-	err := c.do(ctx, http.MethodGet, "/v1/evm/wallets/"+url.PathEscape(idOrHandle), nil, &out)
-	return out, err
+	return signerCall[EVMWalletPublic](ctx, c, http.MethodGet, "/v1/evm/wallets/"+url.PathEscape(idOrHandle), nil)
 }
 
 func (c *SocketClient) CreateNativeEVMWallet(ctx context.Context, req EVMCreateWalletRequest) (EVMWalletPublic, error) {
-	var out EVMWalletPublic
-	err := c.do(ctx, http.MethodPost, "/v1/evm/wallets/create", req, &out)
-	return out, err
+	return signerCall[EVMWalletPublic](ctx, c, http.MethodPost, "/v1/evm/wallets/create", req)
 }
 
 func (c *SocketClient) AttachWatchEVMWallet(ctx context.Context, req EVMAttachWatchRequest) (EVMWalletPublic, error) {
-	var out EVMWalletPublic
-	err := c.do(ctx, http.MethodPost, "/v1/evm/wallets/attach", req, &out)
-	return out, err
+	return signerCall[EVMWalletPublic](ctx, c, http.MethodPost, "/v1/evm/wallets/attach", req)
 }
 
 func (c *SocketClient) UpdateEVMPolicy(ctx context.Context, walletID string, next EVMPolicy, confirmLoosen bool, actor string) (EVMWalletPublic, error) {
-	var out EVMWalletPublic
-	err := c.do(ctx, http.MethodPut, "/v1/evm/wallets/"+url.PathEscape(walletID)+"/policy", map[string]any{
+	return signerCall[EVMWalletPublic](ctx, c, http.MethodPut, "/v1/evm/wallets/"+url.PathEscape(walletID)+"/policy", map[string]any{
 		"policy": next, "confirmLoosen": confirmLoosen, "actor": actor,
-	}, &out)
-	return out, err
+	})
 }
 
 func (c *SocketClient) SetEVMFreeze(ctx context.Context, walletID string, frozen bool, reason, actor string) (EVMWalletPublic, error) {
-	var out EVMWalletPublic
-	err := c.do(ctx, http.MethodPost, "/v1/evm/wallets/"+url.PathEscape(walletID)+"/freeze", map[string]any{
+	return signerCall[EVMWalletPublic](ctx, c, http.MethodPost, "/v1/evm/wallets/"+url.PathEscape(walletID)+"/freeze", map[string]any{
 		"frozen": frozen, "reason": reason, "actor": actor,
-	}, &out)
-	return out, err
+	})
 }
 
 func (c *SocketClient) RenameEVMWallet(ctx context.Context, walletID, name, actor string) (EVMWalletPublic, error) {
-	var out EVMWalletPublic
-	err := c.do(ctx, http.MethodPatch, "/v1/evm/wallets/"+url.PathEscape(walletID), map[string]any{
+	return signerCall[EVMWalletPublic](ctx, c, http.MethodPatch, "/v1/evm/wallets/"+url.PathEscape(walletID), map[string]any{
 		"name": name, "actor": actor,
-	}, &out)
-	return out, err
+	})
 }
 
 func (c *SocketClient) DeleteEVMWallet(ctx context.Context, walletID string) (bool, error) {
-	var resp struct {
-		Deleted bool `json:"deleted"`
-	}
-	err := c.do(ctx, http.MethodDelete, "/v1/evm/wallets/"+url.PathEscape(walletID), nil, &resp)
-	return resp.Deleted, err
+	return c.deleteResource(ctx, "/v1/evm/wallets/"+url.PathEscape(walletID))
 }
 
 func (c *SocketClient) GetDefaultEVMRPC(ctx context.Context) (EVMRPCStatus, error) {
-	var out EVMRPCStatus
-	err := c.do(ctx, http.MethodGet, "/v1/evm/rpc/default", nil, &out)
-	return out, err
+	return signerCall[EVMRPCStatus](ctx, c, http.MethodGet, "/v1/evm/rpc/default", nil)
 }
 
 func (c *SocketClient) SetDefaultEVMRPC(ctx context.Context, primaryURL, fallbackURL, actor string) (EVMRPCStatus, error) {
-	var out EVMRPCStatus
-	err := c.do(ctx, http.MethodPut, "/v1/evm/rpc/default", map[string]string{
+	return signerCall[EVMRPCStatus](ctx, c, http.MethodPut, "/v1/evm/rpc/default", map[string]string{
 		"primaryUrl": primaryURL, "fallbackUrl": fallbackURL, "actor": actor,
-	}, &out)
-	return out, err
+	})
 }
 
 func (c *SocketClient) SetEVMWalletRPC(ctx context.Context, walletID, primaryURL, fallbackURL, actor string) (EVMWalletPublic, error) {
-	var out EVMWalletPublic
-	err := c.do(ctx, http.MethodPut, "/v1/evm/wallets/"+url.PathEscape(walletID)+"/rpc", map[string]string{
+	return signerCall[EVMWalletPublic](ctx, c, http.MethodPut, "/v1/evm/wallets/"+url.PathEscape(walletID)+"/rpc", map[string]string{
 		"primaryUrl": primaryURL, "fallbackUrl": fallbackURL, "actor": actor,
-	}, &out)
-	return out, err
+	})
 }
 
 func (c *SocketClient) FetchEVMBalance(ctx context.Context, walletID string, tokenContracts []string) (EVMBalanceResult, error) {
@@ -1317,19 +1181,15 @@ func (c *SocketClient) FetchEVMBalance(ctx context.Context, walletID string, tok
 }
 
 func (c *SocketClient) SendEVMTransfer(ctx context.Context, walletID string, req EVMSendRequest, actor string) (EVMLedgerEntry, error) {
-	var out EVMLedgerEntry
-	err := c.do(ctx, http.MethodPost, "/v1/evm/wallets/"+url.PathEscape(walletID)+"/send", map[string]any{
+	return signerCall[EVMLedgerEntry](ctx, c, http.MethodPost, "/v1/evm/wallets/"+url.PathEscape(walletID)+"/send", map[string]any{
 		"request": req, "actor": actor,
-	}, &out)
-	return out, err
+	})
 }
 
 func (c *SocketClient) SignEVMTypedData(ctx context.Context, walletID string, req EVMSignTypedDataRequest, actor string) (EVMSignedTypedData, error) {
-	var out EVMSignedTypedData
-	err := c.do(ctx, http.MethodPost, "/v1/evm/wallets/"+url.PathEscape(walletID)+"/sign-typed-data", map[string]any{
+	return signerCall[EVMSignedTypedData](ctx, c, http.MethodPost, "/v1/evm/wallets/"+url.PathEscape(walletID)+"/sign-typed-data", map[string]any{
 		"request": req, "actor": actor,
-	}, &out)
-	return out, err
+	})
 }
 
 func (c *SocketClient) ApprovePolymarketContracts(ctx context.Context, walletID string, req PolymarketApprovalRequest, actor string) (PolymarketApprovalResult, error) {
@@ -1359,10 +1219,7 @@ func (c *SocketClient) ListEVMLedger(ctx context.Context, walletID string, limit
 	if err := c.do(ctx, http.MethodGet, "/v1/evm/wallets/"+url.PathEscape(walletID)+"/ledger"+q, nil, &resp); err != nil {
 		return nil, err
 	}
-	if resp.Entries == nil {
-		return []EVMLedgerEntry{}, nil
-	}
-	return resp.Entries, nil
+	return signerRows(resp.Entries), nil
 }
 
 func (c *SocketClient) ExportEVMEncryptedRecovery(ctx context.Context, walletID, passphrase, actor string) ([]byte, string, error) {
@@ -1379,9 +1236,7 @@ func (c *SocketClient) ExportEVMEncryptedRecovery(ctx context.Context, walletID,
 }
 
 func (c *SocketClient) ImportEVMEncryptedRecovery(ctx context.Context, archiveRaw []byte, passphrase, name, role, primaryRPCURL string) (EVMWalletPublic, error) {
-	var out EVMWalletPublic
-	err := c.do(ctx, http.MethodPost, "/v1/evm/wallets/restore", map[string]any{
+	return signerCall[EVMWalletPublic](ctx, c, http.MethodPost, "/v1/evm/wallets/restore", map[string]any{
 		"archive": json.RawMessage(archiveRaw), "passphrase": passphrase, "name": name, "role": role, "primaryRpcUrl": primaryRPCURL,
-	}, &out)
-	return out, err
+	})
 }

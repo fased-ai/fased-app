@@ -1,4 +1,5 @@
-import { portfolioHoldings } from "./wallets/wallet-helpers";
+import { accountNetwork, orderAccountLabel } from "../trading-context";
+import { portfolioHoldings, useVenueClock } from "./wallets/wallet-helpers";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowUpRight, ChevronDown, RefreshCw, Wallet } from "../icons";
 import { useWorkspace } from "../workspace";
@@ -18,7 +19,6 @@ import {
 } from "../trade-engine";
 import {
   fetchVenueAccountBalance,
-  unifiedUSDC,
   fetchVenueAccountOpenOrders,
   fetchVenueAccountPositions,
   fetchVenueAccountSubAccounts,
@@ -41,7 +41,7 @@ type HydratedVenueDetail = {
 };
 
 function compactUsd(val: number): string {
-  if (!Number.isFinite(val)) return "$0";
+  if (!Number.isFinite(val)) return "—";
   const abs = Math.abs(val);
   const sign = val < 0 ? "-" : "";
   if (abs >= 1_000_000) return `${sign}$${(abs / 1_000_000).toFixed(2)}M`;
@@ -54,9 +54,7 @@ function venueBadgeLabel(
   t: (k: string) => string,
 ): string {
   const base = acct.venue.toLowerCase() === "lighter" ? "Lighter" : "HL";
-  return acct.network?.toLowerCase() === "testnet"
-    ? `${base} ${t("Testnet")}`
-    : base;
+  return `${base} · ${t(accountNetwork(acct.network))}`;
 }
 
 function shortAddr(addr: string): string {
@@ -106,6 +104,7 @@ export const ShellWalletSummary = memo(function ShellWalletSummary() {
   const toggleBtnRef = useRef<HTMLButtonElement | null>(null);
   const openTimerRef = useRef<number | null>(null);
   const closeTimerRef = useRef<number | null>(null);
+  const summaryRequest = useRef(0);
   const lastSummaryMsRef = useRef(0);
   const lastHydrateMsRef = useRef(0);
   const hydrateInFlightRef = useRef(false);
@@ -140,6 +139,7 @@ export const ShellWalletSummary = memo(function ShellWalletSummary() {
   const refreshSummary = useCallback(async () => {
     if (!coreReady) return;
     const reqCore = coreRef.current;
+    const generation = ++summaryRequest.current;
     lastSummaryMsRef.current = Date.now();
     const [tradeRes, venueRes, solRes, solBalRes, evmRes] = await Promise.all([
       getTradeState(reqCore).catch(() => null),
@@ -148,6 +148,15 @@ export const ShellWalletSummary = memo(function ShellWalletSummary() {
       fetchWalletBalancesSummary(reqCore, false).catch(() => null),
       listEVMWallets(reqCore).catch(() => null),
     ]);
+    if (
+      generation !== summaryRequest.current ||
+      coreRef.current.request !== reqCore.request ||
+      coreRef.current.mode !== "ready"
+    )
+      return;
+    if (!tradeRes) setPaperAccount(null);
+    if (!venueRes) setVenueAccounts([]);
+    if (!solRes) setSolanaWallets([]);
     if (tradeRes) {
       setPaperAccount(tradeRes.paperAccount ?? null);
       setPaperPositions(tradeRes.paperPositions ?? []);
@@ -297,6 +306,7 @@ export const ShellWalletSummary = memo(function ShellWalletSummary() {
       }
     }, 30_000);
     return () => {
+      ++summaryRequest.current;
       if (debounceTimer !== null) window.clearTimeout(debounceTimer);
       window.removeEventListener(PORTFOLIO_SUMMARY_CHANGED_EVENT, onChanged);
       window.clearInterval(interval);
@@ -344,11 +354,13 @@ export const ShellWalletSummary = memo(function ShellWalletSummary() {
     [paperPositions],
   );
 
+  const balanceTime = useVenueClock(venueAccounts);
   const summary = useMemo(() => {
     const holdings = portfolioHoldings(
       venueAccounts,
       solanaWallets,
       solBalances,
+      balanceTime,
     );
     let totalPositions = 0,
       totalOrders = 0,
@@ -375,6 +387,7 @@ export const ShellWalletSummary = memo(function ShellWalletSummary() {
     };
   }, [
     venueAccounts,
+    balanceTime,
     hydratedByVenue,
     solanaWallets,
     solBalances,
@@ -531,12 +544,18 @@ export const ShellWalletSummary = memo(function ShellWalletSummary() {
     return null;
   }
 
+  const mode = orderAccountLabel(
+    selectedAccountId,
+    venueAccounts,
+    activeSolanaWallets,
+  );
+  const accountText = `${t("Order account")} · ${t(mode)}`;
   const [label, equity] = summary.hasLive
-    ? [t("Live"), summary.live]
+    ? [t("Mainnet"), summary.live]
     : summary.hasTest
       ? [t("Testnet"), summary.test]
       : [t("Paper"), summary.paperEquityUsd];
-  const primaryEquityText = `${label} ${equity === undefined ? "—" : compactUsd(equity)}`;
+  const primaryEquityText = `${label} ${t("equity")} ${equity === undefined ? "—" : compactUsd(equity)}`;
 
   return (
     <div
@@ -554,6 +573,7 @@ export const ShellWalletSummary = memo(function ShellWalletSummary() {
         aria-expanded={open}
         aria-haspopup="dialog"
         aria-label={t("Portfolio")}
+        aria-describedby="shell-account-context"
         title={open ? undefined : t("Portfolio")}
         onClick={() => {
           setNoticesOpen(false);
@@ -568,7 +588,12 @@ export const ShellWalletSummary = memo(function ShellWalletSummary() {
         }}
       >
         <Wallet size={15} aria-hidden="true" />
-        <strong className="shell-wallet-eq mono">{primaryEquityText}</strong>
+        <span className="shell-account-context" id="shell-account-context">
+          <strong data-testid="order-account-context" data-mode={mode}>
+            {accountText}
+          </strong>
+          <span className="shell-wallet-eq mono">{primaryEquityText}</span>
+        </span>
         {summary.totalPositions > 0 && (
           <span
             className="shell-wallet-pos-badge mono"
@@ -639,6 +664,7 @@ export const ShellWalletSummary = memo(function ShellWalletSummary() {
               </div>
             </div>
 
+            <div className="shell-wallet-sec-title">{accountText}</div>
             <div className="shell-wallet-kpi-grid mono">
               {summary.hasLive && (
                 <div className="shell-wallet-kpi">
@@ -669,7 +695,7 @@ export const ShellWalletSummary = memo(function ShellWalletSummary() {
                 </strong>
               </div>
               <div className="shell-wallet-kpi">
-                <span className="subtle">{t("Live open")}</span>
+                <span className="subtle">{t("Exchange")}</span>
                 <strong>{`${summary.totalPositions} ${t("Pos")} · ${summary.totalOrders} ${t("Ord")}`}</strong>
               </div>
             </div>
@@ -685,7 +711,7 @@ export const ShellWalletSummary = memo(function ShellWalletSummary() {
                 >
                   <span className="shell-wallet-row-main">
                     <strong>{t("Paper")}</strong>
-                    <span className="shell-wallet-tag">{t("Paper")}</span>
+                    <span className="shell-wallet-tag">{t("Simulation")}</span>
                   </span>
                   <span className="shell-wallet-row-vals mono">
                     <span>
@@ -701,7 +727,6 @@ export const ShellWalletSummary = memo(function ShellWalletSummary() {
 
                 {venueAccounts.map((acct) => {
                   const det = hydratedByVenue[acct.id];
-                  const usdc = unifiedUSDC(acct);
                   const posC = det
                     ? det.positions.length
                     : (acct.openPositions ?? 0);
@@ -723,13 +748,7 @@ export const ShellWalletSummary = memo(function ShellWalletSummary() {
                           </span>
                         </span>
                         <span className="shell-wallet-row-vals mono">
-                          <span>
-                            {usdc == null
-                              ? compactUsd(acct.accountValueUsd ?? 0)
-                              : usdc.toLocaleString(undefined, {
-                                  maximumFractionDigits: 6,
-                                }) + " USDC"}
-                          </span>
+                          <span>{summary.readings.get(acct)?.label}</span>
                           <span className="subtle">{`${posC}P · ${ordC}O`}</span>
                         </span>
                       </button>
@@ -784,8 +803,6 @@ export const ShellWalletSummary = memo(function ShellWalletSummary() {
                   const b = solBalances[w.id];
                   const usd = b?.totalUsd ?? b?.solValueUsd ?? 0;
                   const acctKey = `@wallet:${w.id}`;
-                  const isDev =
-                    (w.rpc?.cluster || "").toLowerCase() === "devnet";
                   return (
                     <button
                       key={w.id}
@@ -797,7 +814,7 @@ export const ShellWalletSummary = memo(function ShellWalletSummary() {
                       <span className="shell-wallet-row-main">
                         <strong>{w.name}</strong>
                         <span className="shell-wallet-tag">
-                          {isDev ? `SOL ${t("Devnet")}` : "SOL"}
+                          {`SOL · ${t(accountNetwork(w.rpc?.cluster))}`}
                         </span>
                       </span>
                       <span className="shell-wallet-row-vals mono">
@@ -841,7 +858,7 @@ export const ShellWalletSummary = memo(function ShellWalletSummary() {
             {allOpenPositions.length > 0 && (
               <div className="shell-wallet-section">
                 <div className="shell-wallet-sec-title">
-                  {`${t("Live")} ${t("Positions")} (${allOpenPositions.length})`}
+                  {`${t("Exchange")} · ${t("Positions")} (${allOpenPositions.length})`}
                 </div>
                 <div className="shell-wallet-list">
                   {allOpenPositions.map((pos, idx) => (
@@ -886,7 +903,7 @@ export const ShellWalletSummary = memo(function ShellWalletSummary() {
             {allOpenOrders.length > 0 && (
               <div className="shell-wallet-section">
                 <div className="shell-wallet-sec-title">
-                  {`${t("Live")} ${t("Open Orders")} (${allOpenOrders.length})`}
+                  {`${t("Exchange")} · ${t("Open Orders")} (${allOpenOrders.length})`}
                 </div>
                 <div className="shell-wallet-list">
                   {allOpenOrders.slice(0, 12).map((ord, idx) => (

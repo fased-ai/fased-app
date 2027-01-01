@@ -349,8 +349,9 @@ func Snapshot(ctx context.Context, src, dst string) error {
 	return os.Rename(path, dst)
 }
 
-// Checkpoint borrows live handles without closing them. For an offline file,
-// only open an existing database with a nonempty WAL and skip live maintenance.
+// Checkpoint borrows live handles without closing them. Periodic maintenance
+// is limited to registered or caller-owned handles. Only exclusive shutdown
+// and restore may open a cold database with a nonempty WAL.
 func Checkpoint(ctx context.Context, db *sql.DB, path string, shutdown bool) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -364,6 +365,17 @@ func Checkpoint(ctx context.Context, db *sql.DB, path string, shutdown bool) err
 			ForceTruncate:    shutdown,
 			RunOptimize:      !shutdown,
 		})
+	}
+	// A registry miss does not establish exclusive access. SQLite may
+	// rebuild or delete damaged sidecars even during passive maintenance.
+	if !shutdown {
+		return nil
+	}
+	if err := CheckWALCoverageContext(ctx, path); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return errors.New("cannot verify SQLite WAL before offline checkpoint")
 	}
 	for _, file := range []string{path, path + "-wal"} {
 		info, err := os.Lstat(file)
@@ -450,4 +462,26 @@ func ExecIfPresent(ctx context.Context, tx *sql.Tx, table, query string) error {
 	}
 	_, err := tx.ExecContext(ctx, query)
 	return err
+}
+
+// NoRows checks an owner-supplied EXISTS query without starting a cold engine.
+// Only a never-created database is idle by default. Failed reads defer restart.
+func NoRows(ctx context.Context, path, query string) bool {
+	db := LookupRegisteredDB(path)
+	if db == nil {
+		info, err := os.Lstat(path)
+		if errors.Is(err, os.ErrNotExist) {
+			return true
+		}
+		if err != nil || !info.Mode().IsRegular() {
+			return false
+		}
+		db, err = Open(path, OpenOptions{ReadOnly: true})
+		if err != nil {
+			return false
+		}
+		defer db.Close()
+	}
+	var busy bool
+	return db.QueryRowContext(ctx, query).Scan(&busy) == nil && !busy
 }

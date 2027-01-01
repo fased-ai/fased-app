@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"strconv"
 
 	"github.com/fased-ai/fased-app/internal/hyperliquid"
@@ -250,12 +251,15 @@ func (s *VenueServices) CheckCancelFreeze(ctx context.Context) error {
 
 // ReviewStrategy returns a signer review only for a strategy with an
 // immediate leg. A scheduled strategy still needs risk and owner approval.
-func (s *VenueServices) ReviewStrategy(ctx context.Context, account tradeaccounts.VenueAccountPublic, q trade.OrderRequest, r ManualOrder, prepare func(context.Context, ManualOrder) (OrderReview, error), book func() (float64, float64, float64)) (*OrderReview, error) {
+func (s *VenueServices) ReviewStrategy(ctx context.Context, account tradeaccounts.VenueAccountPublic, q trade.OrderRequest, r ManualOrder, prepare func(context.Context, ManualOrder) (OrderReview, error), book func() (float64, float64, bool)) (*OrderReview, error) {
 	switch q.Strategy {
 	case trade.StrategyMarket, trade.StrategyLimit, trade.StrategyStopMarket, trade.StrategyStopLimit,
 		trade.StrategyTrailingATR, trade.StrategyDCA, trade.StrategyTWAP, trade.StrategyBracket,
 		trade.StrategyChaseLimit, trade.StrategyIceberg:
 		r.Terms, r.Batch = FirstLeg(q, book)
+		if q.Strategy == trade.StrategyChaseLimit && !(r.Terms.Price > 0 && r.Terms.Price <= math.MaxFloat64) {
+			return nil, errors.New("Chase Limit requires a current, valid order book")
+		}
 		review, err := prepare(ctx, r)
 		return &review, err
 	}

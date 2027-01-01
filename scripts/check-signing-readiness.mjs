@@ -94,7 +94,13 @@ function repositoryReadiness(repo) {
 }
 
 function parseArgs(argv) {
-  const opts = { repo: "", secretsJson: "", json: false, requireSigned: false };
+  const opts = {
+    repo: "",
+    secretsJson: "",
+    json: false,
+    requireSigned: false,
+    requireLinuxCredentials: false,
+  };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === "--repo" && argv[i + 1]) {
@@ -103,11 +109,13 @@ function parseArgs(argv) {
       opts.secretsJson = argv[++i];
     } else if (arg === "--json") {
       opts.json = true;
+    } else if (arg === "--require-linux-credentials") {
+      opts.requireLinuxCredentials = true;
     } else if (arg === "--require-signed") {
       opts.requireSigned = true;
     } else if (arg === "--help" || arg === "-h") {
       console.log(
-        "Usage: node scripts/check-signing-readiness.mjs [--repo owner/name] [--secrets-json JSON] [--json] [--require-signed]",
+        "Usage: node scripts/check-signing-readiness.mjs [--repo owner/name] [--secrets-json JSON] [--json] [--require-linux-credentials] [--require-signed]",
       );
       process.exit(0);
     } else {
@@ -148,7 +156,10 @@ if (
         );
       }
     }
-    if (opts.requireSigned && !status.allSignedReady) {
+    if (
+      (opts.requireSigned && !status.allSignedReady) ||
+      (opts.requireLinuxCredentials && !status.linuxCredentialsPresent)
+    ) {
       process.exit(1);
     }
   } catch (err) {

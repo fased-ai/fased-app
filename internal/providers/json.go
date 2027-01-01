@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"io"
+	"strings"
 )
 
 // UniqueJSON verifies that raw decodes as a single JSON value with unique object keys
@@ -13,6 +14,19 @@ func UniqueJSON(raw []byte, budgets ...int) bool {
 	if len(budgets) > 0 {
 		budget = budgets[0]
 	}
+	return uniqueJSON(raw, budget, false, false)
+}
+
+// Settlement structs use case-insensitive JSON field matching. Reject aliases
+// and duplicate members before combining identity and metering from a frame.
+func uniqueReceipt(raw string) bool {
+	return uniqueJSON([]byte(raw), len(raw), false, true)
+}
+
+// In a non-null record array, encoding/json would silently accept null
+// counters as zero and case variants as assignments to the same struct field.
+// Keep nested map keys and arbitrary provider responses case-sensitive.
+func uniqueJSON(raw []byte, budget int, nonNullRecords, foldKeys bool) bool {
 	d := json.NewDecoder(bytes.NewReader(raw))
 	d.UseNumber()
 	tokens := 0
@@ -23,7 +37,7 @@ func UniqueJSON(raw []byte, budgets ...int) bool {
 			return false
 		}
 		t, e := d.Token()
-		if e != nil {
+		if e != nil || nonNullRecords && t == nil {
 			return false
 		}
 		open, container := t.(json.Delim)
@@ -35,6 +49,9 @@ func UniqueJSON(raw []byte, budgets ...int) bool {
 			if open == '{' {
 				key, err := d.Token()
 				name, ok := key.(string)
+				if foldKeys || nonNullRecords && depth == 1 {
+					name = strings.ToLower(name)
+				}
 				if err != nil || !ok || keys[name] {
 					return false
 				}

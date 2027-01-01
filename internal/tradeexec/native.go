@@ -63,6 +63,9 @@ func NativeLighter(id string, i venuecrypto.LighterOrderIntent) trade.NativeOrde
 func NativeGroupedLegs(g venuecrypto.LighterGroupedOrdersIntent, m lighter.MarketMeta) []venuecrypto.LighterOrderIntent {
 	out := make([]venuecrypto.LighterOrderIntent, len(g.Orders))
 	for k, o := range g.Orders {
+		if k > 0 && o.BaseAmount == 0 && o.ReduceOnly == 1 && (g.GroupingType == venuecrypto.LighterGroupingOTO || g.GroupingType == venuecrypto.LighterGroupingOTOCO) {
+			o.BaseAmount = g.Orders[0].BaseAmount
+		}
 		out[k] = venuecrypto.LighterOrderIntent{Network: g.Network, Asset: g.Asset, AccountIndex: g.AccountIndex, ApiKeyIndex: g.ApiKeyIndex, MarketIndex: o.MarketIndex, ClientOrderIndex: o.ClientOrderIndex, BaseAmount: o.BaseAmount, Price: o.Price, SizeDecimals: uint8(m.SizeDecimals), PriceDecimals: uint8(m.PriceDecimals), ReferenceMarkPrice: strconv.FormatFloat(m.MarkPrice, 'f', -1, 64), IsAsk: o.IsAsk, ReduceOnly: o.ReduceOnly, OrderType: o.OrderType, TimeInForce: o.TimeInForce}
 	}
 	return out
@@ -73,6 +76,10 @@ func ReconcileLighter(ctx context.Context, ts *trade.Service, id, network string
 		return 0
 	}
 	v := trade.VenueReceipt{Ref: trade.VenueOrderRef{Venue: "lighter", AccountID: "venue:" + id, Network: network, AccountIndex: index, Symbol: o.Symbol, OrderID: strconv.FormatInt(o.OrderIndex, 10)}, Side: trade.SideBuy, Quantity: o.InitialBaseAmount, Filled: o.FilledBaseAmount}
+	if o.Status == "filled" {
+		v.TriggerPrice = o.TriggerPrice
+		v.ExitKind = map[string]string{"stop-loss": "sl", "take-profit": "tp"}[o.OrderType]
+	}
 	v.Price = o.Price
 	v.CreatedAt = o.CreatedAtMs / 1000
 	v.At = o.UpdatedAtMs / 1000
@@ -122,6 +129,11 @@ func ReconcileHyperliquid(ctx context.Context, ts *trade.Service, ref trade.Venu
 		v.Status = trade.StatusActive
 	default:
 		return 0
+	}
+	if st == "triggered" && o.IsTrigger && o.ReduceOnly {
+		v.ReduceOnly = &o.ReduceOnly
+		v.TriggerPrice, _ = strconv.ParseFloat(o.TriggerPx, 64)
+		v.ExitKind = map[string]string{"Stop Market": "sl", "Take Profit Market": "tp"}[o.OrderType]
 	}
 	if o.OrigSz != "" {
 		qty, e := strconv.ParseFloat(o.OrigSz, 64)

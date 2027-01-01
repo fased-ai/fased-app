@@ -2,6 +2,10 @@ name: Dual-track desktop & CLI packages
 on:
   workflow_dispatch:
     inputs:
+      reviewed_tree:
+        description: Reviewed 40-character Git tree of the exact candidate checkout
+        required: true
+        type: string
       linux_x64_only:
         description: Assemble only signed Linux x64 packages (requires require_signed)
         type: boolean
@@ -30,8 +34,28 @@ permissions:
 concurrency:
   group: dual-track-package-${{ github.ref }}
   cancel-in-progress: false
+env:
+  GOTOOLCHAIN: local
 jobs:
+  reviewed-source:
+    if: github.ref == 'refs/heads/main' && github.repository == 'fased-ai/fased-app' && github.repository_id == '1426211857' && github.repository_owner_id == '279582504'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Match the approved tree before building
+        env:
+          REVIEWED_TREE: ${{ inputs.reviewed_tree }}
+        run: |
+          set -euo pipefail
+          [[ "$REVIEWED_TREE" =~ ^[0-9a-f]{40}$ ]]
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$REVIEWED_TREE"
+
   cli-archives:
+    needs: reviewed-source
     if: github.ref == 'refs/heads/main' && github.repository == 'fased-ai/fased-app' && github.repository_id == '1426211857' && github.repository_owner_id == '279582504'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -40,7 +64,6 @@ jobs:
       id-token: write
       attestations: write
     env:
-      GOTOOLCHAIN: local
       GOFLAGS: -mod=readonly
       FASED_REQUIRE_LINUX_DESKTOP_PACKAGES: "1"
     steps:
@@ -53,7 +76,7 @@ jobs:
           cache: npm
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: "1.26.x"
+          go-version-file: ".go-version"
           cache: true
       - run: npm ci
       - run: npm run build
@@ -102,6 +125,7 @@ jobs:
           retention-days: 7
 
   desktop-installers:
+    needs: reviewed-source
     if: github.ref == 'refs/heads/main' && github.repository == 'fased-ai/fased-app' && github.repository_id == '1426211857' && github.repository_owner_id == '279582504'
     strategy:
       fail-fast: false
@@ -114,7 +138,6 @@ jobs:
       id-token: write
       attestations: write
     env:
-      GOTOOLCHAIN: local
       GOFLAGS: -mod=readonly
       FASED_REQUIRE_LINUX_DESKTOP_PACKAGES: "1"
     steps:
@@ -127,7 +150,7 @@ jobs:
           cache: npm
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: "1.26.x"
+          go-version-file: ".go-version"
           cache-dependency-path: |
             go.sum
             desktop/go.sum
@@ -411,7 +434,9 @@ jobs:
           while IFS= read -r -d '' file; do
             gh attestation verify "$file" --repo "$GITHUB_REPOSITORY" \
               --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/dual-track-package.yml" \
-              --source-digest "$GITHUB_SHA" --source-ref "$GITHUB_REF"
+              --source-digest "$GITHUB_SHA" --source-ref "$GITHUB_REF" \
+              --deny-self-hosted-runners --format json |
+              node scripts/linux-trust.mjs origin "$file" "$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT"
           done < "$RUNNER_TEMP/fased-inputs"
       - name: Verify approved signing identities before assembly
         env:
@@ -454,6 +479,16 @@ jobs:
             .evidence/dual-track-release/fased-desktop-linux-amd64.tar.gz
             .evidence/dual-track-release/SHA256SUMS.txt
             .evidence/dual-track-release/desktop-release-manifest.json*
+      - name: Verify final Linux x64 inventory and provenance before upload
+        if: inputs.linux_x64_only
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_RELEASE_VERSION: ${{ inputs.release_version }}
+        run: |
+          set -euo pipefail
+          version=$(node -p '(process.env.INPUT_RELEASE_VERSION || require("./release/ubuntu.json").version).trim()')
+          node scripts/linux-trust.mjs bootstrap .evidence/dual-track-release \
+            "$GITHUB_SHA" "$version" "$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT" linux-x64
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: fased-dual-track-release

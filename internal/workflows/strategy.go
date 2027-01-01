@@ -24,6 +24,41 @@ func strategyWindow(cfg map[string]any) int {
 	return limit
 }
 
+// A reviewed override must reach the same bounded VM used by QuantLab.
+// Reject inputs the VM would clamp, ignore or replace with script defaults.
+func evaluateStrategy(ctx context.Context, rec quantlab.ScriptRecord, bars []marketdata.Candle, cfg map[string]any) (fasedscript.EvalResult, error) {
+	raw, provided := cfg["params"]
+	values, ok := raw.(map[string]any)
+	if (provided && !ok) || len(values) > fasedscript.MaxInputs {
+		return fasedscript.EvalResult{}, fmt.Errorf("invalid strategy parameters")
+	}
+	params := make(map[string]float64, len(values))
+	for name, value := range values {
+		n, ok := value.(float64)
+		if !ok || math.IsNaN(n) || math.IsInf(n, 0) {
+			return fasedscript.EvalResult{}, fmt.Errorf("invalid strategy parameter %q", name)
+		}
+		params[name] = n
+	}
+	if err := ctx.Err(); err != nil {
+		return fasedscript.EvalResult{}, err
+	}
+	prog, err := fasedscript.CompileCached(rec.ID, rec.Source)
+	if err != nil {
+		return fasedscript.EvalResult{}, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, fasedscript.DefaultEvalTimeout)
+	defer cancel()
+	result, err := prog.EvalContext(ctx, bars, params)
+	if err != nil {
+		return fasedscript.EvalResult{}, err
+	}
+	if err := quantlab.ValidateStrategyResult(result, params); err != nil {
+		return fasedscript.EvalResult{}, err
+	}
+	return result, nil
+}
+
 func (s Runtime) evalWorkflowFasedScriptCondition(ctx context.Context, task tasks.Task, nodeID string, cfg map[string]any, scriptID string, dedupeSignals bool, graphContext map[string]any) (string, bool, string, error) {
 	frame := workspaceFrame(ctx)
 	rec, err := s.script(ctx, scriptID)
@@ -61,12 +96,13 @@ func (s Runtime) evalWorkflowFasedScriptCondition(ctx context.Context, task task
 	if len(candles) == 0 {
 		return "", false, "No eligible candles", nil
 	}
-	res, err := fasedscript.EvaluateSource(ctx, rec.ID, rec.Source, candles)
+	res, err := evaluateStrategy(ctx, rec, candles, cfg)
 	if err != nil {
 		return "", false, "", err
 	}
 	last := len(candles) - 1
 	barTime := candles[last].Time
+	graphContext["strategyParams"] = res.Params
 	graphContext["lastPrice"] = candles[last].Close
 	graphContext["candleCount"] = len(candles)
 	graphContext["barTime"] = barTime
@@ -153,7 +189,7 @@ func (s Runtime) ScriptBot(ctx context.Context, bot trade.TradeBot, candles []ma
 	if bot.ScriptDigest != fasedscript.SourceDigest(rec.Source) {
 		return "", "", "", fmt.Errorf("script changed, review and restart bot")
 	}
-	res, err := fasedscript.EvaluateSource(ctx, rec.ID, rec.Source, candles)
+	res, err := evaluateStrategy(ctx, rec, candles, nil)
 	if err != nil {
 		return "", "", "", err
 	}
@@ -192,7 +228,10 @@ func (s Runtime) AgentBot(ctx context.Context, bot trade.TradeBot, candles []mar
 		return "hold", "", "", err
 	}
 	ans, ok := resp.Answers["bullish"]
-	if ok && ans.Noul != nil && ans.Confidence >= 0.70 {
+	// Heuristic fallback is informational. Require bounded model output
+	// even when classification comes from a custom callback.
+	if !resp.Fallback && ok && ans.Noul != nil && *ans.Noul >= 0 && *ans.Noul <= 1 &&
+		ans.Confidence >= 0.70 && ans.Confidence <= 1 {
 		if *ans.Noul >= 0.72 {
 			return "ai_long", trade.SideBuy, fmt.Sprintf("AI bot %s long (p=%.2f)", bot.Name, *ans.Noul), nil
 		}

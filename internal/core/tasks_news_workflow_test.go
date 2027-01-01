@@ -42,6 +42,9 @@ func seedNewsStoryForWorkflowTest(t *testing.T, s *Store, title, category, catal
 			Sentiment:   "bullish",
 			Urgency:     0.90,
 		}
+		if i > 0 {
+			ev.Summary = "Independent confirmation from the published regulatory filing for " + strings.Join(tickers, ", ")
+		}
 		if _, err := wi.IngestFastLaneEvents(t.Context(), src, []worldintel.IntelEvent{ev}, nowMs); err != nil {
 			t.Fatalf("IngestFastLaneEvents(%s): %v", pub, err)
 		}

@@ -372,3 +372,88 @@ func TestHubCopyRejectsLateWriter(t *testing.T) {
 		t.Errorf("script replaced: %v", err)
 	}
 }
+
+func TestHubUpgradeRecovery(t *testing.T) {
+	ctx := t.Context()
+	_, key, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := func(version, period string) PublishRequest {
+		p := Package{ID: "hub-upgrade-recovery", Name: "Upgrade recovery", Kind: KindFasedScript, Version: version,
+			Payload: "const m = ema(close, " + period + ");\nsignal(\"long\", close > m);"}
+		if err := SignPackage(key, &p); err != nil {
+			t.Fatal(err)
+		}
+		return PublishRequest{ID: p.ID, Name: p.Name, Kind: p.Kind, Version: p.Version, Payload: p.Payload, AuthorPubKeyHex: p.AuthorPubKeyHex, SignatureHex: p.SignatureHex}
+	}
+	first, next := request("1.0.0", "9"), request("1.1.0", "14")
+	for name, fault := range map[string]string{
+		"catalog": "BEFORE UPDATE ON hub_packages BEGIN SELECT RAISE(IGNORE); END",
+		"history": "BEFORE INSERT ON hub_package_versions BEGIN SELECT RAISE(IGNORE); END",
+		"lost":    "AFTER INSERT ON hub_package_versions BEGIN DELETE FROM hub_package_versions WHERE package_id=NEW.package_id AND version=NEW.version; END",
+		"abort":   "BEFORE INSERT ON hub_package_versions BEGIN SELECT RAISE(ABORT,'interrupted'); END",
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg := Config{DataDir: t.TempDir(), FixtureMode: true}
+			open := func() *Service {
+				s, err := NewService(cfg)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return s
+			}
+			s := open()
+			defer func() { s.Close() }()
+			reopen := func() {
+				if err := s.Close(); err != nil {
+					t.Fatal(err)
+				}
+				s = open()
+			}
+			if _, err := s.Publish(ctx, first); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := s.store.db.ExecContext(ctx, "CREATE TEMP TRIGGER fault "+fault); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := s.Publish(ctx, next); err == nil {
+				t.Error("acknowledged interrupted upgrade")
+			}
+			check := func(want PublishRequest, count int) {
+				t.Helper()
+				got, err := s.GetVerified(ctx, want.ID)
+				if err != nil || got.Version != want.Version || got.Payload != want.Payload {
+					t.Fatalf("catalog version %s want %s err %v", got.Version, want.Version, err)
+				}
+				versions, err := s.ListVersions(ctx, want.ID)
+				if err != nil || len(versions) != count || versions[0].Version != want.Version || versions[0].PayloadSHA256 != got.PayloadSHA256 {
+					t.Fatalf("history disagrees with catalog, count=%d err=%v", len(versions), err)
+				}
+			}
+			reopen()
+			check(first, 1)
+			reviewed, err := s.GetVerified(ctx, first.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for range 2 {
+				if _, err := s.Publish(ctx, next); err != nil {
+					t.Fatal(err)
+				}
+			}
+			reopen()
+			check(next, 2)
+			if err := s.store.markInstalled(ctx, reviewed); !errors.Is(err, ErrInstallHashMismatch) {
+				t.Fatalf("stale completion: %v", err)
+			}
+			current, err := s.GetVerified(ctx, next.ID)
+			if err != nil || current.Installed {
+				t.Fatalf("replacement marked installed: %v", err)
+			}
+			if got, err := s.Install(ctx, next.ID); err != nil || !got.Installed || got.Version != next.Version {
+				t.Fatalf("current install failed: %v", err)
+			}
+		})
+	}
+}

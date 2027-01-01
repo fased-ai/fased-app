@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/fased-ai/fased-app/internal/automation"
 	"github.com/fased-ai/fased-app/internal/marketdata"
 	"github.com/fased-ai/fased-app/internal/tasks"
 	"github.com/fased-ai/fased-app/internal/worldintel"
@@ -15,6 +16,7 @@ import (
 type observationSink interface {
 	HasActiveEventTasks(context.Context) bool
 	Observe(context.Context, tasks.Observation) int
+	PublishEvent(tasks.TaskEvent)
 }
 
 // An observation before attachment or across a delivery gap is not a
@@ -72,11 +74,32 @@ func (c bridgeClock) market(bridgeCtx context.Context, eng observationSink, ev m
 	if b, err := json.Marshal(evMap); err == nil {
 		// Distinct trades may have the same millisecond. Include the source
 		// payload in identity without expanding the public task payload.
-		observation, err := json.Marshal(ev)
+		// The hub timestamp is delivery time. A redelivered trade keeps its
+		// provider ID and exchange clock even when the subscriber is replaced.
+		var identity any = ev
+		stamp := ev.Timestamp
+		if rawType == "trade" {
+			tick, ok := ev.Payload.(marketdata.TradeTick)
+			if !ok || ev.Venue == "" || tick.Time <= 0 {
+				return
+			}
+			stamp = tick.Time
+			if id := strings.TrimSpace(tick.ID); id != "" {
+				identity = []string{rawType, ev.Venue, ev.Symbol, id}
+			} else {
+				// Collapse indistinguishable prints within a millisecond. Never
+				// include subscriber sequence, receipt time or later enrichment.
+				if tick.Price <= 0 || tick.Size <= 0 {
+					return
+				}
+				identity = []any{rawType, ev.Venue, ev.Symbol, tick.Price, tick.Size, tick.Side}
+			}
+		}
+		observation, err := json.Marshal(identity)
 		if err != nil {
 			return
 		}
-		event := tasks.Observation{Topic: topic, Payload: b, Source: fmt.Sprintf("market:%x", sha256.Sum256(observation)), Timestamp: ev.Timestamp}
+		event := tasks.Observation{Topic: topic, Payload: b, Source: fmt.Sprintf("market:%x", sha256.Sum256(observation)), Timestamp: stamp}
 		eng.Observe(bridgeCtx, event)
 		if rawType != "tick" {
 			event.Topic = "market.tick"
@@ -95,9 +118,23 @@ func (c bridgeClock) intel(bridgeCtx context.Context, eng observationSink, ev wo
 		return
 	}
 	emit := func(topic string, body []byte) {
-		eng.Observe(bridgeCtx, tasks.Observation{Topic: topic, Payload: body, Source: fmt.Sprintf("intel:%x", sha256.Sum256(body)), Timestamp: ev.Timestamp})
+		identity, stamp := body, ev.Timestamp
+		switch topic {
+		case "world.urgent":
+			if ev.Event.SourceID == "" {
+				return
+			}
+			identity, _ = json.Marshal([]string{topic, ev.Event.SourceID, ev.Event.ID})
+			stamp = max(1, ev.Event.PublishedAt)
+		case "news.fast":
+			// Triage notifications carry the story, not the article that caused
+			// a refresh. New publishers must not reauthorize the same story.
+			identity, _ = json.Marshal([]string{ev.Type, ev.Story.StoryID})
+			stamp = max(1, ev.Story.FirstSeenMs)
+		}
+		eng.Observe(bridgeCtx, tasks.Observation{Topic: topic, Payload: body, Source: fmt.Sprintf("intel:%x", sha256.Sum256(identity)), Timestamp: stamp})
 	}
-	if (ev.Event != nil && ev.Event.IsHistorical) || (ev.Story != nil && ev.Story.IsHistorical) {
+	if (ev.Event != nil && !automation.OriginalNewsEvent(*ev.Event)) || (ev.Story != nil && !automation.OriginalNewsStory(*ev.Story)) {
 		return
 	}
 	if ev.Type == "odds_shift" && ev.Prediction != nil && ev.Prediction.ID != "" {
@@ -169,6 +206,21 @@ type feed struct {
 	clock bridgeClock
 }
 
+// Report a discontinuity once without replaying the gap marker as a price
+// or article. Delivery sequence numbers belong to this subscription only.
+func (f *feed) accept(eng observationSink, kind string, seq uint64, gap bool, stamp, now int64) bool {
+	prev := f.seq
+	ok := acceptTaskObservation(&f.seq, seq, gap, stamp, f.since, now)
+	if seq > prev && (gap || seq-prev > 1) {
+		reason := kind + " update withheld. Refresh the source before acting."
+		if missing := seq - prev - 1; missing > 0 {
+			reason = fmt.Sprintf("%s delivery gap. %d missing, current update withheld.", kind, missing)
+		}
+		eng.PublishEvent(tasks.TaskEvent{Event: "tasks.resync", Gap: true, Reason: reason})
+	}
+	return ok
+}
+
 func (f *feed) reset(now int64) {
 	if f.close != nil {
 		f.close()
@@ -217,7 +269,11 @@ func (f *Sources) OnMarket(ctx context.Context, eng observationSink, current *ma
 		return
 	}
 	m := &f.marketFeed
-	if acceptTaskObservation(&m.seq, ev.Delivery, ev.Gap, ev.Timestamp, m.since, now) && eng.HasActiveEventTasks(ctx) {
+	if m.accept(eng, "Market", ev.Delivery, ev.Gap, ev.Timestamp, now) && eng.HasActiveEventTasks(ctx) {
+		// A newly attached feed may redeliver history with a fresh hub clock.
+		if tick, ok := ev.Payload.(marketdata.TradeTick); ok && (tick.Time/1000 < m.since || tick.Time/1000 > now) {
+			return
+		}
 		m.clock.market(ctx, eng, ev)
 	}
 }
@@ -237,7 +293,7 @@ func (f *Sources) OnIntel(ctx context.Context, eng observationSink, current *wor
 		return
 	}
 	i := &f.intelFeed
-	if acceptTaskObservation(&i.seq, ev.Delivery, ev.Gap, ev.Timestamp, i.since, now) && eng.HasActiveEventTasks(ctx) {
+	if i.accept(eng, "News", ev.Delivery, ev.Gap, ev.Timestamp, now) && eng.HasActiveEventTasks(ctx) {
 		i.clock.intel(ctx, eng, ev)
 	}
 }

@@ -81,9 +81,9 @@ func TestPR6B2PolymarketL2AuthSealedFailClosedCancelAndSync(t *testing.T) {
 			if openPhase.Load() == 0 && !sawL2Cancel.Load() {
 				_ = json.NewEncoder(w).Encode([]predictions.LiveOpenOrder{{ID: "clob_live_ord_42", Status: "LIVE"}})
 			} else if openPhase.Load() == 2 {
-				_ = json.NewEncoder(w).Encode([]predictions.LiveOpenOrder{{ID: "clob_live_ord_43", Status: "LIVE", AssetID: "999001", Side: "BUY", OrigSize: "37.735849", SizeMatched: "5"}})
+				_ = json.NewEncoder(w).Encode([]predictions.LiveOpenOrder{{ID: "clob_live_ord_43", Status: "LIVE", AssetID: "999001", Side: "BUY", Price: "0.53", OrigSize: "37.735849", SizeMatched: "5"}})
 			} else if openPhase.Load() == 3 {
-				_ = json.NewEncoder(w).Encode([]predictions.LiveOpenOrder{{ID: "clob_live_ord_43", Status: "MATCHED", AssetID: "999001", Side: "BUY", OrigSize: "37.735849", SizeMatched: "37.735849"}})
+				_ = json.NewEncoder(w).Encode([]predictions.LiveOpenOrder{{ID: "clob_live_ord_43", Status: "MATCHED", AssetID: "999001", Side: "BUY", Price: "0.53", OrigSize: "37.735849", SizeMatched: "37.735849"}})
 			} else {
 				_ = json.NewEncoder(w).Encode([]predictions.LiveOpenOrder{})
 			}
@@ -92,7 +92,7 @@ func TestPR6B2PolymarketL2AuthSealedFailClosedCancelAndSync(t *testing.T) {
 				w.WriteHeader(401)
 				return
 			}
-			_ = json.NewEncoder(w).Encode(predictions.LiveOpenOrder{ID: "clob_live_ord_42", Status: "CANCELED", AssetID: "999001", Side: "BUY", OrigSize: "75.471698", SizeMatched: "1.5"})
+			_ = json.NewEncoder(w).Encode(predictions.LiveOpenOrder{ID: "clob_live_ord_42", Status: "CANCELED", AssetID: "999001", Side: "BUY", Price: "0.53", OrigSize: "75.471698", SizeMatched: "1.5"})
 		case r.Method == http.MethodDelete && r.URL.Path == "/order":
 			raw, _ := io.ReadAll(r.Body)
 			if r.Header.Get("POLY_API_KEY") == apiKeyPlain && strings.Contains(string(raw), "clob_live_ord_42") {

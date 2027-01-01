@@ -1,7 +1,11 @@
 import { useState, type ChangeEvent, type FormEvent } from "react";
-import { ArrowUp, Check, Copy, Download, ShieldCheck } from "../../icons";
+import { ArrowUp, Check, Copy, Download } from "../../icons";
 import { Dialog } from "../shared";
-import type { WalletCluster, WalletRole } from "../../wallets";
+import type {
+  WalletCluster,
+  ClusterRecoveryPreview,
+  PreviewClusterRecovery,
+} from "../../wallets";
 
 export function ClusterRecoveryModal({
   mode,
@@ -10,6 +14,7 @@ export function ClusterRecoveryModal({
   busy,
   t,
   onExportRecovery,
+  onPreviewRecovery,
   onImportRecovery,
   onClose,
 }: {
@@ -22,24 +27,29 @@ export function ClusterRecoveryModal({
     cluster: WalletCluster,
     passphrase: string,
   ) => Promise<{ archive: unknown; fingerprint: string } | null>;
-  onImportRecovery?: (req: {
-    archive: unknown;
-    passphrase: string;
-    name?: string;
-    count?: number;
-    role?: WalletRole;
-  }) => Promise<boolean>;
+  onPreviewRecovery?: PreviewClusterRecovery;
+  onImportRecovery?: (
+    req: {
+      archive: unknown;
+      passphrase: string;
+      name?: string;
+    },
+    resetReview: () => void,
+  ) => Promise<boolean>;
   onClose: () => void;
 }) {
   const [passphrase, setPassphrase] = useState("");
   const [confirmPassphrase, setConfirmPassphrase] = useState("");
   const [archiveText, setArchiveText] = useState("");
   const [name, setName] = useState("Restored Cluster");
-  const [count, setCount] = useState("2");
-  const [role, setRole] = useState<WalletRole>("trading");
   const [exported, setExported] = useState<{
     archive: unknown;
     fingerprint: string;
+  } | null>(null);
+  const [preview, setPreview] = useState<{
+    rows: ClusterRecoveryPreview;
+    archive: unknown;
+    name: string;
   } | null>(null);
   const [copied, setCopied] = useState(false);
   const [error, setError] = useState("");
@@ -69,7 +79,7 @@ export function ClusterRecoveryModal({
   async function handleImport(e: FormEvent) {
     e.preventDefault();
     setError("");
-    if (!onImportRecovery) return;
+    if (!onPreviewRecovery || busy) return;
     let parsed: unknown;
     try {
       parsed = JSON.parse(archiveText);
@@ -77,22 +87,35 @@ export function ClusterRecoveryModal({
       setError(t("Invalid recovery JSON archive"));
       return;
     }
-    const n = Number(count);
-    if (!Number.isInteger(n) || n < 1 || n > 25) {
-      setError(t("Cluster size must be between 1 and 25 wallets"));
-      return;
-    }
     try {
-      const ok = await onImportRecovery({
-        archive: parsed,
-        passphrase,
-        name: name.trim() || undefined,
-        count: n,
-        role,
+      await onPreviewRecovery({ archive: parsed, passphrase }, (rows) => {
+        if (rows.length)
+          setPreview({ rows, archive: parsed, name: name.trim() });
       });
-      if (ok) onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Import failed");
+    }
+  }
+
+  async function confirmImport() {
+    if (!preview || busy || !onImportRecovery) return;
+    setError("");
+    try {
+      if (
+        await onImportRecovery(
+          {
+            archive: preview.archive,
+            passphrase,
+            name: preview.name,
+          },
+          () => setPreview((current) => (current === preview ? null : current)),
+        )
+      )
+        onClose();
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : t("Invalid recovery JSON archive"),
+      );
     }
   }
 
@@ -135,9 +158,11 @@ export function ClusterRecoveryModal({
         {mode === "export" ? (
           effectiveExported ? (
             <>
-              <div className="wt-notice-ok">
-                <ShieldCheck size={14} aria-hidden="true" />
-                <span>{t("Cluster recovery backup downloaded")}</span>
+              <div className="wt-backup-fp">
+                <Download size={14} aria-hidden="true" />
+                <span>
+                  {t("Downloaded")} · {t("Restore unverified")}
+                </span>
               </div>
               <div className="wt-backup-fp">
                 <span>{t("Fingerprint")}</span>
@@ -177,6 +202,7 @@ export function ClusterRecoveryModal({
                 <span>{t("Backup passphrase (min 12 chars)")}</span>
                 <input
                   type="password"
+                  disabled={busy}
                   value={passphrase}
                   onChange={(e) => setPassphrase(e.target.value)}
                   minLength={12}
@@ -199,6 +225,46 @@ export function ClusterRecoveryModal({
               </button>
             </form>
           )
+        ) : preview ? (
+          <>
+            <strong>
+              {preview.name} · {t("Wallets")} ({preview.rows.length})
+            </strong>
+            <span>
+              {t(
+                "Check each address before restoring. All wallets start frozen.",
+              )}
+            </span>
+            <textarea
+              readOnly
+              aria-label={t("Review wallet addresses")}
+              className="wt-wjson-area f-mono"
+              rows={8}
+              value={preview.rows
+                .map(({ address, role }, i) => [i, address, role].join("  "))
+                .join("\n")}
+            />
+            <div className="wt-wform-row2">
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => {
+                  setPreview(null);
+                  setError("");
+                }}
+              >
+                {t("Back")}
+              </button>
+              <button
+                type="button"
+                className="wt-btn-rose"
+                disabled={busy || !onImportRecovery}
+                onClick={() => void confirmImport()}
+              >
+                {t("Restore Cluster")}
+              </button>
+            </div>
+          </>
         ) : (
           <form className="wt-wform" onSubmit={(e) => void handleImport(e)}>
             <label className="wt-field">
@@ -206,6 +272,7 @@ export function ClusterRecoveryModal({
               <input
                 type="file"
                 accept=".json,application/json"
+                disabled={busy}
                 onChange={handleFileUpload}
               />
             </label>
@@ -213,48 +280,26 @@ export function ClusterRecoveryModal({
               className="wt-wjson-area f-mono"
               aria-label={t("HD recovery JSON")}
               rows={5}
+              disabled={busy}
               value={archiveText}
               onChange={(e) => setArchiveText(e.target.value)}
-              placeholder='{"format":"fased-hd-root/1",...}'
               required
             />
             <div className="wt-wform-row2">
               <label className="wt-field">
                 <span>{t("Cluster name")}</span>
                 <input
+                  disabled={busy}
                   value={name}
                   onChange={(e) => setName(e.target.value)}
                   required
                 />
               </label>
               <label className="wt-field">
-                <span>{t("Wallets (1-25)")}</span>
-                <input
-                  type="number"
-                  min="1"
-                  max="25"
-                  value={count}
-                  onChange={(e) => setCount(e.target.value)}
-                  required
-                />
-              </label>
-            </div>
-            <div className="wt-wform-row2">
-              <label className="wt-field">
-                <span>{t("Role")}</span>
-                <select
-                  value={role}
-                  onChange={(e) => setRole(e.target.value as WalletRole)}
-                >
-                  <option value="trading">{t("Trading")}</option>
-                  <option value="agent">{t("Automation")}</option>
-                  <option value="mining">{t("Mining")}</option>
-                </select>
-              </label>
-              <label className="wt-field">
                 <span>{t("Recovery passphrase")}</span>
                 <input
                   type="password"
+                  disabled={busy}
                   value={passphrase}
                   onChange={(e) => setPassphrase(e.target.value)}
                   minLength={12}
@@ -264,7 +309,7 @@ export function ClusterRecoveryModal({
             </div>
             <button type="submit" className="wt-btn-rose" disabled={busy}>
               <ArrowUp size={14} aria-hidden="true" />
-              <span>{t("Restore Cluster")}</span>
+              <span>{t("Review wallet addresses")}</span>
             </button>
           </form>
         )}

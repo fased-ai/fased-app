@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -11,6 +12,7 @@ import (
 	"github.com/fased-ai/fased-app/internal/marketdata"
 	"github.com/fased-ai/fased-app/internal/tasks"
 	"github.com/fased-ai/fased-app/internal/trade"
+	"github.com/fased-ai/fased-app/internal/worldintel"
 )
 
 func TestTaskSourceOrdering(t *testing.T) {
@@ -307,5 +309,155 @@ func TestRoutedOrderSummary(t *testing.T) {
 		if got := routedOrderSummary("buy", "BTC", 13.65, plan); got != "Order BUY BTC $13.65 ("+tc.label+") routed: order" {
 			t.Errorf("wrong amount or destination: %s", got)
 		}
+	}
+}
+
+type observationList []tasks.Observation
+
+func (s *observationList) PublishEvent(tasks.TaskEvent)             {}
+func (s *observationList) HasActiveEventTasks(context.Context) bool { return true }
+func (s *observationList) Observe(_ context.Context, ev tasks.Observation) int {
+	*s = append(*s, ev)
+	return 1
+}
+
+func TestObservationIdentitySurvivesRedelivery(t *testing.T) {
+	var seen observationList
+	c := bridgeClock{}
+	for _, at := range []int64{1900000000, 1900000001} {
+		c.market(t.Context(), &seen, marketdata.Event{Type: "trade", Venue: "hyperliquid", Symbol: "BTC", Timestamp: at, Payload: marketdata.TradeTick{ID: "42", Time: 1900000000000}})
+		c.intel(t.Context(), &seen, worldintel.StreamEvent{Type: "analysis", Timestamp: at, Lane: worldintel.LaneFast, Story: &worldintel.CanonicalStory{StoryID: "st_one", ReceivedAtMs: at * 1000}})
+		c.intel(t.Context(), &seen, worldintel.StreamEvent{Type: "urgent", Timestamp: at, Event: &worldintel.IntelEvent{SourceID: "feed", ID: "article", Urgency: .9, PublishedAt: 1900000000}})
+	}
+	if len(seen) != 8 {
+		t.Fatal(len(seen))
+	}
+	for i := range 4 {
+		if seen[i].Source != seen[i+4].Source || seen[i].Timestamp != seen[i+4].Timestamp {
+			t.Errorf("%s got a fresh identity on redelivery", seen[i].Topic)
+		}
+	}
+	if seen[0].Source != seen[1].Source || seen[2].Source == seen[3].Source {
+		t.Fatal("alias or revision identity mismatch")
+	}
+}
+
+type gapSink struct {
+	observationList
+	gaps []tasks.TaskEvent
+}
+
+func (g *gapSink) PublishEvent(ev tasks.TaskEvent) { g.gaps = append(g.gaps, ev) }
+func TestSequenceGapNeverTriggersTask(t *testing.T) {
+	sink := &gapSink{}
+	f := Sources{Market: make(chan marketdata.Event), Intel: make(chan worldintel.StreamEvent)}
+	f.marketFeed.reset(100)
+	f.intelFeed.reset(100)
+	for _, n := range []uint64{7, 8, 8} {
+		f.OnMarket(t.Context(), sink, nil, marketdata.Event{Delivery: n, Gap: n == 7, Timestamp: 100, Type: "trade", Venue: "lighter", Symbol: "BTC", Payload: marketdata.TradeTick{Time: 100000, ID: "42"}}, true, 100)
+		f.OnIntel(t.Context(), sink, nil, worldintel.StreamEvent{Delivery: n, Timestamp: 100, Event: &worldintel.IntelEvent{ID: "1", SourceID: "feed", Urgency: .9}}, true, 100)
+	}
+	if len(sink.gaps) != 2 || len(sink.observationList) != 3 {
+		t.Fatal("gap accounting", len(sink.gaps), len(sink.observationList))
+	}
+	for _, ev := range sink.gaps {
+		if !ev.Gap || ev.Reason == "" || ev.Run != nil {
+			t.Fatal(ev)
+		}
+	}
+}
+
+func TestAnonymousTradeRedeliveryAndSourceClock(t *testing.T) {
+	const at = int64(1900000000)
+	sink := &gapSink{}
+	f := Sources{Market: make(chan marketdata.Event)}
+	f.marketFeed.reset(at)
+	tick := marketdata.TradeTick{Time: at*1000 + 12, Price: 40, Size: 2, Side: "buy"}
+	send := func(seq uint64, delivery int64, trade marketdata.TradeTick) {
+		f.OnMarket(t.Context(), sink, nil, marketdata.Event{Delivery: seq, Timestamp: delivery * 1000,
+			Type: "trade", Venue: "lighter", Symbol: "BTC", Payload: trade}, true, delivery)
+	}
+	send(1, at, tick)
+	tick.ValueUSD = 80 // Enrichment on replay is not a new observation.
+	send(2, at+1, tick)
+	tick.Size++
+	send(3, at+1, tick)
+	if len(sink.observationList) != 6 {
+		t.Fatal("missing trade aliases", len(sink.observationList))
+	}
+	got := sink.observationList
+	if got[0].Timestamp != tick.Time || got[0].Source != got[2].Source || got[1].Source != got[3].Source || got[0].Source == got[4].Source {
+		t.Error("anonymous trade identity depends on delivery or conflates different sizes")
+	}
+	f.marketFeed.reset(at + 2)
+	send(1, at+2, tick)
+	tick.ID = "identified"
+	send(2, at+2, tick)
+	tick.Time = 0
+	send(3, at+2, tick)
+	tick.Time = (at + 4) * 1000
+	send(4, at+2, tick)
+	if len(sink.observationList) != 6 {
+		t.Error("new delivery clock authorized stale, untimed or future trades", len(sink.observationList))
+	}
+}
+
+func TestNewsRevisionsCannotAdmitObservations(t *testing.T) {
+	var seen observationList
+	for _, phase := range []string{"corrected", "retracted", "superseded"} {
+		ev := worldintel.StreamEvent{Type: "event", Timestamp: 1900000000, Lane: worldintel.LaneFast,
+			Story: &worldintel.CanonicalStory{StoryID: "story", Importance: 100}, Event: &worldintel.IntelEvent{ID: "event", SourceID: "source", Urgency: 1}}
+		ev.Event.Phase = phase
+		bridgeClock{}.intel(t.Context(), &seen, ev)
+		ev.Event.Phase, ev.Story.Phase = "", phase
+		bridgeClock{}.intel(t.Context(), &seen, ev)
+	}
+	if len(seen) != 0 {
+		t.Fatal("revision admitted as a fresh story or article", len(seen))
+	}
+}
+
+func TestUnavailableStoryDoesNotReachGovernor(t *testing.T) {
+	for _, node := range []tasks.WorkflowNode{
+		{ID: "source", Kind: tasks.NodeKindTrigger, Subtype: tasks.SubtypeNewsEvent},
+		{ID: "source", Kind: tasks.NodeKindData, Subtype: tasks.SubtypeStoryCluster},
+	} {
+		calls := 0
+		rt := Runtime{Now: time.Now, Tasks: func() (*tasks.Engine, error) { return nil, nil }, Intel: func() (*worldintel.Service, error) { return nil, errors.New("offline") }, Ask: func(context.Context, tasks.Task, string, string, map[string]any) (Answer, error) {
+			calls++
+			return Answer{Text: "APPROVE: ok"}, nil
+		}}
+		task := tasks.Task{GoalDomain: tasks.GoalNews, ExecMode: tasks.ExecHybrid, WorkflowGraph: &tasks.WorkflowGraph{
+			Nodes: []tasks.WorkflowNode{node, {ID: "gov", Kind: tasks.NodeKindAIGovernor, Subtype: "llm_eval"}},
+			Edges: []tasks.WorkflowEdge{{ID: "link", Source: "source", Target: "gov", Condition: tasks.EdgeAlways}},
+		}}
+		out, err := rt.RunGraph(t.Context(), task, tasks.RunInput{EventPayloadJSON: `{"storyId":"missing"}`})
+		if calls != 0 || out.SignalEmitted {
+			t.Errorf("%s authorized missing evidence: calls=%d err=%v", node.Subtype, calls, err)
+		}
+	}
+}
+
+func TestMarketConflictWithContiguousDeliveryRequestsRefresh(t *testing.T) {
+	const at = int64(1900000000)
+	sink := &gapSink{}
+	f := Sources{Market: make(chan marketdata.Event)}
+	f.marketFeed.reset(at)
+	conflict := marketdata.Event{Delivery: 1, Gap: true, Type: "trade", Venue: "lighter", Symbol: "BTC", Timestamp: at * 1000}
+	for range 2 {
+		f.OnMarket(t.Context(), sink, nil, conflict, true, at)
+	}
+	if len(sink.observationList) != 0 || len(sink.gaps) != 1 || !sink.gaps[0].Gap || sink.gaps[0].Event != "tasks.resync" || strings.Contains(sink.gaps[0].Reason, "0 missing") {
+		t.Fatal(sink.observationList, sink.gaps)
+	}
+	fresh := conflict
+	fresh.Gap = false
+	fresh.Delivery = 2
+	fresh.Payload = marketdata.TradeTick{ID: "next", Time: at * 1000}
+	for range 2 {
+		f.OnMarket(t.Context(), sink, nil, fresh, true, at)
+	}
+	if len(sink.observationList) != 2 || sink.observationList[0].Source != sink.observationList[1].Source || len(sink.gaps) != 1 {
+		t.Fatal("expected one fresh trade and its alias", sink)
 	}
 }

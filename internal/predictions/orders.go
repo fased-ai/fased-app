@@ -95,7 +95,7 @@ func (c *PolymarketClient) PrepareOrder(ctx context.Context, req OrderRequest, n
 	if question == "" {
 		question = req.Question
 	}
-	rec := OrderRecord{MarketID: book.MarketID, Slug: book.Slug, Question: question, Outcome: outcome, Side: side, ExecutionMode: mode, Status: "rejected", NotionalUSD: req.NotionalUSD, RuleAudit: audit, CreatedAt: now.Unix()}
+	rec := OrderRecord{ConditionID: book.ConditionID, MarketID: book.MarketID, Slug: book.Slug, Question: question, Outcome: outcome, Side: side, ExecutionMode: mode, Status: "rejected", NotionalUSD: req.NotionalUSD, RuleAudit: audit, CreatedAt: now.Unix()}
 	if veto != nil {
 		return rec, book, veto
 	}
@@ -230,16 +230,19 @@ func (s *Store) CancelOrder(ctx context.Context, id string, c *PolymarketClient,
 		} else if !c.fixtureMode {
 			return OrderRecord{}, ErrL2CredentialsRequired
 		}
-		if err := c.CancelOrder(ctx, creds, rec.VenueOrderID); err != nil {
+		// Only the caller that durably claimed cancellation may dispatch.
+		// A lost reply leaves the order pending until an authoritative sync.
+		pending, err := s.TransitionOrder(ctx, rec, "cancel_pending", rec.MatchedShares)
+		if err != nil {
 			return OrderRecord{}, err
 		}
+		if err = c.CancelOrder(ctx, creds, rec.VenueOrderID); err != nil {
+			return pending, fmt.Errorf("cancellation pending verification: %w", err)
+		}
+		return pending, nil
 	default:
 		return OrderRecord{}, errors.New("unknown prediction execution mode")
 	}
-	// Acknowledgement cancels the remainder. Sync confirms how much filled.
-	commit, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-	defer cancel()
-	return s.TransitionOrder(commit, rec, "cancel_pending", rec.MatchedShares)
 }
 
 func NetworkChainID(network string) (string, uint64, error) {

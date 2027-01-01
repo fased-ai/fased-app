@@ -95,7 +95,15 @@ func (slot *serviceSlot[T]) existing(s *Store, name string, open func() (*T, err
 		if err != nil {
 			return nil, err
 		}
-		if !info.Mode().IsRegular() || info.Size() == 0 {
+		if !info.Mode().IsRegular() {
+			return nil, venuecrypto.ErrUnavailable
+		}
+		// SQLite creates an empty file before the first open publishes
+		// its control state. Join that open without initializing an orphan.
+		if info.Size() == 0 {
+			if ready := slot.published(); ready != nil && !s.closing.Load() {
+				return ready, nil
+			}
 			return nil, venuecrypto.ErrUnavailable
 		}
 	}

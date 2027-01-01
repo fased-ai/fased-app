@@ -12,6 +12,7 @@ export type HubSATBond = {
 };
 
 export type HubPackage = {
+  paperReplay?: { status: string; reason: string };
   id: string;
   name: string;
   kind:
@@ -346,6 +347,22 @@ export type HubForkResult = {
   forkedFrom: ForkOrigin;
 };
 
+// Only the local catalog verdict describes this version. Signed payload
+// metadata and prior Paper receipts never establish replay compatibility.
+export function hubReplayLabel(pkg: HubPackage, t: (key: string) => string) {
+  if (pkg.kind !== "task_flow") return "";
+  switch (pkg.paperReplay?.status) {
+    case "ready_for_review":
+      return pkg.verified === true ? t("Paper replay · Ready for review") : "";
+    case "setup_required":
+      return t("Paper replay · Setup required");
+    case "unsupported":
+      return t("Paper replay · Unsupported");
+    default:
+      return "";
+  }
+}
+
 export function parseTaskFlowMeta(
   pkg: Pick<HubPackage, "kind" | "payload">,
 ): TaskFlowPayloadMeta | null {
@@ -556,15 +573,11 @@ export function parseScriptBundle(raw: string): {
     throw new Error("Script JSON bundle must be an object");
   }
   const obj = parsed as Record<string, unknown>;
-  if (
-    obj.schema !== undefined &&
-    typeof obj.schema === "string" &&
-    obj.schema !== "fased-script/1"
-  ) {
-    throw new Error(`Unsupported script bundle schema: ${obj.schema}`);
+  if (obj.schema !== undefined && obj.schema !== "fased-script/1") {
+    throw new Error("Unsupported script bundle schema");
   }
-  const source = typeof obj.source === "string" ? obj.source.trim() : "";
-  if (!source) {
+  const source = typeof obj.source === "string" ? obj.source : "";
+  if (!source.trim()) {
     throw new Error("Script JSON bundle requires non-empty source");
   }
   const name =

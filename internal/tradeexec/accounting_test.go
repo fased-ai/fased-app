@@ -311,3 +311,73 @@ func TestHLRiskSyncRejectsPreviousConnection(t *testing.T) {
 		t.Fatal("late completion or stale replay")
 	}
 }
+
+func TestPrivateOverflowInvalidatesRisk(t *testing.T) {
+	ch := make(chan hyperliquid.UserStreamEvent, 2)
+	r := &hlUserStreamRunner{network: "testnet", address: "owner", subs: map[uint64]chan hyperliquid.UserStreamEvent{1: ch}}
+	epoch := r.beginRiskSync()
+	r.finishRiskSync(epoch, nil)
+	r.publishLocked(hyperliquid.UserStreamEvent{Channel: "orderUpdates"})
+	r.finishRiskSync(epoch, nil)
+	if r.lastRisk == nil || string(r.lastRisk.Data) != `"pending"` {
+		t.Fatal("stale ready available to replacement subscription")
+	}
+	if len(ch) != 1 {
+		t.Fatalf("stale queue of %d", len(ch))
+	}
+	e := <-ch
+	if e.Channel != "riskSync" || string(e.Data) != `"pending"` {
+		t.Fatalf("missing pending: %+v", e)
+	}
+	r.finishRiskSync(r.beginRiskSync(), nil)
+	if string(r.lastRisk.Data) != `"ready"` {
+		t.Fatal("fresh verification blocked")
+	}
+}
+
+func TestLighterRiskEpochAndCoverage(t *testing.T) {
+	ch := make(chan lighter.UserWSEvent, 2)
+	r := &lighterUserStreamRunner{network: "testnet", accountIndex: 530, subs: map[uint64]chan lighter.UserWSEvent{1: ch}}
+	r.invalidateLocked()
+	old := r.riskEpoch
+	r.finishRiskSync(old, nil)
+	r.lastOrders = &lighter.UserWSEvent{Kind: "orders"}
+	r.publishLocked(*r.lastOrders)
+	r.publishLocked(*r.lastOrders)
+	r.finishRiskSync(old, nil)
+	if len(ch) != 1 || r.lastOrders != nil || !r.needsRisk || r.lastRisk.Data != "pending" || r.lastRisk.Gap {
+		t.Fatal("unsafe cached ready after overflow")
+	}
+	if ev := <-ch; !ev.Gap || ev.Channel != "riskSync" || ev.Data != "pending" {
+		t.Fatalf("gap: %+v", ev)
+	}
+	r.invalidateLocked()
+	r.finishRiskSync(r.riskEpoch, context.DeadlineExceeded)
+	if ev := <-ch; ev.Gap || ev.Data != "failed" {
+		t.Fatal("failed reconciliation reported as ready or gap")
+	}
+	r.invalidateLocked()
+	r.finishRiskSync(r.riskEpoch, nil)
+	if ev := <-ch; ev.Gap || ev.Data != "ready" {
+		t.Fatal("fresh recovery missing")
+	}
+
+	now := time.Date(2026, 12, 30, 3, 0, 0, 0, time.UTC)
+	rows := make([]lighter.AccountTrade, lighterHistoryLimit)
+	for i := range rows {
+		rows[i] = lighter.AccountTrade{TradeID: int64(i + 1), TimestampMs: now.UnixMilli(), BidAccountID: 530, AskAccountID: 240}
+	}
+	check := func(v []lighter.AccountTrade, want bool) {
+		t.Helper()
+		if lighterHistoryComplete(v, 530, now) != want {
+			t.Fatalf("history size %d want %v", len(v), want)
+		}
+	}
+	check(nil, false)
+	check(rows[:0], true)
+	check(rows, false)
+	rows[len(rows)-1].TimestampMs = now.Add(-4 * time.Hour).UnixMilli()
+	check(rows, true)
+	rows[0].BidAccountID = 10
+	check(rows, false)
+}

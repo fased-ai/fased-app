@@ -375,6 +375,19 @@ func (s *Service) executePreparedReview(ctx context.Context, walletID, reviewID,
 		s.mu.Unlock()
 		return LedgerEntry{}, err
 	}
+	// Different reviews can sign the identical packet while its blockhash
+	// remains valid. The signature, not the review ID, identifies the debit.
+	var duplicate bool
+	if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM ledger
+ WHERE wallet_id=? AND cluster IN (?, '') AND json_extract(payload_json,'$.txSignature')=?)`,
+		w.ID, entryCluster, sigStr).Scan(&duplicate); err != nil || duplicate || sigStr == "" {
+		_ = tx.Rollback()
+		s.mu.Unlock()
+		if err != nil {
+			return LedgerEntry{}, err
+		}
+		return LedgerEntry{}, fmt.Errorf("%w: transaction signature already recorded or missing", ErrPolicyDenied)
+	}
 	if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO daily_usage(wallet_id, cluster, day_utc, spent_raw, reserved_raw) VALUES (?, ?, ?, 0, 0)`, w.ID, entryCluster, day); err != nil {
 		_ = tx.Rollback()
 		s.mu.Unlock()

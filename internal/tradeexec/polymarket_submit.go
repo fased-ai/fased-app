@@ -2,7 +2,10 @@ package tradeexec
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -34,6 +37,8 @@ func FormatEIP712SigHex(rHex, sHex string, v uint8) string {
 }
 
 type PredictionOrder struct {
+	fixture           bool
+	balance           func(context.Context) (int64, uint64, error)
 	Intent            venuecrypto.PolymarketOrderIntent
 	Domain            venuecrypto.EIP712Domain
 	Hash              [32]byte
@@ -101,23 +106,64 @@ func (o PredictionOrder) Execute(ctx context.Context, risk *trade.Service, reche
 		if err := recheck(ctx, true); err != nil {
 			return "", err
 		}
+		if o.Intent.ChainID == 137 && !o.fixture && o.balance == nil {
+			return "", errors.New("missing prediction funding check")
+		}
+		if o.balance != nil {
+			hash, e := venuecrypto.PolymarketOrderStructHash(o.Intent)
+			maker, taker := rec.NotionalUSD, rec.Shares
+			if rec.Side == "sell" {
+				maker, taker = taker, maker
+			}
+			if e != nil || hash != o.Hash || !strings.EqualFold(o.Intent.Signer, o.Address) || o.Intent.TokenID != rec.TokenID ||
+				(o.Intent.Side == 1) != (rec.Side == "sell") || o.Intent.MakerAmount != strconv.FormatInt(int64(math.Round(maker*1e6)), 10) || o.Intent.TakerAmount != strconv.FormatInt(int64(math.Round(taker*1e6)), 10) {
+				return "", errors.New("prediction hold differs from signed order")
+			}
+			if err := orders.ReserveVenue(ctx, rec, o.Intent.Maker, o.Domain.VerifyingContract, o.balance); err != nil {
+				return "", err
+			}
+		}
+		unsent := func(cause error) (string, error) {
+			if o.balance == nil {
+				return "", cause
+			}
+			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
+			return "", errors.Join(cause, orders.ReleaseUnsent(cleanup, rec.ID))
+		}
 		signed, err := sign(ctx, o.WalletID, o.Request(), "owner")
 		if err != nil {
-			return "", err
+			return unsent(err)
 		}
 		if err := recheck(ctx, true); err != nil {
-			return "", err
+			return unsent(err)
+		}
+		// Persist reviewed terms before the only POST. A lost reply cannot
+		// justify another signature or invent a venue receipt.
+		var pending predictions.OrderRecord
+		if o.balance != nil {
+			pending = rec
+			pending.Status, pending.VenueOrderID, pending.MatchedShares, pending.SignatureHex = "dispatch_pending", "", "", ""
+			pending, err = orders.SaveOrder(ctx, pending)
+			if err != nil {
+				return unsent(err)
+			}
 		}
 		rec.SignatureHex = FormatEIP712SigHex(signed.R, signed.S, signed.V)
 		id, err := submit(ctx, o.Intent, rec.SignatureHex, rec.BuilderCode, creds)
-		if err != nil || strings.TrimSpace(id) == "" {
+		if err != nil || strings.TrimSpace(id) == "" || (o.balance != nil && !strings.EqualFold(id, rec.OrderHash)) {
 			return "", errors.Join(trade.ErrExecutionUncertain, err)
 		}
 		rec.Status = "submitted_live"
 		rec.VenueOrderID = id
 		commit, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 		defer cancel()
-		saved, err := orders.SaveOrder(commit, rec)
+		var saved predictions.OrderRecord
+		if o.balance != nil {
+			saved, err = orders.ConfirmDispatch(commit, pending, id, rec.Status, "", rec.SignatureHex)
+		} else {
+			saved, err = orders.SaveOrder(commit, rec)
+		}
 		if err != nil {
 			return "", errors.Join(trade.ErrExecutionUncertain, err)
 		}
@@ -202,6 +248,22 @@ func (s PredictionExecution) Execute(ctx context.Context, req predictions.OrderR
 		return predictions.OrderRecord{}, err
 	}
 
+	ts, err := s.TradeService()
+	if err != nil {
+		return predictions.OrderRecord{}, err
+	}
+	if ts == nil {
+		return predictions.OrderRecord{}, errors.New("Paper account unavailable")
+	}
+	p, err := paperIntent(req)
+	if err != nil {
+		return predictions.OrderRecord{}, err
+	}
+	if saved, e := ts.PaperPredictionReceipt(ctx, p.ID, p.Terms); e != nil {
+		return predictions.OrderRecord{}, e
+	} else if saved != "" {
+		return projectPaper(ctx, orders, p.ID, saved)
+	}
 	rec, _, err := client.PrepareOrder(ctx, req, s.Now().UTC())
 	if errors.Is(err, predictions.ErrRuleVeto) {
 		return rec, PredictionVeto{Record: rec, err: err}
@@ -209,12 +271,83 @@ func (s PredictionExecution) Execute(ctx context.Context, req predictions.OrderR
 	if err != nil {
 		return rec, err
 	}
-	if err := s.checkPredictionExposure(ctx, req); err != nil {
-		return predictions.OrderRecord{}, err
-	}
 	builderSched := onchain.EffectivePolymarketBuilderSchedule()
 	rec.BuilderCode, rec.BuilderHeaderMode = builderSched.BuilderCode, builderSched.AttributionMode
-	return orders.SaveOrder(ctx, rec)
+	rec.ID = p.ID
+	raw, err := json.Marshal(rec)
+	if err != nil {
+		return predictions.OrderRecord{}, err
+	}
+	p.Receipt = string(raw)
+	net, _, e := predictions.NetworkChainID(rec.Network)
+	if e != nil {
+		return predictions.OrderRecord{}, e
+	}
+	p.Market, p.Outcome, p.Token, p.Side = rec.MarketID, rec.Outcome, rec.TokenID, rec.Side
+	p.Scope = net + "|" + strings.ToLower(rec.ConditionID)
+	p.Story, p.Cluster, p.Task = rec.StoryID, rec.ClusterKey, rec.TaskID
+	p.Shares, p.Cost, p.Fee = int64(math.Round(rec.Shares*1e6)), int64(math.Round(rec.NotionalUSD*1e6)), int64(math.Round(rec.FeeUSD*1e6))
+	saved, err := ts.PostPaperPrediction(ctx, p)
+	if err != nil {
+		return predictions.OrderRecord{}, err
+	}
+	return projectPaper(ctx, orders, p.ID, saved)
+}
+
+// Requests without a client identity are distinct orders. Never infer a retry
+// from coincident prices, quantities, or recurring Task IDs.
+func paperIntent(req predictions.OrderRequest) (trade.PaperPrediction, error) {
+	var p trade.PaperPrediction
+	id := strings.TrimSpace(req.PaperIntentID)
+	if len(id) > 128 {
+		return p, errors.New("invalid Paper intent")
+	}
+	if id == "" {
+		var b [16]byte
+		if _, e := rand.Read(b[:]); e != nil {
+			return p, e
+		}
+		id = hex.EncodeToString(b[:])
+	}
+	p.ID = fmt.Sprintf("pm_%x", sha256.Sum256([]byte(id)))
+	req.PaperIntentID = ""
+	req.ExecutionMode = strings.ToLower(strings.TrimSpace(req.ExecutionMode))
+	if req.ExecutionMode == "" {
+		req.ExecutionMode = "paper"
+	}
+	req.Outcome = strings.ToUpper(strings.TrimSpace(req.Outcome))
+	req.Side = strings.ToLower(strings.TrimSpace(req.Side))
+	if req.Side == "" {
+		req.Side = "buy"
+	}
+	req.MarketID, req.Slug = strings.TrimSpace(req.MarketID), strings.TrimSpace(req.Slug)
+	net, _, err := predictions.NetworkChainID(req.Network)
+	if err != nil {
+		return p, err
+	}
+	req.Network = net
+	raw, err := json.Marshal(req)
+	p.Terms = fmt.Sprintf("%x", sha256.Sum256(raw))
+	return p, err
+}
+
+func projectPaper(ctx context.Context, orders *predictions.Store, id, raw string) (predictions.OrderRecord, error) {
+	var rec predictions.OrderRecord
+	if json.Unmarshal([]byte(raw), &rec) != nil || rec.ID != id || rec.ExecutionMode != "paper" || rec.Status != "filled_paper" {
+		return predictions.OrderRecord{}, trade.ErrExecutionUncertain
+	}
+	saved, err := orders.SaveOrder(ctx, rec)
+	if err == nil {
+		return saved, nil
+	}
+	existing, ok, e := orders.GetOrder(ctx, id)
+	if ok && e == nil {
+		b, e := json.Marshal(existing)
+		if e == nil && string(b) == raw {
+			return existing, nil
+		}
+	}
+	return rec, fmt.Errorf("Paper fill %s committed, history pending: %w", id, trade.ErrExecutionUncertain)
 }
 
 func (s PredictionExecution) checkPredictionExposure(ctx context.Context, req predictions.OrderRequest) error {
@@ -332,7 +465,26 @@ func (s PredictionExecution) PrepareLive(ctx context.Context, req predictions.Or
 	builderSched := onchain.EffectivePolymarketBuilderSchedule()
 	rec.Shares = exactShares
 	rec.BuilderCode, rec.BuilderHeaderMode = builderSched.BuilderCode, builderSched.AttributionMode
-	order := PredictionOrder{Intent: intent, Domain: domain, Hash: structHash, WalletID: ew.ID, Address: ew.Address, Record: rec}
+	order := PredictionOrder{fixture: s.ProviderFixture(), Intent: intent, Domain: domain, Hash: structHash, WalletID: ew.ID, Address: ew.Address, Record: rec}
+	if chain == 137 && !order.fixture {
+		order.balance = func(ctx context.Context) (int64, uint64, error) {
+			ready, e := s.CheckPolymarketPolygonReadiness(ctx, ew.ID, "polygon", book.NegRisk, true)
+			if e != nil {
+				return 0, 0, e
+			}
+			maker := ready.FunderAddress
+			if maker == "" {
+				maker = ready.Address
+			}
+			if ready.Fixture || !strings.EqualFold(maker, intent.Maker) || !strings.EqualFold(ready.Address, ew.Address) {
+				return 0, 0, errors.New("prediction balance scope changed")
+			}
+			if e = ready.CheckOrder(book, rec); e != nil {
+				return 0, 0, e
+			}
+			return client.VenueBalance(ctx, intent.Maker, domain.VerifyingContract, rec.TokenID, rec.Side)
+		}
+	}
 	signReq := order.Request()
 	// Re-read after owner approval and again before handing a signature to the venue.
 	recheck := func(ctx context.Context, submitting bool) error {
@@ -414,19 +566,39 @@ func (s PredictionExecution) Sync(ctx context.Context, walletID, network string)
 		}
 		credsVal = *creds
 	}
+	if chainID == 137 && !s.ProviderFixture() {
+		var funder string
+		if s.Funding != nil {
+			cfg, e := s.Funding(walletID)
+			if e != nil {
+				return PolymarketOrderSyncResult{}, errors.Join(trade.ErrExecutionUncertain, e)
+			}
+			funder = cfg.FunderAddress
+		}
+		if e := orders.CheckVenueHolds(ctx, walletID, credsVal.Address, funder); e != nil {
+			return PolymarketOrderSyncResult{}, errors.Join(trade.ErrExecutionUncertain, e)
+		}
+	}
 	// Only reconcile the orders that existed before this venue read.
 	pending, err := orders.PendingOrders(ctx, walletID)
 	if err != nil {
 		return PolymarketOrderSyncResult{}, err
 	}
+	var uncertain []predictions.OrderRecord
 	scoped := pending[:0]
 	for _, rec := range pending {
 		recNet, _, e := predictions.NetworkChainID(rec.Network)
-		if e != nil || strings.TrimSpace(rec.Network) == "" || recNet != normNet || rec.VenueOrderID == "" {
+		if e != nil || strings.TrimSpace(rec.Network) == "" || recNet != normNet || (rec.VenueOrderID == "" && rec.Status != "dispatch_pending") {
 			continue
 		}
 		if creds != nil && !strings.EqualFold(rec.SignerAddress, creds.Address) {
 			return PolymarketOrderSyncResult{}, errors.New("prediction credentials do not match order signer")
+		}
+		if rec.Status == "dispatch_pending" {
+			if chainID == 137 && !s.ProviderFixture() {
+				uncertain = append(uncertain, rec)
+			}
+			continue
 		}
 		scoped = append(scoped, rec)
 	}
@@ -436,7 +608,7 @@ func (s PredictionExecution) Sync(ctx context.Context, walletID, network string)
 	}
 	openByID := make(map[string]predictions.LiveOpenOrder, len(openOrders))
 	for _, oo := range openOrders {
-		if id := strings.TrimSpace(oo.ID); id != "" {
+		if id := predictionOrderKey(oo.ID); id != "" {
 			if previous, found := openByID[id]; found && previous != oo {
 				return PolymarketOrderSyncResult{}, trade.ErrExecutionUncertain
 			}
@@ -454,7 +626,7 @@ func (s PredictionExecution) Sync(ctx context.Context, walletID, network string)
 				}
 			}
 		}
-		observation, found := openByID[rec.VenueOrderID]
+		observation, found := openByID[predictionOrderKey(rec.VenueOrderID)]
 		if !found {
 			// Open orders omit completed orders. Only a receipt for this exact ID can settle its status.
 			observation, err = client.FetchOrder(ctx, credsVal, rec.VenueOrderID)
@@ -470,6 +642,37 @@ func (s PredictionExecution) Sync(ctx context.Context, walletID, network string)
 			return PolymarketOrderSyncResult{}, err
 		}
 		updatedCount++
+	}
+	if chainID == 137 && !s.ProviderFixture() {
+		if err = orders.ReconcileVenue(ctx, client, walletID, credsVal.Address); err != nil {
+			return PolymarketOrderSyncResult{}, err
+		}
+	}
+	// Unknown dispatches use only this authenticated list. Never look up a
+	// guessed ID. Terminal observations still require ordinary settlement.
+	var unresolved error
+	for _, rec := range uncertain {
+		observation, found := openByID[rec.OrderHash]
+		candidate := rec
+		candidate.VenueOrderID = rec.OrderHash
+		status, matched := predictionProgress(candidate, observation)
+		if !found || rec.LimitPrice <= 0 || status == "" {
+			unresolved = trade.ErrExecutionUncertain
+			continue
+		}
+		saved, e := orders.ConfirmDispatch(ctx, rec, observation.ID, status, matched, "")
+		if e != nil {
+			return PolymarketOrderSyncResult{}, errors.Join(trade.ErrExecutionUncertain, e)
+		}
+		if ts != nil {
+			if e = ts.ReconcilePrediction(ctx, predictionRisk(saved, chainID), saved.VenueOrderID); e != nil {
+				return PolymarketOrderSyncResult{}, e
+			}
+		}
+		updatedCount++
+	}
+	if unresolved != nil {
+		return PolymarketOrderSyncResult{}, unresolved
 	}
 	localOrders, err := orders.SyncedOrders(ctx, walletID, normNet)
 	if err != nil {
@@ -489,39 +692,61 @@ func (s PredictionExecution) Sync(ctx context.Context, walletID, network string)
 	}, nil
 }
 
+// Conflicting case variants of a hash must not count as separate orders.
+func predictionOrderKey(id string) string {
+	id = strings.TrimSpace(id)
+	if len(id) == 66 && strings.EqualFold(id[:2], "0x") {
+		return strings.ToLower(id)
+	}
+	return id
+}
+
 // Keep cumulative venue quantities separate from the signed order and settled trades.
 func predictionProgress(rec predictions.OrderRecord, o predictions.LiveOpenOrder) (string, string) {
+	if rec.ConditionID != "" && !strings.EqualFold(rec.ConditionID, o.Market) {
+		return "", ""
+	}
 	if o.ID == "" || o.ID != rec.VenueOrderID || o.AssetID == "" || o.AssetID != rec.TokenID || o.Side == "" || !strings.EqualFold(o.Side, rec.Side) {
 		return "", ""
 	}
+	if rec.LimitPrice != 0 {
+		price, ok := trade.Decimal(o.Price)
+		reviewed, valid := trade.Decimal(strconv.FormatFloat(rec.LimitPrice, 'f', -1, 64))
+		if !ok || !valid || price.Sign() <= 0 || price.Cmp(reviewed) != 0 {
+			return "", ""
+		}
+	}
 	orig, ok := trade.Decimal(o.OrigSize)
 	size, valid := trade.Decimal(strconv.FormatFloat(rec.Shares, 'f', -1, 64))
-	matched, known := trade.Decimal(o.SizeMatched)
-	if !ok || !valid || !known || orig.Sign() <= 0 || orig.Cmp(size) != 0 || matched.Sign() < 0 || matched.Cmp(orig) > 0 {
+	matched, known := predictions.MatchedMicros(o.SizeMatched)
+	total, exact := predictions.MatchedMicros(o.OrigSize)
+	if !ok || !valid || !known || !exact || orig.Sign() <= 0 || orig.Cmp(size) != 0 || matched > total {
 		return "", ""
 	}
-	previous := rec.MatchedShares
-	if previous == "" {
-		previous = "0"
-	}
-	prior, ok := trade.Decimal(previous)
-	if !ok || matched.Cmp(prior) < 0 {
-		return "", ""
+	var prior int64
+	if rec.MatchedShares != "" {
+		prior, ok = predictions.MatchedMicros(rec.MatchedShares)
+		if !ok || matched < prior {
+			return "", ""
+		}
 	}
 	switch strings.ToUpper(strings.TrimSpace(o.Status)) {
 	case "LIVE", "OPEN":
-		if matched.Cmp(orig) < 0 && matched.Cmp(prior) > 0 {
+		if rec.Status == "dispatch_pending" && matched < total {
+			return "submitted_live", o.SizeMatched
+		}
+		if matched < total && matched > prior {
 			return rec.Status, o.SizeMatched
 		}
 	case "MATCHED", "FILLED":
-		if matched.Cmp(orig) == 0 {
+		if matched == total {
 			return "filled_live", o.SizeMatched
 		}
 	case "CANCELED", "CANCELLED":
-		if matched.Sign() == 0 {
+		if matched == 0 {
 			return "cancelled", "0"
 		}
-		if matched.Cmp(orig) < 0 {
+		if matched < total {
 			return "partially_filled_cancelled", o.SizeMatched
 		}
 	}

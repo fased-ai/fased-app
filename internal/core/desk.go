@@ -66,29 +66,18 @@ func (h *HTTPHandler) deskAPI(w http.ResponseWriter, r *http.Request, token stri
 			}
 			writeJSON(w, 200, page)
 		case http.MethodPost:
-			if !h.v2Mutation(w, r, token, true) {
-				return
-			}
 			var in desk.JournalCreateInput
-			if !httpapi.DecodeStrictJSON(w, r, 1024*1024, &in) {
+			if !h.decodeMutation(w, r, token, true, 1024*1024, &in) {
 				return
 			}
 			entry, err := svc.CreateJournalEntry(ctx, in)
-			if err != nil {
-				writeError(w, 400, err.Error())
-				return
-			}
-			writeJSON(w, 201, map[string]any{"entry": entry})
+			writeInputResult(w, 201, map[string]any{"entry": entry}, err)
 		default:
 			writeError(w, 405, "method not allowed")
 		}
 
 	case rel == "journal/import":
-		if r.Method != http.MethodPost {
-			writeError(w, 405, "method not allowed")
-			return
-		}
-		if !h.v2Mutation(w, r, token, true) {
+		if !httpapi.RequireMethod(w, r, http.MethodPost) || !h.v2Mutation(w, r, token, true) {
 			return
 		}
 		var in desk.JournalImportInput
@@ -103,11 +92,7 @@ func (h *HTTPHandler) deskAPI(w http.ResponseWriter, r *http.Request, token stri
 		writeJSON(w, 200, res)
 
 	case rel == "journal/sync":
-		if r.Method != http.MethodPost {
-			writeError(w, 405, "method not allowed")
-			return
-		}
-		if !h.v2Mutation(w, r, token, true) {
+		if !httpapi.RequireMethod(w, r, http.MethodPost) || !h.v2Mutation(w, r, token, true) {
 			return
 		}
 		syncRes, sErr := h.store.journalSources().Sync(ctx, svc)
@@ -120,11 +105,8 @@ func (h *HTTPHandler) deskAPI(w http.ResponseWriter, r *http.Request, token stri
 	case kind == "journal" && singleID:
 		switch r.Method {
 		case http.MethodPatch:
-			if !h.v2Mutation(w, r, token, true) {
-				return
-			}
 			var in desk.JournalAnnotateInput
-			if !httpapi.DecodeStrictJSON(w, r, 1024*1024, &in) {
+			if !h.decodeMutation(w, r, token, true, 1024*1024, &in) {
 				return
 			}
 			updated, uErr := svc.AnnotateJournalEntry(ctx, id, in)
@@ -161,11 +143,7 @@ func (h *HTTPHandler) deskAPI(w http.ResponseWriter, r *http.Request, token stri
 			return svc.ListIdeas(ctx, q.Get("status"), q.Get("symbol"), limit)
 		}, svc.SaveIdea)
 	case singleID && (kind == "lessons" || kind == "ideas"):
-		if r.Method != http.MethodDelete {
-			writeError(w, 405, "method not allowed")
-			return
-		}
-		if !h.v2Mutation(w, r, token, false) {
+		if !httpapi.RequireMethod(w, r, http.MethodDelete) || !h.v2Mutation(w, r, token, false) {
 			return
 		}
 		remove, missing := svc.DeleteLesson, "lesson not found"
@@ -216,11 +194,7 @@ func deskCollection[Input, Record any](
 			return
 		}
 		saved, err := save(ctx, in)
-		if err != nil {
-			writeError(w, 400, err.Error())
-			return
-		}
-		writeJSON(w, 200, saved)
+		writeInputResult(w, 200, saved, err)
 	default:
 		writeError(w, 405, "method not allowed")
 	}

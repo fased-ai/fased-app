@@ -7,10 +7,12 @@ import (
 	"fmt"
 	"maps"
 	"math"
+	"math/big"
 	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -62,10 +64,20 @@ type ServiceQuotaRule struct {
 	HourlyCredits     [24]int64        `json:"hourlyCredits,omitempty"`
 	BySource          map[string]int64 `json:"bySource,omitempty"`
 	ByHost            map[string]int64 `json:"byHost,omitempty"`
-	DayUTC            string           `json:"dayUtc"`
-	MonthUTC          string           `json:"monthUtc"`
-	Warning80Pct      bool             `json:"warning80Pct"`
-	UpdatedAt         int64            `json:"updatedAt"`
+	// Subsets of usage already counted above, never extra charges. A request
+	// is held from admission until verified settlement or billing rollover.
+	HeldRequestsMonth int64 `json:"heldRequestsMonth,omitempty"`
+	// A positive aggregate cannot prove every outstanding request had a tariff.
+	PricedHoldsMonth  int64 `json:"pricedHoldsMonth,omitempty"`
+	HeldMonthMicroUSD int64 `json:"heldMonthMicroUsd,omitempty"`
+	HeldTodayMicroUSD int64 `json:"heldTodayMicroUsd,omitempty"`
+	// Persist the active paid request window with its reservation. Never
+	// accept these timestamps from quota editors or expose them in API reads.
+	PaidWindowUTC []int64 `json:"paidWindowUtc,omitempty"`
+	DayUTC        string  `json:"dayUtc"`
+	MonthUTC      string  `json:"monthUtc"`
+	Warning80Pct  bool    `json:"warning80Pct"`
+	UpdatedAt     int64   `json:"updatedAt"`
 }
 
 // ServiceQuotaDecision reports whether a provider/API call is permitted or should fail over.
@@ -78,6 +90,7 @@ type ServiceQuotaDecision struct {
 }
 
 func cloneRule(r ServiceQuotaRule) ServiceQuotaRule {
+	r.PaidWindowUTC = nil
 	r.EngineLimits = maps.Clone(r.EngineLimits)
 	r.PausedEngines = slices.Clone(r.PausedEngines)
 	r.AllowedTasks = slices.Clone(r.AllowedTasks)
@@ -193,7 +206,7 @@ func (s *QuotaBook) ReserveSolana(source, host string, cost int64) (int64, int64
 	if err != nil {
 		return 0, 0, nil, fmt.Errorf("mining quota unavailable: %w", err)
 	}
-	dec := s.decision(list, "helius", source, source, now)
+	dec := s.decision(list, "helius", source, source, now, 1)
 	if !dec.Allowed {
 		return 0, 0, nil, errors.New("mining RPC quota: " + dec.Reason)
 	}
@@ -291,6 +304,14 @@ func DefaultServiceQuotas(now time.Time) []ServiceQuotaRule {
 		{ServiceID: "twelvedata", Category: "data_api", Label: "Twelve Data Markets", Unit: "requests"},
 		{ServiceID: "massive", Category: "data_api", Label: "Massive (Polygon.io)", Unit: "requests"},
 	}
+	// Keep user-set daily caps separate from provider transport limits.
+	for _, id := range []string{"hyperliquid", "lighter", "binance", "bybit", "okx", "kraken", "coinbase", "deribit", "alpaca", "yahoo", "fred", "sec_edgar", "forexfactory", "gateio", "bitstamp", "gemini_market"} {
+		unit := "requests"
+		if id == "hyperliquid" || id == "binance" {
+			unit = "weight"
+		}
+		rules = append(rules, ServiceQuotaRule{ServiceID: id, Label: strings.ToUpper(id[:1]) + id[1:], Category: "data_api", Unit: unit, FreePublic: true})
+	}
 	for _, p := range definitions {
 		if !slices.ContainsFunc(rules, func(r ServiceQuotaRule) bool { return r.ServiceID == p.ID }) {
 			rules = append(rules, ServiceQuotaRule{ServiceID: p.ID, Label: p.Name, Category: "ai_provider", Unit: "credits", FailClosed: true})
@@ -304,10 +325,15 @@ func DefaultServiceQuotas(now time.Time) []ServiceQuotaRule {
 }
 
 func refreshQuotaRollover(r *ServiceQuotaRule, now time.Time) {
-	day := now.UTC().Format("2006-01-02")
-	month := now.UTC().Format("2006-01")
-	if r.DayUTC != day {
+	refreshQuotaDay(r, now.UTC().Format(time.DateOnly))
+}
+
+func refreshQuotaDay(r *ServiceQuotaRule, day string) {
+	month := day[:7]
+	// A backwards clock must not grant a second budget for either window.
+	if r.DayUTC < day {
 		r.SpentTodayUSD = 0
+		r.HeldTodayMicroUSD = 0
 		r.RequestsToday = 0
 		r.CreditsToday = 0
 		r.HourlyCredits = [24]int64{}
@@ -315,21 +341,108 @@ func refreshQuotaRollover(r *ServiceQuotaRule, now time.Time) {
 		r.ByHost = nil
 		r.DayUTC = day
 	}
-	if r.MonthUTC != month {
+	if r.MonthUTC < month {
 		r.SpentMonthUSD = 0
+		r.HeldRequestsMonth, r.PricedHoldsMonth, r.HeldMonthMicroUSD = 0, 0, 0
 		r.MonthUTC = month
 	}
 	r.Warning80Pct = (r.MaxDailyUSD > 0 && r.SpentTodayUSD >= r.MaxDailyUSD*0.80) ||
 		(r.DailyCreditBudget > 0 && float64(r.CreditsToday) >= float64(r.DailyCreditBudget)*0.80)
 }
 
+// Validate the whole snapshot before any rollover, defaults or in-memory
+// request windows can change. A damaged date must never erase a charge.
+func decodeQuotaBook(raw []byte) ([]ServiceQuotaRule, map[string]bool, error) {
+	var list []ServiceQuotaRule
+	invalid := errors.New("invalid service quota policy")
+	if !uniqueJSON(raw, len(raw), true, false) || json.Unmarshal(raw, &list) != nil || len(list) == 0 {
+		return nil, nil, invalid
+	}
+	seen := make(map[string]bool, len(list))
+	for i := range list {
+		r := &list[i]
+		id := r.ServiceID
+		if id == "" || id != strings.ToLower(strings.TrimSpace(id)) || seen[id] ||
+			r.MaxDailyUSD < 0 || r.MaxMonthlyUSD < 0 || r.DailyCreditBudget < 0 || r.MaxRequestsPerMin < 0 ||
+			r.SpentTodayUSD < 0 || r.SpentMonthUSD < r.SpentTodayUSD || r.RequestsToday < 0 || r.CreditsToday < 0 {
+			return nil, nil, invalid
+		}
+		if r.PricedHoldsMonth < 0 || r.PricedHoldsMonth > r.HeldRequestsMonth || r.PricedHoldsMonth > r.HeldMonthMicroUSD ||
+			r.HeldTodayMicroUSD < 0 || r.HeldMonthMicroUSD < r.HeldTodayMicroUSD ||
+			r.HeldRequestsMonth == 0 && r.HeldMonthMicroUSD != 0 ||
+			float64(r.HeldTodayMicroUSD)/1e6 > r.SpentTodayUSD || float64(r.HeldMonthMicroUSD)/1e6 > r.SpentMonthUSD {
+			return nil, nil, invalid
+		}
+		// Legacy files do not count priced requests. Only a single positive
+		// hold unambiguously covers every outstanding request.
+		if r.HeldRequestsMonth == 1 && r.HeldMonthMicroUSD > 0 {
+			// A single reservation belongs entirely to its admission day.
+			// Never normalize a split balance by rolling over the window.
+			if r.HeldTodayMicroUSD != 0 && r.HeldTodayMicroUSD != r.HeldMonthMicroUSD {
+				return nil, nil, invalid
+			}
+			r.PricedHoldsMonth = 1
+		}
+		// Even without a destination book, today's usage cannot consume
+		// money reserved on earlier days. Check before any UTC rollover.
+		if r.HeldMonthMicroUSD > r.HeldTodayMicroUSD {
+			if _, earlier := nonHeldBalances(r); earlier.Sign() < 0 {
+				return nil, nil, invalid
+			}
+		}
+		seen[id] = true
+		// A legacy policy with no observed usage may have no window yet.
+		if r.HeldRequestsMonth != 0 || r.DayUTC != "" || r.MonthUTC != "" || r.SpentTodayUSD != 0 || r.SpentMonthUSD != 0 ||
+			r.CreditsToday != 0 || r.RequestsToday != 0 || len(r.PaidWindowUTC) != 0 || len(r.BySource) != 0 || len(r.ByHost) != 0 || r.HourlyCredits != [24]int64{} {
+			day, err := time.Parse(time.DateOnly, r.DayUTC)
+			if err != nil || r.MonthUTC != r.DayUTC[:7] {
+				return nil, nil, invalid
+			}
+			// On the first UTC day every hold in this billing month
+			// must still count against today's cap, even on a fresh restore.
+			if day.Day() == 1 && r.HeldMonthMicroUSD != r.HeldTodayMicroUSD {
+				return nil, nil, invalid
+			}
+		}
+		for _, counters := range []map[string]int64{r.EngineLimits, r.BySource, r.ByHost} {
+			for _, n := range counters {
+				if n < 0 {
+					return nil, nil, invalid
+				}
+			}
+		}
+		for _, n := range r.HourlyCredits {
+			if n < 0 {
+				return nil, nil, invalid
+			}
+		}
+		for _, at := range r.PaidWindowUTC {
+			if at <= 0 {
+				return nil, nil, invalid
+			}
+		}
+	}
+	return list, seen, nil
+}
+
+// ValidateQuotaSnapshot checks staged configuration without opening a live book.
+func ValidateQuotaSnapshot(dir string) error {
+	raw, err := os.ReadFile(filepath.Join(dir, "service-quotas.json"))
+	if err != nil {
+		return err
+	}
+	_, _, err = decodeQuotaBook(raw)
+	return err
+}
+
 func (s *QuotaBook) loadLocked(now time.Time) ([]ServiceQuotaRule, error) {
 	if s.closed {
 		return nil, errors.New("quota book closed")
 	}
+	day := now.UTC().Format(time.DateOnly)
 	if s.rules != nil {
 		for i := range s.rules {
-			refreshQuotaRollover(&s.rules[i], now)
+			refreshQuotaDay(&s.rules[i], day)
 		}
 		return s.rules, nil
 	}
@@ -341,24 +454,30 @@ func (s *QuotaBook) loadLocked(now time.Time) ([]ServiceQuotaRule, error) {
 	if err != nil {
 		return nil, err
 	}
-	var list []ServiceQuotaRule
-	if err := json.Unmarshal(raw, &list); err != nil || len(list) == 0 {
-		return nil, errors.New("invalid service quota policy")
+	list, seen, err := decodeQuotaBook(raw)
+	if err != nil {
+		return nil, err
 	}
 	defs := DefaultServiceQuotas(now)
 	defByID := make(map[string]ServiceQuotaRule, len(defs))
 	for _, d := range defs {
 		defByID[d.ServiceID] = d
 	}
-	seen := make(map[string]bool, len(list))
 	for i := range list {
-		refreshQuotaRollover(&list[i], now)
+		refreshQuotaDay(&list[i], day)
+		if recent := list[i].PaidWindowUTC; len(recent) > 0 {
+			if s.rpm == nil {
+				s.rpm = make(map[string][]int64)
+			}
+			id := list[i].ServiceID
+			s.rpm[id] = slices.Clone(recent)
+			list[i].PaidWindowUTC = slices.Clone(s.recent(id, now.Unix()))
+		}
 		if def, ok := defByID[list[i].ServiceID]; ok {
 			list[i].Label = def.Label
 			list[i].Unit = def.Unit
 			list[i].FreePublic = def.FreePublic
 		}
-		seen[list[i].ServiceID] = true
 	}
 	for _, def := range defs {
 		if !seen[def.ServiceID] {
@@ -371,7 +490,7 @@ func (s *QuotaBook) loadLocked(now time.Time) ([]ServiceQuotaRule, error) {
 }
 
 func (s *QuotaBook) saveLocked(list []ServiceQuotaRule) error {
-	raw, err := json.MarshalIndent(list, "", "  ")
+	raw, err := json.Marshal(list)
 	if err != nil {
 		return err
 	}
@@ -418,6 +537,21 @@ func (s *QuotaBook) flushLocked() error {
 		return nil
 	}
 	return s.saveLocked(s.rules)
+}
+
+// FlushForBackup snapshots committed usage without discarding active rate
+// limits. Paid requests are already charged before dispatch. Delegated RPC
+// reservations exist only in memory until their usage is reported.
+func (s *QuotaBook) FlushForBackup() error {
+	if s == nil {
+		return errors.New("quota book unavailable")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed || s.reservedAttempts != 0 || s.reservedCredits != 0 {
+		return errors.New("quota snapshot unavailable during shutdown or delegated settlement")
+	}
+	return s.flushLocked()
 }
 
 // Reload is a restore barrier. A failed flush must leave the working book
@@ -522,10 +656,10 @@ func (s *QuotaBook) CheckServiceQuotaForSource(_ context.Context, serviceID, sou
 	if err != nil {
 		return ServiceQuotaDecision{FailClosed: true, Reason: "service quota unavailable"}, err
 	}
-	return s.decision(list, sid, src, bucket, now), nil
+	return s.decision(list, sid, src, bucket, now, 1), nil
 }
 
-func (s *QuotaBook) decision(list []ServiceQuotaRule, sid, src, bucket string, now time.Time) ServiceQuotaDecision {
+func (s *QuotaBook) decision(list []ServiceQuotaRule, sid, src, bucket string, now time.Time, cost int64) ServiceQuotaDecision {
 	i := slices.IndexFunc(list, func(r ServiceQuotaRule) bool { return r.ServiceID == sid })
 	if i < 0 {
 		return ServiceQuotaDecision{Allowed: true}
@@ -533,6 +667,9 @@ func (s *QuotaBook) decision(list []ServiceQuotaRule, sid, src, bucket string, n
 	r := &list[i]
 	deny := func(warning bool, format string, args ...any) ServiceQuotaDecision {
 		return ServiceQuotaDecision{Reason: fmt.Sprintf(format, args...), FailoverService: r.FailoverService, FailClosed: r.FailClosed, Warning80Pct: warning}
+	}
+	if day := now.UTC().Format(time.DateOnly); r.DayUTC != day || r.MonthUTC != day[:7] {
+		return deny(true, "%s billing clock precedes the recorded window", r.Label)
 	}
 	if r.Paused {
 		return deny(false, "%s is paused by quota policy", r.Label)
@@ -549,9 +686,12 @@ func (s *QuotaBook) decision(list []ServiceQuotaRule, sid, src, bucket string, n
 		if bucket == "wallets" {
 			used += r.BySource["balance"]
 		}
-		if cap > 0 && used >= cap {
+		if cap > 0 && cap-used < cost {
 			return deny(true, "%s %s engine reached daily cap (%d / %d credits)", r.Label, bucket, used, cap)
 		}
+	}
+	if (r.MaxDailyUSD > 0 || r.MaxMonthlyUSD > 0) && r.PricedHoldsMonth < r.HeldRequestsMonth {
+		return deny(true, "%s has unresolved usage without a verified cost bound", r.Label)
 	}
 	if r.MaxDailyUSD > 0 && r.SpentTodayUSD >= r.MaxDailyUSD {
 		return deny(true, "%s reached daily USD cap ($%.2f / $%.2f)", r.Label, r.SpentTodayUSD, r.MaxDailyUSD)
@@ -559,7 +699,7 @@ func (s *QuotaBook) decision(list []ServiceQuotaRule, sid, src, bucket string, n
 	if r.MaxMonthlyUSD > 0 && r.SpentMonthUSD >= r.MaxMonthlyUSD {
 		return deny(true, "%s reached monthly USD cap ($%.2f / $%.2f)", r.Label, r.SpentMonthUSD, r.MaxMonthlyUSD)
 	}
-	if r.DailyCreditBudget > 0 && r.CreditsToday >= r.DailyCreditBudget {
+	if r.DailyCreditBudget > 0 && r.DailyCreditBudget-r.CreditsToday < cost {
 		return deny(true, "%s reached daily credit budget (%d / %d)", r.Label, r.CreditsToday, r.DailyCreditBudget)
 	}
 	if r.MaxRequestsPerMin > 0 {
@@ -568,6 +708,26 @@ func (s *QuotaBook) decision(list []ServiceQuotaRule, sid, src, bucket string, n
 		}
 	}
 	return ServiceQuotaDecision{Allowed: true, FailClosed: r.FailClosed, Warning80Pct: r.Warning80Pct}
+}
+
+// AdmitMarket checks and charges the complete attempt atomically before I/O.
+// A failed response consumes the same request slot as a successful one.
+func (s *QuotaBook) AdmitMarket(id, source, host string, cost int64) error {
+	if s == nil || cost <= 0 {
+		return errors.New("market quota unavailable")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := time.Now().UTC()
+	list, err := s.loadLocked(now)
+	if err != nil {
+		return fmt.Errorf("market quota unavailable: %w", err)
+	}
+	if d := s.decision(list, id, source, engineQuotaBucketForSource(source), now, cost); !d.Allowed {
+		return errors.New(d.Reason)
+	}
+	_, err = s.recordUsageLocked(id, source, RPCHostLabel(host), 0, cost, now, 1, 0)
+	return err
 }
 
 // RecordServiceUsage increments daily/monthly USD spend, request count, and API credit consumption.
@@ -635,4 +795,115 @@ func (s *QuotaBook) recordUsageLocked(sid, src, cleanHost string, spentUSD float
 		}
 	}
 	return ServiceQuotaRule{}, fmt.Errorf("unknown service %q", sid)
+}
+
+// CheckQuotaRestore compares the destination and staged books at one UTC
+// instant after active services have flushed. Never add two snapshots together
+// or interpret a smaller counter as an authenticated refund.
+func CheckQuotaRestore(dir, stage string, now time.Time) error {
+	load := func(root string) ([]ServiceQuotaRule, error) {
+		raw, err := os.ReadFile(filepath.Join(root, "service-quotas.json"))
+		if err != nil {
+			return nil, err
+		}
+		list, _, err := decodeQuotaBook(raw)
+		return list, err
+	}
+	current, err := load(dir)
+	if err != nil {
+		return err
+	}
+	candidate, err := load(stage)
+	if err != nil {
+		return err
+	}
+	day := now.UTC().Format(time.DateOnly)
+	byID := make(map[string]*ServiceQuotaRule, len(candidate))
+	for i := range candidate {
+		r := &candidate[i]
+		refreshQuotaDay(r, day)
+		byID[r.ServiceID] = r
+	}
+	for i := range current {
+		old := &current[i]
+		refreshQuotaDay(old, day)
+		next := byID[old.ServiceID]
+		if !preservesQuota(old, next, now.Unix()) {
+			return errors.New("restored quota would lose usage or relax an active limit")
+		}
+	}
+	return nil
+}
+
+func weakerLimit[T int | int64 | float64](old, next T) bool {
+	return old > 0 && (next == 0 || next > old)
+}
+
+// Compare persisted decimal amounts during recovery. Binary subtraction
+// can make an unchanged earlier balance appear smaller after a new charge.
+func nonHeldUSD(total float64, held int64) *big.Rat {
+	// decodeQuotaBook accepts only finite JSON numbers.
+	amount, _ := new(big.Rat).SetString(strconv.FormatFloat(total, 'g', -1, 64))
+	return amount.Sub(amount, big.NewRat(held, 1_000_000))
+}
+
+func nonHeldBalances(r *ServiceQuotaRule) (today, earlier *big.Rat) {
+	today = nonHeldUSD(r.SpentTodayUSD, r.HeldTodayMicroUSD)
+	month := nonHeldUSD(r.SpentMonthUSD, r.HeldMonthMicroUSD)
+	return today, month.Sub(month, today)
+}
+
+func preservesQuota(old, next *ServiceQuotaRule, now int64) bool {
+	if next == nil {
+		next = &ServiceQuotaRule{}
+	}
+	// Equal aggregate spend cannot prove a missing reservation was settled.
+	if old.HeldRequestsMonth > 0 && (old.MonthUTC != next.MonthUTC || next.PricedHoldsMonth < old.PricedHoldsMonth ||
+		next.HeldRequestsMonth-next.PricedHoldsMonth < old.HeldRequestsMonth-old.PricedHoldsMonth ||
+		next.HeldMonthMicroUSD < old.HeldMonthMicroUSD || next.HeldTodayMicroUSD < old.HeldTodayMicroUSD) {
+		return false
+	}
+	// An unpriced attempt blocks either USD cap for the entire month.
+	// Zero recorded spend and a new UTC day do not discharge that hold.
+	if old.PricedHoldsMonth < old.HeldRequestsMonth &&
+		(weakerLimit(old.MaxDailyUSD, next.MaxDailyUSD) || weakerLimit(old.MaxMonthlyUSD, next.MaxMonthlyUSD)) {
+		return false
+	}
+	// A larger pending hold must not mask lost charges. Compare today's
+	// and earlier days' balances separately within the active month.
+	if old.SpentMonthUSD > 0 || old.SpentTodayUSD > 0 {
+		today, earlier := nonHeldBalances(old)
+		incomingToday, incomingEarlier := nonHeldBalances(next)
+		if incomingToday.Cmp(today) < 0 || incomingEarlier.Cmp(earlier) < 0 ||
+			next.HeldMonthMicroUSD-next.HeldTodayMicroUSD < old.HeldMonthMicroUSD-old.HeldTodayMicroUSD {
+			return false
+		}
+	}
+	if old.Paused && !next.Paused {
+		return false
+	}
+	if old.SpentMonthUSD > 0 && (old.MonthUTC != next.MonthUTC || next.SpentMonthUSD < old.SpentMonthUSD || weakerLimit(old.MaxMonthlyUSD, next.MaxMonthlyUSD)) {
+		return false
+	}
+	if old.SpentTodayUSD > 0 || old.CreditsToday > 0 || old.RequestsToday > 0 {
+		if old.DayUTC != next.DayUTC || next.SpentTodayUSD < old.SpentTodayUSD || next.RequestsToday < old.RequestsToday || next.CreditsToday < old.CreditsToday ||
+			weakerLimit(old.MaxDailyUSD, next.MaxDailyUSD) || weakerLimit(old.DailyCreditBudget, next.DailyCreditBudget) {
+			return false
+		}
+		for src, n := range old.BySource {
+			if next.BySource[src] < n || weakerLimit(old.EngineLimits[src], next.EngineLimits[src]) {
+				return false
+			}
+		}
+	}
+	// Each still-active request needs a slot expiring no earlier. Compare
+	// newest first, including requests just before midnight.
+	slices.Sort(old.PaidWindowUTC)
+	slices.Sort(next.PaidWindowUTC)
+	for i, j := len(old.PaidWindowUTC)-1, len(next.PaidWindowUTC)-1; i >= 0 && old.PaidWindowUTC[i] > now-60; i, j = i-1, j-1 {
+		if j < 0 || next.PaidWindowUTC[j] < old.PaidWindowUTC[i] || weakerLimit(old.MaxRequestsPerMin, next.MaxRequestsPerMin) {
+			return false
+		}
+	}
+	return true
 }

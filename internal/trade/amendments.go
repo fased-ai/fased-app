@@ -122,11 +122,18 @@ func (s *Service) reserveChanges(ctx context.Context, scope AccountScope, change
 		if h.ReduceOnly {
 			delta = 0
 		}
+		delta, e = riskSumUSD(delta)
+		if e != nil {
+			return nil, e
+		}
 		h.Delta = delta
 		charge := exposure{amount: delta}
 		if delta > 0 {
-			total += delta
-			if pol.DrawdownBreakerEnabled && pol.DrawdownTripped || usage.DailyLossUSD >= pol.MaxDailyLossUSD || next > pol.MaxOrderNotionalUSD || pol.MaxDailyNotionalUSD > 0 && usage.DailyNotionalUSD+pending+total > pol.MaxDailyNotionalUSD {
+			total, e = riskSumUSD(total, delta)
+			if e != nil {
+				return nil, e
+			}
+			if !s.budgetCurrent(pol) || s.staleMargin(pol, venue, scope.Network) || pol.DrawdownBreakerEnabled && pol.DrawdownTripped || usage.DailyLossUSD >= pol.MaxDailyLossUSD || next > pol.MaxOrderNotionalUSD || exceedsRiskUSD(pol.MaxDailyNotionalUSD, usage.DailyNotionalUSD, pending, total) {
 				return nil, fmt.Errorf("%w: amendment exceeds risk budget", ErrRiskRejected)
 			}
 			p.AccountID, p.ExecutionNetwork = ref.AccountID, ref.Network
@@ -134,8 +141,12 @@ func (s *Service) reserveChanges(ctx context.Context, scope AccountScope, change
 				return nil, e
 			}
 			charge.story, charge.cluster = p.StoryID, p.ClusterKey
-			stories[p.StoryID] += delta
-			clusters[p.ClusterKey] += delta
+			if stories[p.StoryID], e = riskSumUSD(stories[p.StoryID], delta); e != nil {
+				return nil, e
+			}
+			if clusters[p.ClusterKey], e = riskSumUSD(clusters[p.ClusterKey], delta); e != nil {
+				return nil, e
+			}
 			if e = s.checkStoryRiskLocked(ctx, pol, riskEnvironment(venue, scope.Network, false), p.StoryID, "", false, stories[p.StoryID]); e != nil {
 				return nil, e
 			}

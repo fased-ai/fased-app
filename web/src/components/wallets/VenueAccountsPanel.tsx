@@ -6,7 +6,7 @@ import {
   type VenuePanelProps,
   type DesktopSignAction,
 } from "./useVenueSigning";
-import { portfolioHoldings } from "./wallet-helpers";
+
 import {
   useCallback,
   useEffect,
@@ -44,7 +44,6 @@ import {
   fetchLighterNonceStatus,
   fetchMainnetLiveStatus,
   fetchVenueAccountBalance,
-  hyperliquidFunds,
   hyperliquidOwnerFunding,
   formatUSDC,
   fetchVenueAccountFills,
@@ -79,6 +78,9 @@ import {
 
 import { DONUT_PALETTE, WalletDonutChart } from "./WalletDonutChart";
 import {
+  portfolioHoldings,
+  useVenueClock,
+  balanceTimestamp,
   reportedFillTotal,
   formatFillUsd,
   fillAmount,
@@ -651,13 +653,15 @@ export function VenueAccountsPanel({
             a.mainAddress === selected.mainAddress &&
             a.network === selected.network &&
             a.vaultAddress === selected.vaultAddress &&
-            (a.balanceFetchedAt ?? 0) <= (account.balanceFetchedAt ?? 0)
+            balanceTimestamp(a.balanceFetchedAt) <=
+              balanceTimestamp(account.balanceFetchedAt)
               ? {
                   ...a,
                   accountMode: account.accountMode,
                   spotBalances: account.spotBalances,
                   accountValueUsd: account.accountValueUsd,
                   withdrawableUsd: account.withdrawableUsd,
+                  marginUsedUsd: account.marginUsedUsd,
                   balanceFetchedAt: account.balanceFetchedAt,
                 }
               : a,
@@ -1084,20 +1088,18 @@ export function VenueAccountsPanel({
     }
   }
 
+  const now = useVenueClock(hlAccounts);
   const holdings = useMemo(
-    () => portfolioHoldings(hlAccounts, [], {}),
-    [hlAccounts],
+    () => portfolioHoldings(hlAccounts, [], {}, now),
+    [hlAccounts, now],
   );
-  const totalEquityUsd = holdings.live;
-  const totalAvailUsd = holdings.accounts.reduce(
-    (acc, a) => acc + (a.withdrawableUsd ?? NaN),
-    0,
-  );
-  const totalPositionsCount = holdings.accounts.reduce(
-    (acc, a) => acc + (a.openPositions ?? 0),
-    0,
-  );
-
+  const {
+    live: totalEquityUsd,
+    liveAvailable: totalAvailUsd,
+    livePositions: totalPositionsCount,
+    readings,
+  } = holdings;
+  const totalLabel = formatFillUsd(totalEquityUsd ?? NaN);
   const curAnalytics = selected ? detailCache[selected.id] : undefined;
   const positions = curAnalytics?.positions ?? [];
   const orders = curAnalytics?.orders ?? [];
@@ -1105,19 +1107,12 @@ export function VenueAccountsPanel({
   const funding = curAnalytics?.funding ?? [];
   const periods = curAnalytics?.periods ?? [];
 
-  function venueBalanceLabel(account: VenueAccountPublic) {
-    const f = hyperliquidFunds(account);
-    const value = f.shared ? f.total : account.accountValueUsd;
-    if (value == null || !Number.isFinite(value)) return "—";
-    return value === 0
-      ? "$0.00"
-      : (value < 0 ? "-" : "") + formatUsdValue(Math.abs(value));
-  }
+  const balance = selected ? readings.get(selected) : undefined;
   const ownerFunding = selected ? hyperliquidOwnerFunding(selected) : null;
-  const funds = selected ? hyperliquidFunds(selected) : null;
-  const equity = selected?.accountValueUsd || 0;
-  const avail = Math.min(equity, Math.max(0, selected?.withdrawableUsd || 0));
-  const marginUsed = Math.max(0, equity - avail);
+  const funds = balance?.funds;
+  const equity = balance?.equity ?? NaN;
+  const avail = balance?.available ?? NaN;
+  const marginUsed = balance?.margin ?? NaN;
   const totalUpnl = positions.reduce(
     (acc, pos) => acc + (pos.unrealizedPnl || 0),
     0,
@@ -1711,11 +1706,7 @@ export function VenueAccountsPanel({
                       <span className="f-pill f-mono">{hlAccounts.length}</span>
                     </span>
                     <strong className="wt-wrow-bal f-mono">
-                      {t("Live") +
-                        " " +
-                        (totalEquityUsd === undefined
-                          ? "—"
-                          : formatUsdValue(totalEquityUsd))}
+                      {t("Live") + " " + totalLabel}
                     </strong>
                   </div>
                 </button>
@@ -1748,7 +1739,7 @@ export function VenueAccountsPanel({
                         </span>
                       </span>
                       <span className="wt-wrow-right f-mono">
-                        {venueBalanceLabel(acct)}
+                        {readings.get(acct)?.label}
                       </span>
                     </div>
                     <div className="wt-wrow-meta">
@@ -1796,19 +1787,13 @@ export function VenueAccountsPanel({
                 <div className="wt-wkpi">
                   <span>{t("Total Equity")}</span>
                   <strong className="f-mono">
-                    {t("Live") +
-                      " " +
-                      (totalEquityUsd === undefined
-                        ? "—"
-                        : formatUsdValue(totalEquityUsd))}
+                    {t("Live") + " " + totalLabel}
                   </strong>
                 </div>
                 <div className="wt-wkpi">
                   <span>{t("Live withdrawable")}</span>
                   <strong className="f-mono">
-                    {holdings.hasLive && Number.isFinite(totalAvailUsd)
-                      ? formatUsdValue(totalAvailUsd)
-                      : "—"}
+                    {formatFillUsd(totalAvailUsd ?? NaN)}
                   </strong>
                 </div>
                 <div className="wt-wkpi">
@@ -1832,10 +1817,10 @@ export function VenueAccountsPanel({
                       .map((a, idx) => ({
                         label: a.name,
                         pct: ((a.accountValueUsd || 0) / totalEquityUsd) * 100,
-                        display: formatUsdValue(a.accountValueUsd || 0),
+                        display: formatFillUsd(a.accountValueUsd ?? NaN),
                         color: DONUT_PALETTE[idx % DONUT_PALETTE.length],
                       }))}
-                    centerTop={formatUsdValue(totalEquityUsd)}
+                    centerTop={totalLabel}
                     centerSub={t("Mainnet")}
                   />
                 )}
@@ -1857,7 +1842,7 @@ export function VenueAccountsPanel({
                     </div>
                     <div className="wt-tok-right">
                       <strong className="f-mono">
-                        {venueBalanceLabel(acct)}
+                        {readings.get(acct)?.label}
                       </strong>
                       <button
                         type="button"
@@ -1904,11 +1889,9 @@ export function VenueAccountsPanel({
                       <div className="wt-whero-mid">
                         <div className="wt-whero-bal">
                           <div className="wt-whero-bal-line">
-                            <strong className="f-mono">
-                              {formatUsdValue(equity) || "$0.00"}
-                            </strong>
+                            <strong className="f-mono">{balance?.label}</strong>
                             <span className="wt-whero-usd f-mono">
-                              {`${t("Available")} ${formatUsdValue(avail) || "$0.00"}`}
+                              {`${t("Available")} ${balance?.availableLabel}`}
                             </span>
                           </div>
                           <div className="wt-whero-addr-row">
@@ -2351,9 +2334,7 @@ export function VenueAccountsPanel({
                     <div className="wt-whero-bal-line">
                       <strong className="f-mono">
                         {funds?.shared ? t("Shared") : t("Perps equity")}{" "}
-                        {funds?.shared
-                          ? formatUSDC(funds.total)
-                          : venueBalanceLabel(selected)}
+                        {balance?.label}
                       </strong>
                       <span
                         className={`wt-whero-usd f-mono ${totalUpnl >= 0 ? "is-up" : "is-down"}`}
@@ -2698,9 +2679,7 @@ export function VenueAccountsPanel({
                     </div>
                     <div className="wt-wkpi">
                       <span>{t("Margin Used")}</span>
-                      <strong className="f-mono">
-                        {formatUsdValue(marginUsed) || "$0.00"}
-                      </strong>
+                      <strong className="f-mono">{balance?.marginLabel}</strong>
                     </div>
                   </div>
                   {chartSeries ? (
@@ -2737,31 +2716,35 @@ export function VenueAccountsPanel({
                       {t("No equity history recorded for this window yet")}
                     </div>
                   )}
-                  {!funds?.shared && equity > 0 && (
-                    <WalletDonutChart
-                      slices={[
-                        {
-                          label: t("Available"),
-                          pct: (avail / equity) * 100,
-                          display: formatUsdValue(avail),
-                          color: DONUT_PALETTE[3],
-                        },
-                        ...(marginUsed > 0
-                          ? [
-                              {
-                                label: t("Margin Used"),
-                                pct: (marginUsed / equity) * 100,
-                                display: formatUsdValue(marginUsed),
-                                color: DONUT_PALETTE[1],
-                              },
-                            ]
-                          : []),
-                      ]}
-                      centerTop={formatUsdValue(equity)}
-                      centerSub={t("Equity")}
-                      size={96}
-                    />
-                  )}
+                  {!funds?.shared &&
+                    equity > 0 &&
+                    avail >= 0 &&
+                    marginUsed >= 0 &&
+                    Math.round((avail + marginUsed - equity) * 1e8) === 0 && (
+                      <WalletDonutChart
+                        slices={[
+                          {
+                            label: t("Available"),
+                            pct: (avail / equity) * 100,
+                            display: formatFillUsd(avail),
+                            color: DONUT_PALETTE[3],
+                          },
+                          ...(marginUsed > 0
+                            ? [
+                                {
+                                  label: t("Margin Used"),
+                                  pct: (marginUsed / equity) * 100,
+                                  display: formatFillUsd(marginUsed),
+                                  color: DONUT_PALETTE[1],
+                                },
+                              ]
+                            : []),
+                        ]}
+                        centerTop={formatFillUsd(equity)}
+                        centerSub={t("Equity")}
+                        size={96}
+                      />
+                    )}
                 </section>
               ) : activeTab === "journal" ? (
                 <section className="wt-wcard" aria-label={t("Journal")}>
@@ -2934,7 +2917,7 @@ export function VenueAccountsPanel({
                       <div className="wt-wkpi">
                         <span>{t("Withdrawable")}</span>
                         <strong className="f-mono">
-                          {formatUsdValue(avail) || "$0.00"}
+                          {balance?.availableLabel}
                         </strong>
                       </div>
                     )}

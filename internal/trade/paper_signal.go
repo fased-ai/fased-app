@@ -161,7 +161,7 @@ func (s *Service) ReviewSignalExit(ctx context.Context, id string, rule PaperExi
 	}
 	if r.FillID != "" {
 		s.store.notifyMutated()
-		s.dispatchPaperSideEffects(ctx, filled.ClosedPositions, filled.Alerts, filled.Fills, 0)
+		s.dispatchPaperSideEffects(ctx, filled.ClosedPositions, filled.Alerts, filled.Fills)
 		return s.store.paperExitReceipt(ctx, id, rule)
 	}
 	return r, nil
@@ -225,11 +225,11 @@ func (s *Service) persistSignalExit(ctx context.Context, r *PaperExitReceipt, ac
 	if err != nil {
 		return err
 	}
-	if _, err = tx.ExecContext(ctx, "INSERT INTO paper_signal_exits(run_id,evidence,position_id,fill_id,receipt) VALUES(?,?,?,?,?)", r.RunID, key, r.PositionID, r.FillID, string(raw)); err != nil {
+	if err = requireTradeWrite(tx.ExecContext(ctx, "INSERT INTO paper_signal_exits(run_id,evidence,position_id,fill_id,receipt) VALUES(?,?,?,?,?)", r.RunID, key, r.PositionID, r.FillID, string(raw))); err != nil {
 		return err
 	}
 	if f.LossDelta > 0 {
-		pol.Simulation.Paper.DailyLossUSD = roundUSD(pol.Simulation.Paper.DailyLossUSD + f.LossDelta)
+		pol.Simulation.Paper.DailyLossUSD = roundUSD6(pol.Simulation.Paper.DailyLossUSD + f.LossDelta)
 		if err = writePolicy(ctx, tx, pol, s.now()); err != nil {
 			return err
 		}

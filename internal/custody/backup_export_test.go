@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"errors"
 	"fmt"
 	"io"
@@ -11,6 +12,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/fased-ai/fased-app/internal/sqliteutil"
 )
 
 // Simulate cancellation while the destination keyring is answering. The
@@ -91,7 +94,21 @@ func TestRestoreSignerInterruptedKeyring(t *testing.T) {
 	if err := dst.Close(); err != nil {
 		t.Fatal(err)
 	}
-	check(open(cfg), src.masterKey)
+	reopened := open(cfg)
+	check(reopened, src.masterKey)
+	freeze, err := reopened.GetGlobalFreeze(ctx)
+	if err != nil || !freeze.Active || freeze.UpdatedBy == TradeStopActor {
+		t.Fatalf("replacement signer is armed: %+v %v", freeze, err)
+	}
+	if _, err := reopened.SetGlobalFreeze(ctx, false, "ordinary resume", TradeStopActor); err == nil {
+		t.Fatal("trade resumed an independent recovery freeze")
+	}
+	if _, err := reopened.VerifyAuditChain(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if st, err := src.GetGlobalFreeze(ctx); err != nil || st.Active {
+		t.Fatal("source signer changed", err)
+	}
 }
 
 type lostRestoreReply struct {
@@ -485,5 +502,342 @@ func TestProtectedBackupProvisionRequiresOfflineCopy(t *testing.T) {
 	defer clear(b)
 	if len(a) != 32 || !bytes.Equal(a, b) {
 		t.Fatal("re-export rotated recovery key")
+	}
+}
+
+func TestDisarmStagedSigner(t *testing.T) {
+	ctx := t.Context()
+	for _, tc := range []string{"legacy", "trade", "independent", "incomplete"} {
+		t.Run(tc, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "stage.sqlite")
+			db, err := sql.Open("sqlite", path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			if tc == "legacy" {
+				_, err = db.Exec("CREATE TABLE signer_meta(id INTEGER PRIMARY KEY); INSERT INTO signer_meta VALUES(1)")
+			} else {
+				_, err = db.Exec(`CREATE TABLE signer_meta(id INTEGER PRIMARY KEY,global_freeze INTEGER,global_freeze_by TEXT,global_freeze_reason TEXT,global_freeze_at INTEGER,mainnet_live_enabled INTEGER);
+INSERT INTO signer_meta VALUES(1,1,'trade-stop','stop',1,1)`)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			switch tc {
+			case "independent":
+				_, err = db.Exec("UPDATE signer_meta SET global_freeze_by='vault-owner'")
+			case "incomplete":
+				_, err = db.Exec("DELETE FROM signer_meta")
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = sqliteutil.PrepareSnapshot(ctx, path, disarmRestoredSigner)
+			if tc == "incomplete" {
+				if err == nil {
+					t.Fatal("accepted missing signer metadata")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			var actor, reason string
+			var active, live bool
+			if err = db.QueryRow("SELECT global_freeze,global_freeze_by,global_freeze_reason,mainnet_live_enabled FROM signer_meta WHERE id=1").Scan(&active, &actor, &reason, &live); err != nil {
+				t.Fatal(err)
+			}
+			if !active || live || actor == TradeStopActor || actor == "" || reason == "" {
+				t.Fatal("unsafe staged controls")
+			}
+			if tc == "independent" && (actor != "vault-owner" || reason != "stop") {
+				t.Fatal("independent freeze overwritten")
+			}
+		})
+	}
+}
+
+func TestSignerControlReceiptFault(t *testing.T) {
+	for _, mode := range []string{"unfreeze", "mainnet", "freeze", "disable"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx := t.Context()
+			cfg := Config{DataDir: t.TempDir(), FixtureMode: true, FastKDF: true}
+			s, err := NewService(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer s.Close()
+			if mode == "unfreeze" {
+				_, err = s.SetGlobalFreeze(ctx, true, "hold", "owner")
+			}
+			if mode == "disable" {
+				_, err = s.SetMainnetLiveEnabled(ctx, true, "owner")
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			before, err := s.VerifyAuditChain(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err = s.db.Exec("CREATE TRIGGER lost_anchor BEFORE UPDATE OF audit_count ON signer_meta BEGIN SELECT RAISE(ABORT,'audit receipt unavailable'); END"); err != nil {
+				t.Fatal(err)
+			}
+			if mode == "freeze" || mode == "unfreeze" {
+				_, err = s.SetGlobalFreeze(ctx, mode == "freeze", "manual", "owner")
+			} else {
+				_, err = s.SetMainnetLiveEnabled(ctx, mode == "mainnet", "owner")
+			}
+			if err == nil {
+				t.Error("reported success without a receipt")
+			}
+			check := func(s *Service) {
+				t.Helper()
+				f, e := s.GetGlobalFreeze(ctx)
+				if e != nil || f.Active != (mode == "freeze" || mode == "unfreeze") || s.isMainnetCustodyAllowed() {
+					t.Errorf("unsafe control state frozen=%v mainnet=%v err=%v", f.Active, s.isMainnetCustodyAllowed(), e)
+				}
+				if n, e := s.VerifyAuditChain(ctx); e != nil || n != before {
+					t.Errorf("partial receipt count=%d want=%d err=%v", n, before, e)
+				}
+			}
+			check(s)
+			if err := s.Close(); err != nil {
+				t.Fatal(err)
+			}
+			r, err := NewService(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer r.Close()
+			check(r)
+			if _, err = r.db.Exec("DROP TRIGGER lost_anchor"); err != nil {
+				t.Fatal(err)
+			}
+			if mode == "freeze" || mode == "unfreeze" {
+				_, err = r.SetGlobalFreeze(ctx, false, "reconciled", "owner")
+			} else {
+				_, err = r.SetMainnetLiveEnabled(ctx, true, "owner")
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if n, e := r.VerifyAuditChain(ctx); e != nil || n != before+1 {
+				t.Fatalf("retry count=%d err=%v", n, e)
+			}
+		})
+	}
+}
+
+func TestSignerControlRefusesMissingHistory(t *testing.T) {
+	ctx := t.Context()
+	s, err := NewService(Config{DataDir: t.TempDir(), FixtureMode: true, FastKDF: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if _, err = s.SetGlobalFreeze(ctx, true, "hold", "owner"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.db.Exec("DELETE FROM audit_log"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.SetGlobalFreeze(ctx, false, "resume", "owner"); err == nil {
+		t.Error("unfroze with missing audit evidence")
+	}
+	if _, err = s.SetMainnetLiveEnabled(ctx, true, "owner"); err == nil {
+		t.Error("enabled mainnet with missing audit evidence")
+	}
+	f, err := s.GetGlobalFreeze(ctx)
+	if err != nil || !f.Active || s.isMainnetCustodyAllowed() {
+		t.Fatal("controls released despite missing evidence")
+	}
+}
+
+func TestSignerSnapshotAuditContinuity(t *testing.T) {
+	ctx := t.Context()
+	open := func(id byte) *Service {
+		s, err := NewService(Config{DataDir: t.TempDir(), FixtureMode: true, KEKSource: m31KEKSource{key: bytes.Repeat([]byte{id}, 32)}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = s.Close() })
+		return s
+	}
+	src, dst := open(1), open(2)
+	prepareBackupTest(t, src, dst)
+	if _, err := src.SetGlobalFreeze(ctx, true, "manual hold", "owner"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := src.db.Exec(`CREATE TRIGGER receipt_fault BEFORE INSERT ON audit_log WHEN json_extract(NEW.payload_json,'$.action')='custody.backup.restored' BEGIN SELECT RAISE(ABORT,'receipt refused'); END`); err != nil {
+		t.Fatal(err)
+	}
+	var snap bytes.Buffer
+	bundle, err := src.ExportCustodyBackup(ctx, &snap, CustodyBackupOptions{}, "fixture")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer clear(bundle.SealedKey)
+	original := bytes.Clone(dst.masterKey)
+	defer clear(original)
+	if _, err = dst.RestoreCustodyBackup(ctx, bytes.NewReader(snap.Bytes()), bundle.SealedKey, "owner"); err == nil {
+		t.Error("installed signer without restore receipt")
+	}
+	if !bytes.Equal(dst.masterKey, original) {
+		t.Error("previous identity lost after refused receipt")
+	}
+	if _, err = src.db.Exec("DELETE FROM audit_log WHERE rowid=(SELECT MIN(rowid) FROM audit_log)"); err != nil {
+		t.Fatal(err)
+	}
+	var bad bytes.Buffer
+	corrupt, err := src.ExportCustodyBackup(ctx, &bad, CustodyBackupOptions{}, "fixture")
+	clear(corrupt.SealedKey)
+	if err == nil || bad.Len() != 0 {
+		t.Error("export accepted incomplete audit history")
+	}
+}
+
+func TestHotRestoreRespectsVaultLock(t *testing.T) {
+	ctx := t.Context()
+	for _, locked := range []string{"destination", "snapshot"} {
+		t.Run(locked, func(t *testing.T) {
+			open := func(id byte) *Service {
+				s, err := NewService(Config{DataDir: t.TempDir(), FixtureMode: true, KEKSource: m31KEKSource{key: bytes.Repeat([]byte{id}, 32)}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = s.Close() })
+				return s
+			}
+			src, dst := open(1), open(2)
+			prepareBackupTest(t, src, dst)
+			if locked == "destination" {
+				if _, err := dst.LockVault(ctx, "manual", "owner"); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				// Emulate a persisted lock in an archive even on a pre-latch signer.
+				var present bool
+				if err := src.db.QueryRow("SELECT EXISTS(SELECT 1 FROM pragma_table_info('signer_meta') WHERE name='vault_lock')").Scan(&present); err != nil {
+					t.Fatal(err)
+				}
+				if !present {
+					if _, err := src.db.Exec("ALTER TABLE signer_meta ADD COLUMN vault_lock TEXT NOT NULL DEFAULT ''"); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if _, err := src.db.Exec(`UPDATE signer_meta SET vault_lock='{"at":1,"reason":"manual"}' WHERE id=1`); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var buf bytes.Buffer
+			bundle, err := src.ExportCustodyBackup(ctx, &buf, CustodyBackupOptions{}, "fixture")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer clear(bundle.SealedKey)
+			before := bytes.Clone(dst.masterKey)
+			defer clear(before)
+			_, err = dst.RestoreCustodyBackup(ctx, &buf, bundle.SealedKey, "fixture")
+			if !errors.Is(err, ErrVaultLocked) || !bytes.Equal(dst.masterKey, before) || dst.vaultLocked != (locked == "destination") {
+				t.Fatalf("hot restore changed vault or missed lock: %v", err)
+			}
+		})
+	}
+}
+
+func TestRestoreRechecksMigratedInventory(t *testing.T) {
+	ctx := t.Context()
+	config := func(key byte) Config {
+		return Config{DataDir: t.TempDir(), FixtureMode: true, KEKSource: m31KEKSource{key: bytes.Repeat([]byte{key}, 32)}}
+	}
+	open := func(cfg Config) *Service {
+		s, err := NewService(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = s.Close() })
+		return s
+	}
+	cfg := config(2)
+	src, dst := open(config(1)), open(cfg)
+	prepareBackupTest(t, src, dst)
+	old := bytes.Clone(dst.masterKey)
+	defer clear(old)
+	// Simulate a migration changing the inventory after staged verification.
+	if _, err := src.db.Exec(`CREATE TRIGGER changed_inventory BEFORE INSERT ON signer_meta BEGIN
+ INSERT INTO hd_roots VALUES('unexpected','fixture',X'00',X'00',0,1); END`); err != nil {
+		t.Fatal(err)
+	}
+	restore := func() error {
+		var buf bytes.Buffer
+		bundle, err := src.ExportCustodyBackup(ctx, &buf, CustodyBackupOptions{}, "fixture")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer clear(bundle.SealedKey)
+		_, err = dst.RestoreCustodyBackup(ctx, &buf, bundle.SealedKey, "owner")
+		return err
+	}
+	if err := restore(); err == nil {
+		t.Fatal("accepted inventory changed during migration")
+	}
+	if err := dst.Close(); err != nil {
+		t.Fatal(err)
+	}
+	dst = open(cfg)
+	meta, err := countCustodyMeta(ctx, dst.db, false)
+	if err != nil || meta.HDRoots != 0 || !bytes.Equal(old, dst.masterKey) {
+		t.Fatal("original identity or inventory lost", err)
+	}
+	if _, err := src.db.Exec("DROP TRIGGER changed_inventory"); err != nil {
+		t.Fatal(err)
+	}
+	if err := restore(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestLegacySnapshotReviewInventory(t *testing.T) {
+	ctx := t.Context()
+	src, err := NewService(Config{DataDir: t.TempDir(), FixtureMode: true, KEKSource: m31KEKSource{key: bytes.Repeat([]byte{1}, 32)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer src.Close()
+	path := filepath.Join(t.TempDir(), "legacy.sqlite")
+	if _, err = src.db.Exec("VACUUM INTO ?", path); err != nil {
+		t.Fatal(err)
+	}
+	edit := func(stmt string) {
+		db, e := sql.Open("sqlite", sqliteURI(path)+"?mode=rw")
+		if e != nil {
+			t.Fatal(e)
+		}
+		_, e = db.Exec(stmt)
+		if closeErr := db.Close(); e != nil || closeErr != nil {
+			t.Fatal(e, closeErr)
+		}
+	}
+	edit(`DROP TABLE lighter_keys; DROP TABLE lighter_daily_usage; DROP TABLE IF EXISTS evm_transfer_intents;
+ DROP TABLE evm_token_daily_usage; ALTER TABLE signer_meta DROP COLUMN mainnet_live_enabled;
+ ALTER TABLE signer_meta DROP COLUMN mainnet_live_updated_at; PRAGMA user_version=4`)
+	var latch bool
+	if err = src.db.QueryRow("SELECT EXISTS(SELECT 1 FROM pragma_table_info('signer_meta') WHERE name='vault_lock')").Scan(&latch); err != nil {
+		t.Fatal(err)
+	}
+	if latch {
+		edit("ALTER TABLE signer_meta DROP COLUMN vault_lock")
+	}
+	if err = CheckSnapshotInventory(ctx, path, CustodyBackupMeta{}); err != nil {
+		t.Fatal("legacy inventory", err)
+	}
+	if err = CheckSnapshotInventory(ctx, path, CustodyBackupMeta{LighterKeys: 1}); err == nil {
+		t.Fatal("accepted unsupported inventory")
+	}
+	edit("CREATE TABLE lighter_daily_usage(id TEXT)")
+	if err = CheckSnapshotInventory(ctx, path, CustodyBackupMeta{}); err == nil {
+		t.Fatal("accepted partial migration")
 	}
 }

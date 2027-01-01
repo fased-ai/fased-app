@@ -1033,13 +1033,6 @@ func (s *Service) getEVMTokenDailyUsageLocked(ctx context.Context, walletID stri
 	return total, totalCount
 }
 
-func (s *Service) adjustEVMDailyUsageLocked(ctx context.Context, walletID string, chainID uint64, day string, deltaWei *big.Int, deltaTx int) error {
-	if s.db == nil {
-		return errors.New("custody store closed")
-	}
-	return adjustEVMDailyUsage(ctx, s.db, walletID, chainID, day, deltaWei, deltaTx)
-}
-
 func adjustEVMDailyUsage(ctx context.Context, q sqlExecQuerier, walletID string, chainID uint64, day string, deltaWei *big.Int, deltaTx int) error {
 	var curStr string
 	var curCnt int
@@ -1124,24 +1117,6 @@ func defaultEVMERC20CapUnits(weiCap *big.Int, decimals int) *big.Int {
 		return big.NewInt(1)
 	}
 	return out
-}
-
-func isDeterministicEVMPreBroadcastError(err error) bool {
-	if err == nil {
-		return false
-	}
-	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
-		return false
-	}
-	msg := strings.ToLower(err.Error())
-	if strings.Contains(msg, "timeout") || strings.Contains(msg, "eof") || strings.Contains(msg, "connection reset") || strings.Contains(msg, "http 5") || strings.Contains(msg, "http 429") || strings.Contains(msg, "already known") {
-		return false
-	}
-	return strings.Contains(msg, "evm rpc error") ||
-		strings.Contains(msg, "insufficient funds") ||
-		strings.Contains(msg, "nonce too low") ||
-		strings.Contains(msg, "intrinsic gas too low") ||
-		strings.Contains(msg, "execution reverted")
 }
 
 // GetDefaultEVMRPC returns the sanitized Default EVM RPC status.
@@ -1447,7 +1422,7 @@ func (s *Service) CreateNativeEVMWallet(ctx context.Context, req EVMCreateWallet
 			cleanName = "EVM Trading"
 		}
 	}
-	return s.insertEVMWalletRecord(ctx, cleanName, EVMCustodyNativeSigner, cleanRole, addr, priv, req.AllowAgents, rpcStatus, canonRPC, "owner-create")
+	return s.insertEVMWalletRecord(ctx, cleanName, EVMCustodyNativeSigner, cleanRole, addr, priv, defaultEVMPolicy(cleanRole, req.AllowAgents), rpcStatus, canonRPC, "owner-create")
 }
 
 // AttachWatchEVMWallet attaches a read-only EIP-55 EVM address.
@@ -1461,14 +1436,14 @@ func (s *Service) AttachWatchEVMWallet(ctx context.Context, req EVMAttachWatchRe
 		return EVMWalletPublic{}, err
 	}
 	cleanName := firstStr(strings.TrimSpace(req.Name), "EVM Watch")
-	return s.insertEVMWalletRecord(ctx, cleanName, EVMCustodyWatchOnly, EVMRoleWatch, addr, nil, nil, rpcStatus, canonRPC, "owner-watch")
+	return s.insertEVMWalletRecord(ctx, cleanName, EVMCustodyWatchOnly, EVMRoleWatch, addr, nil, defaultEVMPolicy(EVMRoleWatch, nil), rpcStatus, canonRPC, "owner-watch")
 }
 
 func (s *Service) insertEVMWalletRecord(
 	ctx context.Context,
 	name, custodyType, role, address string,
 	privKey []byte,
-	allowAgents *bool,
+	pol EVMPolicy,
 	rpcStatus EVMRPCStatus,
 	canonPrimaryRPC, actor string,
 ) (EVMWalletPublic, error) {
@@ -1494,7 +1469,6 @@ func (s *Service) insertEVMWalletRecord(
 		return EVMWalletPublic{}, err
 	}
 	handle := "@wallet:" + id
-	pol := defaultEVMPolicy(role, allowAgents)
 	polJSON, _ := json.Marshal(pol)
 	rpcJSON, _ := json.Marshal(rpcStatus)
 	nowSec := s.now().UTC().Unix()
@@ -1600,18 +1574,18 @@ func (s *Service) SetEVMFreeze(ctx context.Context, walletID string, frozen bool
 	cur.Policy.Frozen = frozen
 	polJSON, _ := json.Marshal(cur.Policy)
 	nowSec := s.now().UTC().Unix()
-	if _, err := s.db.ExecContext(ctx, `UPDATE evm_wallets SET policy_json = ?, updated_at = ? WHERE id = ?`, string(polJSON), nowSec, cur.ID); err != nil {
-		return EVMWalletPublic{}, err
-	}
 	action := "evm_wallet_frozen"
 	if !frozen {
 		action = "evm_wallet_unfrozen"
 	}
-	_ = s.appendAuditLocked(ctx, cur.ID, action, firstStr(actor, "owner"), firstStr(reason, action), "")
+	if err := s.vaultControlLocked(ctx, frozen, cur.ID, action, firstStr(actor, "owner"), firstStr(reason, action), "",
+		"UPDATE evm_wallets SET policy_json=?,updated_at=? WHERE id=?", string(polJSON), nowSec, cur.ID); err != nil {
+		return EVMWalletPublic{}, err
+	}
 	return s.getEVMWalletLocked(ctx, cur.ID)
 }
 
-// DeleteEVMWallet removes an EVM wallet and its local ledger/usage rows.
+// DeleteEVMWallet retains financial evidence and refuses unsettled obligations.
 func (s *Service) DeleteEVMWallet(ctx context.Context, walletID string) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -1627,6 +1601,13 @@ func (s *Service) DeleteEVMWallet(ctx context.Context, walletID string) (bool, e
 		return false, err
 	}
 	defer tx.Rollback()
+	var pending bool
+	if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM evm_ledger WHERE wallet_id=? AND `+unresolvedEVM+`)`+missingTransferLedger, cur.ID, cur.Address).Scan(&pending); err != nil {
+		return false, err
+	}
+	if pending {
+		return false, fmt.Errorf("%w: unresolved EVM transaction, retain this wallet for reconciliation", ErrPolicyDenied)
+	}
 	res, err := tx.ExecContext(ctx, `DELETE FROM evm_wallets WHERE id = ?`, cur.ID)
 	if err != nil {
 		return false, err
@@ -1634,15 +1615,6 @@ func (s *Service) DeleteEVMWallet(ctx context.Context, walletID string) (bool, e
 	n, err := res.RowsAffected()
 	if err != nil || n == 0 {
 		return false, err
-	}
-	for _, stmt := range []string{
-		`DELETE FROM evm_daily_usage WHERE wallet_id = ?`,
-		`DELETE FROM evm_token_daily_usage WHERE wallet_id = ?`,
-		`DELETE FROM evm_ledger WHERE wallet_id = ?`,
-	} {
-		if _, err := tx.ExecContext(ctx, stmt, cur.ID); err != nil {
-			return false, err
-		}
 	}
 	if err := s.appendAuditExecLocked(ctx, tx, cur.ID, "evm_wallet_deleted", "owner", "Removed EVM wallet "+cur.Address, ""); err != nil {
 		return false, err
@@ -1957,6 +1929,13 @@ func (s *Service) SendEVMTransfer(ctx context.Context, walletID string, req EVMS
 		return EVMLedgerEntry{}, err
 	}
 
+	// Reconcile before simulating another transfer. The first send may have
+	// consumed the available balance, leaving no funds for a new estimate.
+	if !req.DryRun {
+		if err = s.checkTransferPending(ctx, client, usedEndpt, w.ID, chainID); err != nil {
+			return EVMLedgerEntry{}, err
+		}
+	}
 	if isERC20 && decimals == 0 {
 		var decHex string
 		if dErr := evmJSONRPCCall(ctx, client, usedEndpt, "eth_call", []any{
@@ -2274,55 +2253,18 @@ func (s *Service) SendEVMTransfer(ctx context.Context, walletID string, req EVMS
 		s.mu.Unlock()
 		return EVMLedgerEntry{}, signErr
 	}
-	// Reserve native+gas (and ERC-20 token) daily spend atomically BEFORE broadcast so
-	// timeouts or crashes can never leak uncharged spend across chains.
-	if rErr := s.adjustEVMDailyUsageLocked(ctx, w.ID, chainID, day, totalNativeSpend, 1); rErr != nil {
-		s.mu.Unlock()
-		return EVMLedgerEntry{}, rErr
-	}
-	if isERC20 {
-		if rErr := s.adjustEVMTokenDailyUsageLocked(ctx, w.ID, chainID, tokenContract, day, amountUnits, 1); rErr != nil {
-			_ = s.adjustEVMDailyUsageLocked(ctx, w.ID, chainID, day, new(big.Int).Neg(totalNativeSpend), -1)
-			s.mu.Unlock()
-			return EVMLedgerEntry{}, rErr
-		}
-	}
-	s.mu.Unlock()
-
-	var rpcHash string
-	rawHex := "0x" + hex.EncodeToString(rawTx)
-	bErr := evmJSONRPCCall(ctx, client, usedEndpt, "eth_sendRawTransaction", []any{rawHex}, &rpcHash)
-	if strings.TrimSpace(rpcHash) != "" {
-		txHash = rpcHash
-	}
-
-	state := "broadcast"
-	errMsg := ""
-	if bErr != nil {
-		state = "failed"
-		errMsg = bErr.Error()
-	} else if txHash != "" {
-		var rcpt struct {
-			Status string `json:"status"`
-		}
-		if rErr := evmJSONRPCCall(ctx, client, usedEndpt, "eth_getTransactionReceipt", []any{txHash}, &rcpt); rErr == nil {
-			switch strings.ToLower(strings.TrimSpace(rcpt.Status)) {
-			case "0x1":
-				state = "confirmed"
-			case "0x0":
-				state = "failed"
-				errMsg = "EVM transaction reverted on-chain"
-			}
-		}
-	}
-
+	defer clear(rawTx)
 	kind := "native_transfer"
 	sym := "ETH"
 	if isERC20 {
 		kind = "erc20_transfer"
 		sym = firstStr(strings.TrimSpace(req.TokenSymbol), tokenContract[:6]+"…"+tokenContract[len(tokenContract)-4:])
 	}
-	entryID, _ := randomHexID("evm_tx", 8)
+	entryID, err := randomHexID("evm_tx", 8)
+	if err != nil {
+		s.mu.Unlock()
+		return EVMLedgerEntry{}, err
+	}
 	nowSec := s.now().UTC().Unix()
 	entry := EVMLedgerEntry{
 		ID:          entryID,
@@ -2334,35 +2276,16 @@ func (s *Service) SendEVMTransfer(ctx context.Context, walletID string, req EVMS
 		AssetSymbol: sym,
 		AmountRaw:   amountUnits.String(),
 		Kind:        kind,
-		State:       state,
-		ErrorMsg:    errMsg,
+		State:       "unknown",
 		CreatedAt:   nowSec,
 	}
 
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.db != nil {
-		_, _ = s.db.ExecContext(ctx, `
-INSERT INTO evm_ledger (id, wallet_id, chain_id, tx_hash, to_address, asset_symbol, amount_raw, kind, state, error_msg, created_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			entry.ID, entry.WalletID, entry.ChainID, entry.TxHash, entry.ToAddress, entry.AssetSymbol,
-			entry.AmountRaw, entry.Kind, entry.State, entry.ErrorMsg, entry.CreatedAt,
-		)
-		// Roll back pre-broadcast reservation ONLY on deterministic pre-broadcast RPC rejection
-		// (never on ambiguous transport timeouts/5xx where tx may have entered the mempool).
-		if bErr != nil && isDeterministicEVMPreBroadcastError(bErr) {
-			_ = s.adjustEVMDailyUsageLocked(ctx, w.ID, chainID, day, new(big.Int).Neg(totalNativeSpend), -1)
-			if isERC20 {
-				_ = s.adjustEVMTokenDailyUsageLocked(ctx, w.ID, chainID, tokenContract, day, new(big.Int).Neg(amountUnits), -1)
-			}
-		}
-		_ = s.appendAuditLocked(ctx, w.ID, "evm_tx_"+state, firstStr(actor, "owner"),
-			fmt.Sprintf("%s %s %s to %s hash=%s", state, FormatBaseUnitsToDecimal(amountUnits, decimals), sym, destAddr, txHash), "")
+	err = s.reserveTransferLocked(ctx, w, entry, nonce, tokenContract, day, EVMSendProofDigest(walletID, req), actor, totalNativeSpend, amountUnits)
+	s.mu.Unlock()
+	if err != nil {
+		return EVMLedgerEntry{}, err
 	}
-	if bErr != nil {
-		return entry, bErr
-	}
-	return entry, nil
+	return s.broadcastTransfer(ctx, client, usedEndpt, rawTx, entry, actor)
 }
 
 // SignEVMTypedData signs an allowlisted EIP-712 digest using an EVM native wallet under policy guardrails.
@@ -2630,5 +2553,7 @@ func (s *Service) ImportEVMEncryptedRecovery(ctx context.Context, archiveRaw []b
 		return EVMWalletPublic{}, err
 	}
 	targetName := firstStr(strings.TrimSpace(name), "Restored EVM "+targetRole)
-	return s.insertEVMWalletRecord(ctx, targetName, EVMCustodyNativeSigner, targetRole, addr, privKey, nil, rpcStatus, canonRPC, "owner-restore")
+	pol := defaultEVMPolicy(EVMRoleVault, nil)
+	pol.Frozen = true
+	return s.insertEVMWalletRecord(ctx, targetName, EVMCustodyNativeSigner, targetRole, addr, privKey, pol, rpcStatus, canonRPC, "owner-restore")
 }

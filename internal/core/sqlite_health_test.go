@@ -1,9 +1,12 @@
 package core
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -235,5 +238,324 @@ func TestInstalledSQLiteCommitSurvivesExit(t *testing.T) {
 	}
 	if err = sqliteQuickCheck(t.Context(), db, "core.sqlite"); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestColdFinancialWALBeforeStartup(t *testing.T) {
+	source := filepath.Join(t.TempDir(), "source.sqlite")
+	db, err := sql.Open("sqlite", source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err = db.Exec("PRAGMA journal_mode=WAL; CREATE TABLE receipts(cost INTEGER); PRAGMA wal_checkpoint(TRUNCATE); INSERT INTO receipts VALUES(70)"); err != nil {
+		t.Fatal(err)
+	}
+	read := func(path string) []byte {
+		t.Helper()
+		b, e := os.ReadFile(path)
+		if e != nil {
+			t.Fatal(e)
+		}
+		return b
+	}
+	for _, rel := range []string{"tasks/tasks.sqlite", "desk/desk.sqlite", "trade/trade.sqlite", "predictions/polymarket.sqlite", "automation/automation.sqlite", "agents.sqlite", "hyperliquid/orders.sqlite"} {
+		t.Run(rel, func(t *testing.T) {
+			dir := fixtureDir(t)
+			path := filepath.Join(dir, rel)
+			if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+				t.Fatal(err)
+			}
+			write := func(suffix string, b []byte) {
+				t.Helper()
+				if e := os.WriteFile(path+suffix, b, 0600); e != nil {
+					t.Fatal(e)
+				}
+			}
+			wal, shm := read(source+"-wal"), read(source+"-shm")
+			write("", read(source))
+			write("-wal", wal[:len(wal)-1])
+			write("-shm", shm)
+			// The retired option stops a successful preflight before listener creation.
+			start := func() error {
+				_, err := prepareServer(t.Context(), dir, "127.0.0.1:0", "", nil, true, fixtureTaskSecrets{}, false, true, "retired")
+				return err
+			}
+			if err := start(); err == nil || !strings.Contains(err.Error(), "unverified SQLite WAL") || strings.Contains(err.Error(), dir) {
+				t.Fatalf("damaged evidence passed startup: %v", err)
+			}
+			if _, err := os.Stat(filepath.Join(dir, "core.sqlite")); !os.IsNotExist(err) {
+				t.Fatal("opened workspace before verification")
+			}
+			if !bytes.Equal(read(path+"-wal"), wal[:len(wal)-1]) || !bytes.Equal(read(path+"-shm"), shm) {
+				t.Fatal("changed evidence")
+			}
+			write("-wal", wal)
+			if err := os.Rename(path, path+".saved"); err != nil {
+				t.Fatal(err)
+			}
+			if err := start(); err == nil || !strings.Contains(err.Error(), "incomplete financial database") {
+				t.Fatal("orphan sidecars", err)
+			}
+			if err := os.Rename(path+".saved", path); err != nil {
+				t.Fatal(err)
+			}
+			if err := start(); err == nil || !strings.Contains(err.Error(), "legacy --custody-config") {
+				t.Fatal("retry failed", err)
+			}
+		})
+	}
+}
+
+func TestBackupColdFinancialWAL(t *testing.T) {
+	ctx := t.Context()
+	dir := fixtureDir(t)
+	s, err := OpenStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	source := filepath.Join(t.TempDir(), "charges.sqlite")
+	db, err := sql.Open("sqlite", source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err = db.Exec("PRAGMA journal_mode=WAL; CREATE TABLE charges(amount); INSERT INTO charges VALUES(23); PRAGMA wal_checkpoint(TRUNCATE); INSERT INTO charges VALUES(70)"); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "tasks", "tasks.sqlite")
+	if err = os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	read := func(p string) []byte {
+		t.Helper()
+		b, e := os.ReadFile(p)
+		if e != nil {
+			t.Fatal(e)
+		}
+		return b
+	}
+	write := func(suffix string, b []byte) {
+		t.Helper()
+		if e := os.WriteFile(path+suffix, b, 0600); e != nil {
+			t.Fatal(e)
+		}
+	}
+	wal, shm := read(source+"-wal"), read(source+"-shm")
+	write("", read(source))
+	write("-shm", shm)
+	write("-wal", wal[:len(wal)-1])
+	checkDoctor := func(want string) {
+		t.Helper()
+		for _, report := range InspectStateSQLiteHealth(ctx, dir) {
+			if report.Name == "tasks/tasks.sqlite" {
+				if report.QuickCheck != want || report.Healthy != (want == "ok") {
+					t.Fatalf("doctor: %+v, want %s", report, want)
+				}
+				return
+			}
+		}
+		t.Fatal("missing Tasks check")
+	}
+	checkDoctor("unverified-wal")
+	if _, err := os.Stat(filepath.Join(dir, "instance.lock")); !os.IsNotExist(err) {
+		t.Fatal("created diagnostic lock", err)
+	}
+	if err := privateFile(filepath.Join(dir, "instance.lock")); err != nil {
+		t.Fatal(err)
+	}
+	checkDoctor("unverified-wal")
+	if !bytes.Equal(read(path+"-wal"), wal[:len(wal)-1]) || !bytes.Equal(read(path+"-shm"), shm) {
+		t.Fatal("doctor changed evidence")
+	}
+	for _, action := range []string{"doctor", "snapshot"} {
+		t.Run(action, func(t *testing.T) {
+			vault := t.TempDir()
+			target := filepath.Join(vault, "custody.sqlite")
+			if err := privateFile(filepath.Join(vault, "signer.lock")); err != nil {
+				t.Fatal(err)
+			}
+			for _, suffix := range []string{"", "-shm", "-wal"} {
+				if err := os.WriteFile(target+suffix, read(path+suffix), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			dst := filepath.Join(t.TempDir(), "stage.sqlite")
+			if action == "doctor" {
+				if report := InspectSQLiteHealth(ctx, target); report.Healthy || report.QuickCheck != "unverified-wal" {
+					t.Fatalf("signer doctor: %+v", report)
+				}
+			} else if err := SnapshotSQLite(ctx, target, dst); err == nil || !strings.Contains(err.Error(), "unverified SQLite WAL") {
+				t.Fatalf("signer snapshot: %v", err)
+			}
+			if _, err := os.Stat(dst); !os.IsNotExist(err) {
+				t.Fatal("published damaged snapshot")
+			}
+			for _, suffix := range []string{"", "-shm", "-wal"} {
+				if !bytes.Equal(read(target+suffix), read(path+suffix)) {
+					t.Fatal("changed signer evidence", suffix)
+				}
+			}
+			if err := os.WriteFile(target+"-wal", wal, 0600); err != nil {
+				t.Fatal(err)
+			}
+			if report := InspectSQLiteHealth(ctx, target); !report.Healthy {
+				t.Fatal(report)
+			}
+			if err := SnapshotSQLite(ctx, target, dst); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+	stage := t.TempDir()
+	if _, err = StageStateFilesForBackup(ctx, dir, stage, false, true, ""); err == nil || !strings.Contains(err.Error(), "unverified SQLite WAL") {
+		t.Fatalf("staged damaged charge evidence: %v", err)
+	}
+	if !bytes.Equal(read(path+"-wal"), wal[:len(wal)-1]) || !bytes.Equal(read(path+"-shm"), shm) {
+		t.Fatal("changed cold evidence")
+	}
+	if entries, e := os.ReadDir(stage); e != nil || len(entries) != 0 {
+		t.Fatal("partial staging", e)
+	}
+	write("-wal", wal)
+	checkDoctor("ok")
+	if _, err = StageStateFilesForBackup(ctx, dir, stage, false, true, ""); err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := sql.Open("sqlite", filepath.Join(stage, "tasks", "tasks.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer snapshot.Close()
+	var amount int
+	if err = snapshot.QueryRow("SELECT sum(amount) FROM charges").Scan(&amount); err != nil || amount != 93 {
+		t.Fatal("charge omitted", amount, err)
+	}
+	for _, rel := range []string{"marketdata/recorder_2026_12_29.sqlite", "marketdata/candles_2026_12.sqlite"} {
+		t.Run(rel, func(t *testing.T) {
+			target := filepath.Join(dir, rel)
+			if e := os.MkdirAll(filepath.Dir(target), 0700); e != nil {
+				t.Fatal(e)
+			}
+			for suffix, b := range map[string][]byte{"": read(source), "-wal": wal[:len(wal)-1], "-shm": shm} {
+				if e := os.WriteFile(target+suffix, b, 0600); e != nil {
+					t.Fatal(e)
+				}
+			}
+			func() {
+				lock, e := LockInstance(filepath.Join(dir, "instance.lock"))
+				if e != nil {
+					t.Fatal(e)
+				}
+				defer lock.Close()
+				for _, r := range InspectStateSQLiteHealth(ctx, dir) {
+					if r.Name == rel && (r.Healthy || r.QuickCheck != "unverified-wal") {
+						t.Errorf("busy doctor: %+v", r)
+					}
+				}
+				if _, e := StageStateFilesForBackup(ctx, dir, t.TempDir(), true, true, ""); e == nil {
+					t.Error("busy backup accepted torn partition")
+				}
+				if !bytes.Equal(read(target+"-shm"), shm) {
+					t.Fatal("busy inspection changed WAL index")
+				}
+			}()
+			if _, e := StageStateFilesForBackup(ctx, dir, t.TempDir(), false, true, ""); e != nil {
+				t.Fatal("excluded partition", e)
+			}
+			stage := t.TempDir()
+			if _, e := StageStateFilesForBackup(ctx, dir, stage, true, true, ""); e == nil || !strings.Contains(e.Error(), "unverified SQLite WAL") {
+				t.Errorf("snapshot accepted damaged partition: %v", e)
+			}
+			if entries, e := os.ReadDir(stage); e != nil || len(entries) != 0 {
+				t.Error("partial stage", e)
+			}
+			check := func(owner *Store, want string) {
+				t.Helper()
+				for _, r := range inspectStateSQLiteHealth(ctx, dir, owner) {
+					if r.Name == rel {
+						if r.QuickCheck != want || r.Healthy != (want == "ok") {
+							t.Errorf("doctor: %+v want %s", r, want)
+						}
+						return
+					}
+				}
+				t.Error("omitted partition")
+			}
+			check(nil, "unverified-wal")
+			owner := reopenFixtureStore(t, dir)
+			owner.providerFixture = true
+			check(owner, "unverified-wal")
+			if owner.marketData.current.Load() != nil {
+				t.Fatal("doctor initialized market service")
+			}
+			if _, e := owner.marketDataService(); e != nil {
+				t.Fatal(e)
+			}
+			check(owner, "unverified-wal")
+			const origin = "http://127.0.0.1:7331"
+			h, e := NewHTTPHandler(owner, origin, "", nil)
+			if e != nil {
+				t.Fatal(e)
+			}
+			probe := func(private bool, query, want string) {
+				t.Helper()
+				req := httptest.NewRequest("GET", origin+"/api/v1/health"+query, nil)
+				rec := httptest.NewRecorder()
+				if private {
+					privateIPCHandler(h).ServeHTTP(rec, req)
+				} else {
+					h.ServeHTTP(rec, req)
+				}
+				var result struct {
+					MarketPartitions []SQLiteHealthReport `json:"marketPartitions"`
+				}
+				if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &result) != nil {
+					t.Fatal("probe", rec.Code)
+				}
+				if want == "" {
+					if result.MarketPartitions != nil {
+						t.Fatal("partition disclosure")
+					}
+					return
+				}
+				for _, v := range result.MarketPartitions {
+					if v.Name == rel {
+						if v.QuickCheck != want || v.Healthy != (want == "ok") {
+							t.Fatal(v)
+						}
+						return
+					}
+				}
+				t.Fatal("missing partition report", rel)
+			}
+			probe(false, "?partitions=check", "")
+			probe(true, "?restart=check", "")
+			probe(true, "?partitions=check", "unverified-wal")
+			if _, e := stageStateFilesForBackup(ctx, dir, t.TempDir(), true, true, "", owner); e == nil {
+				t.Fatal("owner copied damaged partition")
+			}
+			if !bytes.Equal(read(target), read(source)) || !bytes.Equal(read(target+"-wal"), wal[:len(wal)-1]) || !bytes.Equal(read(target+"-shm"), shm) {
+				t.Fatal("evidence changed")
+			}
+			if e := os.WriteFile(target+"-wal", wal, 0600); e != nil {
+				t.Fatal(e)
+			}
+			check(owner, "ok")
+			probe(true, "?partitions=check", "ok")
+			if _, e := stageStateFilesForBackup(ctx, dir, t.TempDir(), true, true, "", owner); e != nil {
+				t.Fatal(e)
+			}
+			if e := owner.Close(); e != nil {
+				t.Fatal(e)
+			}
+			check(nil, "ok")
+			if _, e := StageStateFilesForBackup(ctx, dir, t.TempDir(), true, true, ""); e != nil {
+				t.Fatal(e)
+			}
+		})
 	}
 }

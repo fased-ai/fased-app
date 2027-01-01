@@ -207,7 +207,7 @@ func (s *Service) AnalyzeJournal(ctx context.Context, filter JournalFilter) (Jou
 	// Never project a gross-only result onto net equity or win rates.
 	excluded := 0
 	for _, e := range ordered {
-		if e.Source == "polymarket" && e.CycleID == polymarketRoundTrip {
+		if e.Source == "polymarket" && e.CycleID == polymarketRoundTrip || e.Source == "hyperliquid" && e.CycleID == hlUnresolved {
 			excluded++
 			continue
 		}

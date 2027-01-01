@@ -139,6 +139,8 @@ VALUES(1, 0, 0, '', 0, 'init');
 		return nil, err
 	}
 	const schemaSQL = `
+CREATE TABLE IF NOT EXISTS news_revisions(receipt TEXT PRIMARY KEY, source_id TEXT NOT NULL, story_id TEXT NOT NULL, revision INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS idx_news_revision_story ON news_revisions(story_id);
 CREATE TABLE IF NOT EXISTS inbound_alerts(id TEXT PRIMARY KEY, claimed_at INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS inbound_alert_expiry ON inbound_alerts(claimed_at);
 CREATE TABLE IF NOT EXISTS triggers(
@@ -588,6 +590,21 @@ func (st *store) insertNotification(ctx context.Context, n Notification) (Notifi
 	st.mu.Lock()
 	defer st.mu.Unlock()
 
+	if n.Source == SourceNews && n.Kind == KindNews && strings.HasPrefix(n.DedupeKey, "news:") {
+		var meta struct {
+			StoryID string `json:"storyId"`
+		}
+		if n.MetadataJSON != "" && json.Unmarshal([]byte(n.MetadataJSON), &meta) != nil {
+			return Notification{}, false, errors.New("invalid news receipt metadata")
+		}
+		var seen bool
+		err := st.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM news_revisions WHERE receipt=?1 OR (?2<>'' AND story_id=?2))
+			OR (?2<>'' AND EXISTS(SELECT 1 FROM notifications WHERE source=?3 AND dedupe_key GLOB 'news:*'
+			AND CASE WHEN json_valid(metadata_json) THEN json_extract(metadata_json,'$.storyId') END=?2))`, n.DedupeKey, meta.StoryID, SourceNews).Scan(&seen)
+		if err != nil || seen {
+			return Notification{}, seen, err
+		}
+	}
 	return st.writeNotification(ctx, st.db, n)
 }
 
@@ -642,6 +659,8 @@ func (st *store) writeNotification(ctx context.Context, db interface {
 		)
 		if existing, dErr := scanNotificationRow(row); dErr == nil && existing.ID != "" {
 			return existing, true, nil
+		} else if dErr != nil && !errors.Is(dErr, sql.ErrNoRows) {
+			return Notification{}, false, dErr
 		}
 	}
 
@@ -663,14 +682,35 @@ func (st *store) writeNotification(ctx context.Context, db interface {
 	return n, false, nil
 }
 
+// Only a previously unsent incident can enter the initial delivery path.
+// A crash after this commit must never permit a blind resend.
+func (st *store) claimNotificationDelivery(ctx context.Context, id string) error {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	res, err := st.db.ExecContext(ctx, "UPDATE notifications SET delivery_status='unknown' WHERE id=? AND delivery_status=''", id)
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil || n != 1 {
+		return errors.New("notification absent or delivery already claimed")
+	}
+	return nil
+}
+
 func (st *store) updateNotificationDelivery(ctx context.Context, id, status string) error {
 	if id == "" {
 		return nil
 	}
 	st.mu.Lock()
 	defer st.mu.Unlock()
-	_, err := st.db.ExecContext(ctx, `UPDATE notifications SET delivery_status=? WHERE id=?`, status, id)
-	return err
+	res, err := st.db.ExecContext(ctx, `UPDATE notifications SET delivery_status=? WHERE id=?`, status, id)
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil || n != 1 {
+		return errors.New("notification no longer available")
+	}
+	return nil
 }
 
 func (st *store) listNotifications(ctx context.Context, filter NotificationFilter) (NotificationList, error) {
@@ -774,7 +814,7 @@ func (st *store) markNotificationsRead(ctx context.Context, id string, all bool)
 		if strings.TrimSpace(id) == "" {
 			return 0, errors.New("notification id or all=true required")
 		}
-		res, err = st.db.ExecContext(ctx, `UPDATE notifications SET is_read=1 WHERE id=?`, strings.TrimSpace(id))
+		res, err = st.db.ExecContext(ctx, `UPDATE notifications SET is_read=1 WHERE id=? AND is_read=0`, strings.TrimSpace(id))
 	}
 	if err != nil {
 		return 0, err

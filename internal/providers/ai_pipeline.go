@@ -83,6 +83,15 @@ func (s *Connections) RunAITask(ctx context.Context, req AITaskRequest) (AITaskR
 	if err != nil {
 		return AITaskResult{}, err
 	}
+	if req.Kind == AITaskClassify {
+		// A provider brand may select a connection, but it cannot override
+		// a separately supplied account or contradict the resolved route.
+		account, provider := strings.TrimSpace(req.AccountRef), strings.TrimSpace(req.Provider)
+		if (account != "" && account != target.Ref) ||
+			(provider != "" && provider != "auto" && provider != target.Ref && provider != target.Provider) {
+			return AITaskResult{}, errors.New("classification route mismatch")
+		}
+	}
 	if _, research := ctx.Value(researchEndpointKey{}).(string); research && (target.Provider != "local" || target.Ref != explicitRef || target.Model != req.Model) {
 		return AITaskResult{}, errors.New("research route changed")
 	}
@@ -111,7 +120,10 @@ func (s *Connections) RunAITask(ctx context.Context, req AITaskRequest) (AITaskR
 		TurnTainted: req.Untrusted,
 	}, agents.Callbacks{})
 	if err != nil {
-		return AITaskResult{}, err
+		return AITaskResult{CostMicroUSD: turn.CostMicroUSD}, err
+	}
+	if req.Kind == AITaskClassify && (turn.ReportedModel != "" || strings.TrimSpace(req.Model) != "") && turn.ReportedModel != target.Model {
+		return AITaskResult{CostMicroUSD: turn.CostMicroUSD}, errors.New("unverified classification model")
 	}
 	if _, research := ctx.Value(researchEndpointKey{}).(string); research {
 		if err := ctx.Err(); err != nil {

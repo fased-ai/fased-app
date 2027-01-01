@@ -67,6 +67,10 @@ func simulateRaw(candles []marketdata.Candle, strat fasedscript.StrategySpec, cf
 	takerRate := takerBps / 10000.0
 	makerRate := makerBps / 10000.0
 	fundingRate8h := cfg.FundingBps8h / 10000.0
+	if marketdata.IsPaperSpot(cfg.Venue, cfg.Symbol) {
+		fundingRate8h = 0
+	}
+	hourlyFunding := marketdata.HourlyPaperFunding(cfg.Venue)
 
 	leverage := strat.Leverage
 	if cfg.Leverage > 0 {
@@ -316,7 +320,13 @@ func simulateRaw(candles []marketdata.Candle, strat fasedscript.StrategySpec, cf
 
 		// Apply 8h-scaled perpetual funding carry while position stays open across bar transitions.
 		if i > 0 && pos != nil && fundingRate8h != 0 {
-			dtSec := normalizeSimTimestampSec(c.Time) - normalizeSimTimestampSec(candles[i-1].Time)
+			prev, next := normalizeSimTimestampSec(candles[i-1].Time), normalizeSimTimestampSec(c.Time)
+			dtSec := next - prev
+			// Match Paper: a position opened at the boundary participates only
+			// in later settlements. Exit signals execute after settlement.
+			if hourlyFunding {
+				dtSec = (next/3600 - prev/3600) * 3600
+			}
 			if dtSec > 0 && pos.entryBar < i {
 				// Carry settles before the next open. Its close is still unknown.
 				barNotional := pos.qty * candles[i-1].Close

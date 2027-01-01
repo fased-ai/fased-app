@@ -1,6 +1,8 @@
 import type { AgentV2CoreClient } from "./agents-v2";
 
-type CoreRequestOnly = Pick<AgentV2CoreClient, "request">;
+type CoreRequestOnly = Pick<AgentV2CoreClient, "request"> & {
+  instanceId?: string;
+};
 
 export type TradeMode = "manual" | "semi_auto" | "bot" | "ai_agent";
 
@@ -39,6 +41,9 @@ export interface TradeFastLaneTelemetry {
 }
 
 export interface TradeOrderRequest {
+  intentId?: string;
+  paperDelayMs?: number;
+  paperAheadQty?: number;
   paperModel?: "standard" | "depth";
   venue: string;
   symbol: string;
@@ -126,6 +131,9 @@ export function strategyDisplayName(strategy: string): string {
 }
 
 export interface TradeOrderPlan {
+  intentId?: string;
+  vaultAddress?: string;
+  cancelRevision?: string;
   id: string;
   venue: string;
   symbol: string;
@@ -152,6 +160,7 @@ export interface TradeOrderPlan {
   grouping?: string;
   quantity: number;
   filledQty: number;
+  childFills?: Record<string, number>;
   avgFillPrice?: number;
   entryPrice?: number;
   stopPrice?: number;
@@ -220,7 +229,12 @@ export function dailyRiskUsage(
   const scopes = policy.simulation;
   if (mode === "paper") return scopes?.paper?.dailyLossUsd;
   if (mode !== "live") return;
-  if (venue === "hyperliquid" && riskSync && riskSync !== "ready") return;
+  if (
+    (venue === "hyperliquid" || venue === "lighter") &&
+    riskSync &&
+    riskSync !== "ready"
+  )
+    return;
   switch (venue) {
     case "lighter":
     case "hyperliquid":
@@ -306,6 +320,7 @@ export interface TradePaperAccount {
   equityUsd: number;
   usedMarginUsd: number;
   freeMarginUsd: number;
+  deficitUsd?: number;
   unrealizedPnlUsd: number;
   realizedPnlUsd: number;
   totalFeesUsd: number;
@@ -412,12 +427,54 @@ export interface TradePaperFill {
   createdAt: number;
 }
 
+export function stopNotice(snapshot?: Partial<TradeSnapshot> | null): string[] {
+  if (!snapshot) return [];
+  const messages: string[] = [];
+  if (snapshot.verificationPending) messages.push("Pending verification");
+  if (snapshot.killSwitchActive) messages.push("Trading stopped");
+  if (snapshot.signerFreeze === "independent")
+    messages.push("Signer frozen independently");
+  if (snapshot.signerFreeze === "unavailable")
+    messages.push("Signer unavailable");
+  const { pending, inFlight } = snapshot.stop ?? {};
+  if (pending?.length)
+    messages.push("Pending cancellations: " + pending.length);
+  if (inFlight) messages.push("In flight: " + inFlight);
+  for (const p of snapshot.plans ?? []) {
+    if (
+      !p.simulated &&
+      !p.reduceOnly &&
+      p.filledQty > 0 &&
+      (p.status === "cancelled" || p.status === "killed") &&
+      (p.stopOrderId || p.stopPrice || p.takeProfitLegs?.length)
+    ) {
+      const closed = Object.values(p.childFills ?? {}).reduce(
+        (a, b) => a + b,
+        0,
+      );
+      const qty =
+        closed === 0
+          ? p.filledQty + " filled"
+          : closed > p.filledQty
+            ? "Check fills"
+            : Number((p.filledQty - closed).toPrecision(12)) + " remaining";
+      if (closed === p.filledQty) continue;
+      messages.push(p.symbol + " · " + qty + " · Check protection at venue");
+    }
+  }
+  return messages;
+}
+
 export interface TradeSnapshot {
   // Local view metadata. Never infer freshness from the saved policy.
   readEpoch?: number;
+  verificationPending?: boolean;
   hlRiskSync?: "pending" | "ready" | "failed";
   executionProfile: string;
   simulated: boolean;
+  signerFreeze?:
+    "clear" | "independent" | "trade_stop" | "unavailable" | "not_configured";
+  stop?: { pending?: { orderId: string }[]; inFlight?: number };
   killSwitchActive: boolean;
   killReason?: string;
   policy: TradeRiskPolicy;
@@ -493,10 +550,149 @@ export interface TradeEvaluateSummary {
   halted?: boolean;
 }
 
+// Tab-local warning only. Store an opaque ticket and digest, never the
+// order, credentials or a replayable request. SQLite remains authoritative.
+const pendingKey = "fased.trade.unverified.v1";
+const warningStores = new Map<string, ReturnType<typeof loadWarnings>>();
+function warningsFor(core: CoreRequestOnly) {
+  const key = core.instanceId ? pendingKey + "." + core.instanceId : pendingKey;
+  let store = warningStores.get(key);
+  if (!store) {
+    store = loadWarnings(key);
+    warningStores.set(key, store);
+  }
+  return store;
+}
+function loadWarnings(storageKey: string) {
+  const pendingOrders = new Map<string, string>();
+  try {
+    const saved: unknown = JSON.parse(
+      sessionStorage.getItem(storageKey) ?? "[]",
+    );
+    if (Array.isArray(saved))
+      for (const pair of saved) {
+        if (
+          Array.isArray(pair) &&
+          typeof pair[0] === "string" &&
+          typeof pair[1] === "string"
+        )
+          pendingOrders.set(pair[0], pair[1]);
+      }
+  } catch {
+    /* Storage may be disabled. Keep the in-memory warning. */
+  }
+
+  function saveWarnings() {
+    try {
+      // Persist browser UUIDs only, never a caller's arbitrary reference.
+      const saved = [...pendingOrders].filter(([id]) =>
+        /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(id),
+      );
+      if (saved.length)
+        sessionStorage.setItem(storageKey, JSON.stringify(saved));
+      else sessionStorage.removeItem(storageKey);
+    } catch {
+      /* A storage error must not change a submission outcome. */
+    }
+  }
+
+  return { pendingOrders, saveWarnings };
+}
+
+async function receiptScope(p: TradeOrderRequest | TradeOrderPlan) {
+  const terms = [
+    p.intentId,
+    p.accountId,
+    p.venue,
+    p.symbol,
+    p.side,
+    p.quantity,
+    p.strategy || "market",
+    p.interval,
+    p.mode,
+    // Market and chase prices are produced by the engine after review.
+    p.strategy && p.strategy !== "market" && p.strategy !== "chase_limit"
+      ? p.entryPrice
+      : undefined,
+    p.timeInForce?.toLowerCase(),
+    p.leverage,
+    p.marginMode,
+    p.stopPrice,
+    p.targetPrice,
+    p.triggerPrice,
+    !!p.triggerIsMarket,
+    p.tpsl,
+    p.grouping,
+    p.takeProfitLegs?.map(({ price, sizePct }) => [price, sizePct]) ?? [],
+    !!p.breakevenOnTp1,
+    p.chaseOffsetBps ?? 0,
+    p.chaseMaxPrice,
+    p.clipSize,
+    p.atrMultiplier,
+    p.trailPercent,
+    p.gridLower,
+    p.gridUpper,
+    p.gridLevels,
+    p.slices,
+    p.intervalSeconds,
+    !!p.reduceOnly,
+    p.vaultAddress?.trim().toLowerCase() || "",
+  ];
+  try {
+    const digest = await crypto.subtle.digest(
+      "SHA-256",
+      new TextEncoder().encode(JSON.stringify(terms)),
+    );
+    return Array.from(new Uint8Array(digest), (b) =>
+      b.toString(16).padStart(2, "0"),
+    ).join("");
+  } catch {
+    return "";
+  }
+}
+
 export async function getTradeState(
   core: CoreRequestOnly,
 ): Promise<TradeSnapshot> {
-  return core.request<TradeSnapshot>("trade/state");
+  const instanceId = core.instanceId;
+  const { pendingOrders, saveWarnings } = warningsFor(core);
+  const snapshot = await core.request<TradeSnapshot>("trade/state");
+  if (!pendingOrders.size) return snapshot;
+  if (!instanceId || instanceId !== core.instanceId)
+    return { ...snapshot, verificationPending: true };
+  const unique = new Map<string, TradeOrderPlan | null>();
+  for (const plan of snapshot.plans ?? []) {
+    const id = plan.intentId;
+    if (id && pendingOrders.has(id))
+      unique.set(id, unique.has(id) ? null : plan);
+  }
+  let changed = false;
+  for (const [id, scope] of pendingOrders) {
+    const p = unique.get(id);
+    if (
+      !scope ||
+      !p?.id?.trim() ||
+      ![
+        "active",
+        "filled",
+        "triggered",
+        "completed",
+        "cancelled",
+        "killed",
+      ].includes(p.status) ||
+      p.simulated !== false ||
+      p.executionMode !== "live" ||
+      !p.venueOrderId?.trim() ||
+      p.venueOrderId.trim() === "0"
+    )
+      continue;
+    if ((await receiptScope(p)) === scope && pendingOrders.get(id) === scope) {
+      pendingOrders.delete(id);
+      changed = true;
+    }
+  }
+  if (changed) saveWarnings();
+  return { ...snapshot, verificationPending: pendingOrders.size > 0 };
 }
 
 async function checkTradeBinding(
@@ -512,29 +708,86 @@ async function checkTradeBinding(
     throw new Error("Account unavailable. Select an account again.");
 }
 
+// Step-up and transport retries share the ticket's identity. A fresh ticket
+// can intentionally repeat identical terms. Never cache credentials.
+const ticketIds = new WeakMap<TradeOrderRequest, string>();
+export class PendingTradeSubmission extends Error {}
 export async function submitTradeOrder(
   core: CoreRequestOnly,
   req: TradeOrderRequest,
   stepUpToken?: string,
 ): Promise<TradeOrderPlan> {
   await checkTradeBinding(core, req);
-  return core.request<TradeOrderPlan>(
-    "trade/orders",
-    "POST",
-    req,
-    undefined,
-    stepUpToken ? { "X-Fased-Step-Up": stepUpToken } : undefined,
-  );
+  const { pendingOrders, saveWarnings } = warningsFor(core);
+  let warningId: string | undefined;
+  if (
+    req.executionMode === "live" &&
+    ["hyperliquid", "lighter"].includes(req.venue)
+  ) {
+    const intentId = req.intentId ?? ticketIds.get(req) ?? crypto.randomUUID();
+    ticketIds.set(req, intentId);
+    req = { ...req, intentId };
+    const scope = await receiptScope(req);
+    if (pendingOrders.has(intentId))
+      throw new PendingTradeSubmission("Pending verification");
+    warningId = intentId;
+    pendingOrders.set(intentId, scope);
+    saveWarnings();
+  }
+  const clearAttempt = () => {
+    if (warningId && pendingOrders.delete(warningId)) saveWarnings();
+  };
+  const plan = await core
+    .request<TradeOrderPlan>(
+      "trade/orders",
+      "POST",
+      req,
+      undefined,
+      stepUpToken ? { "X-Fased-Step-Up": stepUpToken } : undefined,
+    )
+    .catch((error: unknown) => {
+      // Preserve explicit rejections and the owner's step-up challenge.
+      const status =
+        error && typeof error === "object" && "status" in error
+          ? error.status
+          : undefined;
+      if (
+        typeof status === "number" &&
+        status >= 400 &&
+        status < 500 &&
+        status !== 408 &&
+        !(
+          status === 400 &&
+          error instanceof Error &&
+          error.message.includes("execution needs reconciliation")
+        )
+      ) {
+        clearAttempt();
+        throw error;
+      }
+      throw new PendingTradeSubmission("Pending verification", {
+        cause: error,
+      });
+    });
+  if (
+    typeof plan?.id !== "string" ||
+    !plan.id.trim() ||
+    (warningId && plan.intentId && plan.intentId !== warningId)
+  )
+    throw new PendingTradeSubmission("Pending verification");
+  clearAttempt();
+  return plan;
 }
 
 export async function cancelTradeOrder(
   core: CoreRequestOnly,
   id: string,
+  cancelRevision?: string,
 ): Promise<TradeOrderPlan> {
   return core.request<TradeOrderPlan>(
     `trade/orders/${encodeURIComponent(id)}/cancel`,
     "POST",
-    {},
+    cancelRevision === undefined ? {} : { cancelRevision },
   );
 }
 

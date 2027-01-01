@@ -621,3 +621,36 @@ func TestBackgroundRouteSelection(t *testing.T) {
 		t.Error("missing explicit model")
 	}
 }
+
+func TestClassificationRouteEvidence(t *testing.T) {
+	s := fixtureStore(t)
+	account := saveTestConnection(t, s)
+	var calls int
+	model := "wrong-model"
+	s.agentV2TransportOverride = coreRTFunc(func(r *http.Request) (*http.Response, error) {
+		calls++
+		body := map[string]any{}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Fatal(err)
+		}
+		reported := model
+		if model == "match" {
+			reported = body["model"].(string)
+		}
+		payload, _ := json.Marshal(map[string]any{"type": "response.completed", "response": map[string]any{"id": "resp-classify", "model": reported, "status": "completed", "output": []map[string]any{{"type": "message", "role": "assistant", "content": []map[string]any{{"type": "output_text", "text": `{"q":{"noul":0.97,"confidence":0.99}}`}}}}}})
+		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: io.NopCloser(strings.NewReader("data: " + string(payload) + "\n\n"))}, nil
+	})
+	req := decision.EvaluateRequest{ProviderAccountRef: account.Ref, State: "BTC breakout", Questions: map[string]decision.QuestionSpec{"q": {Type: decision.TypeNoul, Instructions: "Rate 0..1."}}}
+	check := func(fallback bool, want int) {
+		t.Helper()
+		got, err := s.AI.ClassifyWithAI(t.Context(), req)
+		if err != nil || got.Fallback != fallback || calls != want {
+			t.Errorf("fallback=%v calls=%d err=%v", got.Fallback, calls, err)
+		}
+	}
+	check(true, 1)
+	model = "match"
+	check(false, 2)
+	req.Provider = "anthropic"
+	check(true, 2)
+}

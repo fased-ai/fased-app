@@ -244,6 +244,8 @@ type SendTxBatchResult struct {
 
 // UserWSEvent is a normalized private account event emitted from Lighter WS streams.
 type UserWSEvent struct {
+	Data         string            `json:"data,omitempty"`
+	Gap          bool              `json:"-"`
 	Channel      string            `json:"channel"`
 	Kind         string            `json:"kind"` // account | positions | orders | trades | funding
 	Network      string            `json:"network,omitempty"`
@@ -253,13 +255,13 @@ type UserWSEvent struct {
 	Positions    []AccountPosition `json:"positions,omitempty"`
 	Orders       []ActiveOrder     `json:"orders,omitempty"`
 	Trades       []AccountTrade    `json:"trades,omitempty"`
-	Collateral   float64           `json:"collateral,omitempty"`
-	Available    float64           `json:"available,omitempty"`
+	Collateral   *float64          `json:"collateral,omitempty"`
+	Available    *float64          `json:"available,omitempty"`
 	Raw          []byte            `json:"-"`
 }
 
 // StreamMetadata identifies the event without exposing provider fields to the transport.
-func (e UserWSEvent) StreamMetadata() (string, int64) { return e.Channel, e.Timestamp }
+func (e UserWSEvent) StreamMetadata() (string, int64, bool) { return e.Channel, e.Timestamp, e.Gap }
 
 // --- Scaling & Symbol Normalization Helpers ---
 
@@ -436,25 +438,41 @@ func symbolLookupCandidates(raw string) []string {
 }
 
 func parseFlexibleFloat(raw any) float64 {
+	f, _ := flexibleNumber(raw)
+	return f
+}
+
+// Optional account fields must distinguish an explicit zero from no update.
+func optionalBalance(raw any) *float64 {
+	f, ok := flexibleNumber(raw)
+	if !ok {
+		return nil
+	}
+	return &f
+}
+
+func flexibleNumber(raw any) (float64, bool) {
+	var f float64
 	switch v := raw.(type) {
 	case float64:
-		if math.IsNaN(v) || math.IsInf(v, 0) {
-			return 0
-		}
-		return v
+		f = v
 	case int64:
-		return float64(v)
+		f = float64(v)
 	case int:
-		return float64(v)
+		f = float64(v)
 	case string:
-		f, err := strconv.ParseFloat(strings.TrimSpace(v), 64)
-		if err != nil || math.IsNaN(f) || math.IsInf(f, 0) {
-			return 0
+		var err error
+		f, err = strconv.ParseFloat(strings.TrimSpace(v), 64)
+		if err != nil {
+			return 0, false
 		}
-		return f
 	default:
-		return 0
+		return 0, false
 	}
+	if math.IsNaN(f) || math.IsInf(f, 0) {
+		return 0, false
+	}
+	return f, true
 }
 
 // AccountLimits mirrors Lighter GET /api/v1/accountLimits.

@@ -118,6 +118,7 @@ describe("UI translation catalog hygiene", () => {
       "components/ShellWalletSummary.tsx",
       "components/SystemAdminPanel.tsx",
       "components/SystemBackupRestoreModal.tsx",
+      "components/wallets/ClusterRecoveryModal.tsx",
       "components/UpdateStatusPanel.tsx",
       "components/automation/EventTriggersPanel.tsx",
       "components/automation/TriggerEditorModal.tsx",
