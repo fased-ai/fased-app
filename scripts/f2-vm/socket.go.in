@@ -1,0 +1,38 @@
+package custody
+
+import (
+	"context"
+	"os"
+	"testing"
+	"time"
+)
+
+func TestDisposablePairSigner(t *testing.T) {
+	cfg := a6Config(t)
+	cfg.DataDir = "/tmp/signer"
+	cfg.RequireOwnerAuth = true
+	cfg.ForbidMainnetCustody = true
+	if os.Getenv("SEED") == "1" {
+		s := a6Open(t, cfg)
+		s.Close()
+		return
+	}
+	p, e := claimPaperSigner("/tmp/authority/file", cfg.DataDir)
+	mustPair(t, e)
+	defer p.Close()
+	cfg.paperPair = p
+	s := a6Open(t, cfg)
+	a, e := StartSocketServerAt(s, "/tmp/app", os.Getuid(), 0600)
+	mustPair(t, e)
+	defer a.Close(context.Background())
+	o, e := StartOwnerSocketServerAt(s, "/tmp/owner", os.Getuid(), 0600)
+	mustPair(t, e)
+	defer o.Close(context.Background())
+	for i := 0; i < 1200; i++ {
+		if _, e = os.Stat("/tmp/stop"); e == nil {
+			return
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	t.Fatal("timeout")
+}
