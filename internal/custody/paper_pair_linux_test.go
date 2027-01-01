@@ -26,12 +26,16 @@ func TestPaperPairPeer(t *testing.T) {
 		return
 	}
 	var expected uint64
-	waiting := os.Getenv("FASED_PAIR_STANDBY") == "1"
+	mode := os.Getenv("FASED_PAIR_STANDBY")
+	waiting := mode == "1" || mode == "2"
 	if waiting || os.Getenv("FASED_PAIR_STALE") == "1" {
 		expected = 1
 	}
 	attempt := func() (context.Context, io.Closer, error) {
 		return bindPaperCore(t.Context(), base+"/core", base+"/app", base+"/owner", expected)
+	}
+	if mode == "2" {
+		expected = 2
 	}
 	ctx, lease, e := attempt()
 	if waiting {
@@ -162,7 +166,7 @@ func TestPaperPairHandoff(t *testing.T) {
 		return cmd
 	}
 	peer := launch(false)
-	for gen := uint64(1); gen <= 2; gen++ {
+	for gen := uint64(1); gen <= 3; gen++ {
 		mustPair(t, l.SetDeadline(time.Now().Add(5*time.Second)))
 		c, e := l.AcceptUnix()
 		mustPair(t, e)
@@ -190,8 +194,8 @@ func TestPaperPairHandoff(t *testing.T) {
 		set(gen)
 		mustPair(t, edit.Close())
 		var standby *exec.Cmd
-		if gen == 1 {
-			standby = launch(false, "FASED_PAIR_STANDBY=1")
+		if gen < 3 {
+			standby = launch(false, fmt.Sprintf("FASED_PAIR_STANDBY=%d", gen))
 			ready, e := l.AcceptUnix()
 			mustPair(t, e)
 			mustPair(t, ready.Close())
@@ -209,7 +213,7 @@ func TestPaperPairHandoff(t *testing.T) {
 		peer = standby
 	}
 	launch(true, "FASED_PAIR_STALE=1")
-	if p.epoch() != 2 {
+	if p.epoch() != 3 {
 		t.Fatal("stale nomination advanced generation")
 	}
 	mustPair(t, os.Rename(path, path+".held"))

@@ -223,3 +223,124 @@ func TestPaperStandbyCopyAndOutage(t *testing.T) {
 		})
 	}
 }
+
+// A return to the primary role must move forward on the same ledger.
+// Neither an earlier nomination nor a restored pre-exit snapshot is valid.
+func TestPaperStandbyFailback(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	if root := os.Getenv("FASED_TEST_RETURN_ROOT"); root != "" {
+		in, out := os.NewFile(4, "entry grant"), os.NewFile(3, "return grant")
+		defer in.Close()
+		defer out.Close()
+		err := FollowPaper(ctx, root, in, fixedPaperBars(), func(ctx context.Context, a *PaperAuthority, s PaperSeat) error {
+			if s.Generation() != 2 || s.LastPlan() == "" {
+				return errors.New("missing committed entry")
+			}
+			req := paperCheckRequest("hyperliquid")
+			req.Side, req.ReduceOnly = SideSell, true
+			tick, e := a.Approve(ctx, s, "exit", req)
+			if e != nil {
+				return e
+			}
+			if _, e = s.Execute(ctx, tick); e != nil {
+				return e
+			}
+			if e = a.ArmStandby(ctx, s, out); e != nil {
+				return e
+			}
+			if e = out.Close(); e != nil {
+				return e
+			}
+			<-ctx.Done()
+			return ctx.Err()
+		})
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	launch := func(test, env string, input []byte) (*exec.Cmd, []byte) {
+		t.Helper()
+		r, w, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer r.Close()
+		defer w.Close()
+		cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^"+test+"$")
+		cmd.Env = append(os.Environ(), env+"="+root)
+		cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr
+		cmd.ExtraFiles = []*os.File{w}
+		if input != nil {
+			in, feed, e := os.Pipe()
+			if e != nil {
+				t.Fatal(e)
+			}
+			defer in.Close()
+			defer feed.Close()
+			cmd.ExtraFiles = append(cmd.ExtraFiles, in)
+			if _, e = feed.Write(input); e != nil {
+				t.Fatal(e)
+			}
+			feed.Close()
+		}
+		if err = cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if cmd.ProcessState == nil {
+				cmd.Process.Kill()
+				cmd.Wait()
+			}
+		})
+		w.Close()
+		data, err := io.ReadAll(r)
+		if err != nil || len(data) == 0 {
+			t.Fatal("missing nomination", err)
+		}
+		return cmd, data
+	}
+	stop := func(cmd *exec.Cmd) {
+		t.Helper()
+		if err := cmd.Process.Kill(); err != nil {
+			t.Fatal(err)
+		}
+		if cmd.Wait() == nil {
+			t.Fatal("expected interrupted peer")
+		}
+	}
+	primary, first := launch("TestPaperIndependentStandby", "FASED_TEST_PAPER_PRIMARY", nil)
+	stop(primary)
+	standby, second := launch("TestPaperStandbyFailback", "FASED_TEST_RETURN_ROOT", first)
+	stop(standby)
+	reject := func(ctx context.Context, a *PaperAuthority, s PaperSeat) error { return errors.New("stale admission") }
+	if e := FollowPaper(ctx, root, bytes.NewReader(first), fixedPaperBars(), reject); !errors.Is(e, errPaperFence) {
+		t.Fatal("old nomination", e)
+	}
+	err := FollowPaper(ctx, root, bytes.NewReader(second), fixedPaperBars(), func(ctx context.Context, a *PaperAuthority, s PaperSeat) error {
+		if s.Generation() != 3 || s.LastPlan() == "" {
+			return errors.New("wrong return generation")
+		}
+		req := paperCheckRequest("hyperliquid")
+		if _, e := a.Approve(ctx, s, "open", req); e == nil {
+			return errors.New("repeated entry")
+		}
+		req.Side, req.ReduceOnly = SideSell, true
+		if _, e := a.Approve(ctx, s, "exit", req); e == nil {
+			return errors.New("repeated exit")
+		}
+		st, e := a.Statement(ctx)
+		if e != nil {
+			return e
+		}
+		if len(st.Rows) != 2 || len(st.Issues) != 0 || st.Closing != st.Calculated || st.Rows[1].Remaining != 0 {
+			return errors.New("ledger changed on return")
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e := FollowPaper(ctx, root, bytes.NewReader(second), fixedPaperBars(), reject); !errors.Is(e, errPaperFence) {
+		t.Fatal("spent nomination", e)
+	}
+}
