@@ -319,6 +319,7 @@ func TestLocalWalletUnlockPasswordFlow(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = s.Close() })
+		s.marketDataTransport = devnetRPCTestTransport()
 		cust, err := s.custodyBackend()
 		if err != nil {
 			t.Fatal(err)

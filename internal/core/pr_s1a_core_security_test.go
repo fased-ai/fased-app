@@ -68,6 +68,7 @@ func TestPRS1AOutOfProcessSignerStepUpCSRFEVMTriggerAndCustomCluster(t *testing.
 		FixtureMode:      true,
 		FastKDF:          true,
 		RequireOwnerAuth: true,
+		RPCTransport:     custodyNetworkFixture(),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -239,6 +240,34 @@ func TestPRS1AOutOfProcessSignerStepUpCSRFEVMTriggerAndCustomCluster(t *testing.
 		t.Fatalf("unexpected created trigger: %s", createRespBody)
 	}
 
+	// An acknowledged broadcast alone cannot authorize cancellation. Supply
+	// matching synthetic order readback through the normal reconciliation path.
+	if createdTr.PendingAction != "create" {
+		t.Fatal("expected a pending create before signature confirmation")
+	}
+	{
+		path := ts.URL + "/api/v1/trade/solana/triggers/" + createdTr.ID + "/cancel"
+		if code, _ := doPR5G1Req(t, http.MethodPost, path, ts.URL, token, csrf, "", nil); code != http.StatusConflict {
+			t.Fatalf("unconfirmed create accepted cancel: %d", code)
+		}
+		entries, err := signerSvc.ReconcileWalletPending(ctx, solW.ID)
+		if err != nil || len(entries) != 1 || entries[0].State != custody.LedgerConfirmed || entries[0].TxSignature != createdTr.LastTxSignature {
+			t.Fatalf("expected one matching confirmed signer receipt: %d, %v", len(entries), err)
+		}
+		tsvc, err := s.tradeService()
+		if err != nil {
+			t.Fatal(err)
+		}
+		n, err := tsvc.ReconcileOnchainSolanaTriggers(ctx, func(_ context.Context, tr trade.SolanaTrigger) (string, string, string, error) {
+			if tr.ID != createdTr.ID || tr.WalletID != solW.ID || tr.OnchainOrderPubkey != "JupOrderPub1111111111111111111111111111111" || tr.LastTxSignature == "" {
+				return "", "", "", errors.New("unexpected synthetic escrow receipt")
+			}
+			return trade.TriggerStatusActive, tr.LastTxSignature, "", nil
+		})
+		if err != nil || n != 1 {
+			t.Fatalf("order readback: %d %v", n, err)
+		}
+	}
 	// Cancel also requires txDigest-bound "trigger-order" step-up.
 	code, cancelChalBody := doPR5G1Req(t, http.MethodPost, ts.URL+"/api/v1/trade/solana/triggers/"+createdTr.ID+"/cancel", ts.URL, token, csrf, "", nil)
 	if code != http.StatusForbidden {
