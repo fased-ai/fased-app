@@ -10,20 +10,25 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/fased-ai/fased-app/internal/marketdata"
+	"github.com/fased-ai/fased-app/internal/sqliteutil"
 )
 
 // PaperAuthority is the sole local writer for a dedicated simulation. Executors
 // receive a seat, never a Service, signing credentials or control of promotion.
 // The authority owns the ledger, independent of either executor's working state.
 type PaperAuthority struct {
-	svc     *Service
-	mu      sync.Mutex
-	current PaperSeat
-	closed  bool
-	ledger  os.FileInfo
-	running bool
+	svc          *Service
+	mu           sync.Mutex
+	current      PaperSeat
+	closed       bool
+	ledger       os.FileInfo
+	running      bool
+	release      func() error
+	standbyProof []byte
+	armed        bool
 }
 
 type PaperSeat struct {
@@ -66,6 +71,22 @@ func NewPaperAuthority(ctx context.Context, parent string, bars PaperBars) (*Pap
 	if err != nil {
 		return nil, err
 	}
+	release, err := lockPaperRoot(dir)
+	if err != nil {
+		return nil, err
+	}
+	ready := false
+	defer func() {
+		if !ready {
+			release()
+		}
+	}()
+	// Preserve directory barriers on whole-tree copies for file-lock based launchers.
+	for _, name := range []string{"instance.lock", filepath.Join("signer-vault", "signer.lock")} {
+		if err = os.MkdirAll(filepath.Join(dir, name), 0700); err != nil {
+			return nil, err
+		}
+	}
 	svc, err := NewService(Config{DataDir: dir, MarketReader: bars})
 	if err != nil {
 		return nil, err
@@ -76,6 +97,11 @@ func NewPaperAuthority(ctx context.Context, parent string, bars PaperBars) (*Pap
  id INTEGER PRIMARY KEY CHECK(id=1), generation INTEGER NOT NULL CHECK(typeof(generation)='integer' AND generation>=0),
  holder TEXT NOT NULL);
  INSERT INTO paper_authority VALUES(1,0,'');
+ -- Legacy Trade startup seeds policy even on existing ledgers. Refuse that
+ -- write on a standalone copy. The supervised reopen never seeds defaults.
+ CREATE TRIGGER paper_supervised_only BEFORE INSERT ON trade_policy
+ BEGIN SELECT RAISE(ABORT,'supervised Paper ledger'); END;
+ CREATE TABLE paper_standby(id INTEGER PRIMARY KEY CHECK(id=1), generation INTEGER NOT NULL, proof BLOB NOT NULL, last_plan TEXT NOT NULL);
  CREATE TABLE paper_execution(intent TEXT PRIMARY KEY, generation INTEGER NOT NULL, plan TEXT NOT NULL UNIQUE);`)
 		return err
 	})
@@ -88,7 +114,8 @@ func NewPaperAuthority(ctx context.Context, parent string, bars PaperBars) (*Pap
 		svc.Close()
 		return nil, err
 	}
-	return &PaperAuthority{svc: svc, ledger: ledger}, nil
+	ready = true
+	return &PaperAuthority{svc: svc, ledger: ledger, release: release}, nil
 }
 
 func (a *PaperAuthority) Close() error {
@@ -99,7 +126,27 @@ func (a *PaperAuthority) Close() error {
 	}
 	a.closed = true
 	a.revokeLocked()
-	return a.svc.Close()
+	return errors.Join(a.disarmLocked(), a.svc.Close(), a.release())
+}
+
+// A deliberate stop cancels a pending handoff. Never remove a nomination
+// from another generation when a competing standby failed its own admission.
+func (a *PaperAuthority) disarmLocked() error {
+	if !a.armed {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	err := a.svc.store.riskWrite(ctx, func(tx *sql.Tx) error {
+		return requireTradeWrite(tx.ExecContext(ctx, `DELETE FROM paper_standby WHERE id=1 AND generation=?`, a.current.generation))
+	})
+	if err != nil {
+		// A failed revocation must not look like permission when SQLite recovers.
+		markerErr := os.Mkdir(filepath.Join(a.svc.cfg.DataDir, "standby.stopped"), 0700)
+		return errors.Join(err, markerErr)
+	}
+	a.armed = false
+	return nil
 }
 
 // Reconnect only through the original authority, after the workers drain.
@@ -113,7 +160,13 @@ func (a *PaperAuthority) Reconnect(ctx context.Context) (*PaperAuthority, error)
 	}
 	a.revokeLocked()
 	a.closed = true
-	if err := a.svc.Close(); err != nil {
+	transferred := false
+	defer func() {
+		if !transferred {
+			a.release()
+		}
+	}()
+	if err := errors.Join(a.disarmLocked(), a.svc.Close()); err != nil {
 		return nil, err
 	}
 	cfg := a.svc.cfg
@@ -121,18 +174,18 @@ func (a *PaperAuthority) Reconnect(ctx context.Context) (*PaperAuthority, error)
 	if err != nil || !info.Mode().IsRegular() || !os.SameFile(info, a.ledger) {
 		return nil, errPaperFence
 	}
-	svc, err := NewService(cfg)
+	svc, err := reopenPaperService(ctx, cfg)
 	if err != nil {
 		return nil, err
 	}
-	svc.fencedPaper = true
 	var match bool
 	err = svc.store.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM paper_authority WHERE id=1 AND generation=? AND holder=?)`, a.current.generation, a.current.holder).Scan(&match)
 	if err != nil || !match {
 		svc.Close()
 		return nil, errors.Join(errPaperFence, err)
 	}
-	return &PaperAuthority{svc: svc, ledger: info, current: PaperSeat{generation: a.current.generation, holder: a.current.holder}}, nil
+	transferred = true
+	return &PaperAuthority{svc: svc, ledger: info, release: a.release, current: PaperSeat{generation: a.current.generation, holder: a.current.holder}}, nil
 }
 
 // Drain any commit that already crossed the fence. A worker still pricing
@@ -191,6 +244,14 @@ func (a *PaperAuthority) promote(ctx context.Context, old PaperSeat) (PaperSeat,
 		if err = tx.QueryRowContext(ctx, `SELECT coalesce((SELECT plan FROM paper_execution ORDER BY rowid DESC LIMIT 1),'')`).Scan(&next.last); err != nil {
 			return err
 		}
+		// Spend the nomination in the same FULL transaction as the generation change.
+		if a.standbyProof != nil {
+			if err := requireTradeWrite(tx.ExecContext(ctx, `DELETE FROM paper_standby WHERE id=1 AND generation=? AND proof=? AND last_plan=?`, old.generation, a.standbyProof, next.last)); err != nil {
+				return errors.Join(errPaperFence, err)
+			}
+		} else if _, err := tx.ExecContext(ctx, `DELETE FROM paper_standby`); err != nil {
+			return err
+		}
 		if err := requireTradeWrite(tx.ExecContext(ctx, `UPDATE paper_authority SET generation=?,holder=? WHERE id=1 AND generation=? AND holder=?`, next.generation, next.holder, old.generation, old.holder)); err != nil {
 			return err
 		}
@@ -199,13 +260,15 @@ func (a *PaperAuthority) promote(ctx context.Context, old PaperSeat) (PaperSeat,
 	if err != nil {
 		return PaperSeat{}, err
 	}
+	a.armed = false
+	a.standbyProof = nil
 	a.current = next
 	return next, nil
 }
 
 // Supervise automatically hands off once on executor failure. The standby
 // sees the last durable result but receives no tickets from its predecessor.
-func (a *PaperAuthority) Supervise(ctx context.Context, primary, standby func(context.Context, PaperSeat) error) error {
+func (a *PaperAuthority) Supervise(ctx context.Context, primary, standby func(context.Context, PaperSeat) error) (result error) {
 	if primary == nil || standby == nil {
 		return errPaperFence
 	}
@@ -221,6 +284,9 @@ func (a *PaperAuthority) Supervise(ctx context.Context, primary, standby func(co
 		a.mu.Lock()
 		defer a.mu.Unlock()
 		a.revokeLocked()
+		if !a.closed && a.armed {
+			result = errors.Join(result, a.disarmLocked())
+		}
 		a.running = false
 	}()
 	first, err := a.promote(ctx, previous)
@@ -299,4 +365,19 @@ func fencePaperCommit(ctx context.Context, tx *sql.Tx, plan OrderPlan) error {
 		return errPaperFence
 	}
 	return nil
+}
+
+// Keep recovery side-effect free until the new seat reconciles. The normal
+// service constructor would recover reservations before promotion.
+func reopenPaperService(ctx context.Context, cfg Config) (*Service, error) {
+	if err := sqliteutil.CheckWALCoverageContext(ctx, filepath.Join(cfg.DataDir, tradeDirName, tradeDBName)); err != nil {
+		return nil, err
+	}
+	st, err := openTradeStore(cfg.DataDir, time.Now, true)
+	if err != nil {
+		return nil, err
+	}
+	svc := &Service{cfg: cfg, store: st, now: time.Now, fencedPaper: true, paperMTMFlushInterval: defaultPaperMTMFlushInterval}
+	st.onMutate = svc.invalidatePaperWatch
+	return svc, nil
 }

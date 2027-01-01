@@ -18,6 +18,9 @@ import (
 // The worker gets a pipe only. Quotes, grants, SQLite and the commit decision
 // belong to the supervisor. The first worker exits before receiving its receipt.
 func paperFailoverCheck(args []string, in io.Reader, out io.Writer) error {
+	if len(args) == 2 && args[0] == "--primary" {
+		return paperPrimary(args[1])
+	}
 	if len(args) == 1 && args[0] == "--worker" {
 		var role string
 		if _, err := fmt.Fscan(in, &role); err != nil {
@@ -59,15 +62,24 @@ func paperFailoverCheck(args []string, in io.Reader, out io.Writer) error {
 		if err = checkPaperPair(ctx, root, exe, venue, out); err != nil {
 			return err
 		}
+		if err = checkIndependentPaper(ctx, root, exe, venue, out); err != nil {
+			return err
+		}
 	}
 	return nil
 }
 
-func checkPaperPair(ctx context.Context, root, exe, venue string, out io.Writer) error {
+func checkBars() trade.PaperBars {
 	bar := marketdata.Candle{Time: time.Now().Unix() - 60, Open: 100, High: 101, Low: 99, Close: 100, Volume: 100}
-	authority, err := trade.NewPaperAuthority(ctx, root, func(context.Context, string, string, string, int) ([]marketdata.Candle, error) {
+	return func(context.Context, string, string, string, int) ([]marketdata.Candle, error) {
 		return []marketdata.Candle{bar}, nil
-	})
+	}
+}
+func checkOrder(venue string) trade.OrderRequest {
+	return trade.OrderRequest{AccountID: "paper", ExecutionMode: trade.ExecutionModePaper, Mode: trade.ModeAIAgent, Source: trade.SourceAIAgent, Venue: venue, Symbol: "BTC", Strategy: trade.StrategyMarket, Side: trade.SideBuy, Quantity: 1, Interval: "1m"}
+}
+func checkPaperPair(ctx context.Context, root, exe, venue string, out io.Writer) error {
+	authority, err := trade.NewPaperAuthority(ctx, root, checkBars())
 	if err != nil {
 		return err
 	}
@@ -76,7 +88,7 @@ func checkPaperPair(ctx context.Context, root, exe, venue string, out io.Writer)
 	var lostAt time.Time
 	var recovery time.Duration
 	worker := func(ctx context.Context, seat trade.PaperSeat) error {
-		r := trade.OrderRequest{AccountID: "paper", ExecutionMode: trade.ExecutionModePaper, Mode: trade.ModeAIAgent, Source: trade.SourceAIAgent, Venue: venue, Symbol: "BTC", Strategy: trade.StrategyMarket, Side: trade.SideBuy, Quantity: 1, Interval: "1m"}
+		r := checkOrder(venue)
 		role := "entry"
 		if seat.Generation() == 2 {
 			if last == "" || seat.LastPlan() != last {

@@ -43,6 +43,10 @@ func openStore(dataDir string, nowFn func() time.Time) (*store, error) {
 	if strings.TrimSpace(dataDir) == "" {
 		return nil, errors.New("trade DataDir required")
 	}
+	return openTradeStore(dataDir, nowFn, false)
+}
+
+func openTradeStore(dataDir string, nowFn func() time.Time, authority bool) (*store, error) {
 	dir := filepath.Join(dataDir, tradeDirName)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
@@ -61,6 +65,27 @@ func openStore(dataDir string, nowFn func() time.Time) (*store, error) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
+	// A supervised simulation must never be reopened without a commit fence,
+	// including when only its SQLite file was copied into an ordinary profile.
+	var markers int
+	err = db.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_schema WHERE lower(name) IN ('paper_authority','paper_execution','paper_standby')`).Scan(&markers)
+	if err != nil || (!authority && markers != 0) || (authority && markers != 3) {
+		sqliteutil.UnregisterDB(db)
+		return nil, errors.Join(errPaperFence, err, db.Close())
+	}
+	if authority {
+		// Never migrate or reseed missing safety state on a standby.
+		var ready bool
+		err = db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM paper_account WHERE id=1)
+   AND EXISTS(SELECT 1 FROM trade_policy WHERE id=1)
+   AND EXISTS(SELECT 1 FROM trade_kill WHERE id=1)
+   AND EXISTS(SELECT 1 FROM sqlite_schema WHERE type='trigger' AND name='paper_supervised_only' AND tbl_name='trade_policy')`).Scan(&ready)
+		if err != nil || !ready {
+			sqliteutil.UnregisterDB(db)
+			return nil, errors.Join(errPaperFence, err, db.Close())
+		}
+		return tradeStoreReaders(dir, dbPath, db, nowFn)
+	}
 	now := nowFn().UTC()
 	nowSec := now.Unix()
 	if err := sqliteutil.InitSingleton(ctx, db, "trade_kill", `
@@ -367,6 +392,10 @@ CREATE INDEX IF NOT EXISTS idx_paper_fills_created ON paper_fills (created_at DE
 		_ = db.Close()
 		return nil, err
 	}
+	return tradeStoreReaders(dir, dbPath, db, nowFn)
+}
+
+func tradeStoreReaders(dir, dbPath string, db *sql.DB, nowFn func() time.Time) (*store, error) {
 	readDB, err := sqliteutil.Open(dbPath, sqliteutil.OpenOptions{
 		ReadOnly:     true,
 		MaxOpenConns: 4,
