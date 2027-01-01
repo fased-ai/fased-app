@@ -3,13 +3,14 @@ import concurrent.futures, select
 import hashlib, shutil, stat
 from pathlib import Path
 import fcntl, signal, struct, sys
-from authority import EMPTY, fingerprint, persist
+from authority import EMPTY, external_record, fingerprint, persist
 if not __debug__ or os.getuid() == 0:
     raise RuntimeError('requires assertions and an unprivileged host user')
 os.umask(0o077)
 d = Path(os.environ['LAB_DIR'])
 guard = (d / 'host.lock').open('a')
 fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
+unread = os.environ.get('F2_UNREAD') == '1'
 recovering = sys.argv[1:] == ['--recover']
 checkpoint = d / 'checkpoint.json'
 other = Path(os.environ['REPLICA_DIR'])
@@ -62,6 +63,19 @@ class Witness:
             print('Recovered authority disk', missing[0], 'epoch', self.state[0])
         self.boots.add(boot)
         self.seq = 0
+
+    def rebuild_pair(self, record, epoch, boot):
+        if self.vm is not None or any(os.path.lexists(p) for p in self.images):
+            raise RuntimeError('dual recovery requires two absent volumes')
+        state = external_record(record, self.expected, epoch, boot)
+        seed = d / 'verified-seed'
+        seed.mkdir()
+        persist(seed / 'authority.json', state)
+        for image in self.images:
+            self.format(image, seed)
+        self.start()
+        assert self.state == state
+        print('Both authority images rebuilt, prior grant retained')
 
     def ensure(self):
         # Restart only on confirmed exit, never on silence or an ambiguous RPC.
@@ -236,13 +250,14 @@ hosts = []
 clock = time.monotonic
 
 class Adopted:
-    """Only the standby child inherited by the lab subreaper is eligible."""
-    def __init__(self, pid):
+    """Only the exact children of the lab subreaper are eligible."""
+    def __init__(self, pid, standby=False):
         self.pid = pid
         self.status = None
-        self.stdin = os.fdopen(int(os.environ['CONSOLE']), 'wb', buffering=0)
+        if standby:
+            self.stdin = os.fdopen(int(os.environ['CONSOLE']), 'wb', buffering=0)
         children = Path('/proc/thread-self/children').read_text().split()
-        assert children == [str(pid)]
+        assert str(pid) in children
         self.fd = os.pidfd_open(pid)
         assert self.poll() is None
 
@@ -252,6 +267,9 @@ class Adopted:
             if child:
                 self.status = os.waitstatus_to_exitcode(status)
         return self.status
+
+    def terminate(self):
+        signal.pidfd_send_signal(self.fd, signal.SIGTERM)
 
     def kill(self):
         signal.pidfd_send_signal(self.fd, signal.SIGKILL)
@@ -287,13 +305,13 @@ class VM:
         self.connect(q)
 
     @classmethod
-    def adopt(cls, pid, boot):
+    def adopt(cls, pid, boot, label="B"):
         vm = cls.__new__(cls)
-        vm.label = vm.slot = 'B'
+        vm.label = vm.slot = label
         vm.boot = boot
-        vm.log = d / 'B.txt'
-        vm.p = Adopted(pid)
-        vm.connect(str(d / 'B.qmp'))
+        vm.log = d / (label + '.txt')
+        vm.p = Adopted(pid, label == "B")
+        vm.connect(str(d / (label + '.qmp')))
         assert vm.wait('BOOT')[1] == boot
         return vm
 
@@ -400,6 +418,28 @@ def interrupt():
     a.link(False)
     a.wait('LINK DOWN', 2)
     b.wait('LINK DOWN', 2)
+    if unread:
+        # End C's session while A remains the only active holder. No later
+        # authority mutation can race the watchdog's independent record.
+        witness.vm.crash()
+        persist(d / 'sealed-session.json', witness.state)
+        persist(checkpoint, dict(epoch=fence.epoch, decision=fingerprint(witness.state),
+                                 boots=sorted(witness.boots), pid=b.p.pid, bid=bid, aid=aid,
+                                 primary=a.p.pid, storage=fence.server.pid,
+                                 base=base, host=os.getpid()))
+        deadline = clock() + 4
+        while not (d / 'armed.json').exists():
+            if clock() > deadline:
+                raise TimeoutError('no external receipt')
+            time.sleep(.01)
+        for path in witness.images:
+            path.rename(path.with_name('lost-authority.raw'))
+        a.send('unread')
+        # No observer feedback or response is consumed by the controller.
+        for _ in range(250):
+            a.live()
+            time.sleep(.1)
+        raise RuntimeError('watchdog did not cut controller power')
     a.send('close')
     before = a.wait('PENDING')
     armed = threading.Event()
@@ -443,21 +483,64 @@ def interrupt():
         os.kill(os.getpid(), signal.SIGKILL)
 
 
+def recover_unread(saved, b):
+    # Original A and its storage server must still be alive. A timeout or
+    # a missing pid is not evidence that the old writer was fenced.
+    a = VM.adopt(saved['primary'], saved['aid'], 'A')
+    storage = saved['storage']
+    assert os.path.samefile('/proc/%d/exe' % storage, shutil.which('qemu-storage-daemon'))
+    fence.server = Adopted(storage)
+    fence.owner = a
+    b.attach(True)
+    a.crash()
+    assert a.p.poll() == -signal.SIGKILL
+    fence.retire()
+    compare(disks)
+    assert not any(os.path.lexists(p) for p in witness.images)
+    record = json.loads((d / 'watchdog.json').read_text())
+    witness.rebuild_pair(record, fence.epoch, a.boot)
+    assert witness.ask('activate', fence.epoch, a.boot, 'A', record[-1], record[-1]) == 'DENY'
+    # Retain the last owner for the fenced transition. No replay of the order.
+    fence.owner = a
+    b.attach()
+    return witness.state[-1]
+
+
 def restore():
     saved = json.loads(checkpoint.read_text())
     assert saved['host'] != os.getpid()
     bid, aid = saved['bid'], saved['aid']
+    expected_children = {saved['pid']}
+    if unread:
+        assert fingerprint(saved) == os.environ['CHECKPOINT_PIN']
+        expected_children.update([saved['primary'], saved['storage']])
+    children = set(map(int, Path('/proc/thread-self/children').read_text().split()))
+    assert children == expected_children
     b = VM.adopt(saved['pid'], bid)
-    base, before, start = saved['base'], saved['before'], saved['start']
+    base = saved['base']
     fence.epoch = saved['epoch']
     witness.boots = set(saved['boots'])
     witness.expected = saved['decision']
-    witness.start()
-    pinned = witness.state[-1]
-    fence.grant(b)
-    assert disk_hash(other / 'detached.raw') == pinned
-    assert b.wait('BASE') == base and b.wait('RECOVERED') == before
-    print('automatic VM handoff seconds', round(clock() - start, 2), flush=True)
+    if unread:
+        start = clock()
+        pinned = recover_unread(saved, b)
+    else:
+        start = saved['start']
+        witness.start()
+        pinned = witness.state[-1]
+        fence.grant(b)
+        assert disk_hash(other / 'detached.raw') == pinned
+    assert b.wait('BASE') == base
+    recovered = b.wait('RECOVERED')
+    # The test oracle is compared only after B has recovered independently.
+    if unread:
+        hits = [line.split()[1:] for line in (d / 'A.txt').read_text().splitlines()
+                if line.startswith('UNREAD ')]
+        assert hits == [recovered] and len(recovered) == 1
+    else:
+        assert recovered == saved['before']
+    before = recovered
+    print('recovery seconds', round(clock() - start, 2), flush=True)
     c = VM(1, 'Areturn')
     c.boot = c.wait('BOOT')[1]
     assert c.boot not in (aid, bid) and c.boot not in witness.boots
@@ -491,7 +574,7 @@ try:
         interrupt()
 except BaseException:
     for vm in hosts:
-        print(vm.label, vm.log.read_text(errors='replace')[:840])
+        print(vm.label, vm.log.read_text(errors='replace')[-1200:] if vm.label == 'A' else vm.log.read_text(errors='replace')[-160:])
     raise
 finally:
     for vm in hosts:

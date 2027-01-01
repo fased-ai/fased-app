@@ -128,13 +128,25 @@ def check():
     return ledger()
 print('BASE', check())
 if first:
-    assert input() == 'close'
+    action = input()
+    assert action in ('close', 'unread')
     s = socket.socket(socket.AF_UNIX)
     s.settimeout(8)
     s.connect('/tmp/core/core.sock')
     c = http.client.HTTPConnection(port)
     c.sock = s
     c.request('POST', '/api/v1/health?restart=hold', headers={'X-Fased-Instance': iid.decode(), 'X-Fased-Paper-Drill': 'close-v1'})
+    if action == 'unread':
+        # Independent observer only. Never read the HTTP response or retry.
+        print("Observer waiting",flush=True)
+        deadline = time.monotonic() + 12
+        while not os.path.isdir(folder + '/pending'):
+            if time.monotonic() > deadline:
+                raise TimeoutError('no committed close')
+            time.sleep(.005)
+        print('UNREAD', proof(folder, 1), flush=True)
+        time.sleep(15)
+        raise RuntimeError('missed unacknowledged execution boundary')
     r = c.getresponse()
     assert r.status == 200 and r.getheader('X-Fased-Paper-Drill') == 'pending-close', (r.status, r.readline()[:128])
     assert r.getheader('X-Fased-Drain') == 'held'

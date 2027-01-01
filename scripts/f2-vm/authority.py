@@ -51,6 +51,18 @@ def fingerprint(state):
     return hashlib.sha256(json.dumps(state).encode()).hexdigest()
 
 
+def external_record(record, expected, epoch, boot):
+    """Validate the watchdog's last closed witness session, never a new grant."""
+    if (not isinstance(record, list) or len(record) != 5
+            or type(epoch) is not int or epoch < 1 or type(record[0]) is not int
+            or record[:4] != [epoch, "active", "A", boot]
+            or not re.fullmatch("[0-9a-f-]{36}", boot)
+            or not isinstance(record[4], str) or not re.fullmatch("[0-9a-f]{64}", record[4])
+            or fingerprint(record) != expected):
+        raise RuntimeError("unverified external authority record")
+    return record
+
+
 def recover(paths, expected, replacement):
     # An absent record on an existing disk is damage. Only a freshly
     # provisioned replacement may receive a copy of the surviving decision.

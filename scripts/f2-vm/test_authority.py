@@ -65,3 +65,18 @@ class Recovery(unittest.TestCase):
         persist(self.paths[0], self.state)
         self.assertEqual(recover(self.paths, self.pin, 1), self.state)
         self.assertEqual(recover(self.paths, self.pin, -1), self.state)
+
+class ExternalRecord(unittest.TestCase):
+    def test_exact_active_only(self):
+        from authority import external_record
+        boot = 'a' * 36
+        current = [1, 'active', 'A', boot, 'f' * 64]
+        pin = fingerprint(current)
+        self.assertEqual(external_record(current, pin, 1, boot), current)
+        for bad in [None, [], EMPTY, [0, *current[1:]], [1, 'prepared', *current[2:]],
+                    [1, 'active', 'B', *current[3:]], [*current[:4], '0' * 64]]:
+            with self.assertRaises(RuntimeError):
+                external_record(bad, pin, 1, boot)
+        for wanted, epoch, owner in [('0' * 64, 1, boot), (pin, 2, boot), (pin, 1, 'b' * 36)]:
+            with self.assertRaises(RuntimeError):
+                external_record(current, wanted, epoch, owner)
