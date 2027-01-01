@@ -65,6 +65,7 @@ type Config struct {
 // Service coordinates unified order routing, deterministic risk enforcement,
 // global kill switch, and Go-managed advanced order strategies cleanly.
 type Service struct {
+	fencedPaper               bool
 	cfg                       Config
 	store                     *store
 	now                       func() time.Time
@@ -902,7 +903,13 @@ func (s *Service) commitPreparedOrder(ctx context.Context, plan OrderPlan, pre s
 		if err != nil {
 			return err
 		}
-		return s.store.commitRiskTx(ctx, tx, plan, raw, plan.ID, "plan", story, cluster, notional)
+		if err := s.store.commitRiskTx(ctx, tx, plan, raw, plan.ID, "plan", story, cluster, notional); err != nil {
+			return err
+		}
+		if s.fencedPaper {
+			return fencePaperCommit(ctx, tx, plan)
+		}
+		return nil
 	})
 	s.opMu.Unlock()
 	if err != nil {

@@ -39,6 +39,10 @@ type PaperMovement struct {
 func (s *Service) PaperStatement(ctx context.Context) (PaperStatement, error) {
 	s.opMu.Lock()
 	defer s.opMu.Unlock()
+	return s.paperStatementLocked(ctx)
+}
+
+func (s *Service) paperStatementLocked(ctx context.Context) (PaperStatement, error) {
 	st := s.store
 	st.mu.RLock()
 	defer st.mu.RUnlock()

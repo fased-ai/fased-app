@@ -57,6 +57,8 @@ Core commands:
   service     Manage the background service (install|start|stop|restart|status|uninstall)
   update      Check for and apply verified updates (including 'update self')
   uninstall   Remove the Fased service and binaries (--purge deletes state)
+  paper-failover-check
+              Exercise local Paper takeover with synthetic quotes and no owner profile
   version     Print installed Fased version (--json)
   backup retirement-policy --keep-engine <path> --deny-engine <sha256>=<path>
               Print draft Linux fapolicyd rules only. Repeat flags for each engine.
@@ -78,6 +80,9 @@ func run(args []string, in *os.File, out, errOut io.Writer) error {
 	if len(args) > 0 && (args[0] == "--help" || args[0] == "-h" || args[0] == "help") {
 		printCLIHelp(out)
 		return nil
+	}
+	if len(args) > 0 && args[0] == "paper-failover-check" {
+		return paperFailoverCheck(args[1:], in, out)
 	}
 	if len(args) > 0 && args[0] == "update" {
 		return ordinaryUpdateCommand(args[1:], in, out, errOut)
