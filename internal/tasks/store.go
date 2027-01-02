@@ -976,7 +976,7 @@ func (s *Store) killAllTasks(ctx context.Context, reason, actor, incident string
 		return nil, err
 	}
 	// A failed inbox enqueue must never undo an emergency stop.
-	_, err = tx.ExecContext(ctx, "INSERT INTO pending_stop_notices(id,reason,created_at) VALUES(?,?,?)", incident, reason, nowUnix)
+	err = checkNoticeWrite(tx.ExecContext(ctx, "INSERT INTO pending_stop_notices(id,reason,created_at) VALUES(?,?,?)", incident, reason, nowUnix))
 	if commitErr := tx.Commit(); commitErr != nil {
 		return nil, commitErr
 	}
@@ -1428,7 +1428,7 @@ INSERT INTO task_runs (
 	muted := run.Status == "completed" && t.manualObservation(run.TriggerSource) &&
 		s.routineRunsMuted != nil && s.routineRunsMuted()
 	if !muted {
-		if _, err = tx.ExecContext(ctx, "INSERT INTO task_signal_dedupe(task_id,node_id,bar_time,signal_kind,claimed_at) VALUES(?,?,1,?,?)", t.ID, inboxNode, run.ID, s.now().Unix()); err != nil {
+		if err = checkNoticeWrite(tx.ExecContext(ctx, "INSERT INTO task_signal_dedupe(task_id,node_id,bar_time,signal_kind,claimed_at) VALUES(?,?,1,?,?)", t.ID, inboxNode, run.ID, s.now().Unix())); err != nil {
 			return Task{}, err
 		}
 	}
@@ -1574,7 +1574,7 @@ func (e *Engine) DeliverNotices(ctx context.Context, hint *TaskEvent, deliver fu
 				}
 				if stops {
 					e.store.mu.Lock()
-					_, err = e.store.db.ExecContext(ctx, "DELETE FROM pending_stop_notices WHERE id=?", key.id)
+					err = checkNoticeWrite(e.store.db.ExecContext(ctx, "DELETE FROM pending_stop_notices WHERE id=?", key.id))
 					e.store.mu.Unlock()
 				} else {
 					err = e.store.acknowledgeNotice(ctx, ev.TaskID, key.id)
@@ -1713,7 +1713,17 @@ func (s *Store) RunNoticeChannels(ctx context.Context, runID string) []string {
 func (s *Store) acknowledgeNotice(ctx context.Context, taskID, runID string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	_, err := s.db.ExecContext(ctx, "DELETE FROM task_signal_dedupe WHERE task_id=? AND node_id=? AND bar_time=1 AND signal_kind=?", taskID, inboxNode, runID)
+	return checkNoticeWrite(s.db.ExecContext(ctx, "DELETE FROM task_signal_dedupe WHERE task_id=? AND node_id=? AND bar_time=1 AND signal_kind=?", taskID, inboxNode, runID))
+}
+
+func checkNoticeWrite(result sql.Result, err error) error {
+	if err != nil {
+		return err
+	}
+	n, err := result.RowsAffected()
+	if err == nil && n != 1 {
+		return errors.New("task notice write did not affect one row")
+	}
 	return err
 }
 
