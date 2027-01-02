@@ -92,9 +92,11 @@ export function ReplayResults({ report }: { report: ReplayReport }) {
           <div>{report.dates.join(", ")}</div>
           {!matched && (
             <strong>
-              {portfolio.skipped
-                ? t("Entry depth unavailable or insufficient.")
-                : t("No entry signals at the sampled times.")}
+              {!report.samples
+                ? t("No sample times in this range.")
+                : portfolio.skipped
+                  ? t("Entry depth unavailable or insufficient.")
+                  : t("No entry signals at the sampled times.")}
             </strong>
           )}
         </div>
