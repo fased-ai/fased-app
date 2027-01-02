@@ -1,4 +1,4 @@
-package core
+package backup
 
 import (
 	"crypto/sha256"
@@ -12,8 +12,6 @@ import (
 	"unicode/utf8"
 
 	"golang.org/x/sys/unix"
-
-	"github.com/fased-ai/fased-app/internal/backup"
 )
 
 // DiscoverRetirement is read-only. Never take a creating lock, open key
@@ -41,7 +39,7 @@ func DiscoverRetirement(dir, signer, root string) (RetirementInventory, error) {
 		if e != nil || !st.Mode().IsRegular() || protectPath(path, st) != nil || st.Sys().(*syscall.Stat_t).Nlink != 1 {
 			return "", fmt.Errorf("expected private unshared database %q", path)
 		}
-		id, e := backup.RetirementIdentity(path)
+		id, e := RetirementIdentity(path)
 		if e != nil {
 			return "", fmt.Errorf("unresolved offline database %q: %w", path, e)
 		}
@@ -142,7 +140,7 @@ func DiscoverRetirement(dir, signer, root string) (RetirementInventory, error) {
 }
 
 func (r RetirementInventory) publish() error {
-	index := filepath.Join(r.ScanDir, backup.RetirementIndex)
+	index := filepath.Join(r.ScanDir, RetirementIndex)
 	paths := []string{index, filepath.Join(index, r.coreID)}
 	if r.signerID != "" {
 		paths = append(paths, filepath.Join(index, r.signerID))

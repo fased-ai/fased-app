@@ -1,0 +1,71 @@
+package core
+
+import (
+	"context"
+	"database/sql"
+	"github.com/fased-ai/fased-app/internal/automation"
+	"github.com/fased-ai/fased-app/internal/backup"
+	"github.com/fased-ai/fased-app/internal/predictions"
+	"github.com/fased-ai/fased-app/internal/tasks"
+	"github.com/fased-ai/fased-app/internal/trade"
+	"os"
+	"testing"
+	"time"
+)
+
+func TestSeedPairQA(t *testing.T) {
+	ctx := t.Context()
+	const dir = "/tmp/core"
+	must := func(e error) {
+		t.Helper()
+		if e != nil {
+			t.Fatal(e)
+		}
+	}
+	must(os.Mkdir(dir, 0700))
+	must(os.Mkdir("/tmp/authority", 0700))
+	s, e := OpenStore(dir)
+	must(e)
+	a, e := s.openAgentV2(ctx)
+	must(e)
+	must(a.Close())
+	must(os.WriteFile("/tmp/instance", []byte(s.instanceID), 0600))
+	cc, e := s.IssueClaimCode(ctx)
+	must(e)
+	_, e = s.Claim(ctx, cc.Code, "Test-Only-Fased-local-149!")
+	must(e)
+	s.Close()
+	tr, e := trade.NewService(trade.Config{DataDir: dir})
+	must(e)
+	pos, e := tr.SubmitOrder(ctx, trade.OrderRequest{ExecutionMode: "paper", Venue: "hyperliquid", Symbol: "BTC", Strategy: "market", Side: "buy", EntryPrice: 100, Quantity: 2})
+	must(e)
+	if pos.ID == "" {
+		t.Fatal("entry")
+	}
+	must(tr.Close())
+	ts, e := tasks.NewStore(dir, time.Now)
+	must(e)
+	ts.Close()
+	au, e := automation.NewService(automation.Config{DataDir: dir})
+	must(e)
+	must(au.Close())
+	pr, e := predictions.OpenStore(dir)
+	must(e)
+	must(pr.Close())
+	for name, fn := range map[string]func(context.Context, *sql.Tx) error{"trade": trade.SuspendRestoredBots, "tasks": tasks.SuspendRestoredTasks, "automation": automation.SuspendRestoredTriggers} {
+		db, e := sql.Open("sqlite", dir+"/"+name+"/"+name+".sqlite")
+		must(e)
+		tx, e := db.BeginTx(ctx, nil)
+		must(e)
+		must(fn(ctx, tx))
+		must(tx.Commit())
+		must(db.Close())
+	}
+	must(os.WriteFile(dir+"/service-quotas.json", []byte(`[{"serviceId":"demo"}]`), 0600))
+	must(os.WriteFile(dir+"/instance.lock", nil, 0600))
+	id, e := backup.RetirementIdentity(dir + "/core.sqlite")
+	must(e)
+	sid, e := backup.RetirementIdentity("/tmp/signer/signer-vault/custody.sqlite")
+	must(e)
+	must(enrollPaperPair(ctx, dir, "/tmp/signer", "/tmp/authority/file", id, sid))
+}

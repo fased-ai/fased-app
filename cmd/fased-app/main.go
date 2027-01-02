@@ -57,6 +57,8 @@ Core commands:
   service     Manage the background service (install|start|stop|restart|status|uninstall)
   update      Check for and apply verified updates (including 'update self')
   uninstall   Remove the Fased service and binaries (--purge deletes state)
+  paper-failover-check
+              Exercise local Paper takeover with synthetic quotes and no owner profile
   version     Print installed Fased version (--json)
   backup retirement-policy --keep-engine <path> --deny-engine <sha256>=<path>
               Print draft Linux fapolicyd rules only. Repeat flags for each engine.
@@ -78,6 +80,9 @@ func run(args []string, in *os.File, out, errOut io.Writer) error {
 	if len(args) > 0 && (args[0] == "--help" || args[0] == "-h" || args[0] == "help") {
 		printCLIHelp(out)
 		return nil
+	}
+	if len(args) > 0 && args[0] == "paper-failover-check" {
+		return paperFailoverCheck(args[1:], in, out)
 	}
 	if len(args) > 0 && args[0] == "update" {
 		return ordinaryUpdateCommand(args[1:], in, out, errOut)
@@ -295,7 +300,7 @@ func run(args []string, in *os.File, out, errOut io.Writer) error {
 		if *requireSandbox && *installationRoot != "" {
 			source = "local"
 		}
-		return serveInstalledRuntimeWithStage4(*installationRoot, *dir, *listen, *publicOrigin, *instanceLocation, *remoteTransport, source, ownerUID, installedProviderFixture, *requirePassword, *allowLiveCustody, *forbidLiveCustody, *allowLoopbackRPC, *allowInsecureDevKEK, *custodySocket, *custodyOwnerSocket, *custodyBootstrapTokenFile, proxySecret, out, core.TestnetExecutionConfig{
+		return serveInstalledRuntimeWithStage4(*installationRoot, *dir, *listen, *publicOrigin, *instanceLocation, *remoteTransport, source, ownerUID, installedProviderFixture, *requirePassword, *allowLiveCustody, *forbidLiveCustody, *allowLoopbackRPC, *allowInsecureDevKEK, *custodySocket, *custodyOwnerSocket, *custodyBootstrapTokenFile, proxySecret, out, nil, core.TestnetExecutionConfig{
 			Profile:          *executionProfile,
 			MainnetPolicy:    mainnetPolicy,
 			AgentVaultID:     *agentVaultID,
@@ -474,7 +479,7 @@ func loadProxySharedSecretFile(path string) (string, error) {
 	return secret, nil
 }
 
-func serveInstalledRuntimeWithStage4(installationRoot, dir, listen, publicOrigin, location, remoteTransport, source string, ownerUID int, fixture, requirePassword, allowLiveCustody, forbidLiveCustody, allowLoopbackRPC, allowInsecureDevKEK bool, custodySocket, custodyOwnerSocket, custodyBootstrapTokenFile, proxySecret string, out io.Writer, stage4Cfg core.TestnetExecutionConfig) error {
+func serveInstalledRuntimeWithStage4(installationRoot, dir, listen, publicOrigin, location, remoteTransport, source string, ownerUID int, fixture, requirePassword, allowLiveCustody, forbidLiveCustody, allowLoopbackRPC, allowInsecureDevKEK bool, custodySocket, custodyOwnerSocket, custodyBootstrapTokenFile, proxySecret string, out io.Writer, after *uint64, stage4Cfg core.TestnetExecutionConfig) error {
 	start := core.PrepareInstalled
 	if fixture {
 		if installationRoot == "" || source != location || (source != "local" && source != "remote") {
@@ -482,7 +487,26 @@ func serveInstalledRuntimeWithStage4(installationRoot, dir, listen, publicOrigin
 		}
 		start = core.StartInstalledProviderFixture
 	}
-	server, err := start(context.Background(), dir, listen, publicOrigin, fasedapp.UI())
+	ctx := context.Background()
+	authority, err := custody.PaperAuthorityPath(dir)
+	if err != nil {
+		return err
+	}
+	if (after != nil) != (authority != "") {
+		return errors.New("paired Paper startup requires enrollment and an exact prior generation")
+	}
+	if after != nil {
+		if fixture || location != "local" || !forbidLiveCustody || allowLiveCustody || allowInsecureDevKEK || stage4Cfg.Profile != venuecrypto.ExecutionProfileOff {
+			return errors.New("paired Paper startup requires isolated local Paper mode")
+		}
+		var lease io.Closer
+		ctx, lease, err = custody.BindPaperCoreAfter(ctx, dir, custodySocket, custodyOwnerSocket, *after)
+		if err != nil {
+			return err
+		}
+		defer lease.Close()
+	}
+	server, err := start(ctx, dir, listen, publicOrigin, fasedapp.UI())
 	if err != nil {
 		return err
 	}
@@ -550,9 +574,15 @@ func serveInstalledRuntimeWithStage4(installationRoot, dir, listen, publicOrigin
 		return err
 	}
 	defer cleanupSigner()
+	if authority != "" {
+		if err = server.CheckPaperHandoff(ctx, dir, custodySocket, custodyOwnerSocket); err != nil {
+			_ = server.Close(context.Background())
+			return err
+		}
+	}
 	server.StartBackground()
 	restartCh := make(chan string, 1)
-	if !fixture && !qa8.Enabled {
+	if !fixture && !qa8.Enabled && authority == "" {
 		configureServerSelfUpdate(server, dir, restartCh, strings.TrimSpace(custodySocket) != "")
 	}
 	return serveStartedWithRestart(server, restartCh, cleanupSigner, out)

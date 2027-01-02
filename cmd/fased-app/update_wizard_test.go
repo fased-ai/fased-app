@@ -488,7 +488,7 @@ func TestHardenedSecurityBoundedReadsTriggerUnlinkAndMiningWait(t *testing.T) {
 }
 
 func TestDistributionRollbackBindsPendingGeneration(t *testing.T) {
-	for _, mode := range []string{"missing", "modified", "wrong-version", "verified", "old-reader", "protected-signer"} {
+	for _, mode := range []string{"missing", "modified", "wrong-version", "verified", "old-reader", "protected-signer", "paired"} {
 		t.Run(mode, func(t *testing.T) {
 			dir, data := t.TempDir(), t.TempDir()
 			if err := os.Chmod(data, 0700); err != nil {
@@ -514,6 +514,12 @@ func TestDistributionRollbackBindsPendingGeneration(t *testing.T) {
 			record := filepath.Join(data, "update-pending.json")
 			previous := "0.1.0"
 			switch mode {
+			case "paired":
+				previous = core.Version
+				write(filepath.Join(data, "paper.authority"), "/controlled/epoch\n")
+				if err := os.Chmod(filepath.Join(data, "paper.authority"), 0600); err != nil {
+					t.Fatal(err)
+				}
 			case "old-reader":
 				previous = "0.1.10"
 				write(filepath.Join(data, "core.sqlite"), "current")

@@ -325,6 +325,7 @@ func TestQuotaColdEvidence(t *testing.T) {
 	now := time.Now().UTC()
 	valid := `{"serviceId":"openai","dayUtc":"` + now.Format(time.DateOnly) + `","monthUtc":"` + now.Format("2006-01") + `","spentTodayUsd":1,"spentMonthUsd":1,"maxDailyUsd":1,"requestsToday":1,"creditsToday":1}`
 	for name, raw := range map[string]string{
+		"folded limit":      "[" + strings.Replace(valid, `"maxDailyUsd":1`, `"maxDailyUsd":1,"maxDailyU\u017fd":0`, 1) + "]",
 		"case duplicate":    "[" + strings.Replace(valid, `"maxDailyUsd":1`, `"maxDailyUsd":1,"MaxDailyUSD":0`, 1) + "]",
 		"null charge":       "[" + strings.Replace(valid, `"spentTodayUsd":1`, `"spentTodayUsd":null`, 1) + "]",
 		"duplicate service": `[{"serviceId":"openai"},` + valid + `]`,
@@ -1031,5 +1032,30 @@ func TestIndependentFirstDayHolds(t *testing.T) {
 				t.Fatal("recovery rewrote evidence")
 			}
 		})
+	}
+}
+
+func TestPaperHoldsSnapshot(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "service-quotas.json")
+	for _, raw := range []string{"", `[{"serviceId":"demo","heldRequestsMonth":1}]`, `[{"serviceId":"demo"}]`} {
+		if err := os.WriteFile(path, []byte(raw), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := CheckPaperHolds(dir); (err == nil) != (raw == `[{"serviceId":"demo"}]`) {
+			t.Fatal("unexpected decision", err)
+		}
+		if data, err := os.ReadFile(path); err != nil || string(data) != raw {
+			t.Fatal("snapshot changed")
+		}
+	}
+	if err := os.Rename(path, path+".copy"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(path+".copy", path); err != nil {
+		t.Skip(err)
+	}
+	if CheckPaperHolds(dir) == nil {
+		t.Fatal("accepted redirected snapshot")
 	}
 }

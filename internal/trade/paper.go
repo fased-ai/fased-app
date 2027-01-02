@@ -550,7 +550,7 @@ func (s *Service) applyPaperFill(ctx context.Context, writer paperWriter, spec p
 		if s.cfg.OnPaperPositionClosed == nil {
 			pendingClose = nil
 		}
-		if err := writer.appendPaperFill(ctx, pf, s.cfg.OnPaperFill != nil, pendingClose); err != nil {
+		if err := writer.appendPaperFill(ctx, pf, s.cfg.OnPaperFill != nil, pendingClose, s.cfg.PaperGeneration); err != nil {
 			return err
 		}
 		if closeEvent != nil {

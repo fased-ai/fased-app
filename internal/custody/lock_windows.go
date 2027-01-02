@@ -10,6 +10,8 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+type vaultLock = os.File
+
 const vaultLockName = "signer.lock"
 
 func acquireVaultLock(dir string) (*os.File, error) {
@@ -40,4 +42,11 @@ func releaseVaultLock(f *os.File) {
 	var ol windows.Overlapped
 	_ = windows.UnlockFileEx(windows.Handle(f.Fd()), 0, 1, 0, &ol)
 	_ = f.Close()
+}
+
+func lockSignerProfile(dir string, paired bool) (*vaultLock, error) {
+	if paired {
+		return nil, os.ErrPermission
+	}
+	return acquireVaultLock(dir)
 }

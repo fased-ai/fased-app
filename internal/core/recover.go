@@ -6,15 +6,13 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-
-	"github.com/fased-ai/fased-app/internal/auth"
 )
 
 // RecoverPassword is local OS-owner administration only. No HTTP route exposes
 // it. The engine must be stopped, preventing login/reset races across processes.
 func RecoverPassword(ctx context.Context, dir, password string) error {
-	if !auth.ValidPassword(password) {
-		return errors.New("use a password of at least 8 characters and at most 1024 bytes")
+	if err := validateOwnerPassword(password); err != nil {
+		return err
 	}
 	lock, err := LockInstance(filepath.Join(dir, "instance.lock"))
 	if err != nil {

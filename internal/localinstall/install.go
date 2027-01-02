@@ -258,6 +258,9 @@ func isSemverDowngrade(current, next string) bool {
 // CheckRollbackState runs before service shutdown or replacement. A valid
 // generation digest does not establish reader or protected signer compatibility.
 func CheckRollbackState(data, previous string) error {
+	if err := core.CheckStandaloneUpdate(data); err != nil {
+		return err
+	}
 	if _, err := os.Lstat(filepath.Join(data, "core.sqlite")); !errors.Is(err, os.ErrNotExist) {
 		if err != nil {
 			return err
@@ -301,6 +304,9 @@ func Install(ctx context.Context, paths Paths, options Options) (Manifest, error
 	}
 	p, err := normalize(paths)
 	if err != nil {
+		return Manifest{}, err
+	}
+	if err := core.CheckStandaloneUpdate(p.Data); err != nil {
 		return Manifest{}, err
 	}
 	if options.Listen == "" {

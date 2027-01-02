@@ -179,8 +179,6 @@ func collectPortableAppDEKs(ctx context.Context, dataDir string, src providersec
 	return deks, nil
 }
 
-var errInstanceOwned = errors.New("an engine already owns this state directory")
-
 // StageStateFilesForBackup snapshots all SQLite state databases (via VACUUM INTO) and copies
 // allowed JSON config files into stageDir, returning SHA-256 + size records.
 func StageStateFilesForBackup(ctx context.Context, dataDir, stageDir string, includeMarketData, includeSealedJSONs bool, fallbackServerConfigPath string) (backup.Inventory, error) {
@@ -715,6 +713,10 @@ func (s *Store) ApplyEncryptedBackupRestore(ctx context.Context, src io.Reader, 
 var errArchiveMismatch = errors.New("archive differs from the verified backup")
 
 func (s *Store) restoreExclusive(ctx context.Context, src io.Reader, passphrase, actor, expected string) (BackupRestoreResult, error) {
+	// Archive contents cannot inherit this executor's external authority.
+	if marker, err := custody.PaperAuthorityPath(s.dir); s.pairedPaper || err != nil || marker != "" {
+		return BackupRestoreResult{}, errors.New("restore to an offline destination and review Paper enrollment before starting")
+	}
 	stageDir, cleanup, err := backup.NewStage(s.dir)
 	if err != nil {
 		return BackupRestoreResult{}, err

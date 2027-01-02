@@ -55,18 +55,22 @@ func (e *SecurityAuditEntry) hash() string {
 	return hex.EncodeToString(sum[:])
 }
 
+func (s *Store) auditEntry(eventType, actor, subject, outcome, detail string) SecurityAuditEntry {
+	return SecurityAuditEntry{
+		CreatedAt: s.now().UTC().Unix(),
+		EventType: cmp.Or(redactLogString(eventType), "security.event"),
+		Actor:     cmp.Or(redactLogString(actor), "system"),
+		Subject:   redactLogString(subject),
+		Outcome:   cmp.Or(redactLogString(outcome), "recorded"),
+		Detail:    redactLogString(detail),
+	}
+}
+
 // RecordSecurityAudit logs a redacted event and reports any failure to persist it.
 func (s *Store) RecordSecurityAudit(ctx context.Context, eventType, actor, subject, outcome, detail string) {
 	stage := "setup"
 	if s != nil && s.db != nil {
-		e := SecurityAuditEntry{
-			CreatedAt: s.now().UTC().Unix(),
-			EventType: cmp.Or(redactLogString(eventType), "security.event"),
-			Actor:     cmp.Or(redactLogString(actor), "system"),
-			Subject:   redactLogString(subject),
-			Outcome:   cmp.Or(redactLogString(outcome), "recorded"),
-			Detail:    redactLogString(detail),
-		}
+		e := s.auditEntry(eventType, actor, subject, outcome, detail)
 		coreLogger.Info("security audit", "event", e.EventType, "actor", e.Actor,
 			"subject", e.Subject, "outcome", e.Outcome, "detail", e.Detail)
 		stage = appendSecurityAudit(ctx, s.db, e)
@@ -82,7 +86,14 @@ func appendSecurityAudit(ctx context.Context, db *sql.DB, e SecurityAuditEntry) 
 	if err != nil {
 		return "setup"
 	}
-	err = db.QueryRowContext(ctx, `SELECT entry_hash FROM security_audit_log ORDER BY id DESC LIMIT 1`).Scan(&e.PrevHash)
+	return insertSecurityAudit(ctx, db, e)
+}
+
+// The caller holds the audit gate through insertion and any transaction commit.
+func insertSecurityAudit(ctx context.Context, db interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}, e SecurityAuditEntry) string {
+	err := db.QueryRowContext(ctx, `SELECT entry_hash FROM security_audit_log ORDER BY id DESC LIMIT 1`).Scan(&e.PrevHash)
 	if err == sql.ErrNoRows {
 		e.PrevHash = strings.Repeat("0", 64)
 	} else if err != nil {

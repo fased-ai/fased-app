@@ -1,0 +1,32 @@
+#!/bin/bash
+set -eu
+export PATH=/bin HOME=/tmp GOMAXPROCS=2 FASED_FAST_TEST_KDF=1 PYTHONDONTWRITEBYTECODE=1
+mount -t devtmpfs devtmpfs /dev
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+if [[ $node == 4 ]]; then
+    until [ -b /dev/vda ]; do sleep .2; done
+    # Journal recovery is restricted to a disposable QEMU snapshot.
+    mount -t ext4 /dev/vda /tmp
+    cd /tmp
+    exec setpriv --reuid=1000 --regid=1000 --clear-groups --no-new-privs python3 -u /salvage.py
+fi
+if [[ $node == 3 ]]; then
+    until [ -b /dev/vda ]; do sleep .2; done
+    mount -t ext4 /dev/vda /tmp
+    until [ -b /dev/vdb ]; do sleep .2; done
+    mount -t ext4 /dev/vdb /mirror
+    stty -echo </dev/console
+    cd /tmp
+    exec setpriv --reuid=1000 --regid=1000 --clear-groups --no-new-privs python3 -u /authority.py
+fi
+for m in failover net_failover virtio_net; do insmod "/$m.ko"; done
+ip link set lo up
+ip link set eth0 up
+ip addr add 192.0.2.$node/24 dev eth0
+stty -echo </dev/console
+setpriv --reuid=1000 --regid=1000 --clear-groups --no-new-privs python3 -u /heartbeat.py &
+until [ -b /dev/vda ];do sleep .2;done
+mount -t ext4 /dev/vda /tmp
+cd /tmp
+exec setpriv --reuid=1000 --regid=1000 --clear-groups --no-new-privs python3 -u /exercise.py

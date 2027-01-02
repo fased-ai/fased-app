@@ -1,7 +1,16 @@
 // Use from a trusted checkout, never from the downloaded release directory.
 import { execFileSync } from "node:child_process";
 import { createHash, createPublicKey, randomBytes, verify } from "node:crypto";
-import { readFileSync, lstatSync, readdirSync } from "node:fs";
+import { tmpdir } from "node:os";
+import {
+  mkdtempSync,
+  mkdirSync,
+  rmSync,
+  writeFileSync,
+  readFileSync,
+  lstatSync,
+  readdirSync,
+} from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { signManifestBytes } from "./assemble-dual-track-release.mjs";
@@ -81,6 +90,7 @@ export function verifyInventory(
   sums,
   files,
   now,
+  target,
 ) {
   admit(policy, policy.signer);
   const key = createPublicKey({
@@ -127,6 +137,23 @@ export function verifyInventory(
     );
     checks.set(match[2], match[1]);
   }
+  if (target === "linux-x64") {
+    const expected = bootstrapFiles(target);
+    const doc = "desktop-release-manifest.json";
+    const hash = (bytes) => createHash("sha256").update(bytes).digest("hex");
+    requireThat(
+      files.size === expected.length &&
+        expected.every((name) => files.has(name)) &&
+        Object.keys(m.assets).length === expected.length,
+      "Unexpected Linux asset inventory",
+    );
+    requireThat(
+      checks.size === files.size + 2 &&
+        checks.get(doc) === hash(raw) &&
+        checks.get(doc + ".sig") === hash(signature.toString("base64") + "\n"),
+      "Unexpected checksum inventory",
+    );
+  }
   for (const [name, bytes] of files) {
     const asset = m.assets[name],
       digest = createHash("sha256").update(bytes).digest("hex");
@@ -143,6 +170,79 @@ export function verifyInventory(
         checks.get(name) === digest,
       "Asset mismatch: " + name,
     );
+  }
+  if (target === "linux-x64") verifyFinalRPM(files, policy.rpm, version);
+}
+
+// Verify the actual attested bytes again with no signing credentials or
+// ambient trusted RPM keys. Never install a package or run its scripts.
+function verifyFinalRPM(files, fingerprint, version) {
+  const home = mkdtempSync(join(tmpdir(), "fased-final-rpm-"));
+  try {
+    const cert = join(home, "publisher.asc"),
+      pkg = join(home, "candidate.rpm"),
+      db = join(home, "rpmdb");
+    mkdirSync(db);
+    writeFileSync(cert, files.get("fased-rpm-signing-key.asc"));
+    writeFileSync(pkg, files.get("fased-app-linux-amd64.rpm"));
+    function run(label, tool, args) {
+      try {
+        return execFileSync(tool, args, {
+          encoding: "utf8",
+          timeout: 60000,
+          stdio: ["ignore", "pipe", "pipe"],
+          env: {
+            HOME: home,
+            GNUPGHOME: home,
+            LC_ALL: "C",
+            PATH: "/usr/bin:/bin",
+          },
+        });
+      } catch {
+        throw Error("Cannot verify RPM " + label);
+      }
+    }
+    const keys = run("certificate", "gpg", [
+      "--batch",
+      "--no-options",
+      "--with-colons",
+      "--show-keys",
+      cert,
+    ]);
+    requireThat(
+      keys.match(/^pub:/gm)?.length === 1 &&
+        !/^sec:/m.test(keys) &&
+        keys.match(/^fpr:+([A-F0-9]+):/m)?.[1] === fingerprint,
+      "RPM certificate mismatch",
+    );
+    run("certificate", "rpmkeys", ["--dbpath", db, "--import", cert]);
+    const report = run("signature", "rpmkeys", [
+      "--dbpath",
+      db,
+      "--define",
+      "_pkgverify_level all",
+      "--checksig",
+      "--verbose",
+      pkg,
+    ]);
+    requireThat(
+      /^\s*(?:Header )?.*Signature.*:\s*OK\s*$/im.test(report),
+      "Missing RPM signature",
+    );
+    const identity = run("identity", "rpm", [
+      "--dbpath",
+      db,
+      "-qp",
+      "--qf",
+      "%{NAME} %{VERSION} %{ARCH}",
+      pkg,
+    ]);
+    requireThat(
+      identity === "fased-app " + version + " x86_64",
+      "RPM identity mismatch",
+    );
+  } finally {
+    rmSync(home, { recursive: true, force: true });
   }
 }
 export function bootstrapFiles(target) {
@@ -249,6 +349,13 @@ function bootstrap(
       "base64",
     ),
     sums = files.get("SHA256SUMS.txt").toString();
+  if (target === "linux-x64")
+    requireThat(
+      files
+        .get(manifest + ".sig")
+        .equals(Buffer.from(signature.toString("base64") + "\n")),
+      "Unexpected signature encoding",
+    );
   for (const name of [manifest, manifest + ".sig", "SHA256SUMS.txt"])
     files.delete(name);
   verifyInventory(
@@ -260,6 +367,7 @@ function bootstrap(
     sums,
     files,
     Math.floor(Date.now() / 1000),
+    target,
   );
   for (const [name, bytes] of files)
     console.log(createHash("sha256").update(bytes).digest("hex") + "  " + name);

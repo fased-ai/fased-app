@@ -247,3 +247,14 @@ func TestGuardedBillingReceipt(t *testing.T) {
 		})
 	}
 }
+
+func TestBillingFieldIdentity(t *testing.T) {
+	const raw = `{"id":"a","model":"m","usage":{"prompt_tokens":8,"prompt_token\u017f":2,"completion_tokens":4}}`
+	result, _ := ParseCompatibleV2SSE(strings.NewReader("data: "+raw+"\n\ndata: [DONE]\n\n"), agents.Callbacks{})
+	if result.InputTokens != 0 || result.OutputTokens != 0 {
+		t.Fatalf("accepted ambiguous usage: %d input, %d output", result.InputTokens, result.OutputTokens)
+	}
+	if !UniqueJSON([]byte(raw)) || !uniqueReceipt(`{"i":1,"\u0130":2}`) {
+		t.Fatal("distinct field names rejected")
+	}
+}

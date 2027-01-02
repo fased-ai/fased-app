@@ -407,11 +407,34 @@ func (h *HTTPHandler) recordEncryptedDelivery(ctx context.Context, r *http.Reque
 	// Only a completed transfer reaches this bounded local commit.
 	commit, done := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
 	defer done()
-	if record.Save(commit, h.store.db) != nil {
+	e := h.store.auditEntry(event, h.ratePeerKey(r), r.URL.Path, "ok", detail)
+	if err := h.store.commitEncryptedDelivery(commit, record, e); err != nil {
+		coreLogger.Warn("backup delivery persistence failed")
 		h.store.RecordSecurityAudit(commit, event, h.ratePeerKey(r), r.URL.Path, "failed", "backup delivered, status unavailable")
 		return
 	}
-	h.store.RecordSecurityAudit(commit, event, h.ratePeerKey(r), r.URL.Path, "ok", detail)
+	coreLogger.Info("security audit", "event", e.EventType, "actor", e.Actor,
+		"subject", e.Subject, "outcome", e.Outcome, "detail", e.Detail)
+}
+
+func (s *Store) commitEncryptedDelivery(ctx context.Context, record backup.Delivery, e SecurityAuditEntry) error {
+	release, err := beginSecurityAudit(ctx, s.db)
+	defer release()
+	if err != nil {
+		return err
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := record.SaveTx(ctx, tx); err != nil {
+		return err
+	}
+	if stage := insertSecurityAudit(ctx, tx, e); stage != "" {
+		return fmt.Errorf("backup audit failed at %s", stage)
+	}
+	return tx.Commit()
 }
 
 func writeBackupEnvelope(w http.ResponseWriter, src io.Reader, filename string, size int64) error {

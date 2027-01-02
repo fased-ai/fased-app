@@ -18,7 +18,11 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { appImageRuntimes } from "./linux-desktop-package.mjs";
 import { buildDesktopReleaseManifest } from "./build-dual-track-cli.mjs";
-import { assembleDualTrackRelease } from "./assemble-dual-track-release.mjs";
+import { bootstrapFiles, verifyInventory } from "./linux-trust.mjs";
+import {
+  assembleDualTrackRelease,
+  signManifestBytes,
+} from "./assemble-dual-track-release.mjs";
 
 const sha256 = (buf) => createHash("sha256").update(buf).digest("hex");
 
@@ -105,14 +109,14 @@ function createFixtureDirs(root, { signed = false, badSource = false } = {}) {
       "fased-app-linux-amd64.tar.gz",
       "desktop-linux-portable",
     ),
-    "fased-app_0.1.38_amd64.deb": writeAsset(
+    "fased-app-linux-amd64.deb": writeAsset(
       linuxPkgs,
-      "fased-app_0.1.38_amd64.deb",
+      "fased-app-linux-amd64.deb",
       "deb-bytes",
     ),
-    "fased-app-0.1.38-x86_64.AppImage": writeAsset(
+    "fased-app-linux-amd64.AppImage": writeAsset(
       linuxPkgs,
-      "fased-app-0.1.38-x86_64.AppImage",
+      "fased-app-linux-amd64.AppImage",
       "appimage-bytes",
     ),
     "fased-app-linux-amd64.rpm": writeAsset(
@@ -269,10 +273,10 @@ test("assembleDualTrackRelease merges CLI + 3-OS desktop packages without overwr
       "desktop-mac-portable",
     );
     assert.equal(
-      manifest.assets["fased-app-0.1.38-x86_64.AppImage"].kind,
+      manifest.assets["fased-app-linux-amd64.AppImage"].kind,
       "desktop",
     );
-    assert.equal(manifest.assets["fased-app_0.1.38_amd64.deb"].os, "linux");
+    assert.equal(manifest.assets["fased-app-linux-amd64.deb"].os, "linux");
     assert.equal(manifest.assets["fased-app-linux-amd64.rpm"].os, "linux");
     assert.equal(manifest.assets["fased-app-linux-amd64.rpm"].arch, "amd64");
     assert.equal(manifest.assets["fased-app-linux-arm64.deb"].arch, "arm64");
@@ -743,6 +747,71 @@ test(
       readFileSync(path.join(linuxOut, "desktop-release-manifest.json")),
     );
     assert.equal(Object.keys(inventory.assets).length, 7);
+    // Simulate a publisher signing the wrong final RPM, with every outer
+    // digest and the detached signature still consistent.
+    const policy = {
+      signer: options.publicKeyHex,
+      reader: options.publicKeyHex,
+      rpm: rpmFingerprint,
+      revoked: [],
+      revokedRpm: [],
+    };
+    const load = (name) => readFileSync(path.join(linuxOut, name));
+    const doc = "desktop-release-manifest.json";
+    const pkg = "fased-app-linux-amd64.rpm";
+    const cert = "fased-rpm-signing-key.asc";
+    function review(change = {}, extra = "") {
+      const files = new Map(
+        bootstrapFiles("linux-x64").map((name) => [name, load(name)]),
+      );
+      const meta = structuredClone(inventory);
+      for (const [name, bytes] of Object.entries(change)) {
+        files.set(name, bytes);
+        Object.assign(meta.assets[name], {
+          bytes: bytes.length,
+          sha256: sha256(bytes),
+        });
+      }
+      const raw = Object.keys(change).length
+        ? Buffer.from(JSON.stringify(meta))
+        : load(doc);
+      const sig = Object.keys(change).length
+        ? Buffer.from(
+            signManifestBytes(raw, options.signingKey, options.publicKeyHex),
+          )
+        : load(doc + ".sig");
+      const sums = Object.keys(change).length
+        ? [...files, [doc, raw], [doc + ".sig", sig]]
+            .map(([name, bytes]) => sha256(bytes) + "  " + name + "\n")
+            .join("")
+        : load("SHA256SUMS.txt").toString();
+      verifyInventory(
+        policy,
+        options.expectedSource,
+        "0.1.38",
+        raw,
+        Buffer.from(sig.toString().trim(), "base64"),
+        sums + extra,
+        files,
+        Math.floor(Date.now() / 1000),
+        "linux-x64",
+      );
+    }
+    review();
+    assert.throws(() => review({ [pkg]: readFileSync(amd) }), /RPM signature/);
+    assert.throws(
+      () => review({ [cert]: Buffer.from("unrelated") }),
+      /RPM certificate/,
+    );
+    assert.throws(
+      () => review({ [pkg]: read("fased-app-linux-arm64.rpm") }),
+      /RPM identity/,
+    );
+    assert.throws(
+      () => review({}, "a".repeat(64) + "  unrelated\n"),
+      /checksum inventory/,
+    );
+
     assert.ok(
       Object.values(inventory.assets).every(
         (a) =>
@@ -827,8 +896,7 @@ test("Linux portable desktop cannot be replaced by the CLI archive", (t) => {
   );
 });
 
-test("Linux portable bootstrap selects the final desktop name", async () => {
-  const { bootstrapFiles } = await import("./linux-trust.mjs");
+test("Linux portable bootstrap selects the final desktop name", () => {
   assert.deepEqual(bootstrapFiles("portable"), [
     "fased-desktop-linux-amd64.tar.gz",
   ]);

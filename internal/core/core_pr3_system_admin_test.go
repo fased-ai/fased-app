@@ -486,6 +486,40 @@ func TestEncryptedDeliveryAuditAfterDisconnect(t *testing.T) {
 	}
 }
 
+func TestEncryptedDeliveryAuditRollback(t *testing.T) {
+	s := fixtureStore(t)
+	h, err := NewHTTPHandler(s, "http://127.0.0.1:7331", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	r := httptest.NewRequestWithContext(ctx, "POST", "/api/v1/system/backup", nil)
+	const event = "system.backup.encrypted.downloaded"
+	record := backup.Delivery{Mode: "full", Version: Version, LastBackupAt: s.now().UnixMilli()}
+	h.recordEncryptedDelivery(ctx, r, record, event, "custody=false")
+	check := func(want int64, count int) {
+		t.Helper()
+		var n int
+		err := s.db.QueryRow("SELECT count(*) FROM security_audit_log WHERE event_type=? AND outcome='ok'", event).Scan(&n)
+		if got := backup.LastDelivery(ctx, s.db).LastBackupAt; err != nil || n != count || got != want {
+			t.Fatalf("last delivery %d want %d, success audits %d want %d, err %v", got, want, n, count, err)
+		}
+	}
+	check(record.LastBackupAt, 1)
+	if _, err := s.db.Exec(`CREATE TRIGGER skip_delivery BEFORE INSERT ON security_audit_log
+		WHEN NEW.outcome='ok' BEGIN SELECT RAISE(IGNORE); END`); err != nil {
+		t.Fatal(err)
+	}
+	record.LastBackupAt++
+	h.recordEncryptedDelivery(ctx, r, record, event, "custody=false")
+	check(record.LastBackupAt-1, 1)
+	if _, err := s.db.Exec("DROP TRIGGER skip_delivery"); err != nil {
+		t.Fatal(err)
+	}
+	h.recordEncryptedDelivery(ctx, r, record, event, "custody=false")
+	check(record.LastBackupAt, 2)
+}
+
 type finalByteWriter struct {
 	http.ResponseWriter
 	cancel    context.CancelFunc

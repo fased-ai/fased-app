@@ -43,6 +43,10 @@ func openStore(dataDir string, nowFn func() time.Time) (*store, error) {
 	if strings.TrimSpace(dataDir) == "" {
 		return nil, errors.New("trade DataDir required")
 	}
+	return openTradeStore(dataDir, nowFn, false)
+}
+
+func openTradeStore(dataDir string, nowFn func() time.Time, authority bool) (*store, error) {
 	dir := filepath.Join(dataDir, tradeDirName)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
@@ -61,6 +65,27 @@ func openStore(dataDir string, nowFn func() time.Time) (*store, error) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
+	// A supervised simulation must never be reopened without a commit fence,
+	// including when only its SQLite file was copied into an ordinary profile.
+	var markers int
+	err = db.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_schema WHERE lower(name) IN ('paper_authority','paper_execution','paper_standby')`).Scan(&markers)
+	if err != nil || (!authority && markers != 0) || (authority && markers != 3) {
+		sqliteutil.UnregisterDB(db)
+		return nil, errors.Join(errPaperFence, err, db.Close())
+	}
+	if authority {
+		// Never migrate or reseed missing safety state on a standby.
+		var ready bool
+		err = db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM paper_account WHERE id=1)
+   AND EXISTS(SELECT 1 FROM trade_policy WHERE id=1)
+   AND EXISTS(SELECT 1 FROM trade_kill WHERE id=1)
+   AND EXISTS(SELECT 1 FROM sqlite_schema WHERE type='trigger' AND name='paper_supervised_only' AND tbl_name='trade_policy')`).Scan(&ready)
+		if err != nil || !ready {
+			sqliteutil.UnregisterDB(db)
+			return nil, errors.Join(errPaperFence, err, db.Close())
+		}
+		return tradeStoreReaders(dir, dbPath, db, nowFn)
+	}
 	now := nowFn().UTC()
 	nowSec := now.Unix()
 	if err := sqliteutil.InitSingleton(ctx, db, "trade_kill", `
@@ -299,6 +324,7 @@ CREATE INDEX IF NOT EXISTS idx_paper_fills_created ON paper_fills (created_at DE
 		{"paper_positions", "posted_fees", "REAL NOT NULL DEFAULT 0"},
 		{"paper_positions", "margin_bands", "TEXT NOT NULL DEFAULT 'null'"},
 		{"paper_fills", "task_pending", "INTEGER NOT NULL DEFAULT 0"},
+		{"paper_fills", "delivery_proof", "TEXT NOT NULL DEFAULT ''"},
 		{"paper_fills", "pending_close", "TEXT NOT NULL DEFAULT ''"},
 	} {
 		var exists bool
@@ -367,6 +393,10 @@ CREATE INDEX IF NOT EXISTS idx_paper_fills_created ON paper_fills (created_at DE
 		_ = db.Close()
 		return nil, err
 	}
+	return tradeStoreReaders(dir, dbPath, db, nowFn)
+}
+
+func tradeStoreReaders(dir, dbPath string, db *sql.DB, nowFn func() time.Time) (*store, error) {
 	readDB, err := sqliteutil.Open(dbPath, sqliteutil.OpenOptions{
 		ReadOnly:     true,
 		MaxOpenConns: 4,
@@ -1435,10 +1465,10 @@ func (s *store) appendPaperFill(ctx context.Context, f PaperFill, pending bool, 
 	}
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
-	return (paperWriter{s.db}).appendPaperFill(ctx, f, pending, leg)
+	return (paperWriter{s.db}).appendPaperFill(ctx, f, pending, leg, 0)
 }
 
-func (s paperWriter) appendPaperFill(ctx context.Context, f PaperFill, pending bool, leg *paperCloseEvent) error {
+func (s paperWriter) appendPaperFill(ctx context.Context, f PaperFill, pending bool, leg *paperCloseEvent, generation uint64) error {
 	var closeJSON string
 	if leg != nil {
 		// A position row accumulates partial closes. Preserve just this leg
@@ -1449,6 +1479,10 @@ func (s paperWriter) appendPaperFill(ctx context.Context, f PaperFill, pending b
 		}
 		closeJSON = string(raw)
 	}
+	intent, err := closeIntent(generation, f, leg, closeJSON)
+	if err != nil {
+		return err
+	}
 	redInt := 0
 	if f.ReduceOnly {
 		redInt = 1
@@ -1456,10 +1490,10 @@ func (s paperWriter) appendPaperFill(ctx context.Context, f PaperFill, pending b
 	return requireTradeWrite(s.db.ExecContext(ctx, `
 		INSERT INTO paper_fills (
 			id, plan_id, position_id, venue, symbol, side, strategy, liquidity,
-			quantity, price, notional_usd, fee_usd, realized_pnl_usd, reduce_only, note, created_at,task_pending,pending_close
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			quantity, price, notional_usd, fee_usd, realized_pnl_usd, reduce_only, note, created_at,task_pending,pending_close,delivery_proof
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		f.ID, f.PlanID, f.PositionID, f.Venue, f.Symbol, f.Side, f.Strategy, f.Liquidity,
-		f.Quantity, f.Price, f.NotionalUSD, f.FeeUSD, f.RealizedPnLUSD, redInt, f.Note, f.CreatedAt, pending || leg != nil, closeJSON,
+		f.Quantity, f.Price, f.NotionalUSD, f.FeeUSD, f.RealizedPnLUSD, redInt, f.Note, f.CreatedAt, pending || leg != nil, closeJSON, intent,
 	))
 }
 

@@ -271,10 +271,7 @@ func (s *store) upsertExternalJournal(ctx context.Context, j JournalEntry) (bool
 		return false, err
 	}
 	if inserted {
-		if _, err := s.db.ExecContext(ctx,
-			`INSERT INTO desk_journal(`+selectJournalColumns+`) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			j.ID, j.CycleID, j.TicketID, string(j.Seat), j.Source, j.Venue, j.Symbol, j.ScriptID, j.Side, j.Mode, j.Outcome, j.Score, j.EntryPrice, j.StopPrice, j.TargetPrice, j.ExitPrice, j.Quantity, j.InitialRiskUSD, j.RiskUSD, j.FeeUSD, j.PnLUSD, j.PnLR, j.MAEUSD, j.MFEUSD, j.ExpectedAvgR, j.RiskCheck, j.SkepticVerdict, j.SetupTag, string(tagsRaw), j.Reason, j.Notes, j.Lesson, string(shotsRaw), j.CreatedAt, j.ClosedAt, j.UpdatedAt,
-		); err != nil {
+		if err := insertJournal(ctx, s.db, j, string(tagsRaw), string(shotsRaw)); err != nil {
 			return false, err
 		}
 		return true, nil
@@ -762,4 +759,20 @@ func (s *store) deleteIdea(ctx context.Context, id string) (bool, error) {
 	}
 	n, _ := res.RowsAffected()
 	return n > 0, nil
+}
+
+func insertJournal(ctx context.Context, db interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}, j JournalEntry, tags, shots string) error {
+	result, err := db.ExecContext(ctx,
+		`INSERT INTO desk_journal(`+selectJournalColumns+`) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		j.ID, j.CycleID, j.TicketID, string(j.Seat), j.Source, j.Venue, j.Symbol, j.ScriptID, j.Side, j.Mode, j.Outcome, j.Score, j.EntryPrice, j.StopPrice, j.TargetPrice, j.ExitPrice, j.Quantity, j.InitialRiskUSD, j.RiskUSD, j.FeeUSD, j.PnLUSD, j.PnLR, j.MAEUSD, j.MFEUSD, j.ExpectedAvgR, j.RiskCheck, j.SkepticVerdict, j.SetupTag, tags, j.Reason, j.Notes, j.Lesson, shots, j.CreatedAt, j.ClosedAt, j.UpdatedAt,
+	)
+	if err != nil {
+		return err
+	}
+	if n, e := result.RowsAffected(); e != nil || n != 1 {
+		return errors.New("journal entry not inserted")
+	}
+	return nil
 }

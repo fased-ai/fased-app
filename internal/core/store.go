@@ -11,9 +11,8 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"os"
 	"path/filepath"
-	"runtime"
+
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -74,6 +73,10 @@ type Store struct {
 	installationSource atomic.Uint32 // Verified installer class, never a browser preference.
 	updatePrefsMu      sync.Mutex
 
+	reviewedHistory     trade.PaperHistory
+	pairedPaper         bool
+	paperGeneration     uint64
+	paperDrill          func(context.Context, func()) error
 	providerFixture     bool
 	providerOnlyFixture bool // Installed provider proof never grants paper/mining/signer fixture authority.
 	rpcAdmission        bool // Disabled in ordinary constructors; tests only.
@@ -324,12 +327,18 @@ func OpenStore(dir string) (_ *Store, resultErr error) {
 	return openStoreWithTaskSecrets(dir, providersecrets.Native{})
 }
 
-func openStoreWithTaskSecrets(dir string, secrets providersecrets.Source) (_ *Store, resultErr error) {
+func openStoreWithTaskSecrets(dir string, secrets providersecrets.Source) (*Store, error) {
+	return openAuthorizedStore(context.Background(), dir, secrets)
+}
+func openAuthorizedStore(authorityCtx context.Context, dir string, secrets providersecrets.Source) (_ *Store, resultErr error) {
 	dir, err := filepath.Abs(dir)
 	if err != nil {
 		return nil, err
 	}
 	if err = EnsurePrivateDirectory(dir); err != nil {
+		return nil, err
+	}
+	if err = custody.CheckPaperCore(authorityCtx, dir); err != nil {
 		return nil, err
 	}
 	dbPath := filepath.Join(dir, "core.sqlite")
@@ -662,126 +671,6 @@ func commitSetup(ctx context.Context, tx *sql.Tx, data []byte, expected int64) e
 	return tx.Commit()
 }
 
-// EnsurePrivateDirectory is shared by the owner-run installer and the core.
-func EnsurePrivateDirectory(dir string) error {
-	if err := os.MkdirAll(dir, 0700); err != nil {
-		return err
-	}
-	info, err := os.Lstat(dir)
-	if err != nil {
-		return err
-	}
-	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
-		return errors.New("state directory must be a real private directory")
-	}
-	return protectPath(dir, info)
-}
-
-// LockOwnerSetup serializes direct owner setup/recovery writers with an
-// enrollment snapshot without taking the running server's instance lock.
-func LockOwnerSetup(dir string) (*InstanceLock, error) {
-	if err := EnsurePrivateDirectory(dir); err != nil {
-		return nil, err
-	}
-	// Linux enrollment also locks core.sqlite while it takes a snapshot. Non-Linux
-	// platforms serialize owner setup on a separate private file so OS/SQLite
-	// locks (macOS OFD/SQLite, Windows mandatory LockFileEx) do not interfere with
-	// core.sqlite reads during server startup.
-	name := "core.sqlite"
-	if runtime.GOOS != "linux" {
-		name = "owner-setup.lock"
-	}
-	return LockInstance(filepath.Join(dir, name))
-}
-
-func privateFile(path string) error {
-	info, err := os.Lstat(path)
-	if errors.Is(err, os.ErrNotExist) {
-		var f *os.File
-		f, err = os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0600)
-		if err != nil {
-			return err
-		}
-		if err = f.Close(); err != nil {
-			return err
-		}
-		info, err = os.Lstat(path)
-	}
-	if err != nil {
-		return err
-	}
-	if !info.Mode().IsRegular() {
-		return fmt.Errorf("refusing non-regular private state file: %s", filepath.Base(path))
-	}
-	return protectPath(path, info)
-}
-func WritePrivateJSON(path string, value any) error {
-	if err := EnsurePrivateDirectory(filepath.Dir(path)); err != nil {
-		return err
-	}
-	// Validate an existing destination without creating an empty placeholder.
-	// Readers must see either absence or one complete published document.
-	info, err := os.Lstat(path)
-	if err == nil {
-		if !info.Mode().IsRegular() {
-			return errors.New("private JSON destination must be a regular file")
-		}
-		if err = protectPath(path, info); err != nil {
-			return err
-		}
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-	data, err := json.Marshal(value)
-	if err != nil {
-		return err
-	}
-	// Parent is private and owner-controlled. No secrets are placed in arguments or logs.
-	f, err := os.CreateTemp(filepath.Dir(path), ".pending-*")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(f.Name())
-	// The destination is an owner-private file even when the process umask
-	// would otherwise remove the owner's read or write permission.
-	if err = f.Chmod(0600); err != nil {
-		f.Close()
-		return err
-	}
-	info, err = f.Stat()
-	if err == nil {
-		err = protectPath(f.Name(), info)
-	}
-	if err != nil {
-		f.Close()
-		return err
-	}
-	_, writeErr := f.Write(append(data, '\n'))
-	syncErr := f.Sync()
-	closeErr := f.Close()
-	if err = errors.Join(writeErr, syncErr, closeErr); err != nil {
-		return err
-	}
-	return os.Rename(f.Name(), path)
-}
-
-func ReadPrivateFile(path string) ([]byte, error) {
-	if err := EnsurePrivateDirectory(filepath.Dir(path)); err != nil {
-		return nil, err
-	}
-	info, err := os.Lstat(path)
-	if err != nil {
-		return nil, err
-	}
-	if !info.Mode().IsRegular() {
-		return nil, errors.New("private state must be a regular file")
-	}
-	if err = protectPath(path, info); err != nil {
-		return nil, err
-	}
-	return os.ReadFile(path)
-}
-
 func (s *Store) taskSecretSource() providersecrets.Source {
 	if s.taskSecrets != nil {
 		return s.taskSecrets
@@ -866,4 +755,86 @@ func resetRestoredOwner(ctx context.Context, tx *sql.Tx) error {
 	}
 	_, err := tx.ExecContext(ctx, "UPDATE instance SET claim_hash=NULL,claim_expires=NULL")
 	return err
+}
+
+// Preserve the public Core API for the installer and offline tools.
+type InstanceLock = backup.InstanceLock
+
+var errInstanceOwned = backup.ErrInstanceOwned
+
+func LockInstance(path string) (*InstanceLock, error)  { return backup.LockInstance(path) }
+func LockOwnerSetup(dir string) (*InstanceLock, error) { return backup.LockOwnerSetup(dir) }
+func EnsurePrivateDirectory(dir string) error          { return backup.EnsurePrivateDirectory(dir) }
+func privateFile(path string) error                    { return backup.PrivateFile(path) }
+func WritePrivateJSON(path string, value any) error    { return backup.WritePrivateJSON(path, value) }
+func ReadPrivateFile(path string) ([]byte, error)      { return backup.ReadPrivateFile(path) }
+
+func lockProfile(path string, paired bool) (*InstanceLock, error) {
+	return backup.LockProfile(path, paired)
+}
+
+// Enrollment checks the signer before any Core ledger and never acknowledges fills.
+func checkEnrollmentLedgers(ctx context.Context, dir, vault, review string) error {
+	if e := custody.CheckPaperSignerLedger(ctx, filepath.Join(vault, "custody.sqlite")); e != nil {
+		return e
+	}
+	if e := checkColdFinancialWAL(ctx, dir); e != nil {
+		return e
+	}
+	return checkReviewedHandoff(ctx, dir, review, &trade.PaperHistory{})
+}
+
+// A routine restart can resume work. A new paired generation must instead
+// start disarmed. Run under the instance lock before opening background
+// services. Only complete profiles with verifiable ledgers are eligible.
+func checkReviewedHandoff(ctx context.Context, dir, review string, history *trade.PaperHistory) error {
+	return checkGenerationHandoff(ctx, dir, review, history, 0)
+}
+
+func checkGenerationHandoff(ctx context.Context, dir, review string, history *trade.PaperHistory, generation uint64) error {
+	if !(*trade.Service)(nil).RestartReady(ctx, dir) || !(*tasks.Engine)(nil).RestartReady(ctx, dir) {
+		return errors.New("Paper handoff requires settled trade and task receipts")
+	}
+	if e := providers.CheckPaperHolds(dir); e != nil {
+		return e
+	}
+	var verified *backup.PaperReview
+	if review != "" {
+		verified = &backup.PaperReview{
+			Trade: func(ctx context.Context, tx *sql.Tx) error {
+				var err error
+				*history, err = trade.VerifyPaperHistory(ctx, tx, review)
+				return err
+			},
+			Subscribers: func(ctx context.Context, tx *sql.Tx) error {
+				return tasks.CheckHistoricalSubscribers(ctx, tx, history.LatestMS())
+			},
+		}
+	}
+	pending, err := backup.CheckPaperLedgers(ctx, dir, verified)
+	if err != nil {
+		return err
+	}
+	// Enrollment remains read-only and cannot consume a previous receipt.
+	// Only an authenticated successor reaches reconciliation, and only after
+	// every module, including the historical venue review, passed admission.
+	if pending {
+		if generation < 2 {
+			return errors.New("Paper handoff requires acknowledged fills")
+		}
+		if err := trade.ReconcilePaperDelivery(ctx, dir, generation, recoverManualClose(dir)); err != nil {
+			return fmt.Errorf("Paper fill acknowledgement requires review: %w", err)
+		}
+	}
+	return ctx.Err()
+}
+
+// Reconcile only the Journal projection after handoff admission, without dispatch.
+func recoverManualClose(dir string) trade.ManualCloseRecovery {
+	return func(ctx context.Context, f trade.PaperFill, pos trade.PaperPosition) error {
+		if err := tasks.CheckManualCloseSubscribers(ctx, dir, f.ID, f.CreatedAt); err != nil {
+			return err
+		}
+		return desk.ReconcileManualClose(ctx, dir, pos, f.Price)
+	}
 }

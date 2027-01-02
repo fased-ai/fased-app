@@ -5,7 +5,9 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -19,6 +21,60 @@ import (
 	walletsvc "github.com/fased-ai/fased-app/internal/wallets"
 )
 
+// Preserve network identity checks without relying on public RPC availability.
+func custodyNetworkFixture() http.RoundTripper {
+	return roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		var req struct {
+			ID     json.RawMessage
+			Method string
+			Params []json.RawMessage
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			return nil, err
+		}
+		var result any
+		switch {
+		case r.URL.Hostname() == "api.devnet.solana.com":
+			switch req.Method {
+			case "getGenesisHash":
+				result = custody.SolanaDevnetGenesis
+			case "getSlot":
+				result = 12345
+			case "getLatestBlockhash":
+				result = map[string]any{"context": map[string]int{"slot": 12345}, "value": map[string]any{"blockhash": onchain.WENMiningDevnetLedgerID, "lastValidBlockHeight": 12345}}
+			case "simulateTransaction":
+				result = map[string]any{"value": map[string]any{"err": nil}}
+			case "sendTransaction":
+				var wire string
+				if len(req.Params) == 0 || json.Unmarshal(req.Params[0], &wire) != nil {
+					return nil, errors.New("missing fixture transaction")
+				}
+				raw, err := base64.StdEncoding.DecodeString(wire)
+				if err != nil || len(raw) < 65 || raw[0] != 1 {
+					return nil, errors.New("unexpected fixture signature count")
+				}
+				result = onchain.Base58(raw[1:65])
+			case "getSignatureStatuses":
+				result = map[string]any{"value": []any{map[string]any{"err": nil, "confirmationStatus": "finalized", "slot": 12346}}}
+			default:
+				return nil, errors.New("unexpected Devnet fixture RPC: " + req.Method)
+			}
+
+		case r.URL.Hostname() == "api.mainnet-beta.solana.com" && req.Method == "getGenesisHash":
+			result = custody.SolanaMainnetGenesis
+		case r.URL.Hostname() == "mainnet.base.org" && req.Method == "eth_chainId":
+			result = "0x2105"
+		default:
+			return nil, errors.New("unexpected custody fixture RPC: " + req.Method)
+		}
+		b, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": result})
+		if err != nil {
+			return nil, err
+		}
+		return coreJSONResp(http.StatusOK, string(b)), nil
+	})
+}
+
 func TestSprint6BCustodyV2HyperliquidMigrationClustersAndGuards(t *testing.T) {
 	ctx := context.Background()
 	dir := fixtureDir(t)
@@ -29,6 +85,7 @@ func TestSprint6BCustodyV2HyperliquidMigrationClustersAndGuards(t *testing.T) {
 	defer srv.Close(context.Background())
 
 	st := srv.Store
+	st.marketDataTransport = custodyNetworkFixture()
 	token := claimFixture(t, st)
 	h := srv.HTTP.Handler.(*HTTPHandler)
 	csrf := csrfToken(token)

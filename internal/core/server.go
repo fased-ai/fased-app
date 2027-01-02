@@ -14,10 +14,10 @@ import (
 	"time"
 
 	"github.com/fased-ai/fased-app/internal/automation"
+	"github.com/fased-ai/fased-app/internal/custody"
 	"github.com/fased-ai/fased-app/internal/httpapi"
 	"github.com/fased-ai/fased-app/internal/marketdata"
 	"github.com/fased-ai/fased-app/internal/providersecrets"
-	"github.com/fased-ai/fased-app/internal/sqliteutil"
 	"github.com/fased-ai/fased-app/internal/tailnet"
 	"github.com/fased-ai/fased-app/internal/trade"
 )
@@ -81,7 +81,11 @@ func prepareServer(ctx context.Context, dir, listen, publicOrigin string, assets
 	if err = CheckSourceActive(dir); err != nil {
 		return nil, err
 	}
-	lock, err := LockInstance(filepath.Join(dir, "instance.lock"))
+	authority, err := custody.PaperAuthorityPath(dir)
+	if err != nil {
+		return nil, err
+	}
+	lock, err := lockProfile(filepath.Join(dir, "instance.lock"), authority != "")
 	if err != nil {
 		return nil, err
 	}
@@ -89,18 +93,39 @@ func prepareServer(ctx context.Context, dir, listen, publicOrigin string, assets
 		lock.Close()
 		return nil, err
 	}
+	if err = custody.CheckPaperCore(ctx, dir); err != nil {
+		lock.Close()
+		return nil, err
+	}
 	if err = checkColdFinancialWAL(ctx, dir); err != nil {
 		lock.Close()
 		return nil, err
 	}
-	if deferBackground {
-		sqliteutil.ConfigureCoreSync(lock.file)
+	var history trade.PaperHistory
+	var generation uint64
+	if authority != "" {
+		generation = custody.PaperGeneration(ctx)
+		if generation == 0 {
+			lock.Close()
+			return nil, errors.New("missing Paper generation")
+		}
+		if err = checkGenerationHandoff(ctx, dir, custody.PaperReview(ctx), &history, generation); err != nil {
+			lock.Close()
+			return nil, err
+		}
 	}
-	store, err := openStoreWithTaskSecrets(dir, taskSecrets)
+	if deferBackground {
+		lock.ConfigureCoreSync()
+	}
+	store, err := openAuthorizedStore(ctx, dir, taskSecrets)
 	if err != nil {
 		lock.Close()
 		return nil, err
 	}
+	store.reviewedHistory = history
+	store.pairedPaper = authority != ""
+	store.paperGeneration = generation
+	store.configurePaperDrill(custody.PaperReview(ctx))
 	store.providerFixture = fixture
 	store.providerOnlyFixture = providerOnly
 	if fixture {
@@ -832,4 +857,16 @@ func (s *Server) ConfigureProxySharedSecret(secret string) {
 	if h, ok := s.HTTP.Handler.(*HTTPHandler); ok {
 		h.SetProxySharedSecret(secret)
 	}
+}
+
+// CheckPaperHandoff is the last admission check before workers can resume.
+// It cannot establish settlement outside the local receipt stores.
+func (s *Server) CheckPaperHandoff(ctx context.Context, dir, app, owner string) error {
+	if err := custody.VerifyPaperSigner(ctx, dir, app, owner); err != nil {
+		return err
+	}
+	if ready, protected := s.Store.restartReadiness(ctx); !ready || !protected {
+		return errors.New("Paper handoff requires reconciled local work and protected signer")
+	}
+	return custody.CheckPaperCore(ctx, dir)
 }

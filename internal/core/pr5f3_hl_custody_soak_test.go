@@ -174,9 +174,19 @@ func (rt *soakHLTransport) recorded() []map[string]any {
 	return out
 }
 
-func TestPR5F3HyperliquidTestnetCustodyV2FullSoakWithoutStage4Flags(t *testing.T) {
+func soakHLStore(t *testing.T) *Store {
+	t.Helper()
 	s := fixtureStore(t)
+	// The mock closes the candle at the requested endTime. Keep the order
+	// decision and that request on the same clock even across a second tick.
+	at := time.Now()
+	s.now = func() time.Time { return at }
 	s.providerFixture = false
+	return s
+}
+
+func TestPR5F3HyperliquidTestnetCustodyV2FullSoakWithoutStage4Flags(t *testing.T) {
+	s := soakHLStore(t)
 	// Intentionally DO NOT configure --execution-profile=testnet or mainnet-capped!
 	// Custody V2 Hyperliquid Testnet accounts must execute cleanly under wallet policy.
 
@@ -328,8 +338,7 @@ func TestPR5F3HyperliquidTestnetCustodyV2FullSoakWithoutStage4Flags(t *testing.T
 func TestPR5F3HyperliquidMainnetCustodyV2GateAndBuilderFee(t *testing.T) {
 	t.Setenv("FASED_HL_BUILDER_ADDRESS", "0x2222222222222222222222222222222222222222")
 
-	s := fixtureStore(t)
-	s.providerFixture = false
+	s := soakHLStore(t)
 
 	rt := &soakHLTransport{nextOID: 8000}
 	s.marketDataTransport = rt
@@ -395,8 +404,7 @@ func TestPR5F3HyperliquidMainnetCustodyV2GateAndBuilderFee(t *testing.T) {
 	}
 
 	// 2. Clean Custody V2 Mainnet store (--allow-live-custody, NO --execution-profile=mainnet-capped --agent-vault-id).
-	sLive := fixtureStore(t)
-	sLive.providerFixture = false
+	sLive := soakHLStore(t)
 	sLive.ConfigureLiveCustody(true)
 
 	rtLive := &soakHLTransport{nextOID: 9000}
@@ -492,5 +500,4 @@ func TestPR5F3HyperliquidMainnetCustodyV2GateAndBuilderFee(t *testing.T) {
 	if st := sLive.executionStatus(context.Background()); !st.HyperliquidMainnet {
 		t.Fatalf("expected executionStatus.HyperliquidMainnet=true under Custody V2, got %+v", st)
 	}
-	_ = time.Second
 }

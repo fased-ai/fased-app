@@ -829,7 +829,23 @@ func TestSelfUpdateStartupConfirmsOnlyMatchingBackup(t *testing.T) {
 		if err := WritePrivateJSON(record, map[string]any{"instanceId": tc.instance, "protectedSigner": tc.protected, "targetVersion": tc.version, "previousVersion": "0.7.6", "previousMiningPair": map[string]string{name: tc.digest}}); err != nil {
 			t.Fatal(err)
 		}
-		newSelfUpdateController(nil, nil, t.Context(), SelfUpdateConfig{ExecutablePath: exe, TargetDir: dir, DataDir: data, CurrentVersion: "0.7.7"})
+		cfg := SelfUpdateConfig{ExecutablePath: exe, TargetDir: dir, DataDir: data, CurrentVersion: "0.7.7"}
+		if tc.remove {
+			marker := filepath.Join(data, "paper.authority")
+			if err := os.WriteFile(marker, []byte("/controlled/epoch\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			newSelfUpdateController(nil, nil, t.Context(), cfg)
+			for _, path := range []string{record, exe + ".prev"} {
+				if _, err := os.Stat(path); err != nil {
+					t.Fatalf("paired startup lost %s: %v", path, err)
+				}
+			}
+			if err := os.Remove(marker); err != nil {
+				t.Fatal(err)
+			}
+		}
+		newSelfUpdateController(nil, nil, t.Context(), cfg)
 		for _, path := range []string{record, exe + ".prev"} {
 			if _, err := os.Stat(path); os.IsNotExist(err) != tc.remove {
 				t.Errorf("version %s digest %.6s: %s removal should be %v", tc.version, tc.digest, path, tc.remove)
@@ -1462,5 +1478,35 @@ func TestSelfUpdateSeparateSignerRequiresCoordinator(t *testing.T) {
 	cfg.ExternalStatusPath = filepath.Join(dir, "update-status.json")
 	if !newSelfUpdateController(nil, nil, t.Context(), cfg).CanApply() {
 		t.Fatal("managed update coordinator unavailable")
+	}
+}
+
+func TestPairedUpdateController(t *testing.T) {
+	dir := t.TempDir()
+	pub, _, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := SelfUpdateConfig{DataDir: dir, ManifestPubKey: pub, ExternalTriggerPath: filepath.Join(dir, "update")}
+	prior := newSelfUpdateController(nil, nil, t.Context(), cfg)
+	if !prior.CanApply() {
+		t.Fatal("unpaired control unavailable")
+	}
+	if err := os.Symlink("absent", filepath.Join(dir, "paper.authority")); err != nil {
+		if runtime.GOOS == "windows" {
+			t.Skip("symlinks unavailable")
+		}
+		t.Fatal(err)
+	}
+
+	if _, err := prior.ApplySync(t.Context()); err == nil {
+		t.Fatal("enrolled after startup")
+	}
+	if _, err := os.Lstat(cfg.ExternalTriggerPath); !os.IsNotExist(err) {
+		t.Fatal("external update requested")
+	}
+	c := newSelfUpdateController(nil, nil, t.Context(), cfg)
+	if c.CanApply() {
+		t.Fatal("external update enabled despite ambiguous enrollment")
 	}
 }

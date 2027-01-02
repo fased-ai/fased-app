@@ -1,4 +1,4 @@
-package core
+package backup
 
 import (
 	"errors"
@@ -19,7 +19,10 @@ type sourceFence struct {
 }
 
 func (f sourceFence) publish() error {
-	marker := filepath.Join(f.dir, retiredSource)
+	return f.exchange(retiredSource)
+}
+func (f sourceFence) exchange(folder string) error {
+	marker := filepath.Join(f.dir, folder)
 	if err := os.Mkdir(marker, 0700); err != nil && !os.IsExist(err) {
 		return err
 	}
@@ -113,7 +116,7 @@ func retireSourceLocks(dir, signer string, copies, signerCopies []string, root, 
 				return e
 			}
 		}
-		l, e := offlineLock(f.dir, f.name)
+		l, e := OfflineLock(f.dir, f.name)
 		if e != nil {
 			return fmt.Errorf("stop Core and signer before retirement: %w", e)
 		}

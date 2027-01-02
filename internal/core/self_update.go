@@ -171,7 +171,10 @@ func newSelfUpdateController(store *Store, releaseCache *desktopReleaseCache, ru
 	canApply := false
 	reason := ""
 	externalMode := strings.TrimSpace(cfg.ExternalTriggerPath) != ""
+	pairErr := CheckStandaloneUpdate(cfg.DataDir)
 	switch {
+	case pairErr != nil:
+		reason = pairErr.Error()
 	case len(cfg.ManifestPubKey) != ed25519.PublicKeySize:
 		reason = "Unsigned development build; install an official signed release to enable in-app updates."
 	case cfg.SeparateSigner && !externalMode:
@@ -206,7 +209,9 @@ func newSelfUpdateController(store *Store, releaseCache *desktopReleaseCache, ru
 			Phase:          "idle",
 		},
 	}
-	ctrl.confirmPendingUpdateStartup()
+	if pairErr == nil {
+		ctrl.confirmPendingUpdateStartup()
+	}
 	return ctrl
 }
 
@@ -375,6 +380,9 @@ func (c *SelfUpdateController) ApplySync(ctx context.Context) (SelfUpdateStatusV
 func (c *SelfUpdateController) apply(ctx context.Context, background bool) (SelfUpdateStatusView, error) {
 	if !c.CanApply() {
 		return c.Status(ctx), c.unavailableErr()
+	}
+	if err := CheckStandaloneUpdate(c.cfg.DataDir); err != nil {
+		return SelfUpdateStatusView{Reason: err.Error(), Phase: "idle", CurrentVersion: c.cfg.CurrentVersion}, err
 	}
 	if trigPath := strings.TrimSpace(c.cfg.ExternalTriggerPath); trigPath != "" {
 		return c.externalStatus(ctx, true)
@@ -653,4 +661,9 @@ func GuardReleaseHistory(dir string, offer update.DesktopManifest, sha string, a
 		Write:     WritePrivateJSON,
 	}
 	return files.GuardReleaseHistory(dir, offer, sha, apply)
+}
+
+// CheckStandaloneUpdate applies the same paired-profile guard to installer and Core updates.
+func CheckStandaloneUpdate(data string) error {
+	return update.CheckStandaloneUpdate(data)
 }

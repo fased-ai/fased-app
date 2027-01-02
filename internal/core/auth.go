@@ -146,8 +146,8 @@ func (s *Store) issueClaimCode(ctx context.Context, scope string) (ClaimCode, er
 	return result, nil
 }
 func (s *Store) Claim(ctx context.Context, code, password string) (string, error) {
-	if !auth.ValidPassword(password) {
-		return "", errors.New("use a password of at least 8 characters and at most 1024 bytes")
+	if err := validateOwnerPassword(password); err != nil {
+		return "", err
 	}
 	s.authMu.Lock()
 	var hash string
@@ -623,4 +623,11 @@ func csrfToken(token string) string {
 		}
 	}
 	return auth.CSRFToken(token)
+}
+
+func validateOwnerPassword(password string) error {
+	if !auth.ValidPassword(password) {
+		return errors.New("use a password of at least 8 characters and at most 1024 bytes")
+	}
+	return nil
 }

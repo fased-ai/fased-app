@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"io"
 	"strings"
+	"unicode"
 )
 
 // UniqueJSON verifies that raw decodes as a single JSON value with unique object keys
@@ -21,6 +22,18 @@ func UniqueJSON(raw []byte, budgets ...int) bool {
 // and duplicate members before combining identity and metering from a frame.
 func uniqueReceipt(raw string) bool {
 	return uniqueJSON([]byte(raw), len(raw), false, true)
+}
+
+// Match encoding/json's struct field equivalence (strings.EqualFold).
+// Lowercasing alone can miss aliases or collapse unrelated names.
+func billingFieldRune(r rune) rune {
+	for {
+		next := unicode.SimpleFold(r)
+		if next <= r {
+			return next
+		}
+		r = next
+	}
 }
 
 // In a non-null record array, encoding/json would silently accept null
@@ -50,7 +63,7 @@ func uniqueJSON(raw []byte, budget int, nonNullRecords, foldKeys bool) bool {
 				key, err := d.Token()
 				name, ok := key.(string)
 				if foldKeys || nonNullRecords && depth == 1 {
-					name = strings.ToLower(name)
+					name = strings.Map(billingFieldRune, name)
 				}
 				if err != nil || !ok || keys[name] {
 					return false

@@ -9,10 +9,12 @@ import (
 	"fmt"
 	"math"
 	"math/big"
+	"path/filepath"
 	"strconv"
 	"strings"
 
 	"github.com/fased-ai/fased-app/internal/fillevent"
+	"github.com/fased-ai/fased-app/internal/sqliteutil"
 )
 
 // Posting transfers one exact quantity between two accounts in one asset.
@@ -275,6 +277,10 @@ func (s *Service) replayBoundFills(ctx context.Context, ref VenueOrderRef) (bool
 }
 
 func (s *Service) replayOrderFills(ctx context.Context, ref VenueOrderRef, recovered bool) error {
+	// A later binding must never convert a reviewed observation into a delivery.
+	if ref.Venue == "hyperliquid" && ref.Network == "testnet" && s.cfg.ReviewedHistory.orders[ref.OrderID] {
+		return ErrExecutionUncertain
+	}
 	s.opMu.Lock()
 	p, err := s.store.activeVenuePlan(ctx, ref)
 	if errors.Is(err, ErrPlanNotFound) {
@@ -591,6 +597,16 @@ func (st *store) nextPendingPaper(ctx context.Context, after string) (PaperFill,
 }
 
 func (s *Service) deliverPaperFill(ctx context.Context, f PaperFill, leg *paperCloseEvent) error {
+	if s.cfg.PaperGeneration != 0 && (f.Recovered || s.cfg.OnPaperFill == nil) {
+		return ErrExecutionUncertain
+	}
+	if s.cfg.PaperGeneration != 0 {
+		// The FULL commit precedes its independent delivery receipt. Keep
+		// the matching WAL index durable before entering either callback.
+		if err := sqliteutil.PersistWALIndex(filepath.Join(s.store.dir, tradeDBName)); err != nil {
+			return errors.Join(ErrExecutionUncertain, err)
+		}
+	}
 	if leg != nil {
 		if s.cfg.OnPaperPositionClosed == nil {
 			return ErrExecutionUncertain
@@ -605,6 +621,9 @@ func (s *Service) deliverPaperFill(ctx context.Context, f PaperFill, leg *paperC
 		}
 	} else if leg == nil {
 		return ErrExecutionUncertain
+	}
+	if s.cfg.PaperGeneration != 0 {
+		return s.store.acknowledgePairedFill(ctx, s.cfg.PaperGeneration, f, leg)
 	}
 	st := s.store
 	st.mu.RLock()
