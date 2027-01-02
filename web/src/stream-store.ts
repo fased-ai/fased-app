@@ -169,6 +169,14 @@ export class CrosshairBus {
   };
 }
 
+function deliverFrame(listener: StreamListener, msg: StreamEnvelope): void {
+  try {
+    listener(msg);
+  } catch {
+    // A broken pane must not interrupt other subscribers or disconnect cleanup.
+  }
+}
+
 /**
  * FasedStreamClient maintains a single multiplexed Core <-> UI WebSocket
  * (with automatic Wails/error fallback to multiplexed SSE) outside React and
@@ -263,7 +271,7 @@ export class FasedStreamClient {
     this.rejected.set(topic, error);
     if (isPrivate(topic)) this.invalidateRisk(topic);
     for (const listener of [...(this.topics.get(topic) ?? [])])
-      listener({ type: "error", topic, error, gap: true });
+      deliverFrame(listener, { type: "error", topic, error, gap: true });
   }
 
   private selection() {
@@ -344,7 +352,7 @@ export class FasedStreamClient {
 
   subscribe(topic: string, listener: StreamListener): () => void {
     const cleanTopic = topic.trim();
-    if (!cleanTopic) return () => {};
+    if (this.disposed || !cleanTopic) return () => {};
 
     let set = this.topics.get(cleanTopic);
     const isNewTopic = !set;
@@ -354,7 +362,13 @@ export class FasedStreamClient {
     }
     set.add(listener);
     const error = this.rejected.get(cleanTopic);
-    if (error) listener({ type: "error", topic: cleanTopic, error, gap: true });
+    if (error)
+      deliverFrame(listener, {
+        type: "error",
+        topic: cleanTopic,
+        error,
+        gap: true,
+      });
 
     if (isNewTopic && this.binding.mode === "ready" && !this.disposed) {
       if (this.ws && this.ws.readyState === WS_OPEN) {
@@ -427,7 +441,7 @@ export class FasedStreamClient {
       )
         continue;
       for (const listener of [...listeners]) {
-        listener({
+        deliverFrame(listener, {
           type: "event",
           topic,
           event: "riskSync",
@@ -821,7 +835,8 @@ export class FasedStreamClient {
         return;
       }
       this.earlyReady.delete(topic);
-      for (const listener of [...(this.topics.get(topic) ?? [])]) listener(msg);
+      for (const listener of [...(this.topics.get(topic) ?? [])])
+        deliverFrame(listener, msg);
       return;
     }
     if (isEvent && topic) this.enqueueFrame(topic, msg);
@@ -888,7 +903,10 @@ export class FasedStreamClient {
             timestamp?: number;
           }
         | undefined;
-      if (prevPayload?.mids && nextPayload?.mids && !nextPayload.full) {
+      // Validate before merging. A later valid frame would otherwise relabel
+      // earlier observations from a different network.
+      if (nextPayload?.venue !== topic.slice("allmids:".length)) return;
+      if (prevPayload?.mids && nextPayload.mids && !nextPayload.full) {
         this.pendingLatest.set(topic, {
           ...msg,
           payload: {
@@ -936,7 +954,7 @@ export class FasedStreamClient {
       for (const msg of list) {
         for (const fn of [...listeners]) {
           if (gen !== this.runGeneration) return;
-          fn(msg);
+          deliverFrame(fn, msg);
         }
       }
     }
@@ -998,7 +1016,7 @@ export class FasedStreamClient {
       if (!listeners) continue;
       for (const fn of [...listeners]) {
         if (gen !== this.runGeneration) return;
-        fn(msg);
+        deliverFrame(fn, msg);
       }
     }
 
@@ -1008,7 +1026,7 @@ export class FasedStreamClient {
       for (const msg of list) {
         for (const fn of [...listeners]) {
           if (gen !== this.runGeneration) return;
-          fn(msg);
+          deliverFrame(fn, msg);
         }
       }
     }

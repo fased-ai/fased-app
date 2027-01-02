@@ -427,6 +427,92 @@ describe("FasedStreamClient and CrosshairBus", () => {
     client.dispose();
   });
 
+  it("keeps wrong-network mids out of coalesced frames", async () => {
+    const client = new FasedStreamClient({
+      createWebSocket: (url, protocols) => new MockWebSocket(url, protocols),
+      isWails: () => false,
+      resolveWSURL: () => "ws://127.0.0.1:8080/api/v1/stream",
+    });
+    client.setCore({
+      mode: "ready",
+      request: vi.fn().mockResolvedValue({ ticket: "local" }),
+      streamGet: vi.fn(),
+    });
+    const topic = "allmids:lighter_testnet";
+    const seen = vi.fn();
+    client.subscribe(topic, seen);
+    await vi.advanceTimersByTimeAsync(0);
+    const socket = MockWebSocket.instances[0];
+    socket.triggerOpen();
+    const frame = (
+      venue: string,
+      mids: Record<string, number>,
+      timestamp: number,
+    ) =>
+      socket.triggerMessage({
+        type: "event",
+        topic,
+        payload: { venue, mids, timestamp },
+      });
+    frame("lighter", { BTC: 99 }, 1);
+    frame("lighter_testnet", { ETH: 10 }, 2);
+    await vi.advanceTimersByTimeAsync(20);
+    frame("lighter_testnet", { BTC: 11 }, 3);
+    frame("lighter", { ETH: 100 }, 4);
+    await vi.advanceTimersByTimeAsync(20);
+    expect(seen.mock.calls.map(([m]) => m.payload.mids)).toEqual([
+      { ETH: 10 },
+      { BTC: 11 },
+    ]);
+    client.dispose();
+  });
+
+  it("isolates a failing pane during flush and risk invalidation", async () => {
+    const client = new FasedStreamClient({
+      createWebSocket: (url, protocols) => new MockWebSocket(url, protocols),
+      isWails: () => false,
+      resolveWSURL: () => "ws://127.0.0.1:8080/api/v1/stream",
+    });
+    client.setCore({
+      mode: "ready",
+      request: vi.fn().mockResolvedValue({ ticket: "local" }),
+      streamGet: vi.fn(),
+    });
+    const fail = () => {
+      throw new Error("failed pane");
+    };
+    const trades = vi.fn(),
+      risk = vi.fn();
+    const topic = "trade:hyperliquid:BTC",
+      account = "hl_user:account:vault";
+    client.subscribe(topic, fail);
+    client.subscribe(topic, trades);
+    client.subscribe(account, fail);
+    client.subscribe(account, risk);
+    await vi.advanceTimersByTimeAsync(0);
+    const socket = MockWebSocket.instances[0];
+    socket.triggerOpen();
+    for (const payload of [1, 2])
+      socket.triggerMessage({ type: "event", topic, payload });
+    await vi.advanceTimersByTimeAsync(20);
+    expect(trades.mock.calls.map(([m]) => m.payload)).toEqual([1, 2]);
+    socket.triggerClose();
+    expect(risk.mock.lastCall?.[0]).toMatchObject({
+      event: "riskSync",
+      payload: { data: "pending" },
+    });
+    expect(client.getCoverage().acknowledged).toEqual([]);
+    client.dispose();
+  });
+
+  it("does not retain late subscriptions after disposal", () => {
+    const client = new FasedStreamClient();
+    client.dispose();
+    const off = client.subscribe("tasks", vi.fn());
+    expect(client.getCoverage().desired).toEqual([]);
+    off();
+  });
+
   it("invalidates Hyperliquid risk immediately on disconnect, including queued ready events", async () => {
     const client = new FasedStreamClient({
       createWebSocket: (url, protocols) => new MockWebSocket(url, protocols),
