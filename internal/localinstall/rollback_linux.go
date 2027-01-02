@@ -23,15 +23,29 @@ exec "$@" --custody-socket "$vault/app.sock" --custody-owner-socket "$vault/owne
 
 func rollbackUnit(m Manifest, unit string, protected bool) (string, error) {
 	prefix := "/bin/sh -ec '" + strings.NewReplacer("\n", " ", "$", "$$").Replace(signerFirst) + "' fased-rollback "
-	plain := strings.Replace(unit, "ExecStart="+prefix, "ExecStart=", 1)
+	// The signer-first wrapper must run *inside* the generated namespace.
+	// Match the complete sandbox argv, including both data path arguments.
+	p := Paths{Root: m.Root, Data: m.Data}
+	entry := "ExecStart="
+	bubble := entry + strings.Join(bubblewrapArgs(p), " ") + " "
+	if strings.Contains(unit, bubble) {
+		entry = bubble
+	}
+	plain := strings.Replace(unit, entry+prefix, entry, 1)
 	if !protected || m.Files[engineName] != released076 || m.Location == "remote" || m.ProviderFixture {
 		return plain, nil
 	}
-	launch := "ExecStart=" + quote(filepath.Join(m.Root, engineName)) + " serve --data-dir " + quote(m.Data) + " --listen "
-	if !strings.Contains(plain, "\n"+launch) && !strings.HasPrefix(plain, launch) {
+	launch := entry + quote(filepath.Join(m.Root, engineName)) + " serve --data-dir " + quote(m.Data) + " --listen "
+	if strings.Count(plain, "ExecStart=") != 1 || !(strings.Contains(plain, "\n"+launch) || strings.HasPrefix(plain, launch)) {
 		return "", errors.New("unsupported protected 0.7.6 service launcher")
 	}
-	return strings.Replace(plain, "ExecStart=", "ExecStart="+prefix, 1), nil
+	if entry == bubble {
+		expected, err := linuxDefinition(p, Options{Listen: m.Listen, Location: m.Location, PublicOrigin: m.PublicOrigin}, true)
+		if err != nil || string(expected) != plain {
+			return "", errors.New("unexpected protected Bubblewrap service definition")
+		}
+	}
+	return strings.Replace(plain, entry, entry+prefix, 1), nil
 }
 
 // Use the same read-only plan before stopping the service and again under
