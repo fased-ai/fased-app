@@ -868,7 +868,16 @@ export class FasedStreamClient {
 
   private enqueueFrame(topic: string, msg: StreamEnvelope): void {
     if (!this.topics.has(topic)) return;
-    if (this.isOrderedTopic(topic)) {
+    // Each mids delta has one source clock. Merging deltas can make an old
+    // quote appear fresh or replace a newer price before the store sees it.
+    const mids = topic.startsWith("allmids:");
+    if (
+      mids &&
+      (msg.payload as { venue?: string } | undefined)?.venue !==
+        topic.slice("allmids:".length)
+    )
+      return;
+    if (mids || this.isOrderedTopic(topic)) {
       let list = this.pendingTrades.get(topic);
       if (!list) {
         list = [];
@@ -884,39 +893,6 @@ export class FasedStreamClient {
         list.splice(0, list.length - cap);
         list[0] = { ...list[0], gap: true };
         this.refreshAfterGap();
-      }
-    } else if (topic.startsWith("allmids:")) {
-      const prev = this.pendingLatest.get(topic);
-      const prevPayload = prev?.payload as
-        | {
-            venue?: string;
-            full?: boolean;
-            mids?: Record<string, number>;
-            timestamp?: number;
-          }
-        | undefined;
-      const nextPayload = msg.payload as
-        | {
-            venue?: string;
-            full?: boolean;
-            mids?: Record<string, number>;
-            timestamp?: number;
-          }
-        | undefined;
-      // Validate before merging. A later valid frame would otherwise relabel
-      // earlier observations from a different network.
-      if (nextPayload?.venue !== topic.slice("allmids:".length)) return;
-      if (prevPayload?.mids && nextPayload.mids && !nextPayload.full) {
-        this.pendingLatest.set(topic, {
-          ...msg,
-          payload: {
-            ...nextPayload,
-            full: Boolean(prevPayload.full),
-            mids: { ...prevPayload.mids, ...nextPayload.mids },
-          },
-        });
-      } else {
-        this.pendingLatest.set(topic, msg);
       }
     } else {
       this.pendingLatest.set(topic, msg);

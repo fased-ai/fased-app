@@ -427,6 +427,50 @@ describe("FasedStreamClient and CrosshairBus", () => {
     client.dispose();
   });
 
+  it("keeps each symbol's source clock when mids arrive in one paint", async () => {
+    const { subscribeMids } = await import("./use-market-mids");
+    const { livePriceStore } = await import("./live-price-store");
+    const client = new FasedStreamClient({
+      createWebSocket: (url, protocols) => new MockWebSocket(url, protocols),
+      isWails: () => false,
+      resolveWSURL: () => "ws://127.0.0.1:8080/api/v1/stream",
+    });
+    client.setCore({
+      mode: "ready",
+      request: vi.fn().mockResolvedValue({ ticket: "local" }),
+      streamGet: vi.fn(),
+    });
+    const topic = "allmids:lighter_testnet";
+    const close = subscribeMids(client, "lighter", "testnet");
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      const socket = MockWebSocket.instances[0];
+      socket.triggerOpen();
+      const frame = (mids: Record<string, number>, timestamp: number) =>
+        socket.triggerMessage({
+          type: "event",
+          topic,
+          payload: { venue: "lighter_testnet", mids, timestamp },
+        });
+      const get = (symbol: string) =>
+        livePriceStore.getEntry("lighter", symbol, { network: "testnet" })!;
+      const now = Date.now();
+      frame({ BTC: 100 }, now - 30000);
+      frame({ ETH: 10 }, now);
+      await vi.advanceTimersByTimeAsync(20);
+      expect(livePriceStore.observation(get("BTC"))?.at).toBe(now - 30000);
+      expect(livePriceStore.observation(get("ETH"))?.at).toBe(now);
+      frame({ BTC: 102 }, now - 1000);
+      frame({ BTC: 99 }, now - 2000);
+      await vi.advanceTimersByTimeAsync(20);
+      expect(get("BTC").price).toBe(102);
+    } finally {
+      close();
+      client.dispose();
+      livePriceStore.reset();
+    }
+  });
+
   it("keeps wrong-network mids out of coalesced frames", async () => {
     const client = new FasedStreamClient({
       createWebSocket: (url, protocols) => new MockWebSocket(url, protocols),
