@@ -21,7 +21,6 @@ import (
 
 	"github.com/fased-ai/fased-app/internal/core"
 	"github.com/fased-ai/fased-app/internal/privateaccess"
-	"github.com/fased-ai/fased-app/internal/update"
 )
 
 var ErrRecoveryRequired = errors.New("Upgrade paused before stopping services. Use System to save a new verified encrypted backup with custody keys and candle history. Keep the protected signer and Paper Core running. If this version cannot confirm the backup, preserve the existing installation.")
@@ -259,7 +258,7 @@ func isSemverDowngrade(current, next string) bool {
 // CheckRollbackState runs before service shutdown or replacement. A valid
 // generation digest does not establish reader or protected signer compatibility.
 func CheckRollbackState(data, previous string) error {
-	if err := update.CheckStandaloneUpdate(data); err != nil {
+	if err := core.CheckStandaloneUpdate(data); err != nil {
 		return err
 	}
 	if _, err := os.Lstat(filepath.Join(data, "core.sqlite")); !errors.Is(err, os.ErrNotExist) {
@@ -307,7 +306,7 @@ func Install(ctx context.Context, paths Paths, options Options) (Manifest, error
 	if err != nil {
 		return Manifest{}, err
 	}
-	if err := update.CheckStandaloneUpdate(p.Data); err != nil {
+	if err := core.CheckStandaloneUpdate(p.Data); err != nil {
 		return Manifest{}, err
 	}
 	if options.Listen == "" {

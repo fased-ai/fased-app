@@ -171,7 +171,7 @@ func newSelfUpdateController(store *Store, releaseCache *desktopReleaseCache, ru
 	canApply := false
 	reason := ""
 	externalMode := strings.TrimSpace(cfg.ExternalTriggerPath) != ""
-	pairErr := update.CheckStandaloneUpdate(cfg.DataDir)
+	pairErr := CheckStandaloneUpdate(cfg.DataDir)
 	switch {
 	case pairErr != nil:
 		reason = pairErr.Error()
@@ -381,7 +381,7 @@ func (c *SelfUpdateController) apply(ctx context.Context, background bool) (Self
 	if !c.CanApply() {
 		return c.Status(ctx), c.unavailableErr()
 	}
-	if err := update.CheckStandaloneUpdate(c.cfg.DataDir); err != nil {
+	if err := CheckStandaloneUpdate(c.cfg.DataDir); err != nil {
 		return SelfUpdateStatusView{Reason: err.Error(), Phase: "idle", CurrentVersion: c.cfg.CurrentVersion}, err
 	}
 	if trigPath := strings.TrimSpace(c.cfg.ExternalTriggerPath); trigPath != "" {
@@ -661,4 +661,9 @@ func GuardReleaseHistory(dir string, offer update.DesktopManifest, sha string, a
 		Write:     WritePrivateJSON,
 	}
 	return files.GuardReleaseHistory(dir, offer, sha, apply)
+}
+
+// CheckStandaloneUpdate applies the same paired-profile guard to installer and Core updates.
+func CheckStandaloneUpdate(data string) error {
+	return update.CheckStandaloneUpdate(data)
 }
