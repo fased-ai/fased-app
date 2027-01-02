@@ -305,3 +305,51 @@ func TestA6LockAuditFault(t *testing.T) {
 		t.Fatal("corrupt latch opened")
 	}
 }
+
+func TestA6ClientReconnect(t *testing.T) {
+	ctx, cfg := t.Context(), a6Config(t)
+	s := a6Open(t, cfg)
+	if err := s.ConfigureOwnerAuth(ctx, a6Password); err != nil {
+		t.Fatal(err)
+	}
+	server, owner := pageSocket(t, s)
+	defer server.Close(context.Background())
+	defer owner.Close()
+	reader, err := NewSocketClient(server.SocketPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	if st, err := reader.GetVaultLockStatus(ctx); err != nil || st.Locked {
+		t.Fatal(st, err)
+	}
+	before, err := owner.LockVault(ctx, "manual", "owner")
+	if err != nil || !before.Locked {
+		t.Fatal(before, err)
+	}
+	check := func(c *SocketClient) {
+		t.Helper()
+		st, err := c.GetVaultLockStatus(ctx)
+		if err != nil || !st.Locked || st.LockedAt != before.LockedAt || st.LockedReason != before.LockedReason {
+			t.Fatal(st, err)
+		}
+		if _, err := c.CreateNativeWallet(ctx, "blocked", RoleTrading, "https://api.devnet.solana.com"); !errors.Is(err, ErrVaultLocked) {
+			t.Fatal("expected locked vault", err)
+		}
+	}
+	check(reader)
+	if err := server.Close(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reader.GetVaultLockStatus(ctx); err == nil {
+		t.Fatal("disconnected client reported status")
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	restarted, fresh := pageSocket(t, a6Open(t, cfg))
+	defer restarted.Close(context.Background())
+	defer fresh.Close()
+	check(reader)
+	check(fresh)
+}
