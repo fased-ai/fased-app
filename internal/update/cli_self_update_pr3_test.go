@@ -311,3 +311,30 @@ func TestLinuxRollbackPairPreflight(t *testing.T) {
 		})
 	}
 }
+
+func TestPairedArchiveBeforeStop(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("Linux Paper pair")
+	}
+	for _, name := range []string{"paper.authority", "signer-vault/paper.authority"} {
+		t.Run(name, func(t *testing.T) {
+			data, dir := t.TempDir(), t.TempDir()
+			marker := filepath.Join(data, name)
+			if err := os.MkdirAll(filepath.Dir(marker), 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(marker, []byte("/controlled/epoch\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			path, sum := buildTestTarGzArchive(t, "fased-app", []byte("candidate"))
+			dst := filepath.Join(dir, "fased-app")
+			if err := os.WriteFile(dst, []byte("current"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			_, err := SelfUpdateCLI(t.Context(), CLISelfUpdateOptions{DataDir: data, TargetDir: dir, CurrentVersion: "0.7.5", FromArchivePath: path, FromArchiveSHA256: sum, BeforeSwap: func(context.Context) (bool, error) { t.Fatal("attempted stop of enrolled pair"); return false, nil }})
+			if got, e := os.ReadFile(dst); err == nil || e != nil || string(got) != "current" {
+				t.Fatalf("paired archive swap: %v %v", err, e)
+			}
+		})
+	}
+}

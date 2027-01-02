@@ -563,3 +563,29 @@ func TestLocalServiceArgs(t *testing.T) {
 		}
 	}
 }
+
+func TestPairedInstallRefusesReplacement(t *testing.T) {
+	p, engine := installFixture(t)
+	opts := Options{Engine: engine, Location: "local"}
+	if _, err := Install(t.Context(), p, opts); err != nil {
+		t.Fatal(err)
+	}
+	receipt := filepath.Join(p.Root, "install.json")
+	before, err := os.ReadFile(receipt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(p.Data, "paper.authority"), []byte("/controlled/epoch\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(engine, []byte("different engine"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	opts.Upgrade = true
+	if _, err := Install(t.Context(), p, opts); err == nil || !strings.Contains(err.Error(), "paired Paper") {
+		t.Errorf("ordinary upgrade returned %v", err)
+	}
+	if got, err := os.ReadFile(receipt); err != nil || string(got) != string(before) {
+		t.Fatal("installation receipt changed")
+	}
+}

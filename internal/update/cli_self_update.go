@@ -302,6 +302,11 @@ func safeDownloadToTempFile(ctx context.Context, cli *http.Client, rawURL, targe
 // extracts binaries safely, and atomically swaps them in TargetDir with automatic
 // rollback on verification or restart health-check failure.
 func SelfUpdateCLI(ctx context.Context, opts CLISelfUpdateOptions) (CLISelfUpdateResult, error) {
+	if !opts.CheckOnly {
+		if err := CheckStandaloneUpdate(opts.DataDir); err != nil {
+			return CLISelfUpdateResult{}, err
+		}
+	}
 	goos := strings.ToLower(strings.TrimSpace(opts.GOOS))
 	if goos == "" {
 		goos = runtime.GOOS
@@ -596,6 +601,9 @@ func SelfUpdateCLI(ctx context.Context, opts CLISelfUpdateOptions) (CLISelfUpdat
 		}
 	}
 	var wasRunning bool
+	if err := CheckStandaloneUpdate(opts.DataDir); err != nil {
+		return res, err
+	}
 	if opts.BeforeSwap != nil {
 		var bErr error
 		wasRunning, bErr = opts.BeforeSwap(ctx)
