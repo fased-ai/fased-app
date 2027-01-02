@@ -256,6 +256,18 @@ export class FasedStreamClient {
     };
   }
 
+  private notify(
+    listeners: Set<StreamListener>,
+    msg: StreamEnvelope,
+    gen = this.runGeneration,
+  ) {
+    // Snapshot additions, but respect unsubscribe even during this delivery.
+    for (const listener of [...listeners]) {
+      if (gen !== this.runGeneration) return;
+      if (listeners.has(listener)) deliverFrame(listener, msg);
+    }
+  }
+
   private clearAck(topic: string) {
     clearTimeout(this.pendingAcks.get(topic));
     this.pendingAcks.delete(topic);
@@ -270,8 +282,9 @@ export class FasedStreamClient {
     this.pendingTrades.delete(topic);
     this.rejected.set(topic, error);
     if (isPrivate(topic)) this.invalidateRisk(topic);
-    for (const listener of [...(this.topics.get(topic) ?? [])])
-      deliverFrame(listener, { type: "error", topic, error, gap: true });
+    const listeners = this.topics.get(topic);
+    if (listeners)
+      this.notify(listeners, { type: "error", topic, error, gap: true });
   }
 
   private selection() {
@@ -440,14 +453,12 @@ export class FasedStreamClient {
         (only ? topic !== only : !this.selected.has(topic))
       )
         continue;
-      for (const listener of [...listeners]) {
-        deliverFrame(listener, {
-          type: "event",
-          topic,
-          event: "riskSync",
-          payload: { data: "pending" },
-        });
-      }
+      this.notify(listeners, {
+        type: "event",
+        topic,
+        event: "riskSync",
+        payload: { data: "pending" },
+      });
     }
   }
 
@@ -835,8 +846,8 @@ export class FasedStreamClient {
         return;
       }
       this.earlyReady.delete(topic);
-      for (const listener of [...(this.topics.get(topic) ?? [])])
-        deliverFrame(listener, msg);
+      const listeners = this.topics.get(topic);
+      if (listeners) this.notify(listeners, msg);
       return;
     }
     if (isEvent && topic) this.enqueueFrame(topic, msg);
@@ -928,10 +939,7 @@ export class FasedStreamClient {
       const listeners = this.topics.get(topic);
       if (!listeners) continue;
       for (const msg of list) {
-        for (const fn of [...listeners]) {
-          if (gen !== this.runGeneration) return;
-          deliverFrame(fn, msg);
-        }
+        this.notify(listeners, msg, gen);
       }
     }
   }
@@ -990,20 +998,14 @@ export class FasedStreamClient {
     for (const [topic, msg] of latestEntries) {
       const listeners = this.topics.get(topic);
       if (!listeners) continue;
-      for (const fn of [...listeners]) {
-        if (gen !== this.runGeneration) return;
-        deliverFrame(fn, msg);
-      }
+      this.notify(listeners, msg, gen);
     }
 
     for (const [topic, list] of tradeEntries) {
       const listeners = this.topics.get(topic);
       if (!listeners) continue;
       for (const msg of list) {
-        for (const fn of [...listeners]) {
-          if (gen !== this.runGeneration) return;
-          deliverFrame(fn, msg);
-        }
+        this.notify(listeners, msg, gen);
       }
     }
   }

@@ -718,6 +718,32 @@ describe("FasedStreamClient and CrosshairBus", () => {
   }
 
   it.each(["ws", "sse"])(
+    "skips %s listeners removed by an earlier callback in the same delivery",
+    async (mode) => {
+      for (const topic of [
+        "trade:hyperliquid:BTC",
+        "tasks",
+        "hl_user:account:vault",
+      ]) {
+        const { client, send, seen } = await gapStream(mode, topic);
+        const removed = vi.fn();
+        const off = client.subscribe(topic, removed);
+        seen.mockImplementationOnce(off);
+        send({
+          type: "event",
+          topic,
+          event: topic.startsWith("hl_user") ? "riskSync" : "update",
+          payload: { data: "pending" },
+        });
+        await vi.advanceTimersByTimeAsync(20);
+        expect(seen).toHaveBeenCalledOnce();
+        expect.soft(removed, topic).not.toHaveBeenCalled();
+        client.dispose();
+      }
+    },
+  );
+
+  it.each(["ws", "sse"])(
     "preserves only the strongest %s task lookup gap across same-frame logs",
     async (mode) => {
       const { client, send, refresh, seen, replace } = await gapStream(
