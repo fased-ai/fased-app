@@ -26,11 +26,13 @@ export function subscribeMids(client: Stream, venue: Venue, network: Network) {
   }
   let feed = feeds.get(topic);
   if (!feed) {
+    const expectedVenue = topic.slice("allmids:".length);
     const stop = client.subscribe(topic, (frame) => {
       if (feeds.get(topic) !== feed) return;
       const data = frame.payload as
-        { mids?: Record<string, number>; timestamp?: number } | undefined;
-      if (data?.mids)
+        | { venue?: string; mids?: Record<string, number>; timestamp?: number }
+        | undefined;
+      if (data?.mids && data.venue === expectedVenue)
         livePriceStore.applyAllMids(venue, data.mids, data.timestamp, network);
     });
     feed = { users: 0, stop };

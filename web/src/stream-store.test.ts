@@ -1397,7 +1397,15 @@ it("shares a price publisher per stream and network until the last pane leaves",
     expect(subscribe).toHaveBeenCalledTimes(2);
     const [topic, receive] = subscribe.mock.calls[0];
     expect(topic).toBe("allmids:lighter_testnet");
-    receive({ type: "data", payload: { mids: { BTC: 10 }, timestamp: 12 } });
+    receive({
+      type: "data",
+      payload: { venue: "lighter", mids: { BTC: 99 }, timestamp: 15 },
+    });
+    expect(apply).not.toHaveBeenCalled();
+    receive({
+      type: "data",
+      payload: { venue: "lighter_testnet", mids: { BTC: 10 }, timestamp: 12 },
+    });
     expect(apply).toHaveBeenCalledExactlyOnceWith(
       "lighter",
       { BTC: 10 },
@@ -1409,7 +1417,10 @@ it("shares a price publisher per stream and network until the last pane leaves",
     expect(stop).not.toHaveBeenCalled();
     closeBridge();
     const reopened = subscribeMids(client, "lighter", "testnet");
-    receive({ type: "data", payload: { mids: { BTC: 99 }, timestamp: 15 } });
+    receive({
+      type: "data",
+      payload: { venue: "lighter_testnet", mids: { BTC: 99 }, timestamp: 15 },
+    });
     expect(apply).toHaveBeenCalledTimes(1);
     reopened();
     expect(stop).toHaveBeenCalledTimes(2);
