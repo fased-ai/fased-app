@@ -647,3 +647,47 @@ func TestTelegramRunPollingLoopIdleDoesNotReportActiveUntilEnabled(t *testing.T)
 	cancel()
 	<-done
 }
+
+func TestRecipientRevokedDuringSend(t *testing.T) {
+	for _, kind := range []string{"notification", "test"} {
+		t.Run(kind, func(t *testing.T) {
+			ctx := t.Context()
+			db, err := automation.NewService(automation.Config{DataDir: t.TempDir()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			var svc *Service
+			calls := 0
+			svc, err = NewService(Config{Secrets: db, Hooks: &taskMockHooks{}, HTTPTransport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				calls++
+				if calls == 1 {
+					_, err := svc.SaveConfig(ctx, ConfigInput{Enabled: true, AllowedChatIDs: []int64{101}})
+					if err != nil {
+						return nil, err
+					}
+				}
+				return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{"ok":true}`))}, nil
+			})})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := svc.SaveConfig(ctx, ConfigInput{Enabled: true, BotToken: "987654321:XYZ_valid_secret_token_987654321", AllowedChatIDs: []int64{101, 202}}); err != nil {
+				t.Fatal(err)
+			}
+			if kind == "test" {
+				if _, err := svc.SendTest(ctx); err == nil {
+					t.Error("reported complete test delivery")
+				}
+			} else if status := svc.SendNotification(ctx, automation.Notification{Urgency: 1}); status != "configuration-changed" {
+				t.Error("reported complete notification delivery")
+			}
+			if got := svc.listReceipts(); calls != 1 || len(got) != 1 || got[0].ChatID != 101 || got[0].Status != "sent" {
+				t.Fatalf("calls=%d receipts=%v", calls, got)
+			}
+			if _, err := svc.SendTest(ctx); err != nil || calls != 2 {
+				t.Fatalf("fresh send: %d %v", calls, err)
+			}
+		})
+	}
+}
