@@ -1384,6 +1384,9 @@ func TestSelfKeeperRPCBudgetIdleSweepDataSliceAndCache(t *testing.T) {
 	if _, err := eng.TriggerSelfKeeperSweep(ctx); err != nil {
 		t.Fatalf("1-wallet idle sweep 1 failed: %v", err)
 	}
+	// A cold global read starts a recent-round backfill. Charge its RPCs to
+	// the sweep that started it before sampling counters or advancing time.
+	eng.waitBackgroundSync()
 	rpcMu.Lock()
 	dasCalls := methodCounts["getAssetsByOwner"]
 	firstSweepGMA := methodCounts["getMultipleAccounts"]
@@ -1403,6 +1406,7 @@ func TestSelfKeeperRPCBudgetIdleSweepDataSliceAndCache(t *testing.T) {
 	if _, err := eng.TriggerSelfKeeperSweep(ctx); err != nil {
 		t.Fatalf("1-wallet idle sweep 2 failed: %v", err)
 	}
+	eng.waitBackgroundSync()
 	rpcMu.Lock()
 	secondSweepGMA := methodCounts["getMultipleAccounts"]
 	secondSweepDAS := methodCounts["getAssetsByOwner"]
