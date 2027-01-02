@@ -1,6 +1,7 @@
 package backup
 
 import (
+	"context"
 	"crypto/sha256"
 	"database/sql"
 	"errors"
@@ -10,6 +11,27 @@ import (
 
 	"github.com/fased-ai/fased-app/internal/sqliteutil"
 )
+
+// ColdUpgradeIdentity checks the financial WAL and reads the instance identity
+// from the same offline profile whose Core lock the installer holds.
+func (l *InstanceLock) ColdUpgradeIdentity(ctx context.Context) (string, error) {
+	if l == nil || l.file == nil || filepath.Base(l.file.Name()) != "instance.lock" {
+		return "", errors.New("upgrade requires the Core instance lock")
+	}
+	held, err := l.file.Stat()
+	if err != nil {
+		return "", err
+	}
+	current, err := os.Lstat(l.file.Name())
+	if err != nil || !os.SameFile(held, current) {
+		return "", errors.New("Core instance lock changed during upgrade")
+	}
+	dir := filepath.Dir(l.file.Name())
+	if err := CheckColdFinancialWAL(ctx, dir); err != nil {
+		return "", err
+	}
+	return RetirementIdentity(filepath.Join(dir, "core.sqlite"))
+}
 
 // RetirementIdentity compares only clean, offline databases. Immutable reads
 // leave no sidecars. Never expose the instance ID or sealed signer material.

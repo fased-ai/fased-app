@@ -11,7 +11,6 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/fased-ai/fased-app/internal/backup"
 	"github.com/fased-ai/fased-app/internal/core"
 	"github.com/fased-ai/fased-app/internal/custody"
 )
@@ -25,7 +24,7 @@ type legacyUpgrade struct {
 	state         map[string]string
 }
 
-func coldPair(m Manifest, f func() error) error {
+func coldPair(m Manifest, f func(*core.InstanceLock) error) error {
 	lock, err := core.LockInstance(filepath.Join(m.Data, "instance.lock"))
 	if err != nil {
 		return err
@@ -36,7 +35,7 @@ func coldPair(m Manifest, f func() error) error {
 		return err
 	}
 	defer release()
-	return f()
+	return f(lock)
 }
 
 func profileDigests(root string) (map[string]string, error) {
@@ -85,12 +84,9 @@ func guardLegacyUpgrade(ctx context.Context, m Manifest, o Options, next map[str
 		return nil, err
 	}
 	u := &legacyUpgrade{prior: m, next: next, dir: filepath.Join(m.Root, ".rollback-076")}
-	err = coldPair(m, func() error {
-		if err := backup.CheckColdFinancialWAL(ctx, m.Data); err != nil {
-			return err
-		}
+	err = coldPair(m, func(lock *core.InstanceLock) error {
 		var err error
-		u.identity, err = backup.RetirementIdentity(filepath.Join(m.Data, "core.sqlite"))
+		u.identity, err = lock.ColdUpgradeIdentity(ctx)
 		if err != nil {
 			return err
 		}
@@ -253,7 +249,7 @@ func (u *legacyUpgrade) finish(ctx context.Context, m Manifest, cause error) err
 			err = removeShortcut(m)
 		}
 		if err == nil {
-			err = coldPair(u.prior, u.restore)
+			err = coldPair(u.prior, func(*core.InstanceLock) error { return u.restore() })
 		}
 	}
 	if err == nil {

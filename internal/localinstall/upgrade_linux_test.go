@@ -1,6 +1,7 @@
 package localinstall
 
 import (
+	"database/sql"
 	"os"
 	"path/filepath"
 	"testing"
@@ -88,5 +89,40 @@ func TestAbandonedActivationRefused(t *testing.T) {
 	}
 	if err := checkProviderFixture(p, false, filepath.Join(root, engineName)); err == nil {
 		t.Fatal("abandoned activation admitted")
+	}
+}
+
+func TestColdUpgradeIdentity(t *testing.T) {
+	dir := t.TempDir()
+	db, err := sql.Open("sqlite", filepath.Join(dir, "core.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("CREATE TABLE instance(id INTEGER PRIMARY KEY, instance_id TEXT); INSERT INTO instance VALUES(1,'prior')"); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	var prior *core.InstanceLock
+	err = coldPair(Manifest{Data: dir}, func(lock *core.InstanceLock) error {
+		prior = lock
+		got, err := lock.ColdUpgradeIdentity(t.Context())
+		if err != nil || got != bytesDigest([]byte("core.sqlite\x00prior")) {
+			t.Fatalf("wrong cold identity %q: %v", got, err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "agents.sqlite-wal"), []byte("missing database"), 0600); err != nil {
+			return err
+		}
+		if _, err := lock.ColdUpgradeIdentity(t.Context()); err == nil {
+			t.Fatal("accepted orphan financial WAL")
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := prior.ColdUpgradeIdentity(t.Context()); err == nil {
+		t.Fatal("accepted released lock")
 	}
 }
