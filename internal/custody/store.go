@@ -739,25 +739,44 @@ func (s *Service) tableHasColumnLocked(ctx context.Context, table, column string
 }
 
 func (s *Service) migrateDailyUsageClusterLocked(ctx context.Context) error {
-	// Resolve existing wallets' cluster so pre-Phase-1 rows migrate under their actual cluster.
-	walletClusters := make(map[string]string)
-	if wRows, err := s.db.QueryContext(ctx, `SELECT id, rpc_status_json FROM wallets`); err == nil {
-		for wRows.Next() {
-			var id, raw string
-			if wRows.Scan(&id, &raw) == nil {
-				var st WalletRPCStatus
-				_ = json.Unmarshal([]byte(raw), &st)
-				walletClusters[id] = firstStr(st.Cluster, "mainnet-beta")
-			}
-		}
-		_ = wRows.Close()
+	hasDaily, err := s.tableHasColumnLocked(ctx, "daily_usage", "cluster")
+	if err != nil {
+		return err
+	}
+	hasAsset, err := s.tableHasColumnLocked(ctx, "daily_asset_usage", "cluster")
+	if err != nil || (hasDaily && hasAsset) {
+		return err
 	}
 
-	if has, err := s.tableHasColumnLocked(ctx, "daily_usage", "cluster"); err == nil && !has {
-		tx, err := s.db.BeginTx(ctx, nil)
-		if err != nil {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	// Resolve legacy usage before replacing either table. A failed read must
+	// never turn a reservation into a missing row or a different cluster.
+	walletClusters := make(map[string]string)
+	wRows, err := tx.QueryContext(ctx, `SELECT id, rpc_status_json FROM wallets`)
+	if err != nil {
+		return err
+	}
+	defer wRows.Close()
+	for wRows.Next() {
+		var id, raw string
+		if err := wRows.Scan(&id, &raw); err != nil {
 			return err
 		}
+		var st WalletRPCStatus
+		if raw != "" && json.Unmarshal([]byte(raw), &st) != nil {
+			return errors.New("invalid wallet RPC status during usage migration")
+		}
+		walletClusters[id] = firstStr(st.Cluster, "mainnet-beta")
+	}
+	if err := wRows.Err(); err != nil {
+		return err
+	}
+
+	if !hasDaily {
 		if _, err := tx.ExecContext(ctx, `CREATE TABLE daily_usage_v2 (
 			wallet_id TEXT NOT NULL REFERENCES wallets(id) ON DELETE CASCADE,
 			cluster TEXT NOT NULL DEFAULT '',
@@ -766,12 +785,10 @@ func (s *Service) migrateDailyUsageClusterLocked(ctx context.Context) error {
 			reserved_raw INTEGER NOT NULL DEFAULT 0,
 			PRIMARY KEY (wallet_id, cluster, day_utc)
 		)`); err != nil {
-			_ = tx.Rollback()
 			return err
 		}
 		rows, err := tx.QueryContext(ctx, `SELECT wallet_id, day_utc, spent_raw, reserved_raw FROM daily_usage`)
 		if err != nil {
-			_ = tx.Rollback()
 			return err
 		}
 		type oldRow struct {
@@ -781,36 +798,33 @@ func (s *Service) migrateDailyUsageClusterLocked(ctx context.Context) error {
 		var legacy []oldRow
 		for rows.Next() {
 			var r oldRow
-			if rows.Scan(&r.wid, &r.day, &r.spent, &r.res) == nil {
-				legacy = append(legacy, r)
+			if err := rows.Scan(&r.wid, &r.day, &r.spent, &r.res); err != nil {
+				_ = rows.Close()
+				return errors.New("unreadable legacy daily usage")
 			}
+			legacy = append(legacy, r)
 		}
-		_ = rows.Close()
+		if err := rows.Err(); err != nil {
+			return err
+		}
 		for _, r := range legacy {
-			cl := firstStr(walletClusters[r.wid], "mainnet-beta")
-			if _, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO daily_usage_v2 (wallet_id, cluster, day_utc, spent_raw, reserved_raw) VALUES (?, ?, ?, ?, ?)`, r.wid, cl, r.day, r.spent, r.res); err != nil {
-				_ = tx.Rollback()
+			cl, ok := walletClusters[r.wid]
+			if !ok {
+				return errors.New("legacy usage missing wallet")
+			}
+			if _, err := tx.ExecContext(ctx, `INSERT INTO daily_usage_v2 (wallet_id, cluster, day_utc, spent_raw, reserved_raw) VALUES (?, ?, ?, ?, ?)`, r.wid, cl, r.day, r.spent, r.res); err != nil {
 				return err
 			}
 		}
 		if _, err := tx.ExecContext(ctx, `DROP TABLE daily_usage`); err != nil {
-			_ = tx.Rollback()
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, `ALTER TABLE daily_usage_v2 RENAME TO daily_usage`); err != nil {
-			_ = tx.Rollback()
-			return err
-		}
-		if err := tx.Commit(); err != nil {
 			return err
 		}
 	}
 
-	if has, err := s.tableHasColumnLocked(ctx, "daily_asset_usage", "cluster"); err == nil && !has {
-		tx, err := s.db.BeginTx(ctx, nil)
-		if err != nil {
-			return err
-		}
+	if !hasAsset {
 		if _, err := tx.ExecContext(ctx, `CREATE TABLE daily_asset_usage_v2 (
 			wallet_id TEXT NOT NULL REFERENCES wallets(id) ON DELETE CASCADE,
 			cluster TEXT NOT NULL DEFAULT '',
@@ -820,12 +834,10 @@ func (s *Service) migrateDailyUsageClusterLocked(ctx context.Context) error {
 			reserved_raw INTEGER NOT NULL DEFAULT 0,
 			PRIMARY KEY (wallet_id, cluster, asset_key, day_utc)
 		)`); err != nil {
-			_ = tx.Rollback()
 			return err
 		}
 		rows, err := tx.QueryContext(ctx, `SELECT wallet_id, asset_key, day_utc, spent_raw, reserved_raw FROM daily_asset_usage`)
 		if err != nil {
-			_ = tx.Rollback()
 			return err
 		}
 		type oldAssetRow struct {
@@ -835,31 +847,32 @@ func (s *Service) migrateDailyUsageClusterLocked(ctx context.Context) error {
 		var legacy []oldAssetRow
 		for rows.Next() {
 			var r oldAssetRow
-			if rows.Scan(&r.wid, &r.asset, &r.day, &r.spent, &r.res) == nil {
-				legacy = append(legacy, r)
+			if err := rows.Scan(&r.wid, &r.asset, &r.day, &r.spent, &r.res); err != nil {
+				_ = rows.Close()
+				return errors.New("unreadable legacy daily usage")
 			}
+			legacy = append(legacy, r)
 		}
-		_ = rows.Close()
+		if err := rows.Err(); err != nil {
+			return err
+		}
 		for _, r := range legacy {
-			cl := firstStr(walletClusters[r.wid], "mainnet-beta")
-			if _, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO daily_asset_usage_v2 (wallet_id, cluster, asset_key, day_utc, spent_raw, reserved_raw) VALUES (?, ?, ?, ?, ?, ?)`, r.wid, cl, r.asset, r.day, r.spent, r.res); err != nil {
-				_ = tx.Rollback()
+			cl, ok := walletClusters[r.wid]
+			if !ok {
+				return errors.New("legacy usage missing wallet")
+			}
+			if _, err := tx.ExecContext(ctx, `INSERT INTO daily_asset_usage_v2 (wallet_id, cluster, asset_key, day_utc, spent_raw, reserved_raw) VALUES (?, ?, ?, ?, ?, ?)`, r.wid, cl, r.asset, r.day, r.spent, r.res); err != nil {
 				return err
 			}
 		}
 		if _, err := tx.ExecContext(ctx, `DROP TABLE daily_asset_usage`); err != nil {
-			_ = tx.Rollback()
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, `ALTER TABLE daily_asset_usage_v2 RENAME TO daily_asset_usage`); err != nil {
-			_ = tx.Rollback()
-			return err
-		}
-		if err := tx.Commit(); err != nil {
 			return err
 		}
 	}
-	return nil
+	return tx.Commit()
 }
 
 // IsOwnedWalletAddress reports whether pubkey belongs to a wallet managed by this signer vault.
