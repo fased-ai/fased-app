@@ -2285,8 +2285,9 @@ export async function fetchAllMids(
       );
       sharedSignal.throwIfAborted();
       if (snap?.mids) {
+        if (snap.venue !== venue) throw new Error("Unexpected mid-price venue");
         livePriceStore.applyAllMids(
-          snap.venue || venue,
+          venue,
           snap.mids,
           snap.timestamp,
           opts?.network,

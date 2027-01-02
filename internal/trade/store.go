@@ -943,7 +943,16 @@ func (s *store) stopPaperBatch(ctx context.Context, k KillState, plans, bots []s
 		if json.Unmarshal(raw, &p) != nil || p.ID != id || p.Status != StatusActive || !p.Simulated || !paper(p.ExecutionMode, p.AccountID) {
 			return false
 		}
-		if len(p.prepareStop(k)) != 0 || writePlan(ctx, tx, p) != nil {
+		if len(p.prepareStop(k)) != 0 {
+			return false
+		}
+		// The active row is already known. Avoid a full plan upsert for
+		// each stop and require the same transition as the bot update.
+		payload, err := json.Marshal(p)
+		if err != nil {
+			return false
+		}
+		if err := requireTradeWrite(tx.ExecContext(ctx, "UPDATE trade_plans SET status=?,payload_json=?,updated_at=? WHERE id=? AND status=?", p.Status, string(payload), p.UpdatedAt, id, StatusActive)); err != nil {
 			return false
 		}
 	}

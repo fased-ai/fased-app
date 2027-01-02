@@ -319,6 +319,14 @@ func (st *store) retainReceipt(ctx context.Context, p OrderPlan) error {
 		if n, e := r.RowsAffected(); e != nil || n != 1 {
 			return errors.Join(ErrExecutionUncertain, e)
 		}
+		// A successful UPDATE can still be followed by a trigger rewriting
+		// the proof. Keep the original hold if recovery would see other bytes.
+		var stored int
+		if err := tx.QueryRowContext(ctx, `SELECT 1 FROM trade_reservations
+ WHERE id=? AND account=? AND network=? AND symbol=? AND receipt=?`,
+			p.ID, p.AccountID, p.ExecutionNetwork, p.Symbol, string(b)).Scan(&stored); err != nil {
+			return errors.Join(ErrExecutionUncertain, err)
+		}
 		if p.Venue == "polymarket" {
 			if err := claimIdentity(ctx, tx, p, "prediction:intent:"+p.ID); err != nil {
 				return err

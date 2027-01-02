@@ -169,6 +169,14 @@ export class CrosshairBus {
   };
 }
 
+function deliverFrame(listener: StreamListener, msg: StreamEnvelope): void {
+  try {
+    listener(msg);
+  } catch {
+    // A broken pane must not interrupt other subscribers or disconnect cleanup.
+  }
+}
+
 /**
  * FasedStreamClient maintains a single multiplexed Core <-> UI WebSocket
  * (with automatic Wails/error fallback to multiplexed SSE) outside React and
@@ -248,6 +256,18 @@ export class FasedStreamClient {
     };
   }
 
+  private notify(
+    listeners: Set<StreamListener>,
+    msg: StreamEnvelope,
+    gen = this.runGeneration,
+  ) {
+    // Snapshot additions, but respect unsubscribe even during this delivery.
+    for (const listener of [...listeners]) {
+      if (gen !== this.runGeneration) return;
+      if (listeners.has(listener)) deliverFrame(listener, msg);
+    }
+  }
+
   private clearAck(topic: string) {
     clearTimeout(this.pendingAcks.get(topic));
     this.pendingAcks.delete(topic);
@@ -262,8 +282,9 @@ export class FasedStreamClient {
     this.pendingTrades.delete(topic);
     this.rejected.set(topic, error);
     if (isPrivate(topic)) this.invalidateRisk(topic);
-    for (const listener of [...(this.topics.get(topic) ?? [])])
-      listener({ type: "error", topic, error, gap: true });
+    const listeners = this.topics.get(topic);
+    if (listeners)
+      this.notify(listeners, { type: "error", topic, error, gap: true });
   }
 
   private selection() {
@@ -344,7 +365,7 @@ export class FasedStreamClient {
 
   subscribe(topic: string, listener: StreamListener): () => void {
     const cleanTopic = topic.trim();
-    if (!cleanTopic) return () => {};
+    if (this.disposed || !cleanTopic) return () => {};
 
     let set = this.topics.get(cleanTopic);
     const isNewTopic = !set;
@@ -354,7 +375,13 @@ export class FasedStreamClient {
     }
     set.add(listener);
     const error = this.rejected.get(cleanTopic);
-    if (error) listener({ type: "error", topic: cleanTopic, error, gap: true });
+    if (error)
+      deliverFrame(listener, {
+        type: "error",
+        topic: cleanTopic,
+        error,
+        gap: true,
+      });
 
     if (isNewTopic && this.binding.mode === "ready" && !this.disposed) {
       if (this.ws && this.ws.readyState === WS_OPEN) {
@@ -426,14 +453,12 @@ export class FasedStreamClient {
         (only ? topic !== only : !this.selected.has(topic))
       )
         continue;
-      for (const listener of [...listeners]) {
-        listener({
-          type: "event",
-          topic,
-          event: "riskSync",
-          payload: { data: "pending" },
-        });
-      }
+      this.notify(listeners, {
+        type: "event",
+        topic,
+        event: "riskSync",
+        payload: { data: "pending" },
+      });
     }
   }
 
@@ -821,7 +846,8 @@ export class FasedStreamClient {
         return;
       }
       this.earlyReady.delete(topic);
-      for (const listener of [...(this.topics.get(topic) ?? [])]) listener(msg);
+      const listeners = this.topics.get(topic);
+      if (listeners) this.notify(listeners, msg);
       return;
     }
     if (isEvent && topic) this.enqueueFrame(topic, msg);
@@ -853,7 +879,16 @@ export class FasedStreamClient {
 
   private enqueueFrame(topic: string, msg: StreamEnvelope): void {
     if (!this.topics.has(topic)) return;
-    if (this.isOrderedTopic(topic)) {
+    // Each mids delta has one source clock. Merging deltas can make an old
+    // quote appear fresh or replace a newer price before the store sees it.
+    const mids = topic.startsWith("allmids:");
+    if (
+      mids &&
+      (msg.payload as { venue?: string } | undefined)?.venue !==
+        topic.slice("allmids:".length)
+    )
+      return;
+    if (mids || this.isOrderedTopic(topic)) {
       let list = this.pendingTrades.get(topic);
       if (!list) {
         list = [];
@@ -869,36 +904,6 @@ export class FasedStreamClient {
         list.splice(0, list.length - cap);
         list[0] = { ...list[0], gap: true };
         this.refreshAfterGap();
-      }
-    } else if (topic.startsWith("allmids:")) {
-      const prev = this.pendingLatest.get(topic);
-      const prevPayload = prev?.payload as
-        | {
-            venue?: string;
-            full?: boolean;
-            mids?: Record<string, number>;
-            timestamp?: number;
-          }
-        | undefined;
-      const nextPayload = msg.payload as
-        | {
-            venue?: string;
-            full?: boolean;
-            mids?: Record<string, number>;
-            timestamp?: number;
-          }
-        | undefined;
-      if (prevPayload?.mids && nextPayload?.mids && !nextPayload.full) {
-        this.pendingLatest.set(topic, {
-          ...msg,
-          payload: {
-            ...nextPayload,
-            full: Boolean(prevPayload.full),
-            mids: { ...prevPayload.mids, ...nextPayload.mids },
-          },
-        });
-      } else {
-        this.pendingLatest.set(topic, msg);
       }
     } else {
       this.pendingLatest.set(topic, msg);
@@ -934,10 +939,7 @@ export class FasedStreamClient {
       const listeners = this.topics.get(topic);
       if (!listeners) continue;
       for (const msg of list) {
-        for (const fn of [...listeners]) {
-          if (gen !== this.runGeneration) return;
-          fn(msg);
-        }
+        this.notify(listeners, msg, gen);
       }
     }
   }
@@ -996,20 +998,14 @@ export class FasedStreamClient {
     for (const [topic, msg] of latestEntries) {
       const listeners = this.topics.get(topic);
       if (!listeners) continue;
-      for (const fn of [...listeners]) {
-        if (gen !== this.runGeneration) return;
-        fn(msg);
-      }
+      this.notify(listeners, msg, gen);
     }
 
     for (const [topic, list] of tradeEntries) {
       const listeners = this.topics.get(topic);
       if (!listeners) continue;
       for (const msg of list) {
-        for (const fn of [...listeners]) {
-          if (gen !== this.runGeneration) return;
-          fn(msg);
-        }
+        this.notify(listeners, msg, gen);
       }
     }
   }

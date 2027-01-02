@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -149,8 +150,12 @@ func TestPR5G1SignerBackedMainnetLiveToggleAndForbidFlag(t *testing.T) {
 // Stop-Market/TP-SL market triggers include ±1.5% slippage, that native normalTpsl Brackets do NOT
 // double-close on EvaluateActive, and that @venue:<id> resolves cleanly.
 func TestPR5G1FiveEndpointHyperliquidStepUpDigestRetryAndBundledLeverage(t *testing.T) {
-	s := fixtureStore(t)
-	s.providerFixture = false
+	s := soakHLStore(t)
+	// Pin each decision and its mock candle to the same clock, but
+	// still advance the signing timestamp between challenge and retry.
+	start := s.now().Truncate(time.Second)
+	var elapsed atomic.Int64
+	s.now = func() time.Time { return start.Add(time.Duration(elapsed.Load())) }
 	ownerPass := "PR5G1-StepUp-Pass!2026"
 	rt := &soakHLTransport{nextOID: 7000}
 	s.marketDataTransport = rt
@@ -224,7 +229,7 @@ func TestPR5G1FiveEndpointHyperliquidStepUpDigestRetryAndBundledLeverage(t *test
 			t.Fatalf("%s: expected step_up_required + bindingDigest, got %s", name, firstData)
 		}
 		tok := mintPR5G1StepUp(t, ts.URL, token, csrf, ownerPass, "hyperliquid-sign", acctID, prompt.BindingDigest)
-		// Sleep 2ms so UnixMilli advances — proving lookupHLPrepared matches by digest instead of re-preparing!
+		elapsed.Add(int64(2 * time.Millisecond))
 		time.Sleep(2 * time.Millisecond)
 		secondCode, secondData := doPR5G1Req(t, http.MethodPost, ts.URL+path, ts.URL, token, csrf, tok, body)
 		if secondCode != 200 && secondCode != 201 {

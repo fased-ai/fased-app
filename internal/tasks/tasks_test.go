@@ -1066,6 +1066,12 @@ func TestStopNoticeRecovery(t *testing.T) {
 }
 
 func TestStopSurvivesNoticeFailure(t *testing.T) {
+	for _, fault := range []string{"ABORT,'denied'", "IGNORE"} {
+		t.Run(fault, func(t *testing.T) { checkStopNoticeFailure(t, fault) })
+	}
+}
+
+func checkStopNoticeFailure(t *testing.T, fault string) {
 	ctx := t.Context()
 	e, err := NewEngine(Config{DataDir: t.TempDir()})
 	if err != nil {
@@ -1076,7 +1082,7 @@ func TestStopSurvivesNoticeFailure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = e.store.db.Exec("CREATE TRIGGER deny_stop_alert BEFORE INSERT ON pending_stop_notices BEGIN SELECT RAISE(ABORT,'denied'); END"); err != nil {
+	if _, err = e.store.db.Exec("CREATE TRIGGER deny_stop_alert BEFORE INSERT ON pending_stop_notices BEGIN SELECT RAISE(" + fault + "); END"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = e.KillAll(ctx, "halt", "owner"); err == nil {
@@ -1279,6 +1285,15 @@ func TestOneAllowanceAcrossTriggers(t *testing.T) {
 }
 
 func TestManualReceiptFailureRetainsAllowance(t *testing.T) {
+	t.Run("receipt", func(t *testing.T) {
+		checkManualReceiptFailure(t, "CREATE TRIGGER fault BEFORE INSERT ON task_runs WHEN NEW.status='completed' BEGIN SELECT RAISE(ABORT,'fault'); END")
+	})
+	t.Run("notice", func(t *testing.T) {
+		checkManualReceiptFailure(t, "CREATE TRIGGER fault BEFORE INSERT ON task_signal_dedupe WHEN NEW.node_id='@core:pending-inbox' BEGIN SELECT RAISE(IGNORE); END")
+	})
+}
+
+func checkManualReceiptFailure(t *testing.T, fault string) {
 	ctx := t.Context()
 	calls := 0
 	cfg := Config{DataDir: t.TempDir(), DomainRunner: func(context.Context, Task, RunInput) (RunOutput, error) {
@@ -1294,7 +1309,7 @@ func TestManualReceiptFailureRetainsAllowance(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = e.store.db.Exec("CREATE TRIGGER fault BEFORE INSERT ON task_runs WHEN NEW.status='completed' BEGIN SELECT RAISE(ABORT,'fault'); END"); err != nil {
+	if _, err = e.store.db.Exec(fault); err != nil {
 		t.Fatal(err)
 	}
 	run, err := e.RunTaskNow(ctx, task.ID, RunInput{})
@@ -2667,5 +2682,53 @@ func TestReceiptPolicyEquality(t *testing.T) {
 	current.Constraints.MaxSpendUSD = math.NaN()
 	if ComputeTaskPolicyHash(current) != "" || sameReceiptPolicy(current, current) || sameReceiptPolicy(job, current) || sameReceiptPolicy(current, job) {
 		t.Fatal("accepted invalid policy")
+	}
+}
+
+func TestNoticeIgnoredAcknowledgement(t *testing.T) {
+	for _, table := range []string{"pending_stop_notices", "task_signal_dedupe"} {
+		t.Run(table, func(t *testing.T) {
+			ctx := t.Context()
+			e, err := NewEngine(Config{DataDir: t.TempDir()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer e.Close()
+			job, err := e.CreateTask(ctx, Task{Name: "Ignored acknowledgement", Status: StatusDraft, GoalDomain: GoalMonitoring, ScheduleKind: ScheduleOnce, ExecMode: ExecStandalone})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err = e.store.RecordRun(ctx, TaskRun{ID: "pending", TaskID: job.ID, Status: "failed"}, 0); err != nil {
+				t.Fatal(err)
+			}
+			if _, err = e.KillAll(ctx, "fixture", "owner"); err != nil {
+				t.Fatal(err)
+			}
+			if _, err = e.store.db.Exec("CREATE TRIGGER skip_ack BEFORE DELETE ON " + table + " BEGIN SELECT RAISE(IGNORE); END"); err != nil {
+				t.Fatal(err)
+			}
+			var seen []bool
+			project := func(_ context.Context, ev TaskEvent, recovery bool) error {
+				if !recovery {
+					t.Fatal("unexpected outbound path")
+				}
+				seen = append(seen, ev.Event == TasksKilled)
+				return nil
+			}
+			if err = e.DeliverNotices(ctx, nil, project); err == nil {
+				t.Fatal("reported success with a pending acknowledgement")
+			}
+			if _, err = e.store.db.Exec("DROP TRIGGER skip_ack"); err != nil {
+				t.Fatal(err)
+			}
+			for range 2 {
+				if err = e.DeliverNotices(ctx, nil, project); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if len(seen) != 3 || !seen[0] || seen[1] || seen[2] != (table == "pending_stop_notices") {
+				t.Fatalf("unexpected stop/run retries %v", seen)
+			}
+		})
 	}
 }

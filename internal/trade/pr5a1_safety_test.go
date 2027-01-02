@@ -682,7 +682,7 @@ func TestSnapshotObligationsBeyondHistory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.store.savePlan(ctx, OrderPlan{ID: "0", Status: StatusActive, UpdatedAt: 1, Simulated: true}); err != nil {
+	if err := s.store.savePlan(ctx, OrderPlan{ID: "0", Strategy: StrategyLimit, EntryPrice: 100, Status: StatusActive, UpdatedAt: 1, Simulated: true}); err != nil {
 		t.Fatal(err)
 	}
 	// Seed the history in bulk so this regression costs two durable writes.
@@ -715,7 +715,33 @@ func TestSnapshotObligationsBeyondHistory(t *testing.T) {
 	if err != nil || len(bots) != 101 {
 		t.Errorf("available strategies=%d err=%v", len(bots), err)
 	}
-	if _, err := s.CancelPlan(ctx, "0"); err != nil {
+	revision := func(view Snapshot) string {
+		t.Helper()
+		for _, plan := range view.Plans {
+			if plan.ID == "0" && plan.CancelRevision != "" {
+				return plan.CancelRevision
+			}
+		}
+		t.Fatal("active order has no cancellation revision")
+		return ""
+	}
+	stale := revision(snap)
+	replacement, err := s.store.getPlan(ctx, "0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	replacement.EntryPrice = 101
+	if err := s.store.savePlan(ctx, replacement); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.CancelPlanAtRevision(ctx, "0", stale); err == nil {
+		t.Fatal("stale cancellation accepted")
+	}
+	snap, err = s.GetSnapshot(ctx)
+	if err != nil || snap.ActiveCount != 1 {
+		t.Fatal("replacement lost", err)
+	}
+	if _, err := s.CancelPlanAtRevision(ctx, "0", revision(snap)); err != nil {
 		t.Fatal(err)
 	}
 	snap, err = s.GetSnapshot(ctx)

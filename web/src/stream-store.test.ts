@@ -427,6 +427,136 @@ describe("FasedStreamClient and CrosshairBus", () => {
     client.dispose();
   });
 
+  it("keeps each symbol's source clock when mids arrive in one paint", async () => {
+    const { subscribeMids } = await import("./use-market-mids");
+    const { livePriceStore } = await import("./live-price-store");
+    const client = new FasedStreamClient({
+      createWebSocket: (url, protocols) => new MockWebSocket(url, protocols),
+      isWails: () => false,
+      resolveWSURL: () => "ws://127.0.0.1:8080/api/v1/stream",
+    });
+    client.setCore({
+      mode: "ready",
+      request: vi.fn().mockResolvedValue({ ticket: "local" }),
+      streamGet: vi.fn(),
+    });
+    const topic = "allmids:lighter_testnet";
+    const close = subscribeMids(client, "lighter", "testnet");
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      const socket = MockWebSocket.instances[0];
+      socket.triggerOpen();
+      const frame = (mids: Record<string, number>, timestamp: number) =>
+        socket.triggerMessage({
+          type: "event",
+          topic,
+          payload: { venue: "lighter_testnet", mids, timestamp },
+        });
+      const get = (symbol: string) =>
+        livePriceStore.getEntry("lighter", symbol, { network: "testnet" })!;
+      const now = Date.now();
+      frame({ BTC: 100 }, now - 30000);
+      frame({ ETH: 10 }, now);
+      await vi.advanceTimersByTimeAsync(20);
+      expect(livePriceStore.observation(get("BTC"))?.at).toBe(now - 30000);
+      expect(livePriceStore.observation(get("ETH"))?.at).toBe(now);
+      frame({ BTC: 102 }, now - 1000);
+      frame({ BTC: 99 }, now - 2000);
+      await vi.advanceTimersByTimeAsync(20);
+      expect(get("BTC").price).toBe(102);
+    } finally {
+      close();
+      client.dispose();
+      livePriceStore.reset();
+    }
+  });
+
+  it("keeps wrong-network mids out of coalesced frames", async () => {
+    const client = new FasedStreamClient({
+      createWebSocket: (url, protocols) => new MockWebSocket(url, protocols),
+      isWails: () => false,
+      resolveWSURL: () => "ws://127.0.0.1:8080/api/v1/stream",
+    });
+    client.setCore({
+      mode: "ready",
+      request: vi.fn().mockResolvedValue({ ticket: "local" }),
+      streamGet: vi.fn(),
+    });
+    const topic = "allmids:lighter_testnet";
+    const seen = vi.fn();
+    client.subscribe(topic, seen);
+    await vi.advanceTimersByTimeAsync(0);
+    const socket = MockWebSocket.instances[0];
+    socket.triggerOpen();
+    const frame = (
+      venue: string,
+      mids: Record<string, number>,
+      timestamp: number,
+    ) =>
+      socket.triggerMessage({
+        type: "event",
+        topic,
+        payload: { venue, mids, timestamp },
+      });
+    frame("lighter", { BTC: 99 }, 1);
+    frame("lighter_testnet", { ETH: 10 }, 2);
+    await vi.advanceTimersByTimeAsync(20);
+    frame("lighter_testnet", { BTC: 11 }, 3);
+    frame("lighter", { ETH: 100 }, 4);
+    await vi.advanceTimersByTimeAsync(20);
+    expect(seen.mock.calls.map(([m]) => m.payload.mids)).toEqual([
+      { ETH: 10 },
+      { BTC: 11 },
+    ]);
+    client.dispose();
+  });
+
+  it("isolates a failing pane during flush and risk invalidation", async () => {
+    const client = new FasedStreamClient({
+      createWebSocket: (url, protocols) => new MockWebSocket(url, protocols),
+      isWails: () => false,
+      resolveWSURL: () => "ws://127.0.0.1:8080/api/v1/stream",
+    });
+    client.setCore({
+      mode: "ready",
+      request: vi.fn().mockResolvedValue({ ticket: "local" }),
+      streamGet: vi.fn(),
+    });
+    const fail = () => {
+      throw new Error("failed pane");
+    };
+    const trades = vi.fn(),
+      risk = vi.fn();
+    const topic = "trade:hyperliquid:BTC",
+      account = "hl_user:account:vault";
+    client.subscribe(topic, fail);
+    client.subscribe(topic, trades);
+    client.subscribe(account, fail);
+    client.subscribe(account, risk);
+    await vi.advanceTimersByTimeAsync(0);
+    const socket = MockWebSocket.instances[0];
+    socket.triggerOpen();
+    for (const payload of [1, 2])
+      socket.triggerMessage({ type: "event", topic, payload });
+    await vi.advanceTimersByTimeAsync(20);
+    expect(trades.mock.calls.map(([m]) => m.payload)).toEqual([1, 2]);
+    socket.triggerClose();
+    expect(risk.mock.lastCall?.[0]).toMatchObject({
+      event: "riskSync",
+      payload: { data: "pending" },
+    });
+    expect(client.getCoverage().acknowledged).toEqual([]);
+    client.dispose();
+  });
+
+  it("does not retain late subscriptions after disposal", () => {
+    const client = new FasedStreamClient();
+    client.dispose();
+    const off = client.subscribe("tasks", vi.fn());
+    expect(client.getCoverage().desired).toEqual([]);
+    off();
+  });
+
   it("invalidates Hyperliquid risk immediately on disconnect, including queued ready events", async () => {
     const client = new FasedStreamClient({
       createWebSocket: (url, protocols) => new MockWebSocket(url, protocols),
@@ -586,6 +716,32 @@ describe("FasedStreamClient and CrosshairBus", () => {
       },
     };
   }
+
+  it.each(["ws", "sse"])(
+    "skips %s listeners removed by an earlier callback in the same delivery",
+    async (mode) => {
+      for (const topic of [
+        "trade:hyperliquid:BTC",
+        "tasks",
+        "hl_user:account:vault",
+      ]) {
+        const { client, send, seen } = await gapStream(mode, topic);
+        const removed = vi.fn();
+        const off = client.subscribe(topic, removed);
+        seen.mockImplementationOnce(off);
+        send({
+          type: "event",
+          topic,
+          event: topic.startsWith("hl_user") ? "riskSync" : "update",
+          payload: { data: "pending" },
+        });
+        await vi.advanceTimersByTimeAsync(20);
+        expect(seen).toHaveBeenCalledOnce();
+        expect.soft(removed, topic).not.toHaveBeenCalled();
+        client.dispose();
+      }
+    },
+  );
 
   it.each(["ws", "sse"])(
     "preserves only the strongest %s task lookup gap across same-frame logs",
@@ -1397,7 +1553,15 @@ it("shares a price publisher per stream and network until the last pane leaves",
     expect(subscribe).toHaveBeenCalledTimes(2);
     const [topic, receive] = subscribe.mock.calls[0];
     expect(topic).toBe("allmids:lighter_testnet");
-    receive({ type: "data", payload: { mids: { BTC: 10 }, timestamp: 12 } });
+    receive({
+      type: "data",
+      payload: { venue: "lighter", mids: { BTC: 99 }, timestamp: 15 },
+    });
+    expect(apply).not.toHaveBeenCalled();
+    receive({
+      type: "data",
+      payload: { venue: "lighter_testnet", mids: { BTC: 10 }, timestamp: 12 },
+    });
     expect(apply).toHaveBeenCalledExactlyOnceWith(
       "lighter",
       { BTC: 10 },
@@ -1409,7 +1573,10 @@ it("shares a price publisher per stream and network until the last pane leaves",
     expect(stop).not.toHaveBeenCalled();
     closeBridge();
     const reopened = subscribeMids(client, "lighter", "testnet");
-    receive({ type: "data", payload: { mids: { BTC: 99 }, timestamp: 15 } });
+    receive({
+      type: "data",
+      payload: { venue: "lighter_testnet", mids: { BTC: 99 }, timestamp: 15 },
+    });
     expect(apply).toHaveBeenCalledTimes(1);
     reopened();
     expect(stop).toHaveBeenCalledTimes(2);

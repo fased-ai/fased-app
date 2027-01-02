@@ -158,6 +158,27 @@ describe("LivePriceStore", () => {
     expect(livePriceStore.getPrice(venue, "BTC-PERP")).toBe(110);
   });
 
+  it("rejects a mainnet snapshot on a Testnet request without populating either cache", async () => {
+    const client = {
+      mode: "ready",
+      streamGet: async () => {},
+      request: async <T>() =>
+        ({ venue: "lighter", mids: { BTC: 99 }, timestamp: 3000 }) as T,
+    };
+    await expect(
+      fetchAllMids(client, {
+        venue: "lighter",
+        network: "testnet",
+        force: true,
+      }),
+    ).rejects.toThrow(/venue/i);
+    for (const network of ["testnet", "mainnet"] as const) {
+      expect(
+        livePriceStore.getEntry("lighter", "BTC", { network }),
+      ).toBeUndefined();
+    }
+  });
+
   it("remembers an unchanged mid without a redraw and accepts a new epoch after reset", () => {
     const venue = "lighter";
     let draws = 0;

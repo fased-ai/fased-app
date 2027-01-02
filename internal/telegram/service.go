@@ -212,7 +212,7 @@ func (s *Service) SaveConfig(ctx context.Context, in ConfigInput) (ConfigView, e
 
 	s.configMu.Lock()
 	rec := s.loadRecord(ctx)
-	// Invalidate outstanding polls before changing their authority. Never hold
+	// Invalidate outstanding polls and deliveries before changing their authority. Never hold
 	// the configuration lock while waiting for Telegram or executing a hook.
 	if rec.Enabled != in.Enabled || !slices.Equal(rec.AllowedChatIDs, chats) || in.ClearToken || validatedToken != "" {
 		s.grantVersion.Add(1)
@@ -264,9 +264,17 @@ func (s *Service) recordSendError(ctx context.Context, lastErr string) {
 	_ = s.saveRecord(ctx, rec)
 }
 
+// Take the recipient list and its version together. Never hold configMu
+// across a network call: revocation must be able to stop the next send.
+func (s *Service) grantSnapshot(ctx context.Context) (ConfigRecord, uint64) {
+	s.configMu.Lock()
+	defer s.configMu.Unlock()
+	return s.loadRecord(ctx), s.grantVersion.Load()
+}
+
 // SendNotification dispatches an exception or high-urgency automation alert to allowed chats.
 func (s *Service) SendNotification(ctx context.Context, n automation.Notification) string {
-	rec := s.loadRecord(ctx)
+	rec, grant := s.grantSnapshot(ctx)
 	if !rec.Enabled || len(rec.AllowedChatIDs) == 0 {
 		return ""
 	}
@@ -312,6 +320,9 @@ func (s *Service) SendNotification(ctx context.Context, n automation.Notificatio
 	nowSec := s.now().UTC().Unix()
 	status := "sent"
 	for _, chatID := range rec.AllowedChatIDs {
+		if grant != s.grantVersion.Load() {
+			return "configuration-changed"
+		}
 		if s.fixtureMode {
 			s.appendReceipt(DeliveryReceipt{
 				Kind:      n.Kind,
@@ -343,7 +354,7 @@ func (s *Service) SendNotification(ctx context.Context, n automation.Notificatio
 
 // SendTest sends or simulates a Telegram test message across all configured allowedChatIds.
 func (s *Service) SendTest(ctx context.Context) (ConfigView, error) {
-	rec := s.loadRecord(ctx)
+	rec, grant := s.grantSnapshot(ctx)
 	if len(rec.AllowedChatIDs) == 0 {
 		return ConfigView{}, errors.New("configure at least one allowed chat ID first")
 	}
@@ -354,6 +365,9 @@ func (s *Service) SendTest(ctx context.Context) (ConfigView, error) {
 
 	nowSec := s.now().UTC().Unix()
 	for _, chatID := range rec.AllowedChatIDs {
+		if grant != s.grantVersion.Load() {
+			return ConfigView{}, errors.New("Telegram recipients or credentials changed during test delivery")
+		}
 		if s.fixtureMode {
 			s.appendReceipt(DeliveryReceipt{
 				Kind:      "test",
@@ -441,10 +455,7 @@ func (s *Service) claimUpdate(ctx context.Context, id int64) (bool, error) {
 
 // PollOnce polls pending Telegram Bot API updates and routes authorized commands/callbacks.
 func (s *Service) PollOnce(ctx context.Context) error {
-	s.configMu.Lock()
-	grant := s.grantVersion.Load()
-	rec := s.loadRecord(ctx)
-	s.configMu.Unlock()
+	rec, grant := s.grantSnapshot(ctx)
 	if !rec.Enabled || len(rec.AllowedChatIDs) == 0 {
 		return nil
 	}

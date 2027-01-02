@@ -98,6 +98,19 @@ it("distinguishes coverage gaps from absent entry signals", () => {
   expect(render({ ...report, samples: 0 })).toContain("No sample times");
 });
 
+it("distinguishes an unsampled portfolio window from a strategy with no entries", () => {
+  const portfolio = { opening: 10000, cash: 10000, skipped: 0, events: [] };
+  const empty = render({ ...report, samples: 0, portfolio });
+  expect(empty).toContain("No sample times in this range.");
+  expect(empty).not.toContain("No entry signals");
+  expect(render({ ...report, samples: 1, portfolio })).toContain(
+    "No entry signals",
+  );
+  expect(
+    render({ ...report, samples: 1, portfolio: { ...portfolio, skipped: 1 } }),
+  ).toContain("Entry depth unavailable");
+});
+
 it("shows residual size, depth wait and running cash without a fictitious candle result", () => {
   const h = render({
     ...report,

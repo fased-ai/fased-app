@@ -432,6 +432,34 @@ func checkReplayDay(ctx context.Context, db *sql.DB, key string) error {
 	return nil
 }
 
+func (s *Store) recordedTradeID(tr RecordedTrade) string {
+	tid := strings.TrimSpace(tr.TradeID)
+	if tid == "" || tid == "0" {
+		tid = fmt.Sprintf("%d:%d", tr.TimeMs, s.recIDSeq.Add(1))
+	}
+	return tid
+}
+
+func (s *Store) recordedLiquidationID(liq LiquidationEvent) string {
+	id := strings.TrimSpace(liq.ID)
+	if id == "" {
+		id = fmt.Sprintf("%s:%s:%d:%s:%d", liq.Venue, liq.Symbol, liq.Time, liq.Side, s.recIDSeq.Add(1))
+	}
+	return id
+}
+
+func (s *Store) commitRecording(ctx context.Context, tx *sql.Tx, conflicts gapSet) error {
+	// Persist the warning before the independent rows become visible.
+	// On failure roll back the partition and let the recorder retry.
+	if len(conflicts) > 0 {
+		if err := s.saveRecorderGaps(ctx, conflicts.list(-1)); err != nil {
+			_ = tx.Rollback()
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
 var errConflictingTrade = errors.New("conflicting recorded trade")
 
 // InsertRecordedTrades writes a batch of trades into their UTC daily SQLite partitions.
@@ -481,10 +509,7 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(venue,symbol,ts_ms,trade_id) D
 			if notional <= 0 {
 				notional = tr.Price * tr.Size
 			}
-			tid := strings.TrimSpace(tr.TradeID)
-			if tid == "" || tid == "0" {
-				tid = fmt.Sprintf("%d:%d", tr.TimeMs, s.recIDSeq.Add(1))
-			}
+			tid := s.recordedTradeID(tr)
 			base := tr.Base
 			if base == "" {
 				base = NormalizeBaseAsset(tr.Symbol)
@@ -514,15 +539,7 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(venue,symbol,ts_ms,trade_id) D
 			}
 		}
 		_ = stmt.Close()
-		// Persist the warning before the independent rows become visible.
-		// On failure roll back the partition and let the recorder retry.
-		if len(conflicts) > 0 {
-			if err := s.saveRecorderGaps(ctx, conflicts.list(-1)); err != nil {
-				_ = tx.Rollback()
-				return err
-			}
-		}
-		return tx.Commit()
+		return s.commitRecording(ctx, tx, conflicts)
 	}
 	for dayKey, batch := range grouped {
 		if err := writeDay(dayKey, batch); err != nil {
@@ -688,11 +705,14 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
 	return nil
 }
 
+var errConflictingLiquidation = errors.New("conflicting recorded liquidation")
+
 // InsertRecordedLiquidations persists forced liquidation prints into their daily partitions.
 func (s *Store) InsertRecordedLiquidations(ctx context.Context, items []LiquidationEvent) error {
 	if len(items) == 0 {
 		return nil
 	}
+	var conflict error
 	grouped := make(map[string][]LiquidationEvent)
 	for _, liq := range items {
 		if liq.Time <= 0 || liq.Price <= 0 || liq.Size <= 0 {
@@ -702,6 +722,7 @@ func (s *Store) InsertRecordedLiquidations(ctx context.Context, items []Liquidat
 		grouped[dayKey] = append(grouped[dayKey], liq)
 	}
 	writeDay := func(dayKey string, batch []LiquidationEvent) error {
+		var conflicts gapSet
 		h, err := s.borrowRecorderPartitionDB(dayKey, true)
 		if err != nil {
 			return err
@@ -712,8 +733,8 @@ func (s *Store) InsertRecordedLiquidations(ctx context.Context, items []Liquidat
 			return err
 		}
 		stmt, err := prepareRecording(ctx, tx, "rec_liquidations", `
-INSERT OR IGNORE INTO rec_liquidations (id, venue, symbol, base, ts_ms, side, price, size, notional_usd, available_at_ms)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+INSERT INTO rec_liquidations (id, venue, symbol, base, ts_ms, side, price, size, notional_usd, available_at_ms)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING`)
 		if err != nil {
 			_ = tx.Rollback()
 			return err
@@ -726,25 +747,38 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
 			if notional <= 0 {
 				notional = liq.Price * liq.Size
 			}
-			id := strings.TrimSpace(liq.ID)
-			if id == "" {
-				id = fmt.Sprintf("%s:%s:%d:%s:%d", liq.Venue, liq.Symbol, liq.Time, liq.Side, s.recIDSeq.Add(1))
+			id := s.recordedLiquidationID(liq)
+			base := NormalizeBaseAsset(firstNonEmptyStr(liq.Base, liq.Symbol))
+			result, err := stmt.ExecContext(ctx, id, liq.Venue, liq.Symbol, base, liq.Time, liq.Side, liq.Price, liq.Size, notional, liq.AvailableAtMs)
+			if err == nil {
+				var n int64
+				if n, err = result.RowsAffected(); err == nil && n == 0 {
+					var match bool
+					err = tx.QueryRowContext(ctx, `SELECT venue=? AND symbol=? AND base=? AND ts_ms=? AND side=? AND price=? AND size=? AND notional_usd=? FROM rec_liquidations WHERE id=?`, liq.Venue, liq.Symbol, base, liq.Time, liq.Side, liq.Price, liq.Size, notional, id).Scan(&match)
+					if err == nil && !match {
+						conflict = errConflictingLiquidation
+						if conflicts == nil {
+							conflicts = make(gapSet)
+						}
+						conflicts.add(liquidationGap(liq, conflict.Error(), s.now().Unix()))
+					}
+				}
 			}
-			if _, err := stmt.ExecContext(ctx, id, liq.Venue, liq.Symbol, NormalizeBaseAsset(firstNonEmptyStr(liq.Base, liq.Symbol)), liq.Time, liq.Side, liq.Price, liq.Size, notional, liq.AvailableAtMs); err != nil {
+			if err != nil {
 				_ = stmt.Close()
 				_ = tx.Rollback()
 				return err
 			}
 		}
 		_ = stmt.Close()
-		return tx.Commit()
+		return s.commitRecording(ctx, tx, conflicts)
 	}
 	for dayKey, batch := range grouped {
 		if err := writeDay(dayKey, batch); err != nil {
 			return err
 		}
 	}
-	return nil
+	return conflict
 }
 
 // QueryRecordedBookSnapshots returns decoded L2 snapshots ordered chronologically.
