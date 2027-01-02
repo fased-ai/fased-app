@@ -322,13 +322,7 @@ func (s *Service) startRecorderLoop(cfg RecorderConfig) error {
 					continue
 				}
 				fCtx, fCancel := context.WithTimeout(context.Background(), 4*time.Second)
-				days := make(map[int64]struct{})
-				for _, tr := range retryTrades {
-					days[tr.TimeMs/86400000] = struct{}{}
-				}
-				for _, liq := range retryLiqs {
-					days[liq.Time/86400000] = struct{}{}
-				}
+				days := s.store.prepareRecordingBatch(retryTrades, retryLiqs)
 				release, reason := reserve(len(retryTrades)+len(retryLiqs), days)
 				if release == nil {
 					s.noteTradeLoss(retryTrades, reason)
@@ -624,6 +618,21 @@ func (s *Service) startRecorderLoop(cfg RecorderConfig) error {
 	return nil
 }
 
+// Assign fallback IDs on the queue-owned slices before partitioning.
+// A retry may include a day that already committed.
+func (s *Store) prepareRecordingBatch(trades []RecordedTrade, liqs []LiquidationEvent) map[int64]struct{} {
+	days := make(map[int64]struct{})
+	for i, tr := range trades {
+		trades[i].TradeID = s.recordedTradeID(tr)
+		days[tr.TimeMs/86400000] = struct{}{}
+	}
+	for i, liq := range liqs {
+		liqs[i].ID = s.recordedLiquidationID(liq)
+		days[liq.Time/86400000] = struct{}{}
+	}
+	return days
+}
+
 func flushRecording[T any](ctx context.Context, rows []T, limit int, write func(context.Context, []T) error, loss func([]T, string)) ([]T, error) {
 	if len(rows) == 0 {
 		return rows, nil
@@ -632,7 +641,7 @@ func flushRecording[T any](ctx context.Context, rows []T, limit int, write func(
 	switch err {
 	case nil:
 		return rows[:0], nil
-	case errConflictingTrade:
+	case errConflictingTrade, errConflictingLiquidation:
 		// Independent rows committed. Never retry a contradictory batch.
 		return rows[:0], err
 	}
@@ -760,18 +769,22 @@ func liquidationIdentity(liq LiquidationEvent) (string, string) {
 	return "", ""
 }
 
+func liquidationGap(liq LiquidationEvent, reason string, now int64) RecordingGap {
+	venue, symbol := liquidationIdentity(liq)
+	at := liq.Time / 1000
+	if at <= 0 || at > now {
+		at = now
+	}
+	return RecordingGap{Venue: venue, Symbol: symbol, Stream: "liquidation", Reason: reason, First: at, Last: at}
+}
+
 func (s *Service) noteLiquidationLoss(rows []LiquidationEvent, reason string) {
 	if len(rows) == 0 {
 		return
 	}
 	now := s.now().Unix()
 	for _, liq := range rows {
-		venue, symbol := liquidationIdentity(liq)
-		at := liq.Time / 1000
-		if at <= 0 || at > now {
-			at = now
-		}
-		s.noteGap(RecordingGap{Venue: venue, Symbol: symbol, Stream: "liquidation", Reason: reason, First: at, Last: at})
+		s.noteGap(liquidationGap(liq, reason, now))
 	}
 }
 
