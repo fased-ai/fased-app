@@ -156,7 +156,7 @@ func Load(paths Paths) (Manifest, error) {
 		return Manifest{}, err
 	}
 	var m Manifest
-	if json.Unmarshal(data, &m) != nil || m.Schema != 1 || (m.Location != "" && m.Location != "local" && m.Location != "remote") || m.Root != p.Root || m.Data != p.Data || (m.Phase != "preparing" && m.Phase != "ready" && m.Phase != "removing") {
+	if json.Unmarshal(data, &m) != nil || m.Schema != 1 || (m.Location != "" && m.Location != "local" && m.Location != "remote") || m.Root != p.Root || m.Data != p.Data || (m.Phase != "preparing" && m.Phase != "activating" && m.Phase != "ready" && m.Phase != "removing") {
 		return m, errors.New("unknown installation receipt; refusing mutation")
 	}
 	if (m.ApplicationSequence == 0) != (m.ApplicationReleaseSHA256 == "") || m.ApplicationReleaseSHA256 != "" && !validExpectedDigest(m.ApplicationReleaseSHA256) {
@@ -207,7 +207,7 @@ func checkProviderFixture(paths Paths, requested bool, image string) error {
 	if err != nil {
 		return err
 	}
-	if m.Phase != "ready" || m.ProviderFixture != requested || requested && (m.Location == "remote" || m.PublicOrigin != "") || image != filepath.Join(m.Root, engineName) {
+	if (m.Phase != "ready" && !activationHeld(m)) || m.ProviderFixture != requested || requested && (m.Location == "remote" || m.PublicOrigin != "") || image != filepath.Join(m.Root, engineName) {
 		return errors.New("provider fixture differs from the immutable Local installation")
 	}
 	if requested {
@@ -292,7 +292,7 @@ func ProtectedLocalSigner(data string) (bool, error) {
 	return err == nil, err
 }
 
-func Install(ctx context.Context, paths Paths, options Options) (Manifest, error) {
+func Install(ctx context.Context, paths Paths, options Options) (result Manifest, resultErr error) {
 	if err := validateProviderFixtureOptions(options); err != nil {
 		return Manifest{}, err
 	}
@@ -354,10 +354,14 @@ func Install(ctx context.Context, paths Paths, options Options) (Manifest, error
 		return Manifest{}, err
 	}
 	upgrading := false
+	var finish func(context.Context, Manifest, error) error
 	var oldFiles map[string]string
 	var oldManifest Manifest
 	m, loadErr := Load(p)
 	if loadErr == nil {
+		if _, pending := os.Lstat(filepath.Join(p.Root, ".rollback-076")); m.Phase == "activating" || !os.IsNotExist(pending) {
+			return m, errors.New("unconfirmed installation; keep stopped for recovery")
+		}
 		if m.ProviderFixture != options.ProviderFixture {
 			return m, errors.New("installation provider mode differs; preserve the existing installation")
 		}
@@ -393,6 +397,18 @@ func Install(ctx context.Context, paths Paths, options Options) (Manifest, error
 				if err = checkUpgradeBackup(ctx, p, options.SelectBackup); err != nil {
 					return m, err
 				}
+			}
+			finish, err = guardLegacyUpgrade(ctx, m, options, files)
+			if err != nil {
+				return m, err
+			}
+			if finish != nil {
+				defer func() {
+					resultErr = finish(ctx, m, resultErr)
+					if resultErr == nil {
+						result.Phase = "ready"
+					}
+				}()
 			}
 			if options.Start || options.Autostart || m.Autostart {
 				if m.Files[definitionName] != files[definitionName] {
@@ -509,6 +525,9 @@ func Install(ctx context.Context, paths Paths, options Options) (Manifest, error
 			}
 		}
 		m.Phase = "ready"
+		if finish != nil {
+			m.Phase = "activating"
+		}
 		if err = core.WritePrivateJSON(filepath.Join(p.Root, "install.json"), m); err != nil {
 			return m, err
 		}

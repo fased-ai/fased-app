@@ -73,6 +73,10 @@ func CheckHostTools() error {
 	}
 	return nil
 }
+func bubblewrapArgs(p Paths) []string {
+	return []string{"/usr/bin/bwrap", "--unshare-user", "--disable-userns", "--cap-drop", "ALL", "--unshare-pid", "--ro-bind", "/", "/", "--bind", quote(p.Data), quote(p.Data), "--proc", "/proc", "--remount-ro", "/proc", "--dev", "/dev", "--new-session", "--"}
+}
+
 func linuxDefinition(p Paths, o Options, bubblewrap bool) ([]byte, error) {
 	if _, err := validateDefinition(p, o); err != nil {
 		return nil, err
@@ -91,7 +95,7 @@ func linuxDefinition(p Paths, o Options, bubblewrap bool) ([]byte, error) {
 	if bubblewrap {
 		// All host mounts are read-only; only private state is writable. The
 		// payload has no capabilities and cannot create nested user namespaces.
-		args = append([]string{"/usr/bin/bwrap", "--unshare-user", "--disable-userns", "--cap-drop", "ALL", "--unshare-pid", "--ro-bind", "/", "/", "--bind", quote(p.Data), quote(p.Data), "--proc", "/proc", "--remount-ro", "/proc", "--dev", "/dev", "--new-session", "--"}, args...)
+		args = append(bubblewrapArgs(p), args...)
 		// Do not create an AppArmor-restricted parent namespace in systemd
 		// before the OS helper can enter its distribution-supplied profile.
 		protection = ""

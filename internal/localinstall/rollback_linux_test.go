@@ -75,6 +75,7 @@ func protected076Fixture(t *testing.T) Manifest {
 func TestProtectedUpdateRequiresRecoverableLauncher(t *testing.T) {
 	m := protected076Fixture(t)
 	dir := m.Root
+	m.Listen = "127.0.0.1:7331"
 	props := map[string]string{"LoadState": "loaded", "CanStart": "yes", "ActiveState": "active", "RefuseManualStart": "no", "NeedDaemonReload": "no"}
 	path := filepath.Join(dir, definitionName)
 	for _, wrapped := range []bool{true, false} {
@@ -86,11 +87,41 @@ func TestProtectedUpdateRequiresRecoverableLauncher(t *testing.T) {
 			t.Fatal(err)
 		}
 		m.Files[definitionName] = bytesDigest(b)
-		if err = validateUpdateService(props, m); (err != nil) != wrapped {
+		if err = validateUpdateService(props, m); err != nil {
 			t.Errorf("bubblewrap=%v preflight error=%v", wrapped, err)
 		}
 		if got, err := os.ReadFile(path); err != nil || string(got) != string(b) {
 			t.Fatal("preflight changed unit", err)
 		}
+	}
+}
+
+func TestUbuntuRollbackSandbox(t *testing.T) {
+	m := protected076Fixture(t)
+	m.Listen = "127.0.0.1:7331"
+	b, err := linuxDefinition(Paths{Root: m.Root, Data: m.Data}, Options{Listen: m.Listen, Location: m.Location}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unit := string(b)
+	got, err := rollbackUnit(m, unit, true)
+	if err != nil || !strings.Contains(got, "--new-session -- /bin/sh -ec '") || strings.Count(got, "signer-daemon") != 1 {
+		t.Fatal("signer must launch inside bwrap", err)
+	}
+	if twice, e := rollbackUnit(m, got, true); e != nil || twice != got {
+		t.Fatal("duplicate signer launcher")
+	}
+	for _, bad := range []string{
+		strings.Replace(unit, "--disable-userns ", "", 1),
+		strings.Replace(unit, "--bind ", "--bind / / --bind ", 1),
+		unit + "ExecStart=/bin/true\n", strings.Replace(unit, "--require-sandbox", "", 1),
+	} {
+		if _, e := rollbackUnit(m, bad, true); e == nil {
+			t.Fatal("accepted altered sandbox")
+		}
+	}
+	m.Files[engineName] = "next"
+	if clean, e := rollbackUnit(m, got, true); e != nil || clean != unit {
+		t.Fatal("did not remove legacy wrapper")
 	}
 }
