@@ -185,6 +185,19 @@ func (rec Delivery) valid() bool {
 }
 
 func (rec Delivery) Save(ctx context.Context, db *sql.DB) error {
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := rec.SaveTx(ctx, tx); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// SaveTx lets Core commit delivery status and its audit event together.
+func (rec Delivery) SaveTx(ctx context.Context, tx *sql.Tx) error {
 	if !rec.valid() {
 		return errors.New("incomplete backup delivery")
 	}
@@ -192,11 +205,6 @@ func (rec Delivery) Save(ctx context.Context, db *sql.DB) error {
 	if err != nil {
 		return err
 	}
-	tx, err := db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
 	result, err := tx.ExecContext(ctx, "INSERT OR REPLACE INTO instance_security_meta(k,v) VALUES(?,?)", deliveryKey, raw)
 	if err != nil {
 		return err
@@ -211,7 +219,7 @@ func (rec Delivery) Save(ctx context.Context, db *sql.DB) error {
 	if !intact {
 		return errors.New("backup delivery changed during write")
 	}
-	return tx.Commit()
+	return nil
 }
 
 func (rec Delivery) Freshness(wallets int, now time.Time) (int, string) {
