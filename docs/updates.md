@@ -22,7 +22,9 @@ From the trusted checkout, set `RUN` to the approved value in the form `12345/at
 node scripts/linux-trust.mjs bootstrap "$DOWNLOADS" "$SOURCE" "$VERSION" "$RUN" cli
 ```
 
-Replace `cli` with the selected target. The command verifies provenance and inventory without launching downloaded files. Stop on any failure or missing identity. Preserve the verified files unchanged. For RPM, also check the certificate fingerprint against the approved policy and require the package manager to verify the package signature. The verifier does not import keys, install software or change trust on existing machines.
+Replace `cli` with the selected target. The command verifies provenance and inventory without launching downloaded files. Stop on any failure or missing identity. Preserve the verified files unchanged. For RPM, also check the certificate fingerprint against the approved policy and require the package manager to verify the package signature. Individual download checks leave the system trust store unchanged.
+
+For a complete Linux x64 candidate, use `linux-x64` instead of `cli` with all seven assets and the three verification files in one directory. Run this check on Linux with GitHub CLI, GnuPG, RPM and rpmkeys available. It requires the exact file list, signed inventory, checksums and attestations from one approved run attempt. It also verifies the downloaded RPM against the pinned public certificate in a temporary RPM database and checks the package name, version and x86_64 architecture. It installs nothing and removes the temporary database. Stop if any check fails.
 
 ## Update safeguards
 
