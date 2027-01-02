@@ -569,7 +569,11 @@ for (const scenario of [
     });
     const panel = page.getByRole("region", { name: "Updates", exact: true });
     try {
-      await page.goto(url + "/#settings/updates");
+      // Start the control check when the panel mounts, after Core startup.
+      await Promise.all([
+        page.waitForRequest("**/api/v1/updates/preferences"),
+        page.goto(url + "/#settings/updates"),
+      ]);
       await expect(panel.getByLabel("Update mode")).toBeEnabled();
       page.on("load", () => loads++);
       if (scenario === "held feed") {
