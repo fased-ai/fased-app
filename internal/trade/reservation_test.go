@@ -1317,3 +1317,43 @@ func TestReservationWriteBeforeUncertainDispatch(t *testing.T) {
 		})
 	}
 }
+
+func TestReservationAlteredReceipt(t *testing.T) {
+	cfg := reservationConfig(t)
+	calls, fills := 0, 0
+	cfg.LiveExecutor = func(context.Context, OrderRequest, float64) (LiveExecReceipt, error) {
+		calls++
+		return LiveExecReceipt{Immediate: true, FilledPrice: 100, VenueOrderID: "42", ExecutionNetwork: "testnet"}, nil
+	}
+	cfg.OnVerifiedFill = func(context.Context, Effect) bool { fills++; return true }
+	s, err := NewService(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctx := t.Context()
+	if _, err = s.store.db.Exec(`CREATE TRIGGER alter_proof AFTER UPDATE OF receipt ON trade_reservations
+ WHEN NEW.receipt<>'' AND NEW.receipt<>'{}' BEGIN
+ UPDATE trade_reservations SET receipt='{}' WHERE id=NEW.id; END`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.SubmitOrder(ctx, reservationOrder()); !errors.Is(err, ErrExecutionUncertain) {
+		t.Fatalf("expected uncertain execution for overwritten receipt, got %v", err)
+	}
+	if err = s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	next, err := NewService(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer next.Close()
+	var held int
+	if err = next.store.db.QueryRow("SELECT count(*) FROM trade_reservations WHERE receipt='' AND amount=100").Scan(&held); err != nil {
+		t.Fatal(err)
+	}
+	plans, err := next.store.listPlans(ctx, "", 10)
+	if err != nil || len(plans) != 0 || held != 1 || calls != 1 || fills != 0 {
+		t.Fatalf("plans=%d held=%d calls=%d fills=%d err=%v", len(plans), held, calls, fills, err)
+	}
+}
